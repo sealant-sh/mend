@@ -30,6 +30,7 @@ export {
   telemetrySettings,
 } from "./settings.ts";
 export { QuietWhenIdle, quietIdlePasses, quietWhenIdle } from "./quiet-passes.ts";
+export { reportStrayCall, resetStrayCalls } from "./stray-calls.ts";
 export { carrierOf, currentTraceCarrier, spanOfCarrier, TraceCarrier } from "./trace-carrier.ts";
 export {
   currentOrigin,

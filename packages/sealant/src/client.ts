@@ -1,6 +1,7 @@
 import { RuntimeSupport, type WorkspaceImageOs, WorkspaceRuntimes } from "@mend/domain";
 import { isChosenDefault, loginChoiceOf, unchosenLoginSummary } from "@mend/domain/default-login";
 import type { LoginClass } from "@mend/domain/workbench";
+import { reportStrayCall } from "@mend/telemetry";
 import type {
   WorkspaceBind,
   WorkspaceBindOptions,
@@ -992,12 +993,21 @@ const publicConfigOf = (
   baseUrl: env.baseUrl,
   // Older SDKs ignore this public extension. A request-time provider also covers cached handles.
   requestPriority: sealantRequestPriority,
+  // Asked, in the calling fiber, only when that fiber has no span to continue: a call outside
+  // every Mend span, said once per caller so it can be named (SLNT-1404). It continues nothing.
+  traceContext: strayCallContext,
   ...(ownerUserId === undefined ? {} : { ownerUserId }),
   ...Option.match(env.serviceKey, {
     onNone: () => ({}),
     onSome: (key) => ({ apiKey: Redacted.value(key) }),
   }),
 });
+
+/** The SDK's trace provider: says the stray call (`reportStrayCall`) and gives no trace. */
+const strayCallContext = (): undefined => {
+  reportStrayCall("sealant sdk call");
+  return undefined;
+};
 
 /** The client for one Sealant user: the SDK facade + Effect core, both bound to `ownerUserId`. */
 const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>

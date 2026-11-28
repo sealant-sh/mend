@@ -7,6 +7,8 @@ import { enrichSpan } from "./enrich.ts";
 import { enabledTelemetryLayer } from "./layer.ts";
 import { telemetrySettings } from "./settings.ts";
 import { summarizeSql } from "./sql-summary.ts";
+import { resetStrayCalls } from "./stray-calls.ts";
+import { detachTrace } from "./trace-shape.ts";
 import { templatePath } from "./url-template.ts";
 
 type Span = OtlpTracer.TraceData["resourceSpans"][number]["scopeSpans"][number]["spans"][number];
@@ -337,7 +339,32 @@ describe("any other span", () => {
 });
 
 /** The spans `effect` hands the OTLP transport, through the telemetry layer a process runs. */
-const exported = async (effect: Effect.Effect<void>): Promise<ReadonlyArray<Span>> => {
+const exported = async (effect: Effect.Effect<void>): Promise<ReadonlyArray<Span>> =>
+  (await exportedBodies(effect))
+    .filter((body) => body.includes("resourceSpans"))
+    .flatMap((body) => JSON.parse(body).resourceSpans[0].scopeSpans[0].spans);
+
+interface LogRecord {
+  readonly body: { readonly stringValue?: string };
+  readonly attributes: ReadonlyArray<{
+    readonly key: string;
+    readonly value: { readonly stringValue?: string };
+  }>;
+}
+
+/** The log records `effect` hands the OTLP transport. */
+const exportedLogs = (bodies: ReadonlyArray<string>): ReadonlyArray<LogRecord> =>
+  bodies
+    .filter((body) => body.includes("resourceLogs"))
+    .flatMap((body) =>
+      JSON.parse(body).resourceLogs.flatMap(
+        (resource: { readonly scopeLogs: ReadonlyArray<{ readonly logRecords: unknown }> }) =>
+          resource.scopeLogs.flatMap((scope) => scope.logRecords),
+      ),
+    );
+
+/** Every OTLP body `effect` sends, through the telemetry layer a process runs. */
+const exportedBodies = async (effect: Effect.Effect<void>): Promise<ReadonlyArray<string>> => {
   const settings = telemetrySettings({
     SENTRY_DSN: "https://0123456789abcdef0123456789abcdef@sentry.example.test/3",
   });
@@ -360,9 +387,7 @@ const exported = async (effect: Effect.Effect<void>): Promise<ReadonlyArray<Span
       Effect.scoped,
     ),
   );
-  return bodies
-    .filter((body) => body.includes("resourceSpans"))
-    .flatMap((body) => JSON.parse(body).resourceSpans[0].scopeSpans[0].spans);
+  return bodies;
 };
 
 /** A database query, as Effect's SQL client spans one. */
@@ -429,5 +454,52 @@ describe("the spans that reach Sentry", () => {
     expect(value("sentry.op")).toEqual({ stringValue: "mend.sealant" });
     expect(value("sentry.description")).toEqual({ stringValue: "read sealant workspace" });
     expect(value("code.function.name")).toEqual({ stringValue: "SealantClient.getWorkspace" });
+  });
+
+  it("start a sealant call made outside every Mend span at its request, and say who made it", async () => {
+    resetStrayCalls();
+    // What a detached fiber does when it calls the SDK before naming its work (SLNT-1404).
+    const strayRead = Effect.withSpan(Effect.void, "GET /v1/runs/:runId", { kind: "client" }).pipe(
+      Effect.withSpan("sealant.sdk.runs.get_run", {
+        kind: "client",
+        attributes: { "sentry.op": "sealant.sdk", "sealant.run_id": "run_1" },
+      }),
+    );
+    const forksReads = Effect.fn("MendTest.forkReads")(function* () {
+      yield* detachTrace(strayRead);
+      yield* detachTrace(strayRead);
+    });
+    const bodies = await exportedBodies(forksReads());
+    const spans = bodies
+      .filter((body) => body.includes("resourceSpans"))
+      .flatMap(
+        (body): ReadonlyArray<Span> => JSON.parse(body).resourceSpans[0].scopeSpans[0].spans,
+      );
+    expect(spans.map((span) => span.name)).not.toContain("sealant.sdk.runs.get_run");
+    const requests = spans.filter((span) => span.name === "GET /v1/runs/:runId");
+    expect(requests).toHaveLength(2);
+    for (const request of requests) expect(request.parentSpanId).toBeUndefined();
+    const warnings = exportedLogs(bodies).filter((record) =>
+      record.body.stringValue?.includes("outside any span"),
+    );
+    // Said once for the caller, not once per call.
+    expect(warnings).toHaveLength(1);
+    const caller = warnings[0]?.attributes.find((attribute) => attribute.key === "caller");
+    expect(caller?.value.stringValue).toContain("MendTest.forkReads");
+  });
+
+  it("say nothing of a sealant call inside a Mend span", async () => {
+    resetStrayCalls();
+    const bodies = await exportedBodies(
+      Effect.withSpan(Effect.void, "GET /v1/runs/:runId", { kind: "client" }).pipe(
+        Effect.withSpan("sealant.sdk.runs.get_run", { kind: "client" }),
+        Effect.withSpan("mend.test.poll"),
+      ),
+    );
+    expect(
+      exportedLogs(bodies).filter((record) =>
+        record.body.stringValue?.includes("outside any span"),
+      ),
+    ).toEqual([]);
   });
 });
