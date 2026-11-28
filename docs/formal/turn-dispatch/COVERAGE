@@ -119,7 +119,7 @@
 # a span of its own, `mend.session.open_output`, linked to the launch: the same stream, from the
 # same sequence, read the same way. No dispatch, bind, settle, interrupt or turn write changes, so
 # no action changes. --quick tlx run at e5ec67df44: every row as expected.
-sync e5ec67df44d96e8f6d24df1f7ca31d3d738469df
+sync 6c25279d46ce33f30f21ba1fd364efdf1a11a0d9
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
