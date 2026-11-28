@@ -3487,23 +3487,29 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   server rendered and for the calls made in the page; under each, the web server's `http.client`
   span and under that the API's `http.server` span named by route template; no id in any span name;
   no error event from service `mend-web` for the run. In project 4, for web-write's session: one
-  `mend.web.session.start` (`mend.start.outcome` made, `mend.harness` codex, its `mend.session_id`),
-  a `mend.web.message.send` per message with the `mend.turn_id` of the turn it started (none for the
-  message sent into a running turn), and one `mend.web.turn.first_visible_output` per answered turn
-  with the same `mend.turn_id`, `mend.turn.waited_from` send, lasting about as long as the answer
-  took; a send's trace holds its own `http.client` span (`POST /trpc/:procedures`) with
-  `trpc sessions.send_message` (op `rpc.client`) and the web server's
-  `mend.web.sessions.send_message` under it, and nothing else of the page. In project 4 for the
-  copy's environment (SLNT-1408): every tRPC request named `POST /trpc/:procedures`, never a
-  procedure list or a `+N` count, with one `rpc.client` child per procedure it carried
-  (`trpc sessions.inbox_row`); clicks (`ui.interaction.click`) named for a Mend component
-  (`SessionRow`, described `click in SessionRow`) or, for a click too quick for the SDK to name its
-  element, `Click` described by its page (`click on /sessions/$sessionId`), never a class list, and
-  no `browser.web_vital.inp.target`, `…lcp.element` or `…cls.source.N` selector on any span (a label
+  `start session` (op `mend.web.session`, `mend.start.outcome` made, `mend.harness` codex, its
+  `mend.session_id`), a `send message` (op `mend.web.message`) per message with the `mend.turn_id`
+  of the turn it started (none for the message sent into a running turn), and one
+  `show first agent output` (op `mend.web.turn`) per answered turn with the same `mend.turn_id`,
+  `mend.turn.waited_from` send, lasting about as long as the answer took; a send's trace holds its
+  own `http.client` span (`POST /trpc/:procedures`) with `submit message` (op `mend.web.session`,
+  `rpc.method` `sessions.sendMessage`) and the web server's `mend.web.sessions.send_message` under
+  it, and nothing else of the page. In project 4 for the copy's environment (SLNT-1408): every tRPC
+  request named `POST /trpc/:procedures`, never a procedure list or a `+N` count, with one child per
+  procedure it carried, named by what the call does (`load inbox row`, op `mend.web.session`,
+  `rpc.method` `sessions.inboxRow`); every span of Mend's own in the browser filed under
+  `mend.web.<area>` and named by a phrase of two to five lower-case words with no dot, which no
+  other span shares; no trace over 2,000 spans, and a session page's load holding its first reads
+  only (well under 500 spans with mend-server's), while what an event from the stream reads, and a
+  read the open page repeats, are traces of their own (`POST /trpc/:procedures` as their root);
+  clicks (`ui.interaction.click`) named for a Mend component (`SessionRow`, described
+  `click in SessionRow`) or, for a click too quick for the SDK to name its element, `Click`
+  described by its page (`click on /sessions/$sessionId`), never a class list, and no
+  `browser.web_vital.inp.target`, `…lcp.element` or `…cls.source.N` selector on any span (a label
   can hold a session's name); every `ui.webvital.cls` span with a description
   (`no layout shift on /login` for a page that never moved); page loads and navigations named by URL
   template, a splat as `/settings/*` or `/*`, never `/$`; each five-second `executor.calls` read a
-  trace of its own (`POST /trpc/:procedures` over `trpc executor.calls`), never under a page load;
+  trace of its own (`POST /trpc/:procedures` over `load executor calls`), never under a page load;
   and no trace that lasts more than a few seconds past its root span's end, however long the run's
   tab stayed open (a web vital reported later is a trace of its own, linked to its page). Across
   both projects (SLNT-1375): no span with operation `default` or an empty description; no database
@@ -3530,7 +3536,7 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   `not run · no sealantd DSN on this copy`), read the trace of web-write's session start while that
   session still runs, a minute after its launch (SLNT-1393: what the running session does is in
   traces of its own, linked to the start, so the start's spans reach Sentry once the launch ends).
-  Across projects 4, 3, 2 and 10 (SLNT-1358), that one trace holds `mend.web.session.start` over
+  Across projects 4, 3, 2 and 10 (SLNT-1358), that one trace holds `start session` over
   `rpc.server — sessions.start`, `create and launch session`, `launch session`,
   `provision workspace`, sealant's `create workspace` and, when the image was built for it,
   `queue.process — workspace-image-builds` with `build workspace` and `launch workspace` under it,

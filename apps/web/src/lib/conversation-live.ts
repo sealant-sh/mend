@@ -14,7 +14,7 @@ import {
   turnView,
 } from "./conversation.ts";
 import { pruneArrived } from "./outbox.ts";
-import { awaitTurnOutput, turnOutputShown } from "./telemetry.ts";
+import { awaitTurnOutput, liveUpdate, turnOutputShown } from "./telemetry.ts";
 import type { TrpcClient, TrpcProxy } from "./trpc.ts";
 
 type Pages = InfiniteData<ConversationPage, string | null>;
@@ -146,15 +146,22 @@ export const makeConversationPatcher = (
         const feed = queryClient.getQueryData<Pages>(queryKey)?.pages[0]?.feed;
         if (feed === undefined) return;
         const window = { id: sessionId, cursor: null, limit: CONVERSATION_PAGE_ITEMS };
-        const changes = await Promise.all([
-          readAgentItemsAfter(
-            async (after, limit) =>
-              (await client.sessions.items.query({ id: sessionId, after, limit })).map(itemView),
-            feed,
-          ),
-          client.sessions.historyTurns.query(window),
-          client.sessions.historyRequests.query(window),
-        ]).then(
+        // Each read is a live update, the first and those after an await alike (SLNT-1408).
+        const changes = await liveUpdate(() =>
+          Promise.all([
+            readAgentItemsAfter(
+              async (after, limit) =>
+                (
+                  await liveUpdate(() =>
+                    client.sessions.items.query({ id: sessionId, after, limit }),
+                  )
+                ).map(itemView),
+              feed,
+            ),
+            client.sessions.historyTurns.query(window),
+            client.sessions.historyRequests.query(window),
+          ]),
+        ).then(
           ([items, turns, requests]): ConversationChanges => ({
             items,
             turns: turns.turns.map(turnView),
@@ -167,7 +174,9 @@ export const makeConversationPatcher = (
         if (changes !== null && held !== undefined && skipsTurns(held, changes)) {
           // Turns went by that no held page has: the conversation is read again from its newest
           // end, in one step, and the reader pages back to the rest.
-          const fresh = await readConversationPage(client, sessionId, null).catch(() => null);
+          const fresh = await liveUpdate(() => readConversationPage(client, sessionId, null)).catch(
+            () => null,
+          );
           const replaced =
             fresh === null
               ? undefined

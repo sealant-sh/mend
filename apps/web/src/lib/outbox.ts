@@ -409,6 +409,9 @@ export interface Courier {
   readonly answered: (cause: unknown) => void;
 }
 
+/** A send as its trace reads it (SLNT-1408). */
+const SEND_MESSAGE = { name: "send message", op: "mend.web.message" } as const;
+
 /**
  * Lay a message into the outbox (a new one at the end, or a retry in its place) and send it. The
  * bubble shows before anything leaves. One person's messages to one session leave one at a time,
@@ -418,7 +421,7 @@ export interface Courier {
 const deliver = (courier: Courier, scope: MessageScope, message: OutboxMessage) =>
   // One trace from the bubble to the agent's turn (SLNT-1356). The message leaves in its turn,
   // after an await, so its request is sent `within` the action to carry the action's trace.
-  traceAction("mend.web.message.send", { "mend.session_id": scope.sessionId }, async (action) => {
+  traceAction(SEND_MESSAGE, { "mend.session_id": scope.sessionId }, async (action) => {
     const sending: OutboxMessage = { ...message, state: { _tag: "Sending" } };
     const current = readOutbox(scope);
     writeOutbox(

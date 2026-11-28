@@ -3,6 +3,7 @@ import { TRPCClientError } from "@trpc/client";
 
 import type { WorkbenchEventDto } from "./api.ts";
 import { isConversationKey } from "./conversation-live.ts";
+import { liveUpdate } from "./telemetry.ts";
 import type { TrpcProxy } from "./trpc.ts";
 
 /**
@@ -98,14 +99,15 @@ export const makeInboxPatcher = (queryClient: QueryClient, trpc: TrpcProxy) => {
     try {
       do {
         state.again = false;
-        const row = await queryClient
-          .fetchQuery({
+        // A live update, its own trace even when it runs after an await or a gap (SLNT-1408).
+        const row = await liveUpdate(() =>
+          queryClient.fetchQuery({
             ...trpc.sessions.inboxRow.queryOptions({ id }),
             staleTime: 0,
             gcTime: 0,
             retry: false,
-          })
-          .catch((error: unknown) => (isNotFound(error) ? null : undefined));
+          }),
+        ).catch((error: unknown) => (isNotFound(error) ? null : undefined));
         // A failed read leaves the row as it was; the next event or reconnect reads it again.
         if (row !== undefined)
           queryClient.setQueryData<Rows>(key, (rows) =>

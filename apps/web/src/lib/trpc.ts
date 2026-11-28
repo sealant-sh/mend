@@ -18,7 +18,7 @@ import type { TrpcContext } from "../server/api/run.ts";
 import { appRouter, type AppRouter } from "../server/routers/index.ts";
 import { makeLoginWalk } from "./login-walk.ts";
 import { signInPath } from "./sign-in.ts";
-import { actionContext, actionFetch, actionHeaders } from "./telemetry.ts";
+import { actionFetch, actionHeaders, callContext } from "./telemetry.ts";
 
 /**
  * Calls that go out alone, never in a batch: a batch answers when its slowest call does, so one
@@ -41,7 +41,8 @@ type TrpcFetch = NonNullable<Parameters<typeof httpLink>[0]["fetch"]>;
 /**
  * The browser's links to the web tier's /trpc. superjson matches the server's transformer, so
  * Dates, bigints and branded ids arrive as themselves; the cookie goes by itself. A call made in a
- * traced action (a start, a send: lib/telemetry.ts) carries that action's trace to the server.
+ * traced action (a start, a send: lib/telemetry.ts) carries that action's trace to the server; a
+ * live update goes in a trace of its own.
  */
 export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[] => {
   const options = {
@@ -54,11 +55,11 @@ export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[]
     ),
   } satisfies Parameters<typeof httpLink<AppRouter>>[0];
   return [
-    // Each call is stamped with the action it was made in, as it is made: by the time its request
-    // leaves, after an await, the action's span is no longer the page's active one.
+    // Each call is stamped with the action it was made in, or as a live update, as it is made: by
+    // the time its request leaves, after an await, the action's span is no longer the active one.
     () =>
       ({ op, next }) =>
-        next({ ...op, context: { ...op.context, ...actionContext() } }),
+        next({ ...op, context: { ...op.context, ...callContext(op) } }),
     splitLink({
       condition: (op) => UNBATCHED_PATHS.has(op.path),
       true: httpLink({ ...options, headers: ({ op }) => actionHeaders([op.context]) }),

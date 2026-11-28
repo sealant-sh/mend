@@ -175,7 +175,7 @@ test(
         <script>
           window.__MEND_TELEMETRY__ = { dsn: location.origin + "/4" };
           window.addEventListener("pagehide", () => {
-            fetch("/api/4/envelope/", { method: "POST", body: "mend.web.session.start" });
+            fetch("/api/4/envelope/", { method: "POST", body: "start session" });
           });
         </script>`,
       );
@@ -215,7 +215,7 @@ test(
       child.on("close", (status) => done({ status, stderr }));
     }).finally(() => new Promise((done) => server.close(done)));
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(envelopes, ["mend.web.session.start"]);
+    assert.deepEqual(envelopes, ["start session"]);
   },
 );
 
