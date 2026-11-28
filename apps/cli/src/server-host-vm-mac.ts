@@ -339,6 +339,42 @@ const hasVmdArtifacts = (dir: string): boolean =>
     fs.existsSync(path.join(dir, name)),
   );
 
+/** The two paths of the helper bundle every install on this Mac shares. */
+type MacVmdBundlePaths = Pick<MacHostVmPaths, "vmdReleasesDir" | "vmdCurrentLink">;
+
+/** The `current` link's target, or null when it is missing or not a link. */
+const currentReleaseDir = (paths: MacVmdBundlePaths): string | null => {
+  try {
+    return fs.readlinkSync(paths.vmdCurrentLink);
+  } catch {
+    return null;
+  }
+};
+
+/** Whether `current` already points at a complete `releases/<version>`, so setup needs no bundle. */
+const macVmdReleaseInstalled = (paths: MacVmdBundlePaths, version: string): boolean => {
+  const releaseDir = path.join(paths.vmdReleasesDir, version);
+  return hasVmdArtifacts(releaseDir) && currentReleaseDir(paths) === releaseDir;
+};
+
+/**
+ * Why setup cannot get the `sealant-vmd` helper bundle on this Mac, as it says it after
+ * "Observed: "; null when it can. Setup can when `MEND_MAC_VMD_BUNDLE` names a bundle, when this
+ * CLI pins the release asset's SHA-256 (so it may download it), or when the pinned release is
+ * already installed. Without any of them installing the helper would fail, so host-vm is not
+ * offered. `pinnedSha256` is `MAC_VMD_SHA256` outside tests.
+ */
+export const macVmdHelperFailure = (
+  helper: { readonly homeDir?: string; readonly macVmdBundlePath?: string },
+  pinnedSha256: string = MAC_VMD_SHA256,
+): string | null => {
+  if (helper.macVmdBundlePath !== undefined || pinnedSha256 !== "") return null;
+  const { vmdReleasesDir, vmdCurrentLink } = macHostVmPaths(helper.homeDir ?? os.homedir(), "", "");
+  return macVmdReleaseInstalled({ vmdReleasesDir, vmdCurrentLink }, MAC_VMD_RELEASE_VERSION)
+    ? null
+    : `the macOS host-vm helper (sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet and is not installed on this Mac (MEND_MAC_VMD_BUNDLE names a local bundle)`;
+};
+
 const sha256File = (filePath: string): string =>
   createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 
@@ -354,15 +390,8 @@ export const ensureMacVmdBundle = async (
   const version = options.version ?? MAC_VMD_RELEASE_VERSION;
   const releaseDir = path.join(paths.vmdReleasesDir, version);
   const localOverride = runtime.macVmdBundlePath;
-  if (localOverride === undefined && hasVmdArtifacts(releaseDir)) {
-    const currentTarget = (() => {
-      try {
-        return fs.readlinkSync(paths.vmdCurrentLink);
-      } catch {
-        return null;
-      }
-    })();
-    if (currentTarget === releaseDir) return { changed: false, releaseDir };
+  if (localOverride === undefined && macVmdReleaseInstalled(paths, version)) {
+    return { changed: false, releaseDir };
   }
 
   fs.mkdirSync(paths.vmdReleasesDir, { recursive: true, mode: 0o700 });
