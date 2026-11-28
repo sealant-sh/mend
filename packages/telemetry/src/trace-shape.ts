@@ -142,7 +142,7 @@ export const DetachedAt = Context.Reference<Error | undefined>("@mend/telemetry/
 });
 
 /** How many frames of the forking code `DetachedAt` keeps. */
-const FORK_FRAMES = 6;
+const FORK_FRAMES = 16;
 
 const forkSite = (): Error => {
   const limit = Error.stackTraceLimit;

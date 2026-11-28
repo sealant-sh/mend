@@ -46,8 +46,14 @@ const forkedFrom = (site: Error | undefined): string | undefined => {
     .map((line) => line.trim())
     .filter((line) => line.startsWith("at "))
     .map((line) => line.slice(3))
-    .filter((line) => !/\b(detachTrace|forkSite|forkSealantBackground|dual)\b/.test(line));
-  return frames === undefined || frames.length === 0 ? undefined : frames.slice(0, 3).join(" < ");
+    // Effect's own plumbing (`pipe`, `dual`) and the forking helpers say nothing of who forked.
+    .filter(
+      (line) =>
+        !/\b(detachTrace|forkSite|forkSealantBackground|forkSealantAwaited|dual|pipeArguments)\b|\.pipe \(|\/effect\/dist\/|\/@mend\/sealant\/|request-priority/.test(
+          line,
+        ),
+    );
+  return frames === undefined || frames.length === 0 ? undefined : frames.slice(0, 5).join(" < ");
 };
 
 /**
