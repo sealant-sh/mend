@@ -282,6 +282,16 @@ export const latestSenderWhoSees = (
     return (yield* mayRunIn(organizations, project, author)) ? author : null;
   });
 
+/** One event's failure is logged and ends nothing: the next event is read as ever. */
+const logged = <E>(effect: Effect.Effect<void, E>) =>
+  effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("session notifier: event handling failed").pipe(
+        Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+      ),
+    ),
+  );
+
 export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
@@ -467,16 +477,6 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
           ? observeTurn(event.sessionId).pipe(Effect.andThen(observeExecutor(event.sessionId)))
           : Effect.void;
 
-    /** One event's failure is logged and ends nothing: the next event is read as ever. */
-    const logged = <E>(effect: Effect.Effect<void, E>) =>
-      effect.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("session notifier: event handling failed").pipe(
-            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-          ),
-        ),
-      );
-
     /** A session nobody will hear of again: what this worker remembers of it goes. */
     const forget = (sessionId: string) => {
       lastPhase.delete(sessionId);
@@ -491,9 +491,8 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
      * meanwhile rings as it would have; one older than the freshness window stays history.
      */
     const resync = Effect.gen(function* () {
-      const active = yield* sessions.listActive();
       const followed = new Set<string>([...lastPhase.keys(), ...watchedTurns.keys()]);
-      for (const session of active) followed.add(session.id);
+      for (const session of yield* sessions.listActive()) followed.add(session.id);
       for (const sessionId of followed) {
         yield* logged(
           observe(sessionId).pipe(

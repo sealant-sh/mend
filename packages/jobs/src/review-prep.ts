@@ -217,6 +217,19 @@ export const readFailureAnnotations = (
   stderr: error.stderr.trim(),
 });
 
+/**
+ * One event's failure is logged and ends nothing. `Cause.pretty` renders the failure itself (its
+ * tag and fields), where `String(cause)` reads `Cause([Fail(GitError)])` and names nothing.
+ */
+const logged = <E>(effect: Effect.Effect<void, E>) =>
+  effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("review prep: event handling failed").pipe(
+        Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+      ),
+    ),
+  );
+
 export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
@@ -503,21 +516,10 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
       for (const sessionId of sessionIds) {
         yield* logged(observeOrForget(sessionId).pipe(Effect.annotateLogs({ sessionId })));
       }
-      for (const changeId of [...behind.keys()]) {
+      for (const changeId of behind.keys()) {
         yield* logged(follow(changeId, "row write").pipe(Effect.annotateLogs({ changeId })));
       }
     });
-
-    // `Cause.pretty` renders the failure itself (its tag and fields), where `String(cause)` reads
-    // `Cause([Fail(GitError)])` and names nothing.
-    const logged = <E>(effect: Effect.Effect<void, E>) =>
-      effect.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("review prep: event handling failed").pipe(
-            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-          ),
-        ),
-      );
 
     yield* signals.pipe(
       Stream.runForEach((signal) =>
