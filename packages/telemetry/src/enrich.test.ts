@@ -466,7 +466,7 @@ describe("the spans that reach Sentry", () => {
       }),
     );
     const forksReads = Effect.fn("MendTest.forkReads")(function* () {
-      for (let read = 0; read < 2; read++) yield* detachTrace(strayRead);
+      for (let call = 0; call < 2; call++) yield* detachTrace(strayRead);
     });
     const bodies = await exportedBodies(forksReads());
     const spans = bodies
