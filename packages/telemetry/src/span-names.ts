@@ -82,6 +82,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "mend.screen.boot": ["mend.screen.boot", "boot screen after restart"],
   "mend.screen.open_hand": ["mend.screen.open_hand", "open screen control hand"],
   "mend.workspace.check_leftover": ["mend.workspace.check_leftover", "check leftover workspace"],
+  "mend.workspace.dial_forward": ["mend.workspace.dial_forward", "dial workspace port forward"],
   "mend.session.open_output": ["mend.session.open_output", "open agent output"],
   // A page's live updates, after the request that opened them (SLNT-1404)
   "mend.page.open_updates": ["mend.page.open_updates", "open page updates"],
