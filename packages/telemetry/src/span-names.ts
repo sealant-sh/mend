@@ -76,6 +76,11 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   ],
   "mend.session.flush_deferred": ["mend.session.flush_deferred", "flush deferred work"],
   "mend.session.warm_harness": ["mend.session.warm_harness", "warm up agent harness"],
+  "mend.session.follow_run": ["mend.session.follow_run", "start following session run"],
+  "mend.session.reconcile_logins": ["mend.session.reconcile_logins", "reconcile logins at boot"],
+  "mend.screen.start": ["mend.screen.start", "start session screen"],
+  "mend.screen.boot": ["mend.screen.boot", "boot screen after restart"],
+  "mend.screen.open_hand": ["mend.screen.open_hand", "open screen control hand"],
   "mend.workspace.check_leftover": ["mend.workspace.check_leftover", "check leftover workspace"],
   "mend.session.open_output": ["mend.session.open_output", "open agent output"],
   // A page's live updates, after the request that opened them (SLNT-1404)

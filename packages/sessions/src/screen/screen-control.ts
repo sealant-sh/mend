@@ -13,6 +13,7 @@ import {
 } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import type { BlobStore } from "@mend/store";
+import { inOwnTrace } from "@mend/telemetry";
 import { Clock, Deferred, Duration, Effect, Fiber, Option, Scope } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -254,7 +255,15 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
             Effect.andThen(Effect.sync(() => booting.delete(screen.id))),
             Effect.andThen(Deferred.succeed(done, undefined)),
           );
-        yield* forkSealantBackground(Effect.ensuring(boot, finished), scope);
+        yield* forkSealantBackground(
+          Effect.ensuring(
+            boot.pipe(
+              inOwnTrace("mend.screen.boot", { attributes: { "mend.screen_id": screen.id } }),
+            ),
+            finished,
+          ),
+          scope,
+        );
       }),
     booted,
     /** Mend's own entry in the screen's log, with the frame it shows now if it can be observed. */

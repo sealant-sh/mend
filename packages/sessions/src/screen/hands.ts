@@ -9,6 +9,7 @@ import {
   withSealantRequestPriority,
   type SealantRequestPriority,
 } from "@mend/sealant";
+import { inOwnTrace } from "@mend/telemetry";
 import { Deferred, Effect, Exit, Scope } from "effect";
 
 import { ForwardAdapter } from "../forward.ts";
@@ -100,8 +101,15 @@ export const makeHands = Effect.fnUntraced(function* (
         owned.delete(own);
         return Scope.close(own, Exit.void);
       });
+      // Dialling is a trace of its own; holding the hand, which lasts the screen, is not.
       const exit = yield* Effect.exit(
-        Scope.provide(dial(screen).pipe(withSealantRequestPriority(dialPriority)), own),
+        Scope.provide(
+          dial(screen).pipe(
+            withSealantRequestPriority(dialPriority),
+            inOwnTrace("mend.screen.open_hand", { attributes: { "mend.screen_id": screen.id } }),
+          ),
+          own,
+        ),
       );
       const hand = Exit.isSuccess(exit) ? exit.value : null;
       if (hand === null) {

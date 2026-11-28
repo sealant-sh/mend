@@ -10491,7 +10491,13 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
           yield* Effect.gen(function* () {
             const process = yield* agentProcessForRun(sessionId, sealantRunId);
             yield* Effect.gen(function* () {
-              const sdkRun = yield* sealant.getRun(sealantRunId);
+              // Picking the run up is a trace of its own, linked to what forked the supervisor;
+              // following it, which lasts the session, is not (`supervise`).
+              const sdkRun = yield* sealant.getRun(sealantRunId).pipe(
+                inOwnTrace("mend.session.follow_run", {
+                  attributes: { "mend.session_id": sessionId, "sealant.run_id": sealantRunId },
+                }),
+              );
               yield* supervise(current, sessionRun, sdkRun);
             }).pipe(
               withSealantRequestPriority(() =>
@@ -20484,6 +20490,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
           forkSealantBackground(
             launchGate.runBetween(sessionId)(
               owned(sessionId)(screenProcess.startWhile(sessionId, screenWanted(sessionId))).pipe(
+                inOwnTrace("mend.screen.start", { attributes: { "mend.session_id": sessionId } }),
                 Effect.catch((error) =>
                   Effect.logWarning("session engine: the session's screen did not start").pipe(
                     Effect.annotateLogs({ sessionId, cause: error.message || error._tag }),
@@ -33309,7 +33316,10 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
       // homes of each live person executor is what Mend knows it holds, and a home whose person
       // has nothing live there is released. With the flag off and nothing recorded, nothing runs.
       if (capture !== null && layoutSteps.personPossible()) {
-        yield* forkSealantBackground(reconcileLoginsAtStartup(), scope);
+        yield* forkSealantBackground(
+          reconcileLoginsAtStartup().pipe(inOwnTrace("mend.session.reconcile_logins")),
+          scope,
+        );
         // The migration of old shared homes (decision 14): a worktree that runs per person and
         // has no final run yet (a restart between its first person launch and the run) is
         // migrated now, off every launch path.
