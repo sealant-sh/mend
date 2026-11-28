@@ -466,8 +466,7 @@ describe("the spans that reach Sentry", () => {
       }),
     );
     const forksReads = Effect.fn("MendTest.forkReads")(function* () {
-      yield* detachTrace(strayRead);
-      yield* detachTrace(strayRead);
+      for (let read = 0; read < 2; read++) yield* detachTrace(strayRead);
     });
     const bodies = await exportedBodies(forksReads());
     const spans = bodies
@@ -486,6 +485,8 @@ describe("the spans that reach Sentry", () => {
     expect(warnings).toHaveLength(1);
     const caller = warnings[0]?.attributes.find((attribute) => attribute.key === "caller");
     expect(caller?.value.stringValue).toContain("MendTest.forkReads");
+    // Where it was cut loose: this file, the line that forks it.
+    expect(caller?.value.stringValue).toMatch(/detached at .*enrich\.test\.ts/);
   });
 
   it("say nothing of a sealant call inside a Mend span", async () => {

@@ -1,6 +1,6 @@
 import { Context, Effect, Fiber, Option, References, Tracer } from "effect";
 
-import { Tracing } from "./trace-shape.ts";
+import { DetachedAt, Tracing } from "./trace-shape.ts";
 
 /**
  * A call to sealant made outside every span of Mend's (SLNT-1404): its trace would start at the
@@ -39,6 +39,17 @@ const chainOf = (frame: References.StackFrame | undefined): Array<string> => {
   return names;
 };
 
+/** The frames of the code that cut the work loose, past the forking helpers themselves. */
+const forkedFrom = (site: Error | undefined): string | undefined => {
+  const frames = site?.stack
+    ?.split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("at "))
+    .map((line) => line.slice(3))
+    .filter((line) => !/\b(detachTrace|forkSite|forkSealantBackground|dual)\b/.test(line));
+  return frames === undefined || frames.length === 0 ? undefined : frames.slice(0, 3).join(" < ");
+};
+
 /**
  * Whether `fiber` would start a trace at its next span: it traces, exports, and has no span.
  * A fiber with tracing or propagation off sends nothing, so it is never a stray.
@@ -60,6 +71,8 @@ export const reportStrayCall = (call: string, options: { readonly named?: boolea
   if (fiber === undefined || !startsTraceAt(fiber)) return;
   const chain = chainOf(fiber.getRef(References.CurrentStackFrame));
   if (options.named === true && chain.length === 0) return;
+  const detachedAt = forkedFrom(fiber.getRef(DetachedAt));
+  if (detachedAt !== undefined) chain.unshift(`detached at ${detachedAt}`);
   const key = `${call} ${chain.join(" < ")}`;
   if (said.has(key) || said.size >= REMEMBERED) return;
   said.add(key);

@@ -75,6 +75,8 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "read runtime deadline",
   ],
   "mend.session.flush_deferred": ["mend.session.flush_deferred", "flush deferred work"],
+  "mend.session.warm_harness": ["mend.session.warm_harness", "warm up agent harness"],
+  "mend.workspace.check_leftover": ["mend.workspace.check_leftover", "check leftover workspace"],
   "mend.session.open_output": ["mend.session.open_output", "open agent output"],
   // A page's live updates, after the request that opened them (SLNT-1404)
   "mend.page.open_updates": ["mend.page.open_updates", "open page updates"],

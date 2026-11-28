@@ -13833,6 +13833,10 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
               Effect.annotateLogs({ sessionId, harness, cause: Cause.pretty(cause) }),
             ),
           ),
+          // Its own trace, linked to the preparation that forked it: the launch does not wait.
+          inOwnTrace("mend.session.warm_harness", {
+            attributes: { "mend.session_id": sessionId, "sealant.workspace_id": workspace.id },
+          }),
           forkSealantBackground(scope),
           Effect.asVoid,
         );
@@ -33237,6 +33241,10 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
             asSealantUser(session.ownerUserId),
             Effect.catch(() => Effect.void),
             Effect.catchDefect(() => Effect.void),
+            // One trace per leftover, linked to the boot pass that found it.
+            inOwnTrace("mend.workspace.check_leftover", {
+              attributes: { "mend.session_id": session.id, "sealant.workspace_id": workspaceId },
+            }),
           );
           yield* forkSealantBackground(sweepIfAlive, scope);
         }

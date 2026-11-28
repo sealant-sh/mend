@@ -41,6 +41,7 @@ export {
   linksTo,
   type OwnTraceOptions,
   traced,
+  DetachedAt,
   TraceOrigin,
   Tracing,
   tracingOff,
