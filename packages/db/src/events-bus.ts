@@ -1,8 +1,9 @@
 import { PgClient } from "@effect/sql-pg";
-import { MendEvent, openEvents } from "@mend/db";
 import { Effect, Layer, PubSub, Ref, Schedule, Schema, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
+
+import { MendEvent, openEvents } from "./events.ts";
 
 /**
  * What subscribers receive: a decoded pointer event with its original payload, or `resync` when
@@ -15,16 +16,18 @@ export type BusSignal =
 
 /**
  * One application-owned fan-out of the `mend_events` NOTIFY channel. A single LISTEN per process
- * publishes into a sliding buffer; each SSE stream subscribes and only unsubscribes when it ends.
- * Streams used to call `sql.listen` themselves, and the shared connection's per-stream UNLISTEN
- * meant one closing browser silenced every other stream on the process.
+ * publishes into a sliding buffer; each SSE stream and event worker subscribes and only
+ * unsubscribes when it ends. Streams used to call `sql.listen` themselves, and the shared
+ * connection's per-stream UNLISTEN meant one closing browser silenced every other stream on the
+ * process. A worker that listened itself stopped for good when its connection dropped; the bus
+ * reconnects and says `resync`.
  */
 export class EventBus extends Context.Service<
   EventBus,
   {
     readonly subscribe: Effect.Effect<PubSub.Subscription<BusSignal>, never, Scope.Scope>;
   }
->()("@mend/api/EventBus") {}
+>()("@mend/db/EventBus") {}
 
 /** A slow subscriber loses the oldest pointers, never slows the others; clients re-read anyway. */
 const BUFFER = 1024;

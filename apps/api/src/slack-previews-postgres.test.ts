@@ -29,6 +29,9 @@ import {
   SlackThreadsRepoLive,
   SlackProofDeliveriesRepoLive,
   WorktreeChangesRepoLive,
+  EventBus,
+  EventBusLive,
+  makeEventBus,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -63,7 +66,6 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { EventBus, EventBusLive, makeEventBus } from "./events-bus.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
 import { SlackPreviewReadsLive } from "./preview-reads.ts";

@@ -88,6 +88,7 @@ import {
   Fiber,
   Layer,
   Option,
+  Schedule,
   Schema,
   Scope,
   Stream,
@@ -1661,9 +1662,48 @@ export const ProtocolHostLive: Layer.Layer<
         }
       >();
       let writingItems = false;
-      let itemFailure: Cause.Cause<never> | null = null;
+      /**
+       * One item's write, again a second apart until it lands or its process is gone: a write
+       * that fails while storage is away (a restart, a failover, a statement timeout) lands once
+       * it is back, and the items after it follow. A failed write used to be kept and replayed to
+       * every later one, so one blip left the turn reading "running" with nothing new until Stop.
+       */
+      const saveItem = (
+        entry: HostedProcess,
+        pending: {
+          readonly event: Extract<AgentEvent, { readonly _tag: "item.updated" }>;
+          readonly position: ProviderEventPosition;
+        },
+      ): Effect.Effect<void> => {
+        const about = {
+          processId: entry.process.id,
+          providerItemId: pending.event.item.providerItemId,
+        };
+        const live = () => hosted.get(entry.process.id) === entry && !entry.stopping;
+        return projectEvent(entry, pending.event, pending.position).pipe(
+          Effect.sandbox,
+          Effect.tapError((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
+                  Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
+                ),
+          ),
+          Effect.retry({
+            schedule: Schedule.spaced("1 second"),
+            while: (cause) => !Cause.hasInterruptsOnly(cause) && live(),
+          }),
+          // Stopped or handed over meanwhile: whoever detached the process settles its turns.
+          Effect.catch((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning(
+                  "protocol host: a streamed item was not saved before its process ended",
+                ).pipe(Effect.annotateLogs(about)),
+          ),
+        );
+      };
       const drainItems: Effect.Effect<void> = Effect.gen(function* () {
-        if (itemFailure !== null) return yield* Effect.failCause(itemFailure);
         for (;;) {
           const next = pendingItems.values().next().value;
           if (next === undefined || activeEntry === null) {
@@ -1673,7 +1713,7 @@ export const ProtocolHostLive: Layer.Layer<
             return;
           }
           pendingItems.delete(next.event.item.providerItemId);
-          yield* projectEvent(activeEntry, next.event, next.position);
+          yield* saveItem(activeEntry, next);
         }
       });
       const flushItems = itemPermit.withPermits(1)(drainItems);
@@ -1682,14 +1722,13 @@ export const ProtocolHostLive: Layer.Layer<
         position: ProviderEventPosition,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
-          if (itemFailure !== null) return yield* Effect.failCause(itemFailure);
           pendingItems.set(event.item.providerItemId, { event, position });
           if (writingItems) return;
           writingItems = true;
           yield* flushItems.pipe(
-            Effect.catchCause((cause) =>
+            // A writer cut short leaves its snapshots queued: the next item starts another.
+            Effect.onError(() =>
               Effect.sync(() => {
-                itemFailure = cause;
                 writingItems = false;
               }),
             ),

@@ -1,7 +1,7 @@
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { PreviewsRepo } from "@mend/db";
+import { PreviewsRepo, EventBusLive } from "@mend/db";
 import { PreviewId, SessionProcessId } from "@mend/domain";
 import {
   type PreviewStartRequest,
@@ -21,7 +21,6 @@ import { SqlClient } from "effect/sql";
 
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../../src/budgets.ts";
 import { ConnectionRegistryLive } from "../../src/connections.ts";
-import { EventBusLive } from "../../src/events-bus.ts";
 import {
   PREVIEW_GATEWAY_DEFAULTS,
   type PreviewGatewaySettings,

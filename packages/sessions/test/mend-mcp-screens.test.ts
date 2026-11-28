@@ -21,6 +21,7 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { AccessPoliciesStandard } from "../src/access-policy.ts";
 import { OrganizationExecutor } from "../src/executor/executor.ts";
 import { ForwardAdapterLive } from "../src/forward.ts";
 import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
@@ -90,6 +91,7 @@ const appLayer = Layer.mergeAll(
     Layer.provide(registry),
     Layer.provide(Layer.mock(ProofCaptures)({})),
     Layer.provide(Layer.mock(OrganizationExecutor)({})),
+    Layer.provide(AccessPoliciesStandard),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
     Layer.provideMerge(screens),
     Layer.provide(UsersRepoLive),

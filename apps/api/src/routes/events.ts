@@ -1,5 +1,5 @@
 import { Auth } from "@mend/auth";
-import { ProjectsRepo, type MendEvent, type SignIn } from "@mend/db";
+import { ProjectsRepo, type MendEvent, type SignIn, EventBus, type BusSignal } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
 import { Deferred, Effect, Option, Ref, Schedule, Stream } from "effect";
@@ -8,7 +8,6 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { ProjectAccess, signInOf } from "../access.ts";
 import { Budgets } from "../budgets.ts";
 import { ConnectionRegistry } from "../connections.ts";
-import { EventBus, type BusSignal } from "../events-bus.ts";
 import { connectionRefusal } from "../socket-budgets.ts";
 
 const encoder = new TextEncoder();

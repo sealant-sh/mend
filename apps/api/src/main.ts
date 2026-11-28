@@ -132,6 +132,7 @@ import {
   type UsersRepo,
   UsersRepoLive,
   UpgradeTicketsRepoLive,
+  EventBusLive,
 } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
 import {
@@ -247,6 +248,7 @@ import {
   ResourceRuntimeLive,
   WorktreeServiceRestartsLive,
   ProtocolHostLive,
+  type AccessPolicies,
   AccessPoliciesFromDatabase,
   LaunchExecutorSocketsFromEnv,
   AccessPolicyEnforcementLive,
@@ -313,7 +315,6 @@ import { Budgets, BudgetsLive } from "./budgets.ts";
 import { ConnectionRegistryLive } from "./connections.ts";
 import { ConversationImportLive } from "./conversation-import.ts";
 import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
-import { EventBusLive } from "./events-bus.ts";
 import { ExposureConfigLive } from "./exposure.ts";
 import { GithubIdentityLive } from "./github-identity.ts";
 import { HandoffStartLive } from "./handoff-start.ts";
@@ -582,6 +583,7 @@ const MendMcpLayer: Layer.Layer<
   | WorktreeChangesRepo
   | AgentConversationRepo
   | BlobStore
+  | AccessPolicies
 > = MendMcpLive.pipe(
   Layer.provide(sessionPagesLayer(PAGE_CHECK_WORKER)),
   Layer.provide(ProofCapturesLive),
@@ -589,11 +591,14 @@ const MendMcpLayer: Layer.Layer<
 );
 // A worker-only process builds no `Screens`, and still serves the channel of every session it
 // launches or resumes: its screen tools say where screens are driven.
-const MendMcpWorkerLayer: Layer.Layer<MendMcp, never, SessionPagesRepo | OrganizationExecutor> =
-  MendMcpWithoutScreensLive.pipe(
-    Layer.provide(sessionPagesLayer(PAGE_CHECK_WORKER)),
-    Layer.provide(SessionChannelRegistryLayer),
-  );
+const MendMcpWorkerLayer: Layer.Layer<
+  MendMcp,
+  never,
+  SessionPagesRepo | OrganizationExecutor | AccessPolicies
+> = MendMcpWithoutScreensLive.pipe(
+  Layer.provide(sessionPagesLayer(PAGE_CHECK_WORKER)),
+  Layer.provide(SessionChannelRegistryLayer),
+);
 // The session-workspace authority (identity-keyed port over Store + ProjectsRepo) and the
 // identity-keyed worktree reads are selected at the boundary by MEND_SESSION_STORE (below):
 // the capture store by default, the deprecated co-located adapters only on request. The engine
@@ -719,7 +724,8 @@ const ServerLive = Layer.unwrap(
         ),
       ),
       Layer.provide(ConnectionRegistryLive),
-      // One LISTEN per process, fanned out to every SSE stream; the worker needs none.
+      // One LISTEN per process, fanned out to every SSE stream; under MEND_MODE=all the worker's
+      // event workers share it (one memoized layer).
       Layer.provide(EventBusLive),
     );
     // The process that creates projects decides the repositories a crash left unclaimed.
@@ -898,12 +904,11 @@ const WorkerLive = Layer.mergeAll(
   // Mentions of Mend in Slack start sessions as the linked person.
   SlackWorkerLive,
   // Sessions started from Slack report into their thread: status, reactions, agent messages.
-  SlackReportEventsLive.pipe(Layer.provide(EventBusLive)),
+  SlackReportEventsLive,
   // Lands a change when a turn completes and automatic landing is on (docs/adr/0007-landing.md).
   AutomaticLandingLive,
-  // On the process's events bus (shared with the HTTP half under MEND_MODE=all): every LISTEN
-  // pins one pool connection for good.
-  PreviewPreparationLive.pipe(Layer.provide(EventBusLive)),
+  // Prepares a preview of the change when a turn ends.
+  PreviewPreparationLive,
   // Adopts a pull request the agent opened itself, after its push and when its turn ends.
   PullRequestAdoptionLive,
   // Names the stores whose git config has a login, a token or an include: refused until fixed.
@@ -928,6 +933,11 @@ const WorkerLive = Layer.mergeAll(
     Layer.provide(DependencyInstallerLive.pipe(Layer.provide(InstallRunnerEngineLive))),
   ),
 ).pipe(
+  // Every worker that hears events is on the process's events bus (shared with the HTTP half
+  // under MEND_MODE=all): one LISTEN per process, which reconnects after the database drops and
+  // tells each subscriber to `resync`. A LISTEN of a worker's own pinned a pool connection, and
+  // ended that worker for good when its connection dropped.
+  Layer.provide(EventBusLive),
   Layer.provide(Dispatcher.layer),
   Layer.provide(BriefCompiler.layer),
   Layer.provide(FailureSummarizer.layer),
@@ -1195,11 +1205,10 @@ const MainLive = Layer.unwrap(
           Layer.provideMerge(SealantLiveFromEnv.pipe(Layer.provide(SealantIdentityStoreLive))),
         ),
       ),
-      // The database, and over it the stored Access policies (ADR 0025's 2026-11-24 amendment).
-      // These fill two references the session engine, its launches, the Git signer and the MCP
-      // dispatcher's Executor tools read, which otherwise read Standard: so they are provided
-      // beneath every layer that builds or calls one, not merged beside them. One step, as
-      // `pipe` takes at most twenty.
+      // The database, and over it the stored Access policies (ADR 0025's 2026-11-24 amendment):
+      // the services the session engine, its launches, the Git signer and the MCP dispatcher's
+      // Executor tools read. They have no default, so every layer that reads one must sit above
+      // this step or the root does not compile. One step, as `pipe` takes at most twenty.
       // And the executors' own sockets (SLNT-1332), where the bundle serves the control root: the
       // engine binds them for every launch, on the registry the session channel answers from.
       Layer.provide(

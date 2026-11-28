@@ -5,7 +5,11 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import * as Context from "effect/Context";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import { AccessPolicies, STANDARD_ACCESS_POLICY } from "../access-policy.ts";
+import {
+  AccessPolicies,
+  AccessPoliciesStandard,
+  STANDARD_ACCESS_POLICY,
+} from "../access-policy.ts";
 import type { SessionEngineLive } from "../engine.ts";
 import { OrganizationExecutor } from "../executor/executor.ts";
 import { Screens } from "../screen/screens.ts";
@@ -105,6 +109,7 @@ describe("Mend's MCP server", () => {
             Layer.provide(Layer.mock(OrganizationExecutor)({})),
             Layer.provide(SessionChannelRegistryLive),
             Layer.provide(Layer.succeed(Greetings, { to: (name) => `Hello ${name}` })),
+            Layer.provide(AccessPoliciesStandard),
             Layer.provide(
               Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") }),
             ),
@@ -232,6 +237,7 @@ describe("Mend's MCP server", () => {
       | UsersRepo
       | ProofCaptures
       | OrganizationExecutor
+      | AccessPolicies
       | Greetings
     >();
     expectTypeOf<Extract<Layer.Services<typeof SessionEngineLive>, MendMcp>>().toBeNever();

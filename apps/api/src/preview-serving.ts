@@ -4,6 +4,7 @@ import type {
   UpgradeTicketsRepo,
   SessionsRepo,
   SessionProcessesRepo,
+  EventBus,
 } from "@mend/db";
 import type {
   ForwardAdapter,
@@ -16,7 +17,6 @@ import { Layer } from "effect";
 import type { ProjectAccess } from "./access.ts";
 import type { Budgets } from "./budgets.ts";
 import type { ConnectionRegistry } from "./connections.ts";
-import type { EventBus } from "./events-bus.ts";
 import type { PreviewSetup } from "./preview-config.ts";
 import { makePreviewGatewayLayer, type PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewConfig, type PreviewIdentity } from "./preview-identity.ts";

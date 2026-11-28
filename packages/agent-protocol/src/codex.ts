@@ -29,6 +29,7 @@ import { compactMendPageCall } from "./mend-page-call.ts";
 import { compactMendProofCall } from "./mend-proof-call.ts";
 import { compactMendScreenCall } from "./mend-screen-call.ts";
 import { createNdjsonDecoder } from "./ndjson.ts";
+import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
   AgentTurnDeliveryError,
@@ -736,30 +737,26 @@ export const CodexAdapter: AgentAdapter = {
           if (compactionStart !== null) yield* Deferred.fail(compactionStart, error);
         });
 
-      yield* transport.output.pipe(
-        Stream.runForEach(handleBytes),
-        Effect.andThen(
-          Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+      yield* readOutput(
+        "Codex",
+        transport.output.pipe(
+          Stream.runForEach(handleBytes),
+          Effect.andThen(
+            Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+          ),
         ),
-        Effect.tap(() =>
-          failPendingRpc("Codex process output ended.", null).pipe(
+        {
+          ended: failPendingRpc("Codex process output ended.", null).pipe(
             Effect.andThen(
               publish({ _tag: "runtime.error", message: "Codex process output ended." }),
             ),
           ),
-        ),
-        Effect.catch((error) =>
-          failPendingRpc(`Codex transport ended: ${error.message}`, error).pipe(
-            Effect.andThen(
-              publish({
-                _tag: "runtime.error",
-                message: `Codex transport ended: ${error.message}`,
-              }),
+          failed: (message, cause) =>
+            failPendingRpc(message, cause).pipe(
+              Effect.andThen(publish({ _tag: "runtime.error", message })),
             ),
-          ),
-        ),
-        Effect.forkScoped,
-      );
+        },
+      ).pipe(Effect.forkScoped);
 
       if (rehydrate === undefined) {
         // Every turn/start sends collaborationMode, including Default and resets after Plan.

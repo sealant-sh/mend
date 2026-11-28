@@ -13,6 +13,7 @@ import { Data, Deferred, Effect, PubSub, Stream } from "effect";
 
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { createNdjsonDecoder } from "./ndjson.ts";
+import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
   AgentSteerRefusedError,
@@ -792,30 +793,26 @@ export const AntigravityAdapter: AgentAdapter = {
           pendingRpc.clear();
         });
 
-      yield* transport.output.pipe(
-        Stream.runForEach(handleBytes),
-        Effect.andThen(
-          Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+      yield* readOutput(
+        "Antigravity",
+        transport.output.pipe(
+          Stream.runForEach(handleBytes),
+          Effect.andThen(
+            Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+          ),
         ),
-        Effect.tap(() =>
-          failPendingRpc("Antigravity process output ended.", null).pipe(
+        {
+          ended: failPendingRpc("Antigravity process output ended.", null).pipe(
             Effect.andThen(
               publish({ _tag: "runtime.error", message: "Antigravity process output ended." }),
             ),
           ),
-        ),
-        Effect.catch((error) =>
-          failPendingRpc(`Antigravity transport ended: ${error.message}`, error).pipe(
-            Effect.andThen(
-              publish({
-                _tag: "runtime.error",
-                message: `Antigravity transport ended: ${error.message}`,
-              }),
+          failed: (message, cause) =>
+            failPendingRpc(message, cause).pipe(
+              Effect.andThen(publish({ _tag: "runtime.error", message })),
             ),
-          ),
-        ),
-        Effect.forkScoped,
-      );
+        },
+      ).pipe(Effect.forkScoped);
 
       if (rehydrate === undefined) {
         if (options.nativeBootstrap !== undefined) {

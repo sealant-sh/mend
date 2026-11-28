@@ -37,11 +37,12 @@ import {
   SessionProcess,
 } from "@mend/domain/workbench";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import { Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream, type Scope } from "effect";
+import { Deferred, Effect, Fiber, Layer, Redacted, type Scope } from "effect";
 import { describe, expect } from "vitest";
 
 import { PushSender, PushSendError, type PushMessage } from "../src/push-sender.ts";
 import { ATTENTION_RERING_MS, sessionNotifier } from "../src/session-notifier.ts";
+import { makeBusSignals } from "./bus-signals.ts";
 const PROJECT = ProjectId.make("review-project");
 const WORKTREE = WorktreeId.make("review-worktree");
 const SESSION = SessionId.make("later-member-session");
@@ -110,48 +111,7 @@ const sessionRow = (status: Session["status"]) =>
     createdAt: NOW,
     updatedAt: NOW,
   });
-interface EventRecord {
-  readonly payload: string;
-  readonly handled: Deferred.Deferred<void>;
-}
-const makeEvents = Effect.gen(function* () {
-  const records = yield* Queue.unbounded<EventRecord>();
-  const ready = yield* Deferred.make<void>();
-  let closed = false;
-  // One record per pull, with no prefetch. The next demand acknowledges the previous callback.
-  const stream = Stream.fromPull(
-    Effect.sync(() => {
-      let previous: Deferred.Deferred<void> | undefined;
-      return Effect.gen(function* () {
-        yield* Deferred.succeed(ready, undefined);
-        if (previous !== undefined) yield* Deferred.succeed(previous, undefined);
-        const record = yield* Queue.take(records);
-        previous = record.handled;
-        return [record.payload] as const;
-      });
-    }),
-  ).pipe(
-    Stream.ensuring(
-      Effect.sync(() => {
-        closed = true;
-      }),
-    ),
-  );
-  const publish = (payload: string) =>
-    Effect.gen(function* () {
-      const handled = yield* Deferred.make<void>();
-      yield* Queue.offer(records, { payload, handled });
-      yield* Deferred.await(handled);
-    }).pipe(Effect.timeout("2 seconds"));
-  return {
-    stream,
-    publish,
-    ready,
-    closed: () => closed,
-    shutdown: Queue.shutdown(records),
-  };
-});
-type Events = Effect.Success<typeof makeEvents>;
+type Events = Effect.Success<typeof makeBusSignals>;
 const unused = (): never => {
   throw new Error("unused notifier fixture capability");
 };
@@ -376,7 +336,7 @@ const runWorld = (
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const events = yield* makeEvents;
+      const events = yield* makeBusSignals;
       yield* Effect.addFinalizer(() => events.shutdown);
       const world = makeWorld(events, options);
       yield* Effect.scoped(
@@ -470,6 +430,29 @@ describe("SessionNotifierLive event worker", () => {
             expect(world.removed).toEqual(["alice-first", "carol-phone"]);
           }),
         { unavailable: ["alice-first", "carol-phone"] },
+      ),
+  );
+  it.effect(
+    "after a resync, rings once for what changed while the bus was not listening, and keeps hearing events",
+    () =>
+      runWorld((world, events) =>
+        Effect.gen(function* () {
+          // The bus lost its LISTEN while the session started waiting: nobody heard its event.
+          world.update({ status: "waiting" });
+          yield* events.resync;
+          expect(deliveries(world)).toEqual([
+            expected(["alice-first", "alice-last"], "billing-fix is waiting on you"),
+          ]);
+          // The bus says `resync` again once it listens: what it rang for rings no second time.
+          yield* events.resync;
+          expect(world.sent).toHaveLength(1);
+          world.update({ status: "completed", settledAt: NOW, summary: "Login fixed" });
+          yield* world.sessionEvent();
+          expect(deliveries(world)).toEqual([
+            expected(["alice-first", "alice-last"], "billing-fix is waiting on you"),
+            expected(["alice-first", "alice-last"], "billing-fix completed: Login fixed"),
+          ]);
+        }),
       ),
   );
   it.effect("acknowledges an event only after its owned delivery has settled", () => {

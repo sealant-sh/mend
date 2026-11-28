@@ -1,9 +1,9 @@
-import { SessionProcess } from "@mend/domain/workbench";
-import { SealantPlatformError } from "@mend/sealant";
+import { isWakeShell, SessionProcess } from "@mend/domain/workbench";
+import { SealantClient, SealantPlatformError } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
-import { Clock, Deferred, Effect, Exit, Fiber } from "effect";
+import { Clock, Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
@@ -72,6 +72,64 @@ describe("SessionEngine", () => {
               },
             }),
           },
+        );
+      }),
+  );
+
+  it.effect(
+    "a caller that goes away mid-wake leaves the wake running: the workspace comes up with its shell",
+    () =>
+      Effect.gen(function* () {
+        // A preview request whose client hung up interrupted the wake wherever it stood: the
+        // workspace was asked for, and no shell ever opened in it.
+        const createAsked = yield* Deferred.make<void>();
+        const createAnswered = yield* Deferred.make<void>();
+        const { world, tmp, untilChanged } = yield* signalledFixture("mend-wake-test-");
+        const sealant = Layer.effect(
+          SealantClient,
+          Effect.map(SealantClient, (client) => ({
+            ...client,
+            createWorkspace: (options, launch) =>
+              Deferred.succeed(createAsked, undefined).pipe(
+                Effect.andThen(Deferred.await(createAnswered)),
+                Effect.andThen(client.createWorkspace(options, launch)),
+              ),
+          })),
+        ).pipe(Layer.provide(sealantLaunchLayer([])));
+        yield* withPreparedEngineEffect(
+          (_world, dir) => setup(dir, world),
+          (_world, _dir, project) =>
+            Effect.gen(function* () {
+              const engine = yield* SessionEngine;
+              const session = yield* engine.provision({
+                projectId: project.id,
+                harness: "codex",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              const caller = yield* engine
+                .wakeWorkspace(session.id, { reason: "preview" })
+                .pipe(Effect.forkChild);
+              yield* Deferred.await(createAsked);
+              yield* Fiber.interrupt(caller);
+
+              yield* Deferred.succeed(createAnswered, undefined);
+              const liveShells = () =>
+                [...world.processes.values()].filter(
+                  (process) =>
+                    process.sessionId === session.id &&
+                    process.exitedAt === null &&
+                    isWakeShell(process),
+                );
+              yield* untilChanged(
+                () => liveShells().length === 1,
+                "the wake the caller left to open its shell",
+              );
+              expect(world.sessions.get(session.id)?.sealantWorkspaceId).not.toBeNull();
+            }),
+          { fixture: { world, tmp }, captured: makeMemoryCaptureStore(), sealantLayer: sealant },
         );
       }),
   );

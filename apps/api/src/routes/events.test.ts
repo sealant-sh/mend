@@ -1,11 +1,11 @@
 import type { MendEvent } from "@mend/db";
+import { makeEventBus } from "@mend/db";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, PubSub, Queue, Scope, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
 import { ids } from "../../test/support/tenancy-harness.ts";
-import { makeEventBus } from "../events-bus.ts";
 import { admits, audienceOf, type EventView } from "./events.ts";
 
 const event = (value: MendEvent) => ({ value, payload: JSON.stringify(value) });

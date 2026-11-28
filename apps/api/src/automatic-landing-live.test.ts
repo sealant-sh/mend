@@ -1,4 +1,6 @@
 import {
+  type BusSignal,
+  MendEvent,
   AgentConversationRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
@@ -31,8 +33,18 @@ import { Landing, type LandInput } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { SessionEngine, WorkspaceGitHooks, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
 import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
-import { Cause, Deferred, Effect, Exit, Layer, Logger, Queue, Stream } from "effect";
-import { ConnectionError, SqlError } from "effect/sql/SqlError";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Option,
+  Queue,
+  Schema,
+  Stream,
+} from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
@@ -116,15 +128,21 @@ const makeSlot = (name: string) => {
   };
 };
 type Slot = ReturnType<typeof makeSlot>;
-interface EventRecord {
-  readonly payload: string;
+interface SignalRecord {
+  readonly signal: BusSignal;
   readonly handled: Deferred.Deferred<void>;
 }
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendEvent));
+/**
+ * The worker's subscription to the events bus, one signal per pull: the next pull acknowledges
+ * the one before, so `publish` and `resync` return once the worker has handled theirs. A payload
+ * the bus could not decode never reaches a subscriber, so it is dropped here as the bus drops it.
+ */
 const makeEvents = Effect.gen(function* () {
-  const records = yield* Queue.unbounded<EventRecord, SqlError>();
+  const records = yield* Queue.unbounded<SignalRecord>();
   const ready = yield* Deferred.make<void>();
   const closed = yield* Deferred.make<void>();
-  const stream = Stream.fromPull(
+  const stream: Stream.Stream<BusSignal> = Stream.fromPull(
     Effect.sync(() => {
       let previous: Deferred.Deferred<void> | undefined;
       return Effect.gen(function* () {
@@ -132,17 +150,22 @@ const makeEvents = Effect.gen(function* () {
         if (previous !== undefined) yield* Deferred.succeed(previous, undefined);
         const record = yield* Queue.take(records);
         previous = record.handled;
-        return [record.payload] as const;
+        return [record.signal] as const;
       });
     }),
   ).pipe(Stream.ensuring(Deferred.succeed(closed, undefined)));
-  const publish = (payload: string) =>
+  const offer = (signal: BusSignal) =>
     Effect.gen(function* () {
       const handled = yield* Deferred.make<void>();
-      yield* Queue.offer(records, { payload, handled });
+      yield* Queue.offer(records, { signal, handled });
       yield* Deferred.await(handled);
     }).pipe(Effect.timeout("2 seconds"));
-  return { records, ready, closed, stream, publish };
+  const publish = (payload: string) =>
+    Option.match(decodeEvent(payload), {
+      onNone: () => Effect.void,
+      onSome: (event) => offer({ kind: "event", event, payload }),
+    });
+  return { records, ready, closed, stream, publish, resync: offer({ kind: "resync" }) };
 });
 type Events = Effect.Success<typeof makeEvents>;
 const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
@@ -154,7 +177,6 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
   const flushStarted = yield* Deferred.make<void>();
   const flushRelease = yield* Deferred.make<void>();
   let flushExit: Exit.Exit<void> | undefined;
-  const listenWarning = yield* Deferred.make<void>();
   const claimed = new Set<string>();
   const counts = new Map<SessionId, number>();
   const lands: Array<LandInput> = [];
@@ -162,14 +184,13 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
   const logs: Array<string> = [];
   let holdA = false;
   let failA = false;
+  // What `sessions.listActive` answers: session a at startup, or once its turn ended unheard.
+  let activeA = startup;
   const bySession = (id: SessionId) => slots.find((slot) => slot.session.id === id);
   const dependencies = Layer.mergeAll(
     Logger.layer([
       Logger.make((options) => {
-        const message = String(options.message);
-        logs.push(message);
-        if (message.includes("listen stream ended"))
-          Deferred.doneUnsafe(listenWarning, Effect.void);
+        logs.push(String(options.message));
       }),
     ]),
     Layer.mock(AgentConversationRepo, {
@@ -207,7 +228,7 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
           ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
           : Effect.succeed(slot.session);
       },
-      listActive: () => Effect.succeed(startup ? [a.session] : []),
+      listActive: () => Effect.sync(() => (activeA ? [a.session] : [])),
       listForWorktree: (id) =>
         Effect.succeed(slots.filter((slot) => slot.worktree.id === id).map((slot) => slot.session)),
     }),
@@ -327,7 +348,6 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
     flushStarted,
     flushRelease,
     flushExit: () => flushExit,
-    listenWarning,
     counts,
     lands,
     audits,
@@ -338,6 +358,10 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
     },
     fail: () => {
       failA = true;
+    },
+    /** Session a's turn ended while nothing was listening: only a sweep finds it. */
+    endedUnheard: () => {
+      activeA = true;
     },
     publish: (slot: Slot) =>
       events.publish(
@@ -433,13 +457,11 @@ describe("AutomaticLandingLive scoped event worker", () => {
       (world) => expect(world.lands).toHaveLength(1),
     ));
 
-  it("isolates malformed and unrelated events before handling a valid turn event", () =>
+  it("ignores unrelated events before handling a valid turn event", () =>
     withWorld(false, (world, events) =>
       Effect.gen(function* () {
-        yield* events.publish("not-json");
         yield* events.publish(JSON.stringify({ type: "project", projectId: world.a.project.id }));
         expect(world.counts.size).toBe(0);
-        expect(world.logs.some((line) => line.includes("event handling failed"))).toBe(true);
         yield* world.publish(world.a);
         expect((yield* nextDecision(world)).sessionId).toBe(world.a.session.id);
         expect(world.lands).toHaveLength(1);
@@ -478,21 +500,23 @@ describe("AutomaticLandingLive scoped event worker", () => {
       },
     ));
 
-  it("logs an explicitly failed stream and finalizes its listener", () =>
+  it("sweeps again on a resync, landing a turn that ended unheard, and keeps hearing events", () =>
     withWorld(
       false,
       (world, events) =>
         Effect.gen(function* () {
-          yield* Queue.fail(
-            events.records,
-            new SqlError({
-              reason: new ConnectionError({ cause: new Error("owned stream failure") }),
-            }),
-          );
-          yield* Deferred.await(events.closed).pipe(Effect.timeout("2 seconds"));
-          yield* Deferred.await(world.listenWarning).pipe(Effect.timeout("2 seconds"));
-          // This controlled failure tests the worker's boundary only, not PostgreSQL reconnect behavior.
+          // The bus lost its LISTEN while a's turn ended: the event naming it reached nobody.
+          world.endedUnheard();
+          yield* events.resync;
+          expect((yield* nextDecision(world)).sessionId).toBe(world.a.session.id);
+          // The bus listens again: the next event is heard as ever.
+          yield* world.publish(world.b);
+          expect((yield* nextDecision(world)).sessionId).toBe(world.b.session.id);
         }),
-      (world) => expect(world.logs.some((line) => line.includes("listen stream ended"))).toBe(true),
+      (world) =>
+        expect(world.lands.map((input) => input.sessionId)).toEqual([
+          world.a.session.id,
+          world.b.session.id,
+        ]),
     ));
 });

@@ -35,7 +35,7 @@ const occurrences = (pattern: RegExp, of: ReadonlyArray<string>) =>
 const LISTENS = /\b(?:listenEvents|openEvents)\(/gu;
 
 const FIX =
-  "subscribe to the events bus (apps/api/src/events-bus.ts) instead of calling listenEvents";
+  "subscribe to the events bus (packages/db/src/events-bus.ts) instead of calling listenEvents";
 
 // A hint, not the guard: Mend's pool counts every LISTEN however it is called, and refuses the one
 // that would take its last connection (`guardListens`, packages/db/src/events.ts).
@@ -52,13 +52,9 @@ describe("the LISTEN connections one server pins (ADR 0017 10a outage, 2026-10-3
     ).toBeLessThanOrEqual(DEFAULT_POOL_MAX - 1);
   });
 
-  it("are four: the events bus, automatic landing, the session notifier and review prep", () => {
-    // The Slack reporter and preview preparation subscribe to the events bus (ADR 0017 step 11).
-    expect(occurrences(LISTENS, files).toSorted()).toEqual([
-      "apps/api/src/automatic-landing.ts",
-      "apps/api/src/events-bus.ts",
-      "packages/jobs/src/review-prep.ts",
-      "packages/jobs/src/session-notifier.ts",
-    ]);
+  it("are one: the events bus", () => {
+    // Every worker that hears events subscribes to the bus (ADR 0017 step 11): a worker's own
+    // LISTEN pinned a connection, and ended that worker for good when the connection dropped.
+    expect(occurrences(LISTENS, files)).toEqual(["packages/db/src/events-bus.ts"]);
   });
 });

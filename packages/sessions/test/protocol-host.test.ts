@@ -3516,6 +3516,55 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
+  it.effect("saves a streamed reply whose first write failed, and completes its turn", () => {
+    // A database blip while an agent streams (a restart, a failover, a statement timeout) used
+    // to be kept and replayed to every later item: the reader died without a word, and the turn
+    // read "running" with nothing new until someone pressed Stop.
+    const logs: Array<string> = [];
+    const logLayer = Logger.layer([
+      Logger.make((options) => {
+        logs.push(String(options.message));
+      }),
+    ]);
+    const world = makeConversationWorld();
+    const turn = world.seed("start");
+    const peer = makeClaudePipe();
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      const completed = yield* Deferred.make<void>();
+      yield* attachClaude(host, peer, (ended) =>
+        ended.status === "completed"
+          ? Effect.asVoid(Deferred.succeed(completed, undefined))
+          : Effect.void,
+      );
+      const failed = yield* Deferred.make<void>();
+      let writes = 0;
+      world.admission.beforeUpsert = Effect.suspend(() => {
+        writes += 1;
+        return writes === 1
+          ? Deferred.succeed(failed, undefined).pipe(
+              Effect.andThen(Effect.die(new Error("connection terminated unexpectedly"))),
+            )
+          : Effect.void;
+      });
+      const push = (event: unknown) => peer.push({ type: "stream_event", event });
+      push({ type: "message_start" });
+      push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+      push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "back " } });
+      yield* Deferred.await(failed);
+      // Storage answers again by the next attempt, a second later.
+      yield* TestClock.adjust("1 second");
+      push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "again" } });
+      yield* push({ type: "content_block_stop", index: 0 });
+      peer.push(finished);
+      yield* Deferred.await(completed);
+      expect([...world.items.values()].map((item) => item.text)).toEqual(["back again"]);
+      expect(world.turns.get(turn.id)?.status).toBe("completed");
+      expect(logs.filter((line) => line.includes("not saved · retrying"))).toHaveLength(1);
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(logLayer));
+  });
+
   it.effect("keeps a long coalesced reply byte-exact before completing its turn", () => {
     const world = makeConversationWorld();
     const turn = world.seed("start");

@@ -1,9 +1,8 @@
-import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationRepo,
+  type BusSignal,
   ChangeLandingsRepo,
-  listenEvents,
-  MendEvent,
+  EventBus,
   ProjectsRepo,
   SessionsRepo,
   SettingsRepo,
@@ -39,8 +38,7 @@ import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { SessionEngine, WorkspaceGitHooks, WorktreeReads } from "@mend/sessions";
 import { quietWhenIdle } from "@mend/telemetry";
-import { Cause, Clock, Duration, Effect, Layer, Result, Schema, Stream } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
 
 import { OwnerLanding } from "./owner-landing.ts";
 
@@ -71,8 +69,6 @@ import { OwnerLanding } from "./owner-landing.ts";
 const TURN_FRESHNESS_MS = 15 * 60_000;
 /** How many earlier requests the intent reading sees as context. */
 const CONTEXT_TURNS = 5;
-
-const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(MendEvent));
 
 /** How often Mend asks the executor to flush before it calls a turn's change not captured. */
 const FLUSH_ATTEMPTS = 3;
@@ -484,7 +480,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     return { consider, sweep };
   });
 
-export const automaticLanding = (events: Stream.Stream<string, SqlError>) =>
+export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const lander = yield* makeAutomaticLanding();
 
@@ -521,32 +517,24 @@ export const automaticLanding = (events: Stream.Stream<string, SqlError>) =>
       });
     yield* Effect.forkScoped(lander.sweep().pipe(quietWhenIdle));
 
-    yield* events.pipe(
-      Stream.runForEach((payload) =>
-        decodeEvent(payload).pipe(
-          Effect.flatMap((event) =>
-            event.type === "agent-conversation" ? look(event.sessionId) : Effect.void,
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("automatic landing: event handling failed").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-            ),
-          ),
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("automatic landing: listen stream ended").pipe(
-          Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-        ),
+    yield* signals.pipe(
+      Stream.runForEach((signal) =>
+        signal.kind === "resync"
+          ? // Turns that ended while the bus was not listening were notified to nobody.
+            forkSealantBackground(lander.sweep().pipe(quietWhenIdle), scope).pipe(Effect.asVoid)
+          : signal.event.type === "agent-conversation"
+            ? look(signal.event.sessionId)
+            : Effect.void,
       ),
       Effect.forkScoped,
     );
   });
 
+/** On the process's events bus: it reconnects after the database drops, and says `resync`. */
 export const AutomaticLandingLive: Layer.Layer<
   never,
   never,
-  | PgClient.PgClient
+  | EventBus
   | AgentConversationRepo
   | ChangeLandingsRepo
   | NetworkConfig
@@ -563,5 +551,8 @@ export const AutomaticLandingLive: Layer.Layer<
   | WorktreeReads
   | WorktreesRepo
 > = Layer.effectDiscard(
-  Effect.flatMap(PgClient.PgClient, (sql) => automaticLanding(listenEvents(sql))),
+  Effect.gen(function* () {
+    const subscription = yield* (yield* EventBus).subscribe;
+    yield* automaticLanding(Stream.fromSubscription(subscription));
+  }),
 );

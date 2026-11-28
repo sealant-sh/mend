@@ -1,9 +1,9 @@
-import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationRepo,
+  type BusSignal,
+  EventBus,
   ExecutorRepo,
-  listenEvents,
-  MendEvent,
+  type MendEvent,
   NotificationSettingsRepo,
   OrganizationsRepo,
   ProjectsRepo,
@@ -32,8 +32,7 @@ import {
 import { mayRunIn } from "@mend/sessions";
 import { slackThreadReach } from "@mend/slack";
 import { quietWhenIdle } from "@mend/telemetry";
-import { Clock, Effect, Layer, Redacted, Schema, Stream } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { Cause, Clock, Effect, Layer, Redacted, Stream } from "effect";
 
 import { notificationRecipients } from "./notification-recipients.ts";
 import { PushSender } from "./push-sender.ts";
@@ -211,8 +210,6 @@ export const turnNotificationBody = (session: Session, turn: AgentTurn): string 
     : `${name} hit an error${prompt}`;
 };
 
-const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(MendEvent));
-
 /**
  * The phones a session's notification goes to (docs/adr/0003): its owner's, plus whoever sent the
  * latest turn while control is shared, and none for a session with no owner. Each recipient's own
@@ -285,7 +282,7 @@ export const latestSenderWhoSees = (
     return (yield* mayRunIn(organizations, project, author)) ? author : null;
   });
 
-export const sessionNotifier = (events: Stream.Stream<string, SqlError>) =>
+export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -460,34 +457,59 @@ export const sessionNotifier = (events: Stream.Stream<string, SqlError>) =>
       lastCaptureAlerts.set(session.id, captureAlertStateOf(session));
     }
 
-    yield* events.pipe(
-      Stream.runForEach((payload) =>
-        decodeEvent(payload).pipe(
-          Effect.flatMap((event) => {
-            // The phase reads the agent's process row as well as the session's status: an agent
-            // that exits while a shell keeps the session `idle` changes only its row.
-            if (event.type === "session" || event.type === "session-process") {
-              return observe(event.sessionId).pipe(
-                Effect.andThen(observeExecutor(event.sessionId)),
-              );
-            }
-            if (event.type === "agent-conversation")
-              return observeTurn(event.sessionId).pipe(
-                Effect.andThen(observeExecutor(event.sessionId)),
-              );
-            return Effect.void;
-          }),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("session notifier: event handling failed").pipe(
-              Effect.annotateLogs({ cause: String(cause) }),
-            ),
+    /** What one session's event asks: its phase, its open turns and its held Executor calls. */
+    // The phase reads the agent's process row as well as the session's status: an agent that
+    // exits while a shell keeps the session `idle` changes only its row.
+    const handle = (event: MendEvent) =>
+      event.type === "session" || event.type === "session-process"
+        ? observe(event.sessionId).pipe(Effect.andThen(observeExecutor(event.sessionId)))
+        : event.type === "agent-conversation"
+          ? observeTurn(event.sessionId).pipe(Effect.andThen(observeExecutor(event.sessionId)))
+          : Effect.void;
+
+    /** One event's failure is logged and ends nothing: the next event is read as ever. */
+    const logged = <E>(effect: Effect.Effect<void, E>) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("session notifier: event handling failed").pipe(
+            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),
         ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("session notifier: listen stream ended").pipe(
-          Effect.annotateLogs({ cause: String(cause) }),
-        ),
+      );
+
+    /** A session nobody will hear of again: what this worker remembers of it goes. */
+    const forget = (sessionId: string) => {
+      lastPhase.delete(sessionId);
+      watchedTurns.delete(sessionId);
+      lastCaptureAlerts.delete(sessionId);
+      executorSeen.delete(sessionId);
+    };
+
+    /**
+     * Events notified while the bus was not listening are gone: read every session this worker
+     * follows, and every active one, again, as their own events would have. A change that ended
+     * meanwhile rings as it would have; one older than the freshness window stays history.
+     */
+    const resync = Effect.gen(function* () {
+      const active = yield* sessions.listActive();
+      const followed = new Set<string>([...lastPhase.keys(), ...watchedTurns.keys()]);
+      for (const session of active) followed.add(session.id);
+      for (const sessionId of followed) {
+        yield* logged(
+          observe(sessionId).pipe(
+            Effect.andThen(observeTurn(sessionId)),
+            Effect.andThen(observeExecutor(sessionId)),
+            // A session removed meanwhile is forgotten: no event of its will come again.
+            Effect.catchTag("SessionNotFoundError", () => Effect.sync(() => forget(sessionId))),
+            Effect.annotateLogs({ sessionId }),
+          ),
+        );
+      }
+    });
+
+    yield* signals.pipe(
+      Stream.runForEach((signal) =>
+        signal.kind === "resync" ? logged(resync) : logged(handle(signal.event)),
       ),
       // An event that notifies nobody leaves no trace (SLNT-1404).
       quietWhenIdle,
@@ -495,6 +517,10 @@ export const sessionNotifier = (events: Stream.Stream<string, SqlError>) =>
     );
   });
 
+/** On the process's events bus: it reconnects after the database drops, and says `resync`. */
 export const SessionNotifierLive = Layer.effectDiscard(
-  Effect.flatMap(PgClient.PgClient, (sql) => sessionNotifier(listenEvents(sql))),
+  Effect.gen(function* () {
+    const subscription = yield* (yield* EventBus).subscribe;
+    yield* sessionNotifier(Stream.fromSubscription(subscription));
+  }),
 );

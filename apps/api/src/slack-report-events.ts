@@ -1,8 +1,8 @@
+import { type BusSignal, EventBus } from "@mend/db";
 import { ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import { SlackReports, type SlackReportTarget } from "@mend/jobs";
 import { Cause, Effect, Layer, Stream } from "effect";
 
-import { type BusSignal, EventBus } from "./events-bus.ts";
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
 
 /**

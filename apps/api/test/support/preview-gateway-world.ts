@@ -10,6 +10,8 @@ import {
   type PreviewGrantSubject,
   PreviewsRepo,
   UpgradeTicketsRepo,
+  type BusSignal,
+  EventBus,
 } from "@mend/db";
 import {
   OrganizationId,
@@ -45,7 +47,6 @@ import {
   type BudgetLimits,
 } from "../../src/budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "../../src/connections.ts";
-import { type BusSignal, EventBus } from "../../src/events-bus.ts";
 import {
   PREVIEW_GATEWAY_DEFAULTS,
   type PreviewGatewaySettings,

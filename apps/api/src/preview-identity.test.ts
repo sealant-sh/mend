@@ -8,6 +8,8 @@ import {
   PreviewsRepo,
   type TicketCredential,
   UpgradeTicketsRepo,
+  type BusSignal,
+  EventBus,
 } from "@mend/db";
 import { OrganizationId, PreviewId, PreviewLabel, ProjectId, WorktreeId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
@@ -29,7 +31,6 @@ import {
 
 import { makeProject } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import { type BusSignal, EventBus } from "./events-bus.ts";
 import {
   makePreviewIdentityLayer,
   PREVIEW_TIMING,

@@ -3984,6 +3984,8 @@ const restoreRefused = (message: string) =>
   new WorktreeGitRefused({ code: "unavailable", message });
 
 type SessionEngineRequirements =
+  | AccessPolicies
+  | AccessPolicyStore
   | ResourceRuntime
   | ResourceStatusReads
   | RemovalFencesRepo
@@ -33588,11 +33590,15 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
         withWorktreeGit,
         openShell: (sessionId, openedBy) =>
           owned(sessionId)(openShell(sessionId, openedBy)).pipe(withInteractiveSealant),
+        // Detached like the other launch verbs: a caller that goes away (a preview request whose
+        // client hung up) only stops waiting, and the workspace it started still comes up.
         wakeWorkspace: (sessionId, options) =>
-          whileAdmitted(
-            removalFences,
-            sessionId,
-            oneLaunch(sessionId)(wakeWorkspace(sessionId, options)),
+          detached(
+            whileAdmitted(
+              removalFences,
+              sessionId,
+              oneLaunch(sessionId)(wakeWorkspace(sessionId, options)),
+            ),
           ).pipe(withInteractiveSealant),
         startScreen: (sessionId) =>
           owned(sessionId)(
