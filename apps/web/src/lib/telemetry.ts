@@ -128,6 +128,10 @@ export const callContext = (op: {
   return live > 0 || reporter.repeatsPageRead(op) ? { [LIVE_CONTEXT]: true } : {};
 };
 
+/** Whether a call was stamped as a live update (`callContext`). */
+export const isLive = (context: Readonly<Record<string, unknown>>): boolean =>
+  context[LIVE_CONTEXT] === true;
+
 /**
  * The headers a request's operations' contexts give it: the first action any of its calls was
  * made in, or that every call in it is a live update. Neither leaves the browser (`actionFetch`).
@@ -139,9 +143,7 @@ export const actionHeaders = (
     .map((context) => context[ACTION_CONTEXT])
     .find((each) => typeof each === "string");
   if (typeof key === "string") return { [ACTION_HEADER]: key };
-  return contexts.length > 0 && contexts.every((context) => context[LIVE_CONTEXT] === true)
-    ? { [LIVE_HEADER]: "1" }
-    : {};
+  return contexts.length > 0 && contexts.every(isLive) ? { [LIVE_HEADER]: "1" } : {};
 };
 
 /**

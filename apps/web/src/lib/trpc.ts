@@ -18,7 +18,7 @@ import type { TrpcContext } from "../server/api/run.ts";
 import { appRouter, type AppRouter } from "../server/routers/index.ts";
 import { makeLoginWalk } from "./login-walk.ts";
 import { signInPath } from "./sign-in.ts";
-import { actionFetch, actionHeaders, callContext } from "./telemetry.ts";
+import { actionFetch, actionHeaders, callContext, isLive } from "./telemetry.ts";
 
 /**
  * Calls that go out alone, never in a batch: a batch answers when its slowest call does, so one
@@ -37,6 +37,17 @@ export const UNBATCHED_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 type TrpcFetch = NonNullable<Parameters<typeof httpLink>[0]["fetch"]>;
+
+/**
+ * A batch's URL names every procedure in it; maxURLLength splits a big one instead of overflowing
+ * URL limits.
+ */
+const batchLink = (options: Parameters<typeof httpLink<AppRouter>>[0]) =>
+  httpBatchLink<AppRouter>({
+    ...options,
+    maxURLLength: 2083,
+    headers: ({ opList }) => actionHeaders(opList.map((op) => op.context)),
+  });
 
 /**
  * The browser's links to the web tier's /trpc. superjson matches the server's transformer, so
@@ -63,12 +74,12 @@ export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[]
     splitLink({
       condition: (op) => UNBATCHED_PATHS.has(op.path),
       true: httpLink({ ...options, headers: ({ op }) => actionHeaders([op.context]) }),
-      // A batch's URL names every procedure in it; maxURLLength splits a big
-      // one instead of overflowing URL limits.
-      false: httpBatchLink({
-        ...options,
-        maxURLLength: 2083,
-        headers: ({ opList }) => actionHeaders(opList.map((op) => op.context)),
+      // Live updates batch apart from the page's own reads, so a request is one or the other and
+      // never carries an event's reads into the page's load (SLNT-1408).
+      false: splitLink({
+        condition: (op) => isLive(op.context),
+        true: batchLink(options),
+        false: batchLink(options),
       }),
     }),
   ];

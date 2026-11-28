@@ -147,6 +147,18 @@ describe("the browser's Sentry client", () => {
       },
     }).end();
     await answered(`/trpc/sessions.sendMessage?batch=1&input=${CANARY}`, { method: "POST" });
+    // A read whose input is a sign-in code, repeated during a page and sent as a live update: the
+    // repeat's key stays in the page's memory, never in a span.
+    await startSpan({ name: "/settings/devices", op: "navigation" }, async () => {
+      const read = { type: "query", path: "devices.cliAuthRequest", input: { code: CANARY } };
+      repeatsPageRead(read);
+      expect(repeatsPageRead(read)).toBe(true);
+      await aside(
+        "/trpc/devices.cliAuthRequest",
+        () => answered("/trpc/devices.cliAuthRequest", { method: "POST" }),
+        true,
+      );
+    });
     reportCaught(new Error(`clone failed: token=${CANARY} (Authorization: Bearer ${CANARY})`));
     await flush(2_000);
 

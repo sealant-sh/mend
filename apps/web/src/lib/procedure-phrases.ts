@@ -7,8 +7,8 @@
  *
  * The types hold this table to the router: every procedure has a phrase and no gone one does.
  * `procedure-phrases.test.ts` holds each phrase's shape, and that no two are alike and none is an
- * action's (`start session`, `send message`) or a mend-server span's (`SPAN_NAMES`). Loaded only with the Sentry client, never on a page
- * that sends nothing.
+ * action's (`start session`, `send message`) or a mend-server span's (`SPAN_NAMES`). Loaded only
+ * with the Sentry client, never on a page that sends nothing.
  */
 
 import type { inferRouterInputs } from "@trpc/server";
