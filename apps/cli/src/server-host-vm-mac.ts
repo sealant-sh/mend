@@ -372,7 +372,7 @@ export const macVmdHelperFailure = (
   const { vmdReleasesDir, vmdCurrentLink } = macHostVmPaths(helper.homeDir ?? os.homedir(), "", "");
   return macVmdReleaseInstalled({ vmdReleasesDir, vmdCurrentLink }, MAC_VMD_RELEASE_VERSION)
     ? null
-    : `the macOS host-vm helper (sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet and is not installed on this Mac (MEND_MAC_VMD_BUNDLE names a local bundle)`;
+    : `the macOS host-vm helper (sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet and is not installed on this Mac; set MEND_MAC_VMD_BUNDLE to a local bundle to use host-vm`;
 };
 
 const sha256File = (filePath: string): string =>
