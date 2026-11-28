@@ -70,30 +70,71 @@ export interface Action {
 
 const UNTRACED: Action = { annotate: () => undefined, within: (call) => call(), ref: null };
 
+/** What an action's span reads as: a phrase (`start session`) under `mend.web.<area>`. */
+export interface ActionName {
+  readonly name: string;
+  readonly op: string;
+}
+
 /**
- * Run `run` as an action named `name` (`mend.web.<area>.<operation>`): the root span of a trace of
- * its own, which its calls to Mend's server carry on (lib/trpc.ts). With telemetry off, `run` runs
- * as it would have.
+ * Run `run` as an action, a person's start or send: the root span of a trace of its own, which
+ * its calls to Mend's server carry on (lib/trpc.ts). With telemetry off, `run` runs as it would
+ * have.
  */
 export const traceAction = <A>(
-  name: string,
+  action: ActionName,
   attributes: Readonly<Record<string, string>>,
   run: (action: Action) => Promise<A>,
-): Promise<A> => (reporter === null ? run(UNTRACED) : reporter.traceAction(name, attributes, run));
+): Promise<A> =>
+  reporter === null ? run(UNTRACED) : reporter.traceAction(action, attributes, run);
 
-/** The tRPC operation context key, and the request header, that name a call's action. */
-const ACTION_CONTEXT = "mendAction";
-const ACTION_HEADER = "x-mend-action";
+// ─── Live updates: what the event stream reads, apart from the page ─────────────────────────
 
-/** What a tRPC operation made now carries in its context: the action it is part of, if any. */
-export const actionContext = (): Readonly<Record<string, string>> => {
-  const key = reporter?.currentAction() ?? null;
-  return key === null ? {} : { [ACTION_CONTEXT]: key };
-};
+let live = 0;
 
 /**
- * The header that names a request's action, from its operations' contexts: a batch names the
- * first action any of its calls was made in. It never leaves the browser (`actionFetch`).
+ * Run `read` as a live update: the calls it makes as it runs (an event's reads, the refetches its
+ * invalidations start) go out in a trace of their own, never in the page's load or navigation,
+ * which they would hold open for as long as events keep coming (SLNT-1408).
+ */
+export const liveUpdate = <A>(read: () => A): A => {
+  live += 1;
+  try {
+    return read();
+  } finally {
+    live -= 1;
+  }
+};
+
+/** The tRPC operation context keys, and the request headers, that say where a call belongs. */
+const ACTION_CONTEXT = "mendAction";
+const ACTION_HEADER = "x-mend-action";
+const LIVE_CONTEXT = "mendLive";
+const LIVE_HEADER = "x-mend-live";
+
+/**
+ * What a tRPC operation made now carries in its context: the action it is part of, if any; else
+ * whether it is a live update, made in one (`liveUpdate`) or repeating a read the open page load
+ * or navigation already made (a poll, a refetch).
+ */
+export const callContext = (op: {
+  readonly type: string;
+  readonly path: string;
+  readonly input: unknown;
+}): Readonly<Record<string, string | true>> => {
+  if (reporter === null) return {};
+  const key = reporter.currentAction();
+  if (key !== null) return { [ACTION_CONTEXT]: key };
+  return live > 0 || reporter.repeatsPageRead(op) ? { [LIVE_CONTEXT]: true } : {};
+};
+
+/** Whether a call was stamped as a live update (`callContext`). */
+export const isLive = (context: Readonly<Record<string, unknown>>): boolean =>
+  context[LIVE_CONTEXT] === true;
+
+/**
+ * The headers a request's operations' contexts give it: the first action any of its calls was
+ * made in, or that every call in it is a live update. Neither leaves the browser (`actionFetch`).
  */
 export const actionHeaders = (
   contexts: ReadonlyArray<Readonly<Record<string, unknown>>>,
@@ -101,13 +142,14 @@ export const actionHeaders = (
   const key = contexts
     .map((context) => context[ACTION_CONTEXT])
     .find((each) => typeof each === "string");
-  return typeof key === "string" ? { [ACTION_HEADER]: key } : {};
+  if (typeof key === "string") return { [ACTION_HEADER]: key };
+  return contexts.length > 0 && contexts.every(isLive) ? { [LIVE_HEADER]: "1" } : {};
 };
 
 /**
  * `fetch` for Mend's tRPC links: a request that names an action goes out with that action's span
- * active, so its `http.client` span and trace headers are the action's, and without the header. A
- * background read goes out in a trace of its own.
+ * active, so its `http.client` span and trace headers are the action's. A live update or a
+ * background read goes out in a trace of its own. Neither header leaves.
  */
 export const actionFetch =
   <U, I extends { readonly headers?: HeadersInit | undefined } | undefined, R>(
@@ -116,14 +158,17 @@ export const actionFetch =
   (url: U, init?: I): R => {
     const headers = new Headers(init?.headers);
     const key = headers.get(ACTION_HEADER);
-    if (init === undefined || key === null) {
-      return reporter === null
-        ? fetch(url, init)
-        : reporter.aside(String(url), () => fetch(url, init));
-    }
+    const apart = headers.has(LIVE_HEADER);
     headers.delete(ACTION_HEADER);
-    const send = () => fetch(url, { ...init, headers });
-    return reporter === null ? send() : reporter.withinAction(key, send);
+    headers.delete(LIVE_HEADER);
+    const send =
+      init !== undefined && (key !== null || apart)
+        ? () => fetch(url, { ...init, headers })
+        : () => fetch(url, init);
+    if (reporter === null) return send();
+    return key === null
+      ? reporter.aside(String(url), send, apart)
+      : reporter.withinAction(key, send);
   };
 
 // ─── A turn's first visible output ──────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import { isConversationKey, makeConversationPatcher } from "./conversation-live.
 import { invalidationsFor } from "./event-scope.ts";
 import { makeInboxPatcher, sessionsButPatched } from "./inbox-live.ts";
 import { signedInOptions } from "./sign-in.ts";
+import { liveUpdate } from "./telemetry.ts";
 import { loginWalk, type TrpcProxy, useTRPC, useTRPCClient } from "./trpc.ts";
 
 /**
@@ -88,8 +89,11 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
       return;
     }
     const [first] = members;
-    first?.apply(event);
-    for (const member of members) member.onEvent?.(event);
+    // What an event reads, and the refetches it starts, are a trace of their own (SLNT-1408).
+    liveUpdate(() => {
+      first?.apply(event);
+      for (const member of members) member.onEvent?.(event);
+    });
     // The account was removed from its organization: nothing more will be said to it.
     if (event.type === "user" && event.facet === "access") stop();
   };
@@ -107,7 +111,7 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
         attempt = 0;
         if (openedOnce) {
           const [first] = members;
-          first?.reconnected();
+          liveUpdate(() => first?.reconnected());
         }
         openedOnce = true;
       },

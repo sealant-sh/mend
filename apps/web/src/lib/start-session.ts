@@ -155,6 +155,9 @@ const settleStart = async (
   place.settle(sessionId);
 };
 
+/** A start as its trace reads it (SLNT-1408). */
+const START_SESSION = { name: "start session", op: "mend.web.session" } as const;
+
 /**
  * Start a session without waiting for Mend (SLNT-1196), from wherever one starts. Its page opens
  * at once at the start's own address (or in the tab that started it), with the first message and
@@ -166,7 +169,7 @@ const settleStart = async (
 export const startInstantly = (place: StartPlace, start: InstantStart): Promise<void> =>
   // One trace from the person's start to the session's page (SLNT-1356): the start's request is
   // made in this action's first step, so it carries the action's trace to Mend's server.
-  traceAction("mend.web.session.start", { "mend.harness": start.harness }, async (action) => {
+  traceAction(START_SESSION, { "mend.harness": start.harness }, async (action) => {
     const sentAt = start.now ?? new Date();
     beginStart({
       draftId: start.draftId,

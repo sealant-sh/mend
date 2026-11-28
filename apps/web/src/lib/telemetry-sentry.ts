@@ -28,8 +28,9 @@ import {
 import type { AnyRouter } from "@tanstack/react-router";
 import { isTRPCClientError } from "@trpc/client";
 
+import { procedureSpan } from "./procedure-phrases.ts";
 import type { BrowserTelemetry } from "./telemetry-config.ts";
-import type { Action, Awaiting } from "./telemetry.ts";
+import type { Action, ActionName, Awaiting } from "./telemetry.ts";
 
 type Integration = Exclude<NonNullable<BrowserOptions["integrations"]>, Function>[number];
 
@@ -79,16 +80,6 @@ export const backgroundRead = (url: string): boolean => {
 
 /** The name of a tRPC request, however many calls it batches: the route, never what it carries. */
 const TRPC_REQUEST = "/trpc/:procedures";
-
-/**
- * A procedure's span, `trpc sessions.inbox_row`: its router and procedure, each part in snake
- * case, the shape the server's procedure spans take (`mend.web.<router>.<procedure>`, SLNT-1407).
- */
-export const procedureSpanName = (procedure: string): string =>
-  `trpc ${procedure
-    .split(".")
-    .map((part) => part.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase())
-    .join(".")}`;
 
 const stringAttribute = (attributes: Readonly<Record<string, unknown>>, key: string) => {
   const value = attributes[key];
@@ -329,6 +320,7 @@ const traceShape = (): Integration => ({
     });
     client.on("spanStart", (span) => {
       nameAtStart(span);
+      openPage(span);
       const parent = endedParent;
       endedParent = undefined;
       if (parent !== undefined && getRootSpan(span) === span) {
@@ -339,7 +331,10 @@ const traceShape = (): Integration => ({
       }
       startProcedures(span);
     });
-    client.on("spanEnd", endProcedures);
+    client.on("spanEnd", (span) => {
+      endProcedures(span);
+      closePage(span);
+    });
     // Registered after `browserTracingIntegration`'s own, which keeps the ended span's trace.
     client.on("beforeIdleSpanEnd", () => {
       getCurrentScope().setPropagationContext(freshTrace());
@@ -358,13 +353,49 @@ const nameAtStart = (span: Span): void => {
   if (named.name !== name) span.updateName(named.name);
 };
 
+/** The page load or navigation running now, and the reads it has made: none once it ends. */
+let page: { readonly span: Span; readonly reads: Set<string> } | null = null;
+
+const openPage = (span: Span): void => {
+  const op = stringAttribute(spanToJSON(span).attributes ?? {}, "sentry.op");
+  if (op === "pageload" || op === "navigation") page = { span, reads: new Set() };
+};
+
+const closePage = (span: Span): void => {
+  if (page?.span === span) page = null;
+};
+
+/**
+ * Whether a call repeats a read the running page load or navigation already made, the same
+ * procedure with the same input: a poll or a refetch, not the page fetching what it shows. A
+ * repeat goes out in a trace of its own, so it never holds the page's span open (SLNT-1408).
+ */
+export const repeatsPageRead = (call: {
+  readonly type: string;
+  readonly path: string;
+  readonly input: unknown;
+}): boolean => {
+  if (page === null || call.type !== "query") return false;
+  let key: string;
+  try {
+    key = `${call.path} ${JSON.stringify(call.input) ?? ""}`;
+  } catch {
+    // An input JSON can't write (a bigint) is never told apart: the call stays the page's.
+    return false;
+  }
+  if (page.reads.has(key)) return true;
+  page.reads.add(key);
+  return false;
+};
+
 /** Each tRPC request's span's procedure spans, while it runs. */
 const procedureSpans = new WeakMap<Span, ReadonlyArray<Span>>();
 
 /**
- * A tRPC request's span gets one child span for each procedure it carries, named
- * `trpc <router>.<procedure>`. Its op is `rpc.client`, not `http.client`: Sentry's request views
- * count every `http.client` span as a request of its own, and a batch is one.
+ * A tRPC request's span gets one child span for each procedure it carries, named by what the call
+ * does (`load session detail`, `procedure-phrases.ts`) and filed under its area
+ * (`mend.web.session`), never `http.client`: Sentry's request views count every `http.client` span
+ * as a request of its own, and a batch is one.
  */
 const startProcedures = (span: Span): void => {
   const { attributes } = spanToJSON(span);
@@ -376,8 +407,7 @@ const startProcedures = (span: Span): void => {
     span,
     procedures.map((procedure) =>
       startInactiveSpan({
-        name: procedureSpanName(procedure),
-        op: "rpc.client",
+        ...procedureSpan(procedure),
         parentSpan: span,
         attributes: { "rpc.system": "trpc", "rpc.method": procedure },
       }),
@@ -399,11 +429,12 @@ const endProcedures = (span: Span): void => {
 };
 
 /**
- * Run `send`, a request leaving, in a trace of its own when it only repeats a background read
- * (`BACKGROUND_READS`); in the page's current span otherwise.
+ * Run `send`, a request leaving, in a trace of its own when it is a live update (`apart`: an
+ * event's reads, a poll, a refetch) or only repeats a background read (`BACKGROUND_READS`); in the
+ * page's current span otherwise.
  */
-export const aside = <A>(url: string, send: () => A): A => {
-  if (!backgroundRead(url)) return send();
+export const aside = <A>(url: string, send: () => A, apart = false): A => {
+  if (!apart && !backgroundRead(url)) return send();
   let result: { readonly value: A } | undefined;
   // `startNewTrace` given a promise keeps its scope until the promise settles: only the request's
   // synchronous start runs inside it.
@@ -562,12 +593,12 @@ const activeFor = <A>(span: Span, step: () => A): A => {
  * load or of the navigation it happened during. Its span is active only while its own steps run.
  */
 export const traceAction = async <A>(
-  name: string,
+  { name, op }: ActionName,
   attributes: Readonly<Record<string, string>>,
   run: (action: Action) => Promise<A>,
 ): Promise<A> => {
   const span = startNewTrace(() =>
-    startInactiveSpan({ name, op: "mend.action", attributes, forceTransaction: true }),
+    startInactiveSpan({ name, op, attributes, forceTransaction: true }),
   );
   const { traceId, spanId } = span.spanContext();
   actions.set(spanId, span);
@@ -611,8 +642,8 @@ export const firstVisibleOutput = (turnId: string, waited: Awaiting): void => {
   requestAnimationFrame(() => {
     startNewTrace(() => {
       startInactiveSpan({
-        name: "mend.web.turn.first_visible_output",
-        op: "mend.ui",
+        name: "show first agent output",
+        op: "mend.web.turn",
         startTime: waited.since,
         forceTransaction: true,
         attributes: {

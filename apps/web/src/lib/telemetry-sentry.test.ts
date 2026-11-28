@@ -20,7 +20,7 @@ import {
   backgroundRead,
   currentAction,
   firstVisibleOutput,
-  procedureSpanName,
+  repeatsPageRead,
   reportCaught,
   routeTemplate,
   sentryOptions,
@@ -147,6 +147,18 @@ describe("the browser's Sentry client", () => {
       },
     }).end();
     await answered(`/trpc/sessions.sendMessage?batch=1&input=${CANARY}`, { method: "POST" });
+    // A read whose input is a sign-in code, repeated during a page and sent as a live update: the
+    // repeat's key stays in the page's memory, never in a span.
+    await startSpan({ name: "/settings/devices", op: "navigation" }, async () => {
+      const read = { type: "query", path: "devices.cliAuthRequest", input: { code: CANARY } };
+      repeatsPageRead(read);
+      expect(repeatsPageRead(read)).toBe(true);
+      await aside(
+        "/trpc/devices.cliAuthRequest",
+        () => answered("/trpc/devices.cliAuthRequest", { method: "POST" }),
+        true,
+      );
+    });
     reportCaught(new Error(`clone failed: token=${CANARY} (Authorization: Bearer ${CANARY})`));
     await flush(2_000);
 
@@ -156,7 +168,7 @@ describe("the browser's Sentry client", () => {
     expect(everything).toContain("/sessions/s1");
     expect(everything).toContain("GET /api/resources/r1");
     expect(everything).toContain("click in SessionRow");
-    expect(everything).toContain("trpc sessions.send_message");
+    expect(everything).toContain("submit message");
     expect(everything).not.toContain(CANARY);
     expect(everything).not.toContain("canary0secret");
   });
@@ -184,7 +196,8 @@ describe("an action and what follows it", () => {
   it("carries its trace on a call made after an await only through `within`", async () => {
     requests.length = 0;
     let ref: TraceRef | null = null;
-    await traceAction("mend.web.message.send", { "mend.session_id": "s1" }, async (action) => {
+    const send = { name: "send message", op: "mend.web.message" };
+    await traceAction(send, { "mend.session_id": "s1" }, async (action) => {
       ref = action.ref;
       // The outbox sends in turn: the request leaves after an await.
       await Promise.resolve();
@@ -202,7 +215,8 @@ describe("an action and what follows it", () => {
   it("names the action a call is made in even when its step starts a navigation's span", async () => {
     let seen: string | null = "none";
     let ref: TraceRef | null = null;
-    await traceAction("mend.web.session.start", {}, async (action) => {
+    const start = { name: "start session", op: "mend.web.session" };
+    await traceAction(start, {}, async (action) => {
       ref = action.ref;
       // A start shows its page first: the router's navigation span becomes the page's active one.
       const navigation = startInactiveSpan({ name: "/sessions/$sessionId", op: "navigation" });
@@ -302,7 +316,8 @@ describe("an action and what follows it", () => {
           ? parsed.items
           : [];
       })
-      .find((item) => item.name === "mend.web.turn.first_visible_output");
+      .find((item) => item.name === "show first agent output");
+    expect(span?.attributes["sentry.op"]?.value).toBe("mend.web.turn");
     expect(span?.attributes["mend.turn_id"]?.value).toBe("turn-1");
     expect(span?.trace_id).not.toBe(ref.traceId);
     expect(span?.links?.[0]?.trace_id).toBe(ref.traceId);
@@ -311,7 +326,7 @@ describe("an action and what follows it", () => {
 });
 
 describe("each trace covers one thing the page did", () => {
-  it("gives a tRPC request one child span per procedure, named for it", async () => {
+  it("gives a tRPC request one child span per procedure, named for what it does", async () => {
     sent.length = 0;
     await answered("/trpc/sessions.inboxRow,changes.stats?batch=1&input=%7B%7D", {
       method: "POST",
@@ -325,12 +340,12 @@ describe("each trace covers one thing the page did", () => {
     // The trace's root name, as every span of it repeats it, is the request's route too.
     expect(attribute(request, "sentry.segment.name")).toBe("POST /trpc/:procedures");
     const procedures = spans.filter((span) => span.parent_span_id === request?.span_id);
-    expect(procedures.map((span) => span.name).toSorted()).toEqual([
-      "trpc changes.stats",
-      "trpc sessions.inbox_row",
+    const read = procedures.map((span) => `${span.name} · ${String(attribute(span, "sentry.op"))}`);
+    expect(read.toSorted((a, b) => a.localeCompare(b))).toEqual([
+      "load change stats · mend.web.change",
+      "load inbox row · mend.web.session",
     ]);
     for (const procedure of procedures) {
-      expect(attribute(procedure, "sentry.op")).toBe("rpc.client");
       expect(attribute(procedure, "rpc.system")).toBe("trpc");
       expect(procedure.end_timestamp).toBe(request?.end_timestamp);
     }
@@ -441,12 +456,33 @@ describe("each trace covers one thing the page did", () => {
     expect(moved?.attributes["sentry.description"]).toBe("layout shift");
   });
 
-  it("names a procedure's span by router and procedure in snake case", () => {
-    expect(procedureSpanName("sessions.inboxRow")).toBe("trpc sessions.inbox_row");
-    expect(procedureSpanName("platform.machine")).toBe("trpc platform.machine");
-    expect(procedureSpanName("settings.agentLogins.listAll")).toBe(
-      "trpc settings.agent_logins.list_all",
-    );
+  it("sends a read the open page already made in a trace of its own, and nothing after the page", async () => {
+    requests.length = 0;
+    const detail = { type: "query", path: "sessions.detail", input: { id: "s1" } };
+    let running = "none";
+    await startSpan({ name: "/sessions/$sessionId", op: "navigation" }, async (span) => {
+      running = span.spanContext().traceId;
+      // The page's first read of each is its own; a repeat (a refetch, a poll) is not.
+      expect(repeatsPageRead(detail)).toBe(false);
+      expect(repeatsPageRead({ ...detail, input: { id: "s2" } })).toBe(false);
+      expect(repeatsPageRead(detail)).toBe(true);
+      // A change is never a repeat, nor an input JSON can't write.
+      const send = { type: "mutation", path: "sessions.sendMessage", input: { id: "s1" } };
+      expect(repeatsPageRead(send)).toBe(false);
+      expect(repeatsPageRead(send)).toBe(false);
+      expect(repeatsPageRead({ type: "query", path: "a.b", input: { n: 1n } })).toBe(false);
+      await aside(
+        "/trpc/sessions.detail",
+        () => fetch("/trpc/sessions.detail", { method: "POST" }),
+        true,
+      );
+      await aside("/trpc/sessions.pages", () => fetch("/trpc/sessions.pages", { method: "POST" }));
+    });
+    const [repeat, first] = requests.map((each) => each.headers.get("traceparent")?.split("-")[1]);
+    expect(repeat).not.toBe(running);
+    expect(first).toBe(running);
+    // Once the page's span has ended, no read is counted against it.
+    expect(repeatsPageRead(detail)).toBe(false);
   });
 
   it("names a page by URL template: a splat as `*`, an index without its slash", () => {
