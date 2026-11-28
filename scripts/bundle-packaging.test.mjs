@@ -801,6 +801,23 @@ test("hands the worker the host VM directories only when Mend names host-vm", as
       ),
     /SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS is unset/,
   );
+  // Apple Silicon mac-vmd uses host APFS bind paths instead of named VM volumes in SEALANT_DOCKER_VOLUME_MAPPINGS.
+  const macVmdEnv = {
+    ...subnets,
+    MEND_SESSION_RUNTIMES: "host-vm,docker",
+    SEALANT_HOST_VM_BACKEND: "mac-vmd",
+    SEALANT_HOST_VM_IMAGE_HOST_PATH: "/Users/dev/Library/Application Support/Mend/vm/inst1/images",
+    SEALANT_HOST_VM_DATA_HOST_PATH: "/Users/dev/Library/Application Support/Mend/vm/inst1/data",
+    SEALANT_MAC_VMD_PORT: "7422",
+    SEALANT_MAC_VMD_TOKEN_FILE: "/run/sealant-vmd/token",
+    SEALANT_MAC_VMD_TOKEN_HOST_PATH: "/Users/dev/.config/mend/vmd-token",
+    SEALANT_MAC_VMD_NETWORK: "mend-vmd-link",
+  };
+  assert.deepEqual(hostVmEnvironment(macVmdEnv, false), dirs);
+  assert.throws(
+    () => hostVmEnvironment({ ...macVmdEnv, SEALANT_MAC_VMD_PORT: "" }, false),
+    /SEALANT_MAC_VMD_PORT is unset/,
+  );
 });
 
 test("each product's processes report to their own Sentry project, and none without a DSN", async () => {
