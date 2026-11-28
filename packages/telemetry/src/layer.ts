@@ -7,6 +7,7 @@ import { ErrorReporter, makeSentryReporter, type SentryReporterOptions } from ".
 import { quietIdlePasses } from "./quiet-passes.ts";
 import { scrubbingSerialization } from "./scrub.ts";
 import { type TelemetrySettings, TelemetrySettingsError, telemetrySettings } from "./settings.ts";
+import { reportStrayCall } from "./stray-calls.ts";
 import { linkingRoots, tracingOff } from "./trace-shape.ts";
 
 export interface TelemetryService {
@@ -89,13 +90,43 @@ const parentAsSpan = (
   addLinks: () => undefined,
 });
 
-/** `tracer` without wrapper spans (`isWrapperSpan`): each becomes its parent. */
+/**
+ * The SDK's wrappers that had no parent (SLNT-1404): never exported, and never a parent. Their
+ * children start the trace, so a call made outside every span of Mend's is a root named by its
+ * route (`GET /v1/runs/:runId`), still joined to sealant's side, never `sealant.sdk.runs.get_run`.
+ */
+const elided = new WeakSet<Tracer.AnySpan>();
+
+/** `options` with no parent when the one it names was elided. */
+const pastElided = (
+  options: Parameters<Tracer.Tracer["span"]>[0],
+): Parameters<Tracer.Tracer["span"]>[0] =>
+  Option.isSome(options.parent) && elided.has(options.parent.value)
+    ? { ...options, parent: Option.none() }
+    : options;
+
+/**
+ * `tracer` without wrapper spans (`isWrapperSpan`): each becomes its parent, and an SDK wrapper
+ * with none is elided (`elided`). Either way the call is said when it had no Mend span to serve
+ * (`reportStrayCall`), as is a `SealantClient` call that starts a trace of its own.
+ */
 export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
   Tracer.make({
-    span: (options) =>
-      isWrapperSpan(options.name) && Option.isSome(options.parent)
-        ? parentAsSpan(options.parent.value, options)
-        : tracer.span(options),
+    span: (given) => {
+      const options = pastElided(given);
+      if (isWrapperSpan(options.name)) {
+        if (Option.isSome(options.parent)) return parentAsSpan(options.parent.value, options);
+        if (options.name.startsWith("sealant.sdk.")) {
+          reportStrayCall(options.name, { named: true });
+          const span = Tracer.nativeTracer.span(options);
+          elided.add(span);
+          return span;
+        }
+      } else if (options.name.startsWith("SealantClient") && Option.isNone(options.parent)) {
+        reportStrayCall(options.name);
+      }
+      return tracer.span(options);
+    },
     ...(tracer.context === undefined ? {} : { context: tracer.context }),
   });
 

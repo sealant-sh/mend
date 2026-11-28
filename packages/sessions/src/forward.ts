@@ -386,6 +386,14 @@ const makeForwardAdapter = Effect.gen(function* () {
       };
 
       return yield* dial.pipe(
+        // The dial, not the forward's life: in a caller's trace when it has one, else a trace of
+        // its own, linked to the socket or the detached work that asked (SLNT-1404).
+        Effect.withSpan("mend.workspace.dial_forward", {
+          attributes: {
+            "sealant.workspace_id": target.workspaceId,
+            "mend.forward_purpose": options.purpose,
+          },
+        }),
         Effect.map(({ bytes, arrival }): ForwardConnection => ({ bytes, record: ready(arrival) })),
         Effect.onExit((exit) =>
           Exit.isSuccess(exit)

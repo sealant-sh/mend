@@ -9,6 +9,7 @@ import {
   withSealantRequestPriority,
   type SealantRequestPriority,
 } from "@mend/sealant";
+import { inOwnTrace } from "@mend/telemetry";
 import { Deferred, Effect, Exit, Scope } from "effect";
 
 import { ForwardAdapter } from "../forward.ts";
@@ -75,7 +76,11 @@ export const makeHands = Effect.fnUntraced(function* (
 
   const dial = (screen: Screen) =>
     Effect.gen(function* () {
-      const dialled = yield* dialScreen(screen);
+      // Dialling is a trace of its own (SLNT-1404); the hand it opens, whose loops last the
+      // screen, is not: they are forked outside this span.
+      const dialled = yield* dialScreen(screen).pipe(
+        inOwnTrace("mend.screen.open_hand", { attributes: { "mend.screen_id": screen.id } }),
+      );
       if (dialled === null) return null;
       return yield* openHand({
         bytes: dialled.bytes,

@@ -21,6 +21,7 @@ import {
   screenActionNote,
 } from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
+import { detachTrace, inOwnTrace } from "@mend/telemetry";
 import { Clock, Deferred, Effect, Fiber, Layer, Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -455,7 +456,17 @@ export const ScreensLive: Layer.Layer<
             yield* Effect.logWarning(
               "screen: not signed for again at boot · starting it over",
             ).pipe(Effect.annotateLogs({ screenId: screen.id }));
-            const restart = yield* Effect.forkIn(restarted(screen), scope);
+            // Started over in a trace of its own, linked to the boot: the start can outlast the
+            // boot's wait, and the screen it starts outlasts both (SLNT-1404).
+            const restart = yield* Effect.forkIn(
+              restarted(screen).pipe(
+                inOwnTrace("mend.screen.start_over", {
+                  attributes: { "mend.screen_id": screen.id },
+                }),
+                detachTrace,
+              ),
+              scope,
+            );
             yield* Effect.asVoid(Effect.timeoutOption(Fiber.await(restart), STARTED_WITHIN_MS));
           });
 
