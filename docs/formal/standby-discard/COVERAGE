@@ -215,7 +215,13 @@
 # read and a deferred flush nobody waits for (`runDeferredDetached`). Tracing only; no action
 # changes. --quick tlx run at 106695c06f: every row as expected.
 # e5ec67df44 is the same branch later: engine.ts has not changed since 106695c06f.
-sync e5ec67df44d96e8f6d24df1f7ca31d3d738469df
+# 97c74af9fe (SLNT-1404's second round, on main at 8b6129db3c) gives detached work a trace of its
+# own where it called sealant outside any span: the harness warm-up (`forkHarnessWarmup`), each
+# leftover the boot sweep checks (`sweepLeftovers`), the supervisor's pick-up of its run
+# (`superviseExisting`), the screen beside the agent (`screenBesideAgent`) and the boot's login
+# reconcile. Tracing only: no hot-pool, claim, retire, drain or session-process call changes, so
+# no action changes. Full tlx run at 97c74af9fe: every row as expected.
+sync 97c74af9fe9574921aef319f33b9129700085876
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
