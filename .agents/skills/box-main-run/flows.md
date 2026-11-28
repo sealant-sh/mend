@@ -3558,7 +3558,13 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   timer's pass that did nothing (no `sweep retirements`, `capture reaper` or
   `observe external agents` root whose only children are `SELECT` queries); and the session's own
   background work (`settle run`, `record first output`, `record process end`, `mend.job.process` for
-  `name-session`) shows as roots carrying a link to the start's launch.
+  `name-session`) shows as roots carrying a link to the start's launch. In project 2 over the same
+  window (SLNT-1405), no span lasts more than 10 minutes, however long a session ran: sealant's
+  `GET /v1/sessions/:sessionId/output/stream` ends with status 200 within a second of opening, and
+  the stream's end reads as a root `sealant.session — end session output stream` linked to it
+  (`sealant.output.outcome` `settled` or `client_closed`); a terminal's
+  `GET /v1/sessions/:sessionId/attach` ends with status 101 as it connects, and each keystroke is a
+  short `sealant.daemon.write_session_input` root linked to it.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/server/`, `apps/web/src/lib/telemetry.ts`,
