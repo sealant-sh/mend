@@ -16,6 +16,7 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import type { PersonSessionOptions, ProcessUser, SealantPlatformError } from "@mend/sealant";
+import { untraced } from "@mend/telemetry";
 import type { InteractiveSession, Workspace, WorkspaceExecResult } from "@sealant/sdk";
 import { Effect, Option, Schema, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
@@ -271,7 +272,10 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
       yield* processes.setSealantSessionId(row.id, pty.id, SealantRunId.make(pty.runId));
       yield* processes.setStatus(row.id, "running");
       yield* deps.watch({ ...row, sealantSessionId: pty.id, status: "running" });
-      yield* deps.fork(follow(starting, row, pty));
+      // The screen's output lives as long as the screen: built inside the fork and untraced, so
+      // the SDK continues no span of the start's with it and the stream sends no trace header
+      // (SLNT-1404). What it reports writes the screen's life; nothing here is a unit of work.
+      yield* deps.fork(untraced(Effect.suspend(() => follow(starting, row, pty))));
       return starting;
     });
 

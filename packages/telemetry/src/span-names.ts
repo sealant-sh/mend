@@ -81,6 +81,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "mend.screen.start": ["mend.screen.start", "start session screen"],
   "mend.screen.boot": ["mend.screen.boot", "boot screen after restart"],
   "mend.screen.open_hand": ["mend.screen.open_hand", "open screen control hand"],
+  "mend.screen.start_over": ["mend.screen.start_over", "start screen over at boot"],
   "mend.workspace.check_leftover": ["mend.workspace.check_leftover", "check leftover workspace"],
   "mend.workspace.dial_forward": ["mend.workspace.dial_forward", "dial workspace port forward"],
   "mend.session.open_output": ["mend.session.open_output", "open agent output"],

@@ -76,7 +76,11 @@ export const makeHands = Effect.fnUntraced(function* (
 
   const dial = (screen: Screen) =>
     Effect.gen(function* () {
-      const dialled = yield* dialScreen(screen);
+      // Dialling is a trace of its own (SLNT-1404); the hand it opens, whose loops last the
+      // screen, is not: they are forked outside this span.
+      const dialled = yield* dialScreen(screen).pipe(
+        inOwnTrace("mend.screen.open_hand", { attributes: { "mend.screen_id": screen.id } }),
+      );
       if (dialled === null) return null;
       return yield* openHand({
         bytes: dialled.bytes,
@@ -101,15 +105,8 @@ export const makeHands = Effect.fnUntraced(function* (
         owned.delete(own);
         return Scope.close(own, Exit.void);
       });
-      // Dialling is a trace of its own; holding the hand, which lasts the screen, is not.
       const exit = yield* Effect.exit(
-        Scope.provide(
-          dial(screen).pipe(
-            withSealantRequestPriority(dialPriority),
-            inOwnTrace("mend.screen.open_hand", { attributes: { "mend.screen_id": screen.id } }),
-          ),
-          own,
-        ),
+        Scope.provide(dial(screen).pipe(withSealantRequestPriority(dialPriority)), own),
       );
       const hand = Exit.isSuccess(exit) ? exit.value : null;
       if (hand === null) {

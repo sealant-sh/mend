@@ -121,8 +121,9 @@ export const inOwnTrace =
  */
 export const detachTrace = <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
   // Where the work was cut loose, for a call it makes outside any span (`reportStrayCall`). Taken
-  // now, while the code that forks it is on the stack; V8 formats it only if it is read.
-  const site = forkSite();
+  // now, while the code that forks it is on the stack; V8 formats it only if it is read. Not
+  // taken by a process that does not trace, which has no warning to give.
+  const site = Fiber.getCurrent()?.getRef(Tracing) === false ? undefined : forkSite();
   return Effect.flatMap(currentOrigin, (current) =>
     Effect.updateContext(self, (context: Context.Context<R>) => {
       const services = new Map(context.mapUnsafe);
@@ -144,8 +145,10 @@ export const DetachedAt = Context.Reference<Error | undefined>("@mend/telemetry/
 /** How many frames of the forking code `DetachedAt` keeps. */
 const FORK_FRAMES = 16;
 
-const forkSite = (): Error => {
+const forkSite = (): Error | undefined => {
   const limit = Error.stackTraceLimit;
+  // Stack traces turned off for the process (as Effect honours too): none taken here either.
+  if (limit === 0) return undefined;
   Error.stackTraceLimit = FORK_FRAMES;
   const site = new Error("detached here");
   Error.stackTraceLimit = limit;

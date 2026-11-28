@@ -73,6 +73,8 @@ const startsTraceAt = (fiber: Fiber.Fiber<unknown, unknown>): boolean =>
  * `Effect.fn` chain to name when `named` is set, it says nothing.
  */
 export const reportStrayCall = (call: string, options: { readonly named?: boolean } = {}): void => {
+  // Past the bound nothing more is said, so nothing is formatted either.
+  if (said.size >= REMEMBERED) return;
   const fiber = Fiber.getCurrent();
   if (fiber === undefined || !startsTraceAt(fiber)) return;
   const chain = chainOf(fiber.getRef(References.CurrentStackFrame));
@@ -80,7 +82,7 @@ export const reportStrayCall = (call: string, options: { readonly named?: boolea
   const detachedAt = forkedFrom(fiber.getRef(DetachedAt));
   if (detachedAt !== undefined) chain.unshift(`detached at ${detachedAt}`);
   const key = `${call} ${chain.join(" < ")}`;
-  if (said.has(key) || said.size >= REMEMBERED) return;
+  if (said.has(key)) return;
   said.add(key);
   Effect.runForkWith(fiber.context)(
     Effect.logWarning("telemetry: a sealant call outside any span starts its own trace").pipe(
