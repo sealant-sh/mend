@@ -3,6 +3,7 @@ import { Option, Schema } from "effect";
 
 import {
   macHostEligibilityFailure,
+  macVmdHelperFailure,
   renderMacHostVmOverlay,
   type ServerMacHostVm,
 } from "./server-host-vm-mac.ts";
@@ -130,6 +131,10 @@ export interface HostVmProbeRuntime {
   readonly osRelease?: string;
   /** Numeric user id for `gui/<uid>` launchd checks on macOS. */
   readonly uid?: number;
+  /** Home directory on macOS, where an installed `sealant-vmd` helper is looked for. */
+  readonly homeDir?: string;
+  /** `MEND_MAC_VMD_BUNDLE` on macOS: a local helper bundle setup installs in place of a download. */
+  readonly macVmdBundlePath?: string;
   /** Whether /dev/kvm is on this machine; absent, setup never looks (`ServerSetupRuntime`). */
   readonly kvmDevice?: () => boolean;
   readonly run: (
@@ -245,8 +250,9 @@ const isolatedGatewayFailure = async (
  * - On Linux: `/dev/kvm`, `vm-runner --self-test` (KVM, TUN, nftables, Landlock, Cloud Hypervisor),
  *   and Docker `gateway_mode_ipv4=isolated`.
  * - On Apple Silicon macOS (when `runtime.arch` is supplied): macOS >= 14, local Docker context,
- *   active `gui/<uid>` launchd domain, `vm-runner --self-test --vmm-backend mac-vmd` (TUN +
- *   nftables, no `/dev/kvm`), and Docker `gateway_mode_ipv4=isolated`.
+ *   active `gui/<uid>` launchd domain, a `sealant-vmd` helper setup can install (a local bundle, a
+ *   pinned download, or the release already installed), `vm-runner --self-test --vmm-backend
+ *   mac-vmd` (TUN + nftables, no `/dev/kvm`), and Docker `gateway_mode_ipv4=isolated`.
  */
 export const observeHostVm = async (
   runtime: HostVmProbeRuntime,
@@ -269,6 +275,8 @@ export const observeHostVm = async (
       host.endpoint,
     );
     if (eligibility !== null) return { _tag: "unavailable", observed: eligibility };
+    const helper = macVmdHelperFailure(runtime);
+    if (helper !== null) return { _tag: "unavailable", observed: helper };
     const selfTest = await runtime.run(
       "docker",
       [

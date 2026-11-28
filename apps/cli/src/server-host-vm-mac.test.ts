@@ -8,8 +8,10 @@ import {
   ensureMacHostVmInstalled,
   MAC_VMD_DATA_SENTINEL,
   MAC_VMD_NETWORK,
+  MAC_VMD_RELEASE_VERSION,
   macHostVmPaths,
   type MacHostVmRuntime,
+  macVmdHelperFailure,
   observeMacVmdStatusLines,
   parseMacHostVmField,
   removeMacHostVm,
@@ -18,7 +20,12 @@ import {
   type ServerMacHostVm,
   upgradeMacHostVm,
 } from "./server-host-vm-mac.ts";
-import { hostVmChoiceLine, observeHostVm, renderHostVmOverlay } from "./server-host-vm.ts";
+import {
+  hostVmChoice,
+  hostVmChoiceLine,
+  observeHostVm,
+  renderHostVmOverlay,
+} from "./server-host-vm.ts";
 
 const tempRoots: Array<string> = [];
 const makeTempDir = (): string => {
@@ -105,7 +112,87 @@ describe("macOS host-vm overlay and LaunchAgent plist", () => {
   });
 });
 
+/** Install the pinned helper release under `homeDir` as setup leaves it: artifacts plus `current`. */
+const installHelperRelease = (homeDir: string): void => {
+  const paths = macHostVmPaths(homeDir, path.join(homeDir, ".config", "mend"), "unused0");
+  const releaseDir = path.join(paths.vmdReleasesDir, MAC_VMD_RELEASE_VERSION);
+  fs.mkdirSync(releaseDir, { recursive: true });
+  for (const name of ["sealant-vmd", "sealant-vz-worker", "Image"])
+    fs.writeFileSync(path.join(releaseDir, name), "bin");
+  fs.symlinkSync(releaseDir, paths.vmdCurrentLink);
+};
+
 describe("observeHostVm on Apple Silicon macOS", () => {
+  /** An eligible Apple Silicon Mac whose self-test and isolated-gateway check pass. */
+  const passingMac = (
+    calls: Array<readonly [string, ReadonlyArray<string>]>,
+    helper: { readonly homeDir: string; readonly macVmdBundlePath?: string },
+  ) => ({
+    platform: "darwin" as const,
+    arch: "arm64",
+    osRelease: "24.2.0",
+    uid: 501,
+    ...helper,
+    run: async (command: string, args: ReadonlyArray<string>) => {
+      calls.push([command, args]);
+      if (command === "launchctl") return { status: 0, stdout: "gui/501 = {}", stderr: "" };
+      if (args.includes("--self-test"))
+        return { status: 0, stdout: `${MAC_SELF_TEST_PASSED}\n`, stderr: "" };
+      if (args[2] === "version") return { status: 0, stdout: "29.7.2\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    randomBytes: (size: number) => Buffer.alloc(size, 0xaa),
+  });
+  const orbstack = {
+    context: "orbstack",
+    endpoint: "unix:///Users/dev/.orbstack/run/docker.sock",
+    offline: false,
+  };
+
+  it("offers docker alone on a fresh Mac with no helper to install, before running the self-test", async () => {
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const result = await observeHostVm(passingMac(calls, { homeDir: makeTempDir() }), orbstack);
+
+    expect(result).toEqual({
+      _tag: "unavailable",
+      observed: expect.stringContaining(
+        `sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet`,
+      ),
+    });
+    expect(hostVmChoice(result)).toEqual({ sessionRuntime: "docker" });
+    expect(hostVmChoiceLine(result)).toContain("offering docker runtime");
+    expect(calls.some(([, args]) => args.includes("--self-test"))).toBe(false);
+  });
+
+  it("offers host-vm when MEND_MAC_VMD_BUNDLE names a local bundle", async () => {
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const result = await observeHostVm(
+      passingMac(calls, { homeDir: makeTempDir(), macVmdBundlePath: "/tmp/sealant-vmd.tar.gz" }),
+      orbstack,
+    );
+    expect(result).toEqual({ _tag: "passed", backend: "mac-vmd" });
+  });
+
+  it("offers host-vm when the pinned helper release is already installed", async () => {
+    const homeDir = makeTempDir();
+    installHelperRelease(homeDir);
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+    expect(await observeHostVm(passingMac(calls, { homeDir }), orbstack)).toEqual({
+      _tag: "passed",
+      backend: "mac-vmd",
+    });
+  });
+
+  it("finds a helper to install once the release's SHA-256 is pinned, and only then without one", () => {
+    const homeDir = makeTempDir();
+    expect(macVmdHelperFailure({ homeDir }, "ab".repeat(32))).toBeNull();
+    expect(macVmdHelperFailure({ homeDir }, "")).toContain("is not installed on this Mac");
+    // A release directory `current` does not point at is not installed: setup would download it.
+    installHelperRelease(homeDir);
+    fs.rmSync(macHostVmPaths(homeDir, homeDir, "unused0").vmdCurrentLink);
+    expect(macVmdHelperFailure({ homeDir }, "")).not.toBeNull();
+  });
+
   it("passes with mac-vmd self-test (no /dev/kvm) and isolated gateway on Apple Silicon macOS >= 14", async () => {
     const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
     const result = await observeHostVm(
@@ -114,6 +201,8 @@ describe("observeHostVm on Apple Silicon macOS", () => {
         arch: "arm64",
         osRelease: "24.2.0",
         uid: 501,
+        homeDir: makeTempDir(),
+        macVmdBundlePath: "/tmp/sealant-vmd.tar.gz",
         run: async (command, args) => {
           calls.push([command, args]);
           if (command === "launchctl") return { status: 0, stdout: "gui/501 = {}", stderr: "" };
