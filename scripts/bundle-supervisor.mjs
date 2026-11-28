@@ -71,7 +71,7 @@ const parseConfiguration = async () => {
   await Promise.all([
     mkdir(STORE_ROOT, { recursive: true }),
     mkdir(SOCKET_ROOT, { recursive: true }),
-    ...(vmRoots
+    ...(vmRoots || process.env.SEALANT_HOST_VM_BACKEND?.trim() === "mac-vmd"
       ? [VM_IMAGES_ROOT, VM_DATA_ROOT].map((root) => mkdir(root, { recursive: true }))
       : []),
     mkdir("/var/lib/mend/config", { recursive: true }),
@@ -147,12 +147,30 @@ export const namesHostVm = (environment) =>
  * @param {boolean} vmRoots whether SEALANT_DOCKER_VOLUME_MAPPINGS maps both VM roots
  * @returns {Record<string, string>}
  */
+const MAC_VMD_REQUIRED_ENV = [
+  "SEALANT_HOST_VM_IMAGE_HOST_PATH",
+  "SEALANT_HOST_VM_DATA_HOST_PATH",
+  "SEALANT_MAC_VMD_PORT",
+  "SEALANT_MAC_VMD_TOKEN_FILE",
+  "SEALANT_MAC_VMD_TOKEN_HOST_PATH",
+  "SEALANT_MAC_VMD_NETWORK",
+];
+
 export const hostVmEnvironment = (environment, vmRoots) => {
   if (!namesHostVm(environment)) return {};
-  if (!vmRoots)
+  const macVmd = environment.SEALANT_HOST_VM_BACKEND?.trim() === "mac-vmd";
+  if (macVmd) {
+    const missing = MAC_VMD_REQUIRED_ENV.filter((name) => (environment[name]?.trim() ?? "") === "");
+    if (missing.length > 0) {
+      throw new Error(
+        `host-vm sessions are on with SEALANT_HOST_VM_BACKEND=mac-vmd, but ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} unset. Add the macOS compose.host-vm.yaml after compose.v2.yaml, or take host-vm out of the session runtimes.`,
+      );
+    }
+  } else if (!vmRoots) {
     throw new Error(
       `host-vm sessions are on (MEND_SESSION_RUNTIMES or MEND_SESSION_RUNTIME), but SEALANT_DOCKER_VOLUME_MAPPINGS maps no ${VM_IMAGES_ROOT} and ${VM_DATA_ROOT}. Add compose.host-vm.yaml after compose.v2.yaml, or take host-vm out of the session runtimes.`,
     );
+  }
   if ((environment.SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS?.trim() ?? "") === "")
     throw new Error(
       "host-vm sessions are on (MEND_SESSION_RUNTIMES or MEND_SESSION_RUNTIME), but SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS is unset: each VM boots behind an egress proxy on a network of its own. Set MEND_WORKSPACE_EGRESS_SUBNETS, or take host-vm out of the session runtimes.",
