@@ -802,11 +802,12 @@ export const AntigravityAdapter: AgentAdapter = {
           ),
         ),
         {
-          ended: failPendingRpc("Antigravity process output ended.", null).pipe(
-            Effect.andThen(
-              publish({ _tag: "runtime.error", message: "Antigravity process output ended." }),
+          ended: () =>
+            failPendingRpc("Antigravity process output ended.", null).pipe(
+              Effect.andThen(
+                publish({ _tag: "runtime.error", message: "Antigravity process output ended." }),
+              ),
             ),
-          ),
           failed: (message, cause) =>
             failPendingRpc(message, cause).pipe(
               Effect.andThen(publish({ _tag: "runtime.error", message })),

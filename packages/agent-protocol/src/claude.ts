@@ -1088,11 +1088,13 @@ export const ClaudeAdapter: AgentAdapter = {
           ),
         ),
         {
-          ended: controls.outputEnded.pipe(
-            Effect.andThen(
-              publish({ _tag: "runtime.error", message: "Claude process output ended." }),
+          ended: () =>
+            controls.outputEnded.pipe(
+              // Built once `outputEnded` has run: the events it folds out come first.
+              Effect.andThen(() =>
+                publish({ _tag: "runtime.error", message: "Claude process output ended." }),
+              ),
             ),
-          ),
           failed: (message) => publish({ _tag: "runtime.error", message }),
         },
       ).pipe(Effect.forkScoped);

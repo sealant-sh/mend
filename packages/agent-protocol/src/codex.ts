@@ -746,11 +746,12 @@ export const CodexAdapter: AgentAdapter = {
           ),
         ),
         {
-          ended: failPendingRpc("Codex process output ended.", null).pipe(
-            Effect.andThen(
-              publish({ _tag: "runtime.error", message: "Codex process output ended." }),
+          ended: () =>
+            failPendingRpc("Codex process output ended.", null).pipe(
+              Effect.andThen(
+                publish({ _tag: "runtime.error", message: "Codex process output ended." }),
+              ),
             ),
-          ),
           failed: (message, cause) =>
             failPendingRpc(message, cause).pipe(
               Effect.andThen(publish({ _tag: "runtime.error", message })),

@@ -4,8 +4,12 @@ import type { AgentProtocolError } from "./types.ts";
 
 /** How an adapter reports the end of its agent's output: the process is over either way. */
 export interface OutputEnd {
-  /** The output ended: the agent exited or closed its stdout. */
-  readonly ended: Effect.Effect<void>;
+  /**
+   * The output ended: the agent exited or closed its stdout. A function, called only then: an
+   * adapter's `publish` hands its event to `onEvent` as it is built, and the host reads where
+   * the output stands when it is handed one.
+   */
+  readonly ended: () => Effect.Effect<void>;
   /** Reading it failed: `message` is what the process's `runtime.error` says. */
   readonly failed: (message: string, cause: unknown) => Effect.Effect<void>;
 }
@@ -25,7 +29,7 @@ export const readOutput = (
 ): Effect.Effect<void> =>
   read.pipe(
     Effect.matchCauseEffect({
-      onSuccess: () => end.ended,
+      onSuccess: () => end.ended(),
       onFailure: (cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
         const error = Cause.findErrorOption(cause);
