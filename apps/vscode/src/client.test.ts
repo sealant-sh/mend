@@ -263,18 +263,19 @@ describe("whose a sign-in is", () => {
   });
 });
 
-describe("the event stream", () => {
-  const stream = (text: string, open: boolean) =>
-    new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(text));
-          if (!open) controller.close();
-        },
-      }),
-      { headers: { "content-type": "text/event-stream" } },
-    );
+/** An event stream body that sends `text`, then ends, or stays open (`open`) like a live one. */
+const stream = (text: string, open: boolean) =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        if (!open) controller.close();
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
 
+describe("the event stream", () => {
   it("says opened once, then hears a reconnect's resync from where it got to", async () => {
     const sent: Array<string | null> = [];
     const answers = [
