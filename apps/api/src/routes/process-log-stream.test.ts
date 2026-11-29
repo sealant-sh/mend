@@ -137,7 +137,8 @@ const startServer = async (
     reads,
     connections,
     read: async (
-      user: HarnessUser,
+      /** Signs in as this harness user; any other name is no sign-in at all. */
+      user: HarnessUser | "nobody",
       processId: SessionProcessId,
       init: { readonly lastEventId?: string; readonly after?: string } = {},
     ) => {
@@ -219,7 +220,7 @@ describe("following a process's log", () => {
 
   it("answers 401 without a sign-in", async () => {
     const server = await startServer();
-    const answer = await server.read("nobody" as HarnessUser, CAROL_SHELL_IN_SHARED_A);
+    const answer = await server.read("nobody", CAROL_SHELL_IN_SHARED_A);
     expect(answer.status).toBe(401);
   });
 

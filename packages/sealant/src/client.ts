@@ -1318,9 +1318,10 @@ const makeUserClient = (
     ): Stream.Stream<SessionOutputChunk, SealantPlatformError> =>
       Stream.unwrap(
         Effect.map(Sessions, (sessions) =>
-          sessions.output(sessionId, {
-            ...(options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence }),
-          }),
+          sessions.output(
+            sessionId,
+            options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence },
+          ),
         ),
       ).pipe(
         Stream.mapError(

@@ -87,21 +87,17 @@ const attachRefusal = (
     const refused = refusalStatusOf(error);
     if (refused !== null) return Effect.succeed({ ok: false, status: refused, message });
   }
-  return status.pipe(
-    Effect.map(
-      (session): AttachRefused =>
-        session.status === "starting"
-          ? { ok: false, status: 409, message: "the session is still starting · attach again" }
-          : { ok: false, status: 502, message },
-    ),
-    Effect.catch((read) =>
-      Effect.succeed<AttachRefused>({
-        ok: false,
-        status: refusalStatusOf(read) ?? 502,
-        message: read.message,
-      }),
-    ),
-  );
+  return Effect.match(status, {
+    onSuccess: (session): AttachRefused =>
+      session.status === "starting"
+        ? { ok: false, status: 409, message: "the session is still starting · attach again" }
+        : { ok: false, status: 502, message },
+    onFailure: (read): AttachRefused => ({
+      ok: false,
+      status: refusalStatusOf(read) ?? 502,
+      message: read.message,
+    }),
+  });
 };
 
 /** Typing stamps the terminal idle stop's clock at most this often; the minute's stamp covers the rest. */
@@ -470,16 +466,15 @@ export const TtyRoutes = HttpRouter.use((router) =>
             yield* Effect.forkScoped(pumpOutput);
 
             // Input in the order it was typed; a key for a session that ended is dropped.
-            const deliver = (effect: Effect.Effect<void, unknown>) => Effect.ignore(effect);
             yield* forEachFrame(socket, (data) => {
               if (guard.revoked()) return Effect.void;
               const overFrame = frames.refuse(data);
               if (overFrame !== null) return overFrame;
               const input = ttyInputOf(data, typing);
               if (input?.kind === "resize")
-                return deliver(attachment.resize(input.cols, input.rows));
+                return Effect.ignore(attachment.resize(input.cols, input.rows));
               if (input?.kind !== "input") return Effect.void;
-              const sent = deliver(attachment.write(input.data));
+              const sent = Effect.ignore(attachment.write(input.data));
               return isTyping(input.data) ? Effect.andThen(sent, typed) : sent;
             });
             return HttpServerResponse.empty();
