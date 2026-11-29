@@ -235,28 +235,28 @@ describe("a held conversation after the tab slept", () => {
   });
 });
 
-describe("a conversation followed live, from its stream", () => {
-  const decode = Schema.decodeUnknownSync(ConversationEvent);
-  /** An item as the stream carries it: the stored row, harness ids and all. */
-  const streamed = (row: ReturnType<typeof item>, overrides: Record<string, unknown> = {}) => ({
-    ...row,
-    sessionId: "s",
+const decode = Schema.decodeUnknownSync(ConversationEvent);
+/** An item as the stream carries it: the stored row, harness ids and all. */
+const streamed = (row: ReturnType<typeof item>, overrides: Record<string, unknown> = {}) => ({
+  ...row,
+  sessionId: "s",
+  processId: "proc-1",
+  providerItemId: `msg-${row.id}`,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+  ...overrides,
+});
+const delta = (row: ReturnType<typeof item>, offset: number, words: string) =>
+  decode({
+    type: "item.delta",
     processId: "proc-1",
+    providerTurnId: "t",
     providerItemId: `msg-${row.id}`,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    ...overrides,
+    offset,
+    delta: words,
   });
-  const delta = (row: ReturnType<typeof item>, offset: number, words: string) =>
-    decode({
-      type: "item.delta",
-      processId: "proc-1",
-      providerTurnId: "t",
-      providerItemId: `msg-${row.id}`,
-      offset,
-      delta: words,
-    });
 
+describe("a conversation followed live, from its stream", () => {
   const held = async () => {
     const queryClient = new QueryClient();
     const trpc = makeTrpcProxy(queryClient);

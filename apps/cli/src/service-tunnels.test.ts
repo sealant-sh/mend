@@ -42,6 +42,13 @@ const accepts = (port: number): Promise<boolean> =>
     socket.once("error", () => resolve(false));
   });
 
+/** A session's process moved. */
+const processEvent = (sessionId: string): MendEvent => ({
+  type: "session-process",
+  sessionId,
+  projectId: "p1",
+});
+
 /** Server events a test fires by hand. */
 const manualEvents = () => {
   let onEvent: Parameters<ServerEvents>[0] | null = null;
@@ -89,16 +96,11 @@ describe("what an attach tunnels", () => {
   });
 
   it("re-reads on the session's own process and session events only", () => {
-    const process = (sessionId: string): MendEvent => ({
-      type: "session-process",
-      sessionId,
-      projectId: "p1",
-    });
-    expect(touchesSessionServices(process("s1"), "s1")).toBe(true);
+    expect(touchesSessionServices(processEvent("s1"), "s1")).toBe(true);
     expect(
       touchesSessionServices({ type: "session", sessionId: "s1", projectId: "p1" }, "s1"),
     ).toBe(true);
-    expect(touchesSessionServices(process("s2"), "s1")).toBe(false);
+    expect(touchesSessionServices(processEvent("s2"), "s1")).toBe(false);
     expect(
       touchesSessionServices(
         { type: "session-progress", sessionId: "s1", projectId: "p1", sequence: "1", line: "…" },
