@@ -126,7 +126,16 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "stop sessions that lost access",
   ],
   // session
+  "SessionEngine.addRepository": ["mend.session.add_repository", "add repository to session"],
   "SessionEngine.attachRun": ["mend.session.attach_run", "attach sealant run to session"],
+  "SessionEngine.backfillNativeHistory": [
+    "mend.session.backfill_history",
+    "backfill native agent history",
+  ],
+  "SessionEngine.carryCodexConversations": [
+    "mend.session.carry_codex_conversations",
+    "carry over codex conversations",
+  ],
   "SessionEngine.classifyUnclassifiedSessions": [
     "mend.session.classify_transcripts",
     "classify restart transcripts",
@@ -144,6 +153,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "launch in retained workspace",
   ],
   "SessionNamer.name": ["mend.session.name", "name session from prompt"],
+  "SessionEngine.prepareNativeFork": [
+    "mend.session.prepare_native_fork",
+    "prepare native conversation fork",
+  ],
   "SessionEngine.provision": ["mend.session.provision", "record new session"],
   "SessionEngine.reconcileSession": ["mend.session.reconcile", "reconcile session status"],
   "SessionEngine.rehydrateProtocolProcess": [
@@ -153,6 +166,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.relaunchProtocolProcess": [
     "mend.session.relaunch_conversation",
     "relaunch unrecoverable conversation agent",
+  ],
+  "SessionEngine.relinkRepositories": [
+    "mend.session.relink_repositories",
+    "relink restored session repositories",
   ],
   "SessionEngine.removeWhenStopped": ["mend.session.remove", "remove stopped session"],
   "SessionEngine.startInConversation": [
@@ -246,6 +263,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "ClaudeAdapter.steer": ["mend.agent.steer_turn", "send steer to agent"],
   "CodexAdapter.steer": ["mend.agent.steer_turn", "send steer to agent"],
   // harness
+  "SessionEngine.harvestHarnessState": ["mend.harness.harvest_state", "save native harness state"],
   "SessionEngine.relocateHarnessHome": [
     "mend.harness.relocate_home",
     "relocate harness home directories",
@@ -253,6 +271,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // process
   "SessionEngine.endAgentProcess": ["mend.process.record_agent_end", "record agent process end"],
   // workspace
+  "SessionEngine.awaitBootstrap": [
+    "mend.workspace.await_bootstrap",
+    "wait for install.sh bootstrap",
+  ],
   "SessionEngine.adoptClaimedWorkspace": [
     "mend.workspace.adopt_standby",
     "adopt claimed standby workspace",
@@ -351,6 +373,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.memory.deliver_person",
     "deliver person agent memory",
   ],
+  "SessionEngine.handOverAgentMemory": ["mend.memory.hand_over", "hand over worktree home memory"],
   "SessionEngine.migratePreReleaseMemory": [
     "mend.memory.migrate_pre_release",
     "migrate pre-release agent memory",
@@ -374,6 +397,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "complete capture multipart upload",
   ],
   "SessionEngine.flushCaptures": ["mend.capture.flush", "flush worktree captures"],
+  "SessionEngine.flushBeforeHarvest": [
+    "mend.capture.await_final_flush",
+    "await final capture ship",
+  ],
   "CaptureSources.publish": ["mend.capture.publish_source", "publish capture source archive"],
   "SessionEngine.observeCaptureFlush": [
     "mend.capture.request_flush",
@@ -522,6 +549,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   ],
   // dotfiles
   "DotfilesStore.snapshot": ["mend.dotfiles.save_snapshot", "save synced dotfiles snapshot"],
+  "SessionEngine.applyPersonDotfiles": ["mend.dotfiles.apply_person", "apply dotfiles at launch"],
   // folder
   "FolderStore.create": ["mend.folder.create", "create organization folder"],
   "FolderStore.remove": ["mend.folder.remove", "remove organization folder"],
@@ -558,6 +586,14 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionNotifier.observe": ["mend.notification.check_session", "check session for notifications"],
   "ExpoPushSender.send": ["mend.notification.send_push", "send expo push notifications"],
   // member
+  "OrganizationsRepo.acceptInvitation": [
+    "mend.member.accept_invitation",
+    "accept organization invitation",
+  ],
+  "OrganizationsRepo.bootstrapFirstAccount": [
+    "mend.member.bootstrap_owner",
+    "make first account owner",
+  ],
   "MemberRemoval.remove": ["mend.member.remove", "remove organization member"],
   "SshKeyRevoker.attempt": ["mend.member.revoke_ssh_keys", "revoke member ssh keys"],
   "SshKeyRevoker.sweep": ["mend.member.sweep_ssh_revocations", "sweep due ssh revocations"],

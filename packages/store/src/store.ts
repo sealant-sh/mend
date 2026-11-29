@@ -1681,7 +1681,14 @@ export class Store extends Context.Service<
           const marker = path.join(config.root, entry, UNSETTLED_REPOSITORY_MARKER);
           const stat = yield* Effect.sync(() =>
             fs.statSync(marker, { throwIfNoEntry: false }),
-          ).pipe(Effect.catchDefect(() => Effect.succeed(undefined)));
+          ).pipe(
+            Effect.catchDefect((defect) =>
+              Effect.logWarning("store: an unsettled marker could not be read").pipe(
+                Effect.annotateLogs({ marker, defect: String(defect) }),
+                Effect.as(undefined),
+              ),
+            ),
+          );
           if (stat?.isFile() === true)
             unsettled.push({
               storePath: path.join(config.root, entry, "repo.git"),

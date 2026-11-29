@@ -175,7 +175,12 @@ const build = Effect.gen(function* () {
       return status === "queued" || status === "running" || status === "ready" ? workspace : null;
     }).pipe(
       Effect.catch(() => Effect.succeed(null)),
-      Effect.catchDefect(() => Effect.succeed(null)),
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("session engine: claimed hot workspace status probe died").pipe(
+          Effect.annotateLogs({ sessionId: entry.id, workspaceId, defect: String(defect) }),
+          Effect.as(null),
+        ),
+      ),
     );
     if (live === null) {
       yield* Effect.logWarning("session engine: claimed hot workspace was dead — cold launch").pipe(

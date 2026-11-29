@@ -1706,7 +1706,7 @@ const build = Effect.gen(function* () {
    * Runs when the process ends; must never break that path (callers go through
    * `tryHarvest`).
    */
-  const harvestHarnessState = Effect.fnUntraced(function* (
+  const harvestHarnessState = Effect.fn("SessionEngine.harvestHarnessState")(function* (
     agentProcess: SessionProcess,
     /** The one provider session to save, and no other: read from the home, not by recency. */
     conversation: string | null = null,
@@ -2651,7 +2651,7 @@ const build = Effect.gen(function* () {
   });
 
   /** Await one executor's final ship before any capture-backed harvest reads the chain head. */
-  const flushBeforeHarvest = Effect.fnUntraced(function* (
+  const flushBeforeHarvest = Effect.fn("SessionEngine.flushBeforeHarvest")(function* (
     session: Session,
     workspaceId: SealantWorkspaceId | null,
     why: string,
@@ -3099,7 +3099,12 @@ const build = Effect.gen(function* () {
           Effect.timeoutOption(Duration.seconds(10)),
           Effect.map(Option.getOrElse(() => false)),
           Effect.catch(() => Effect.succeed(false)),
-          Effect.catchDefect(() => Effect.succeed(false)),
+          Effect.catchDefect((defect) =>
+            Effect.logWarning("session engine: ended executor probe died").pipe(
+              Effect.annotateLogs({ sessionId: session.id, workspaceId, defect: String(defect) }),
+              Effect.as(false),
+            ),
+          ),
           asSealantUser(session.ownerUserId),
         );
         if (answers) {
@@ -3162,7 +3167,16 @@ const build = Effect.gen(function* () {
       Effect.timeoutOption(Duration.seconds(5)),
       Effect.map(Option.getOrNull),
       Effect.orElseSucceed(() => null),
-      Effect.catchDefect(() => Effect.succeed(null)),
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("session engine: executor retention read died").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            workspaceId: workspace.id,
+            defect: String(defect),
+          }),
+          Effect.as(null),
+        ),
+      ),
       asSealantUser(session.ownerUserId),
     );
     return drain?.kind === "drain" && drain.retained;
@@ -3215,7 +3229,16 @@ const build = Effect.gen(function* () {
       Effect.timeoutOption(Duration.seconds(15)),
       Effect.map(Option.getOrElse(() => null)),
       Effect.catch(() => Effect.succeed(null)),
-      Effect.catchDefect(() => Effect.succeed(null)),
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("session engine: memory limit reading died").pipe(
+          Effect.annotateLogs({
+            sessionId: agentProcess.sessionId,
+            workspaceId: agentProcess.sealantWorkspaceId,
+            defect: String(defect),
+          }),
+          Effect.as(null),
+        ),
+      ),
     );
 
   /** Say a memory-limit stop under the agent's latest turn, the one it was on when stopped. */

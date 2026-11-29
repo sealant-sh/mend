@@ -799,7 +799,16 @@ const build = Effect.gen(function* () {
       return workspaceIsLive(status);
     }).pipe(
       Effect.catch(() => Effect.succeed(false)),
-      Effect.catchDefect(() => Effect.succeed(false)),
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("session engine: retained workspace status probe died").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            workspaceId: session.sealantWorkspaceId,
+            defect: String(defect),
+          }),
+          Effect.as(false),
+        ),
+      ),
     );
   });
 
@@ -929,7 +938,7 @@ const build = Effect.gen(function* () {
    * live turns still work with missing history, and the transcript view
    * keeps the full record either way.
    */
-  const backfillNativeHistory = Effect.fnUntraced(function* (
+  const backfillNativeHistory = Effect.fn("SessionEngine.backfillNativeHistory")(function* (
     session: Session,
     sourceAgent: SessionProcess | null,
   ) {

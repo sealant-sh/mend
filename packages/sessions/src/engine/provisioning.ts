@@ -3196,7 +3196,7 @@ const build = Effect.gen(function* () {
    * before the record): its latest executor that ran a process, else its other sessions, all
    * the launcher's or all one other person's.
    */
-  const handOverAgentMemory = Effect.fnUntraced(
+  const handOverAgentMemory = Effect.fn("SessionEngine.handOverAgentMemory")(
     function* (session: Session, workspace: WorkspaceRef) {
       if (capture === null) return;
       const owner = session.ownerUserId;
@@ -3871,7 +3871,7 @@ const build = Effect.gen(function* () {
    * Never a conversation already in the home that Mend did not carry, and never one from this
    * worktree in capture mode, whose sessions share the home.
    */
-  const carryCodexConversations = Effect.fnUntraced(function* (
+  const carryCodexConversations = Effect.fn("SessionEngine.carryCodexConversations")(function* (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
@@ -4621,7 +4621,7 @@ const build = Effect.gen(function* () {
    * fails the start. `pending`: the apply still runs, so the caller writes no first-process
    * marker.
    */
-  const applyPersonDotfiles = Effect.fnUntraced(function* (
+  const applyPersonDotfiles = Effect.fn("SessionEngine.applyPersonDotfiles")(function* (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
@@ -4727,7 +4727,7 @@ const build = Effect.gen(function* () {
    * agents after install.sh"), bounded; else the agent starts beside it. Answers the words to
    * say once the process has started, and what to watch afterwards.
    */
-  const awaitBootstrap = Effect.fnUntraced(function* (
+  const awaitBootstrap = Effect.fn("SessionEngine.awaitBootstrap")(function* (
     bootstrap: DotfilesBootstrap | null,
     waits: Effect.Effect<boolean>,
   ) {
@@ -5154,7 +5154,7 @@ const build = Effect.gen(function* () {
     });
 
   /** Consume a retained seed only in the child's ordinary, isolated launch home. */
-  const prepareNativeFork = Effect.fnUntraced(function* (
+  const prepareNativeFork = Effect.fn("SessionEngine.prepareNativeFork")(function* (
     session: Session,
     workspace: WorkspaceRef,
     protocol: boolean,
@@ -5677,7 +5677,7 @@ const build = Effect.gen(function* () {
     );
   });
 
-  const addRepository = Effect.fnUntraced(function* (
+  const addRepository = Effect.fn("SessionEngine.addRepository")(function* (
     sessionId: SessionId,
     input: {
       readonly project: string;
@@ -5839,7 +5839,7 @@ const build = Effect.gen(function* () {
    * outside the captured root): relink every repository that is there and mark the ones
    * that are not `missing`, so the record says what the workspace holds.
    */
-  const relinkRepositories = Effect.fnUntraced(function* (
+  const relinkRepositories = Effect.fn("SessionEngine.relinkRepositories")(function* (
     session: Session,
     workspace: WorkspaceRef,
   ) {

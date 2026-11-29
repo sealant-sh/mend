@@ -263,6 +263,9 @@ export const makeAccessRecheck = <A extends Admission, Refusal>(
     ): Effect.Effect<B, E | S, R> =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          // Detached so a stop waits at most `closeGrace` for the work to end, then leaves it
+          // behind (`closeWork`), rather than being held by it. Never unobserved: it is joined
+          // below, and interrupted by the `ensuring` whichever way this ends.
           const work = yield* Effect.forkDetach(use);
           return yield* restore(
             Effect.gen(function* () {

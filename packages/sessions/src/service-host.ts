@@ -556,7 +556,12 @@ export const ServiceHostLive: Layer.Layer<
           Effect.map((forward): WorkspaceForward | null => forward),
           Effect.catch(() => Effect.succeed(null)),
           // Its callers chain it unawaited: a defect here would end the process (e2e8 F8).
-          Effect.catchDefect(() => Effect.succeed(null)),
+          Effect.catchDefect((defect) =>
+            Effect.logWarning("service host: a UDP forward could not be dialled").pipe(
+              Effect.annotateLogs({ workspaceId, workspacePort, defect: String(defect) }),
+              Effect.as(null),
+            ),
+          ),
         ),
       );
 

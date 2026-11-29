@@ -846,7 +846,7 @@ export const OrganizationsRepoLive: Layer.Layer<
       return resolved;
     });
 
-    const acceptInvitation = Effect.fnUntraced(function* (
+    const acceptInvitation = Effect.fn("OrganizationsRepo.acceptInvitation")(function* (
       token: string,
       user: { readonly id: string; readonly email: string },
     ) {
@@ -906,7 +906,9 @@ export const OrganizationsRepoLive: Layer.Layer<
       return { organization, member };
     });
 
-    const bootstrapFirstAccount = Effect.fnUntraced(function* (userId: string) {
+    const bootstrapFirstAccount = Effect.fn("OrganizationsRepo.bootstrapFirstAccount")(function* (
+      userId: string,
+    ) {
       // Bootstrap only exists on an instance with exactly one organization.
       const organization = yield* sole().pipe(
         Effect.catchTag("NotSoleOrganizationError", () => Effect.succeed(null)),

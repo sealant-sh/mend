@@ -748,7 +748,12 @@ const build = Effect.gen(function* () {
                 ),
                 Effect.map(workspaceIsLive),
                 Effect.catch(() => Effect.succeed(false)),
-                Effect.catchDefect(() => Effect.succeed(false)),
+                Effect.catchDefect((defect) =>
+                  Effect.logWarning("session engine: hot workspace probe died").pipe(
+                    Effect.annotateLogs({ workspaceId, defect: String(defect) }),
+                    Effect.as(false),
+                  ),
+                ),
                 asSealantUser(owner),
               );
         if (alive || !(yield* drainHotWorkspace(entry))) count += 1;

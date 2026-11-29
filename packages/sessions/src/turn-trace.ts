@@ -1,5 +1,5 @@
 import { spanOfCarrier, traced } from "@mend/telemetry";
-import { Clock, Context, Duration, Effect, Exit, Fiber, Option, Tracer } from "effect";
+import { Cause, Clock, Context, Duration, Effect, Exit, Fiber, Option, Tracer } from "effect";
 
 /**
  * A conversation turn's trace (SLNT-1349, "Crossing async boundaries"). A turn is accepted in one
@@ -106,6 +106,14 @@ export const makeTurnTraces = <Id extends string>(
             runs.delete(providerTurnId);
             return endRun(begun, { "mend.turn.status": "running" });
           }),
+        ),
+        // Nobody joins the timer (the turn's end interrupts it), so it says its own failure.
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("turn trace: the run span's timer failed").pipe(
+                Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+              ),
         ),
         Effect.forkDetach,
       );

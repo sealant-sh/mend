@@ -41,6 +41,12 @@ export const makeHeadPeopleCheck = <K, E1, E2>(read: {
     }).pipe(
       // Unreadable says nothing, and is not remembered: the next launch reads again.
       Effect.catch(() => Effect.succeed(false)),
-      Effect.catchDefect(() => Effect.succeed(false)),
+      // A defect is a bug, not an unreadable head: said, then the same no.
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("session engine: whether a head holds people could not be read").pipe(
+          Effect.annotateLogs({ defect: String(defect) }),
+          Effect.as(false),
+        ),
+      ),
     );
 };
