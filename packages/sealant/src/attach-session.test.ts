@@ -50,7 +50,11 @@ beforeAll(async () => {
       socket,
     });
     socket.on("message", (data, isBinary) => {
-      const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+      const bytes = Array.isArray(data)
+        ? Buffer.concat(data)
+        : Buffer.isBuffer(data)
+          ? data
+          : Buffer.from(new Uint8Array(data));
       received.push(isBinary ? `stdin:${bytes.toString("utf8")}` : bytes.toString("utf8"));
     });
   });

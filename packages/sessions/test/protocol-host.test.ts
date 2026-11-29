@@ -1,5 +1,3 @@
-import { createServer } from "node:http";
-
 import { CodexAdapter } from "@mend/agent-protocol";
 import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import {
@@ -36,17 +34,7 @@ import {
   isWaitingTurn,
   SessionProcess,
 } from "@mend/domain/workbench";
-import {
-  type PlacedLogin,
-  SealantClients,
-  SealantClientsLive,
-  SealantSdkLayer,
-  SealantEnv,
-  SealantIdentityStore,
-  sealantRequestPriority,
-  withInteractiveSealant,
-  withSealantRequestPriority,
-} from "@mend/sealant";
+import { type PlacedLogin, sealantRequestPriority, withInteractiveSealant } from "@mend/sealant";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { SealantApiError, type InteractiveSession } from "@sealant/sdk";
 import { SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
@@ -59,7 +47,6 @@ import {
   Layer,
   Logger,
   Option,
-  Redacted,
   References,
   Result,
   Schema,
