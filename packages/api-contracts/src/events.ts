@@ -121,7 +121,8 @@ export type MendPointer = typeof MendPointer.Type;
 /**
  * Why a stream may have missed something, so the client reads everything it shows again once:
  *
- * - `subscribed`: the first frame of every stream. Nothing from before it is replayed.
+ * - `subscribed`: the first frame of a stream opened with `Last-Event-ID` (a reconnect). Nothing
+ *   from before it is replayed. A first connection gets none: its client is reading everything.
  * - `listen-lost`: the server's database listen connection dropped; pointers are lost until it
  *   is back.
  * - `listen-resumed`: it is back; a change made meanwhile is read now.
@@ -143,8 +144,8 @@ export type MendResync = typeof MendResync.Type;
 
 /**
  * One frame's `data:` on `GET /api/events`. Each frame also has a monotonic `id:` for the stream
- * it is on. The stream replays nothing (pointers are not history), so a reconnect, with or
- * without `Last-Event-ID`, starts with `resync` (`subscribed`).
+ * it is on. The stream replays nothing (pointers are not history), so a reconnect that sends
+ * `Last-Event-ID` starts with `resync` (`subscribed`).
  */
 export const MendEvent = Schema.Union([...MendPointer.members, MendResync]).pipe(
   Schema.toTaggedUnion("type"),

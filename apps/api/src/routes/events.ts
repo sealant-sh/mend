@@ -98,10 +98,12 @@ const REVOKED_GRACE = "1 second";
  * view. Clients re-read state through the API on receipt; the comment heartbeat keeps proxies from
  * closing the idle connection.
  *
- * Every frame has an `id:`, counting from 1 on each stream. Nothing is replayed: the first frame
- * is `resync` (`subscribed`), with or without `Last-Event-ID`, and a `resync` says when the bus
- * lost its listen connection, got it back, or dropped pointers this stream was too slow to take
- * (`lagged`, seen as a gap in the bus's own numbering).
+ * Every frame has an `id:`, counting from 1 on each stream. Nothing is replayed: a stream opened
+ * with `Last-Event-ID` starts with `resync` (`subscribed`), and a `resync` says when the bus lost
+ * its listen connection, got it back, or dropped pointers this stream was too slow to take
+ * (`lagged`, seen as a gap in the bus's own numbering). A first connection gets no opening
+ * `resync`: every client reads what it shows as it connects, and the clients written before
+ * this read any `resync` as "read everything again".
  */
 export const EventsRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -147,6 +149,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
         const overBudget = yield* connectionRefusal(budgets, connections, userId, "event-stream");
         if (overBudget !== null) return overBudget;
         const initial = yield* viewOf(signIn);
+        const resuming = request.headers["last-event-id"] !== undefined;
         const view = yield* Ref.make(initial);
         // The stream lives for hours, and its request's span ends once its headers go out
         // (SLNT-1404). What the stream does after is not that request: a refresh an event asked
@@ -248,11 +251,13 @@ export const EventsRoutes = HttpRouter.use((router) =>
             // A removal that landed between sign-in and registration ends the stream too.
             if (Option.isNone(yield* auth.getSession(headers))) yield* end;
             const subscription = yield* bus.subscribe;
-            // Subscribed first: whatever is published from here on reaches this stream.
-            return Stream.concat(
-              Stream.succeed({ kind: "subscribed" } as const),
-              Stream.fromSubscription(subscription),
-            );
+            // Subscribed first: whatever is published from here on reaches this stream. A
+            // reconnect (`Last-Event-ID`) is told it missed what came before; a first connection
+            // is not, since its client reads everything as it opens.
+            const live = Stream.fromSubscription(subscription);
+            return resuming
+              ? Stream.concat(Stream.succeed({ kind: "subscribed" } as const), live)
+              : live;
           }).pipe(inOwnTrace("mend.page.open_updates", { origin })),
         );
         const ticks = Stream.fromSchedule(Schedule.spaced(VIEW_REFRESH)).pipe(

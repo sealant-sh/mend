@@ -274,10 +274,13 @@ export interface TenancyApi {
   readonly notify: (event: MendPointer) => Promise<void>;
   /**
    * Open `/api/events` as `user`; frames are read one at a time, `null` after the timeout, each
-   * without its `id:` line (`ids` keeps those, in order). The stream's opening frame, its
-   * `resync`, is read before this returns, as `opening`.
+   * without its `id:` line (`ids` keeps those, in order). With `Last-Event-ID` in `headers`, the
+   * stream's opening `resync` is read before this returns, as `opening`.
    */
-  readonly events: (user: HarnessUser | null) => Promise<{
+  readonly events: (
+    user: HarnessUser | null,
+    init?: { readonly headers?: Record<string, string> },
+  ) => Promise<{
     readonly status: number;
     readonly opening: string | null;
     readonly ids: ReadonlyArray<string>;
@@ -1547,12 +1550,15 @@ export const createTenancyApi = async (
       Effect.runPromise(
         Queue.offer(source, JSON.stringify(event)).pipe(Effect.andThen(Effect.sleep("20 millis"))),
       ),
-    events: async (user) => {
+    events: async (user, init) => {
       const before = subscriptions.taken;
       const controller = new AbortController();
       const response = await eventRoutes.handler(
         new Request("http://api.internal/api/events", {
-          headers: user === null ? {} : { authorization: `Bearer ${user}` },
+          headers: {
+            ...(user === null ? {} : { authorization: `Bearer ${user}` }),
+            ...init?.headers,
+          },
           signal: controller.signal,
         }),
         context,
@@ -1569,7 +1575,7 @@ export const createTenancyApi = async (
           await new Promise((resolve) => setTimeout(resolve, 2));
         }
         if (!listening()) throw new Error("the event stream never subscribed");
-        opening ??= await next(5_000);
+        if (init?.headers?.["last-event-id"] !== undefined) opening ??= await next(5_000);
       }
       return {
         status: response.status,
