@@ -3,15 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { WorkbenchEventDto } from "#/lib/api";
 import { LINGER_MS, makeWorkbenchStream, type WorkbenchStreamMember } from "#/lib/workbench-events";
 
-/** A stand-in for the browser's EventSource: what was opened, closed, and a way to speak. */
+/** A stand-in for the shared client: each subscription, where it resumed from, and a way to speak. */
 const world = () => {
   const sources: Array<{
     closed: boolean;
     closes: number;
-    readonly open: () => void;
-    readonly error: () => void;
-    readonly fail: (closed: boolean) => void;
-    readonly say: (event: WorkbenchEventDto) => void;
+    readonly lastEventId: string | undefined;
+    readonly refuse: () => void;
+    readonly say: (event: WorkbenchEventDto, id?: string) => void;
   }> = [];
   const timers = new Map<
     number,
@@ -27,17 +26,15 @@ const world = () => {
       const entry = {
         closed: false,
         closes: 0,
-        open: on.open,
-        error: on.error,
-        fail: (closed: boolean) => {
-          entry.closed = closed;
-          on.error();
+        lastEventId: on.lastEventId,
+        refuse: () => {
+          entry.closed = true;
+          on.stopped();
         },
-        say: (event: WorkbenchEventDto) => on.message(JSON.stringify(event)),
+        say: (event: WorkbenchEventDto, id?: string) => on.message(event, id),
       };
       sources.push(entry);
       return {
-        closed: () => entry.closed,
         close: () => {
           entry.closed = true;
           entry.closes += 1;
@@ -90,6 +87,8 @@ const world = () => {
     focus,
   };
 };
+
+const RESYNC: WorkbenchEventDto = { type: "resync" };
 
 const member = (log: Array<string>, name: string): WorkbenchStreamMember => ({
   apply: (event) => void log.push(`apply:${name}:${event.type}`),
@@ -158,75 +157,74 @@ describe("the tab's one event stream", () => {
     expect(focusListeners.size).toBe(0);
   });
 
-  it("re-reads once for each reconnect, never the first open, across shared members", () => {
-    const { stream, sources, timers } = world();
+  it("re-reads once for each resync, never the first open, across shared members", () => {
+    const { stream, sources } = world();
     const log: Array<string> = [];
     const leaveShell = stream.join(member(log, "shell"));
     stream.join(member(log, "page"));
     expect(sources).toHaveLength(1);
-    sources[0]?.open();
-    expect(log).toEqual([]);
+    expect(sources[0]?.lastEventId).toBeUndefined();
+    sources[0]?.say({ type: "project", projectId: "p1" }, "1");
+    expect(log).toEqual(["apply:shell:project", "event:shell:project", "event:page:project"]);
 
-    sources[0]?.fail(false);
-    expect(timers.size).toBe(0);
-    expect(sources[0]?.closes).toBe(0);
-    sources[0]?.open();
-    expect(log).toEqual(["reconnected:shell"]);
+    // The shared client reconnected; the server opens again with a resync, read once, not applied.
+    log.length = 0;
+    sources[0]?.say(RESYNC, "1");
+    expect(log).toEqual(["reconnected:shell", "event:shell:resync", "event:page:resync"]);
 
     leaveShell();
-    sources[0]?.fail(false);
-    sources[0]?.open();
-    expect(log).toEqual(["reconnected:shell", "reconnected:page"]);
+    log.length = 0;
+    sources[0]?.say(RESYNC, "2");
+    expect(log).toEqual(["reconnected:page", "event:page:resync"]);
     expect(sources).toHaveLength(1);
-    expect(timers.size).toBe(0);
   });
 
-  it("replaces CLOSED sources on the bounded ladder and resets it after a successful open", () => {
+  it("subscribes a refused stream again on the bounded ladder, from where it got to", () => {
     const { stream, sources, timers, advance } = world();
-    const log: Array<string> = [];
-    stream.join(member(log, "shell"));
-    stream.join(member(log, "page"));
-    sources[0]?.open();
+    stream.join(member([], "shell"));
+    sources[0]?.say({ type: "project", projectId: "p1" }, "4");
 
     for (const [index, delay] of [3_000, 4_000, 8_000, 16_000, 16_000].entries()) {
-      sources[index]?.fail(true);
-      expect(sources[index]?.closes).toBe(1);
+      sources[index]?.refuse();
       expect([...timers.values()].map((timer) => timer.ms)).toEqual([delay]);
       advance(delay - 1);
       expect(sources).toHaveLength(index + 1);
       advance(1);
       expect(sources).toHaveLength(index + 2);
+      expect(sources[index + 1]?.lastEventId).toBe("4");
       expect(timers.size).toBe(0);
     }
 
-    sources[5]?.open();
-    expect(log).toEqual(["reconnected:shell"]);
-    sources[5]?.fail(true);
+    // A frame resets the ladder.
+    sources[5]?.say(RESYNC, "1");
+    sources[5]?.refuse();
     expect([...timers.values()].map((timer) => timer.ms)).toEqual([3_000]);
     advance(3_000);
-    sources[6]?.open();
-    expect(log).toEqual(["reconnected:shell", "reconnected:shell"]);
+    expect(sources[6]?.lastEventId).toBe("1");
 
-    // A callback already queued by a replaced source cannot affect its successor.
-    sources[0]?.open();
-    sources[0]?.error();
-    expect(log).toEqual(["reconnected:shell", "reconnected:shell"]);
+    // A callback of a replaced subscription cannot affect its successor.
+    sources[0]?.refuse();
     expect(timers.size).toBe(0);
     expect(sources).toHaveLength(7);
   });
 
-  it("ignores focus on a healthy stream and replaces a CLOSED source immediately", () => {
+  it("resumes a stream refused before any frame from 0, so the server says resync", () => {
+    const { stream, sources, advance } = world();
+    stream.join(member([], "shell"));
+    sources[0]?.refuse();
+    advance(3_000);
+    expect(sources[1]?.lastEventId).toBe("0");
+  });
+
+  it("ignores focus on a healthy stream and subscribes a refused one again at once", () => {
     const { stream, sources, timers, cancelled, focusListeners, advance, focus } = world();
-    const log: Array<string> = [];
-    stream.join(member(log, "shell"));
-    stream.join(member(log, "page"));
+    stream.join(member([], "shell"));
+    stream.join(member([], "page"));
     expect(focusListeners.size).toBe(1);
-    sources[0]?.open();
     focus();
     expect(sources).toHaveLength(1);
-    expect(log).toEqual([]);
 
-    sources[0]?.fail(true);
+    sources[0]?.refuse();
     const [retry] = timers.keys();
     expect(retry).toBeDefined();
     advance(100);
@@ -234,12 +232,10 @@ describe("the tab's one event stream", () => {
     expect(cancelled).toEqual([retry]);
     expect(timers.size).toBe(0);
     expect(sources).toHaveLength(2);
-    sources[1]?.open();
-    expect(log).toEqual(["reconnected:shell"]);
     advance(3_000);
     expect(sources).toHaveLength(2);
 
-    sources[1]?.fail(true);
+    sources[1]?.refuse();
     expect([...timers.values()].map((timer) => timer.ms)).toEqual([3_000]);
   });
 
@@ -248,8 +244,9 @@ describe("the tab's one event stream", () => {
       world();
     const log: Array<string> = [];
     const leave = stream.join(member(log, "departed"));
-    sources[0]?.open();
-    sources[0]?.fail(true);
+    sources[0]?.say({ type: "project", projectId: "p1" }, "3");
+    log.length = 0;
+    sources[0]?.refuse();
     const [retry] = timers.keys();
     expect(retry).toBeDefined();
     leave();
@@ -259,10 +256,9 @@ describe("the tab's one event stream", () => {
     expect(cancelled).toEqual([retry]);
     expect(timers.size).toBe(0);
     expect(focusListeners.size).toBe(0);
-    expect(sources[0]?.closed).toBe(true);
 
-    sources[0]?.open();
-    sources[0]?.error();
+    sources[0]?.say(RESYNC, "4");
+    sources[0]?.refuse();
     focusCallbacks[0]?.();
     focus();
     advance(16_000);
@@ -272,37 +268,30 @@ describe("the tab's one event stream", () => {
 
     const leaveNew = stream.join(member(log, "new"));
     expect(sources).toHaveLength(2);
-    expect(focusListeners.size).toBe(1);
-    sources[1]?.open();
-    // A fresh subscription starts with its own first open, not a reconnect of the departed member.
+    // A fresh subscription reads everything as it opens: it resumes from nowhere.
+    expect(sources[1]?.lastEventId).toBeUndefined();
+    sources[0]?.say(RESYNC, "5");
     expect(log).toEqual([]);
-    sources[0]?.open();
-    sources[0]?.error();
-    expect(log).toEqual([]);
-    expect(timers.size).toBe(0);
     leaveNew();
     advance(LINGER_MS);
     expect(sources[1]?.closed).toBe(true);
     expect(focusListeners.size).toBe(0);
   });
 
-  it("focus resets the retry ladder before the replacement has successfully opened", () => {
+  it("focus resets the retry ladder before the replacement has heard anything", () => {
     const { stream, sources, timers, advance, focus } = world();
     stream.join(member([], "shell"));
-    sources[0]?.fail(true);
+    sources[0]?.refuse();
     advance(3_000);
-    sources[1]?.fail(true);
+    sources[1]?.refuse();
     expect([...timers.values()].map((timer) => timer.ms)).toEqual([4_000]);
 
     focus();
     expect(sources).toHaveLength(3);
     expect(timers.size).toBe(0);
-    // No open event reset the counter: focus itself starts the next ladder at its first rung.
-    sources[2]?.fail(true);
+    sources[2]?.refuse();
     expect([...timers.values()].map((timer) => timer.ms)).toEqual([3_000]);
     advance(3_000);
-    expect(sources).toHaveLength(4);
-    advance(1_000);
     expect(sources).toHaveLength(4);
   });
 });

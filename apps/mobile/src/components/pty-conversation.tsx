@@ -133,7 +133,7 @@ export function PtyConversation({
 }) {
   const { colors } = useEvidenceTheme();
   const pane = usePaneEdges();
-  const transcript = useTranscript(sessionId, active);
+  const transcript = useTranscript(sessionId);
   const pullRequest = newestPullRequest(useSession(sessionId).data?.landings ?? []);
   const [draft, setDraft] = useState("");
   const [pendingSends, setPendingSends] = useState<

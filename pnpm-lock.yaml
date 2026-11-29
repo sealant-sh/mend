@@ -943,6 +943,9 @@ importers:
       '@mend/agent-conversation':
         specifier: workspace:*
         version: link:../../packages/agent-conversation
+      '@mend/api-contracts':
+        specifier: workspace:*
+        version: link:../../packages/api-contracts
       '@mend/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -1001,6 +1004,9 @@ importers:
       '@mend/agent-conversation':
         specifier: workspace:*
         version: link:../../packages/agent-conversation
+      '@mend/api-contracts':
+        specifier: workspace:*
+        version: link:../../packages/api-contracts
       '@mend/client-errors':
         specifier: workspace:*
         version: link:../../packages/client-errors

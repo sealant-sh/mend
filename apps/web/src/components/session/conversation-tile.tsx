@@ -23,6 +23,7 @@ import type { ReactNode } from "react";
 import { restoreMarks } from "#/lib/checkpoint-restores";
 import { type ConversationView, conversationQuery, heldConversation } from "#/lib/conversation";
 import { conversationBody, type ConversationRow, workingOn } from "#/lib/conversation-rows";
+import { useConversationStream } from "#/lib/conversation-stream";
 import { activityDetail } from "#/lib/inbox";
 import { landingMarks } from "#/lib/landing";
 import {
@@ -455,6 +456,8 @@ export function ConversationTile({
     ...conversationQuery(trpc, client, facts.session.id),
     select: (data) => heldConversation(data.pages),
   });
+  // The words as they are said, while the agent runs.
+  useConversationStream(facts.session.id, facts.agentLive);
   const pages = usePages(facts.session.id);
   const outbox = useOutbox(facts.session.id);
   // One source in both modes (SLNT-1235): a terminal's turns land as turn rows once each ends.

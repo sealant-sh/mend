@@ -2,6 +2,7 @@ import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit, Schema, Stream } from "effect";
 
 import {
+  type SseConnectionEvent,
   type SseFetch,
   type SseMalformed,
   type SseResponse,
@@ -109,6 +110,63 @@ describe("the shared event stream client", () => {
       expect(sent.map((headers) => headers["last-event-id"])).toEqual(["5", "7", "7"]);
       expect(sent.every((headers) => headers.authorization === "Bearer token")).toBe(true);
       expect(sent[0]?.accept).toBe("text/event-stream");
+    }),
+  );
+
+  it.live("says where it got to on every reconnect, 0 before any frame had an id", () =>
+    Effect.gen(function* () {
+      const { fetch, sent } = scripted([
+        respond([": ping\n\n"]),
+        respond(['id: 1\ndata: {"type":"tick","n":1}\n\n'], { open: true }),
+      ]);
+      yield* sseStream({ url: "http://mend.test/api/events", schema: Tick, fetch, ...fast }).pipe(
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      expect(sent.map((headers) => headers["last-event-id"])).toEqual([undefined, "0"]);
+    }),
+  );
+
+  it.live("drops a connection that goes quiet past its idle timeout, and tells each change", () =>
+    Effect.gen(function* () {
+      const events: Array<SseConnectionEvent["_tag"]> = [];
+      const { fetch, sent } = scripted([
+        respond(['id: 1\ndata: {"type":"tick","n":1}\n\n'], { open: true }),
+        respond(['id: 2\ndata: {"type":"tick","n":2}\n\n'], { open: true }),
+      ]);
+      const messages = yield* sseStream({
+        url: "http://mend.test/api/events",
+        schema: Tick,
+        fetch,
+        idleTimeout: "30 millis",
+        onConnection: (event) => Effect.sync(() => events.push(event._tag)),
+        ...fast,
+      }).pipe(Stream.take(2), Stream.runCollect);
+      expect(messages.map((message) => message.id)).toEqual(["1", "2"]);
+      expect(sent.map((headers) => headers["last-event-id"])).toEqual([undefined, "1"]);
+      expect(events).toEqual(["opened", "heard", "lost", "opened", "heard"]);
+    }),
+  );
+
+  it.live("opens each connection through `connect` when it is given one", () =>
+    Effect.gen(function* () {
+      const requests: Array<string> = [];
+      const messages = yield* sseStream({
+        url: "http://mend.test/api/events",
+        schema: Tick,
+        connect: (request) =>
+          Effect.sync(() => {
+            requests.push(`${request.url} ${request.headers.accept ?? ""}`);
+            return {
+              status: 200,
+              body: Stream.make(bytes.encode('id: 3\ndata: {"type":"tick","n":3}\n\n')).pipe(
+                Stream.concat(Stream.never),
+              ),
+            };
+          }),
+      }).pipe(Stream.take(1), Stream.runCollect);
+      expect(messages).toEqual([{ id: "3", data: { type: "tick", n: 3 } }]);
+      expect(requests).toEqual(["http://mend.test/api/events text/event-stream"]);
     }),
   );
 

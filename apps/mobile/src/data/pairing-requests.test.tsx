@@ -19,7 +19,7 @@ import { HttpPairingClient, type PairingDevice } from "@/data/pairing-client";
 import { clearConfig, saveConfig } from "@/data/pairing-config";
 import { PairingBoundary, usePairing } from "@/data/pairing-scope";
 import { useUnreachable } from "@/data/reachability";
-import { jsonBody, requestUrl } from "@/test/fake-fetch";
+import { isEventStream, jsonBody, quietEventStream, requestUrl } from "@/test/fake-fetch";
 
 vi.mock("@react-native-async-storage/async-storage", async () => ({
   default: (await import("@/test/memory-storage")).storage,
@@ -147,7 +147,25 @@ const answerA = (method: string, url: URL, body: unknown): Response => {
   return json({}, 200);
 };
 
+/** Each event stream a machine was asked for: as whom, and whether it was called off since. */
+let eventStreams: Array<{
+  readonly machine: string;
+  readonly bearer: string;
+  readonly ended: () => boolean;
+}> = [];
+
 const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  if (isEventStream(input)) {
+    let ended = false;
+    eventStreams.push({
+      machine: requestUrl(input).host,
+      bearer: bearerOf(requestUrl(input).host, new Headers(init?.headers).get("authorization")),
+      ended: () => ended,
+    });
+    return quietEventStream(init, () => {
+      ended = true;
+    });
+  }
   const url = requestUrl(input);
   const method = init?.method ?? "GET";
   const call = `${method} ${url.pathname}`;
@@ -315,6 +333,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn(serve));
   vi.stubGlobal("XMLHttpRequest", FakeXhr);
   received = [];
+  eventStreams = [];
   holds.clear();
   droppedCalls.clear();
   abortedCalls.length = 0;
@@ -335,6 +354,23 @@ afterEach(async () => {
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("the pairing's event stream", () => {
+  it("follows A's events with A's bearer, and stops once the phone pairs to B", async () => {
+    await pair("a.example");
+    mount(<Grab />);
+    await settle();
+    expect(eventStreams.map(({ machine, bearer }) => `${machine} ${bearer}`)).toEqual([
+      "a.example A's bearer",
+    ]);
+    await pair("b.example");
+    mount(<Grab />);
+    await settle();
+    expect(
+      eventStreams.map((stream) => `${stream.machine} ${stream.bearer} ${stream.ended()}`),
+    ).toEqual(["a.example A's bearer true", "b.example B's bearer false"]);
+  });
 });
 
 describe("work pairing A started, after the phone pairs to B", () => {

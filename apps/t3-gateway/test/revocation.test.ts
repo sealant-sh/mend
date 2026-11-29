@@ -142,13 +142,14 @@ describe("a device revoked in Mend", () => {
 
         // Revoked with no call of the client's in flight: the hub's reconnecting stream finds it.
         mend.revoke(mend.claims[0]?.token ?? "");
+        const refusedBefore = mend.workbench.eventStreamsRefused;
         mend.workbench.dropStreams();
-        yield* timers.runOut(
-          "1 second",
+        assert.deepStrictEqual(revokedAtOf(statePath, deviceIdOf(mend, 0)), [null]);
+        // The reconnect is refused: the stream asks once, and the hub learns of the revocation.
+        yield* timers.drive(
+          { within: "1 second", deadline: "1 second" },
+          () => mend.workbench.eventStreamsRefused > refusedBefore,
           "the hub's reconnect to Mend's event stream",
-          Effect.sync(() =>
-            assert.deepStrictEqual(revokedAtOf(statePath, deviceIdOf(mend, 0)), [null]),
-          ),
         );
 
         // The hub's finding alone revokes the bearer: nothing has asked for a ticket yet.

@@ -262,3 +262,62 @@ describe("whose a sign-in is", () => {
     });
   });
 });
+
+describe("the event stream", () => {
+  const stream = (text: string, open: boolean) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text));
+          if (!open) controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+
+  it("says opened once, then hears a reconnect's resync from where it got to", async () => {
+    const sent: Array<string | null> = [];
+    const answers = [
+      () => stream('id: 1\ndata: {"type":"session","sessionId":"s1","projectId":"p1"}\n\n', false),
+      () => stream('id: 1\ndata: {"type":"resync","reason":"subscribed"}\n\n', true),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        sent.push(new Headers(init?.headers).get("last-event-id"));
+        return (answers[sent.length - 1] ?? (() => new Promise<Response>(() => undefined)))();
+      }),
+    );
+    const signals: Array<string> = [];
+    const resynced = Promise.withResolvers<void>();
+    const subscription = client().subscribe((signal) => {
+      signals.push(signal.kind === "event" ? `event:${signal.event.type}` : signal.kind);
+      if (signal.kind === "event" && signal.event.type === "resync") resynced.resolve();
+    });
+    await resynced.promise;
+    subscription.dispose();
+    expect(sent).toEqual([null, "1"]);
+    expect(signals).toEqual([
+      "opened",
+      "heard",
+      "event:session",
+      "lost",
+      "heard",
+      "heard",
+      "event:resync",
+    ]);
+  });
+
+  it("says refused when Mend refuses the sign-in", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 401 })),
+    );
+    const refused = Promise.withResolvers<void>();
+    const subscription = client().subscribe((signal) => {
+      if (signal.kind === "refused") refused.resolve();
+    });
+    await refused.promise;
+    subscription.dispose();
+  });
+});

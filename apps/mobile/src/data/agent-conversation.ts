@@ -1,7 +1,6 @@
 import {
   AgentItemCursorStalled,
   latestItemSeq,
-  mergeAgentItems,
   readAgentItemsAfter,
   type AgentConversationDto,
   type AgentInputOptionDto,
@@ -14,8 +13,10 @@ import {
   type AgentTurnSteerDto,
 } from "@mend/agent-conversation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import type { LocalImage } from "@/data/conversation-rows";
+import { conversationKey, followConversation, mergeItems } from "@/data/conversation-stream";
 import { ApiError, type Machine } from "@/data/machine";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
@@ -167,6 +168,9 @@ const parseItem = (value: unknown): AgentItemDto => {
     data: row["data"],
     createdAt: string(row, "createdAt", "agent item"),
     updatedAt: string(row, "updatedAt", "agent item"),
+    // What a conversation stream's words name; a server's item always has them.
+    ...(typeof row["processId"] === "string" ? { processId: row["processId"] } : {}),
+    ...(typeof row["providerItemId"] === "string" ? { providerItemId: row["providerItemId"] } : {}),
   };
 };
 
@@ -241,12 +245,19 @@ const loadAgentItems = (machine: Machine, sessionId: string, initialAfter: numbe
     throw error instanceof AgentItemCursorStalled ? malformed("agent item cursor") : error;
   });
 
-const conversationKey = (sessionId: string) => ["session", sessionId, "conversation"] as const;
-
+/**
+ * A session's conversation: read once, then kept current by its stream while the agent runs
+ * (`followConversation`, the words as they are said) and by the machine's events (a turn, a
+ * request, an item nothing streams), each read taking only the items after the newest held.
+ */
 export const useAgentConversation = (sessionId: string, enabled: boolean, live: boolean) => {
   const { machine } = usePairing();
   const queryClient = useQueryClient();
   const queryKey = conversationKey(sessionId);
+  useEffect(() => {
+    if (!enabled || !live) return;
+    return followConversation(machine, queryClient, sessionId);
+  }, [enabled, live, machine, queryClient, sessionId]);
   return useQuery({
     queryKey,
     enabled,
@@ -260,11 +271,14 @@ export const useAgentConversation = (sessionId: string, enabled: boolean, live: 
       ]);
       return {
         turns: parseArray(turns, "agent turns", parseTurn),
-        items: mergeAgentItems(previous?.items ?? [], updates),
+        // Words the stream added after an item was stored stay.
+        items: mergeItems(
+          queryClient.getQueryData<AgentConversationDto>(queryKey)?.items ?? [],
+          updates,
+        ),
         requests: parseArray(requests, "agent requests", parseRequest),
       };
     },
-    refetchInterval: live ? 800 : false,
   });
 };
 
@@ -374,7 +388,7 @@ export interface MessageSender {
  * The person's message in a live conversation (session-message.ts), sent through Mend's send
  * rule. One send at a time: Send waits for Mend's answer, never for the agent. The turn or steer
  * the receipt names is written into the cached conversation straight away, so the words, Stop and
- * the working line need not wait for the next poll.
+ * the working line need not wait for the next read.
  */
 export const useMessageSender = (sessionId: string): MessageSender => {
   const { machine } = usePairing();
@@ -410,7 +424,7 @@ export const useMessageSender = (sessionId: string): MessageSender => {
       return false;
     }
     const cached = conversationKey(sessionId);
-    // A poll already in flight would land without the new turn and overwrite what is written below.
+    // A read already in flight would land without the new turn and overwrite what is written below.
     await queryClient.cancelQueries({ queryKey: cached });
     try {
       const { receipt, recorded } = parseReceipt(

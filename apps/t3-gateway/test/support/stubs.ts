@@ -114,6 +114,10 @@ export const unreachableMend: MendClient["Service"] = {
   respondRequest: () => unavailable("POST /api/requests/:id/respond"),
   events: () =>
     Stream.fail(new MendUnavailable({ operation: "GET /api/events", status: null, cause: null })),
+  conversation: () =>
+    Stream.fail(
+      new MendUnavailable({ operation: "GET /api/sessions/:id/stream", status: null, cause: null }),
+    ),
 };
 
 const refused = Effect.fail(

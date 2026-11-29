@@ -1,4 +1,9 @@
 import { type AgentItemDto, isOpenTurn, readAgentItemsAfter } from "@mend/agent-conversation";
+import {
+  type ConversationEvent,
+  newerItemCopy,
+  withItemDelta,
+} from "@mend/api-contracts/conversation-events";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
 import type { WorkbenchEventDto } from "./api.ts";
@@ -26,20 +31,36 @@ export interface ConversationChanges {
   readonly requests: ConversationPage["requests"];
 }
 
-/** Put `value` in place of the one with its id in the page that holds it, or in `fallback`. */
+/**
+ * Put `value` in place of the one with its id in the page that holds it (`merge` says which copy
+ * stays), or in `fallback`. Whether it found a place.
+ */
 const placeIn = <A extends { readonly id: string }>(
   pages: Array<Array<A>>,
   value: A,
   fallback: number | null,
-) => {
+  merge: (held: A, incoming: A) => A = (_held, incoming) => incoming,
+): boolean => {
   for (const held of pages) {
     const at = held.findIndex((each) => each.id === value.id);
-    if (at >= 0) {
-      held[at] = value;
-      return;
+    const current = held[at];
+    if (current !== undefined) {
+      held[at] = merge(current, value);
+      return true;
     }
   }
-  if (fallback !== null) pages[fallback]?.push(value);
+  const page = fallback === null ? undefined : pages[fallback];
+  page?.push(value);
+  return page !== undefined;
+};
+
+/** The page each held turn is in: the newest page that holds it. */
+const pagesOfTurns = (turns: ReadonlyArray<ReadonlyArray<{ readonly id: string }>>) => {
+  const pageOfTurn = new Map<string, number>();
+  turns.forEach((held, index) => {
+    for (const turn of held) if (!pageOfTurn.has(turn.id)) pageOfTurn.set(turn.id, index);
+  });
+  return pageOfTurn;
 };
 
 /**
@@ -52,11 +73,10 @@ export const withChanges = (data: Pages, changes: ConversationChanges): Pages =>
   const items = data.pages.map((page) => [...page.items]);
   const requests = data.pages.map((page) => [...page.requests]);
   for (const turn of changes.turns) placeIn(turns, turn, 0);
-  const pageOfTurn = new Map<string, number>();
-  turns.forEach((held, index) => {
-    for (const turn of held) if (!pageOfTurn.has(turn.id)) pageOfTurn.set(turn.id, index);
-  });
-  for (const item of changes.items) placeIn(items, item, pageOfTurn.get(item.turnId) ?? null);
+  const pageOfTurn = pagesOfTurns(turns);
+  // A read's copy of an item still streaming keeps the words its deltas added since.
+  for (const item of changes.items)
+    placeIn(items, item, pageOfTurn.get(item.turnId) ?? null, newerItemCopy);
   for (const request of changes.requests)
     placeIn(requests, request, pageOfTurn.get(request.turnId) ?? null);
   const feed = changes.items.reduce((latest, item) => Math.max(latest, item.seq), 0);
@@ -70,6 +90,38 @@ export const withChanges = (data: Pages, changes: ConversationChanges): Pages =>
       feed: index === 0 ? Math.max(page.feed, feed) : page.feed,
     })),
   };
+};
+
+/**
+ * The held pages with one item the conversation stream carried (`item.upsert`, `item.completed`)
+ * in place, or null when no page holds its turn: that turn is read with its window. The newest
+ * page's `feed` is left as it was: an item stored meanwhile by anything else (a page, a proof) is
+ * still read from it.
+ */
+export const withStreamedItem = (data: Pages, item: AgentItemDto): Pages | null => {
+  const items = data.pages.map((page) => [...page.items]);
+  const pageOfTurn = pagesOfTurns(data.pages.map((page) => page.turns));
+  if (!placeIn(items, item, pageOfTurn.get(item.turnId) ?? null, newerItemCopy)) return null;
+  return {
+    ...data,
+    pages: data.pages.map((page, index) => ({ ...page, items: items[index] ?? page.items })),
+  };
+};
+
+/** The held pages with the words of one `item.delta` in them, or null when nothing changed. */
+export const withStreamedDelta = (
+  data: Pages,
+  delta: Parameters<typeof withItemDelta>[1],
+): Pages | null => {
+  for (const [index, page] of data.pages.entries()) {
+    const items = withItemDelta(page.items, delta);
+    if (items === null) continue;
+    return {
+      ...data,
+      pages: data.pages.map((each, at) => (at === index ? { ...each, items } : each)),
+    };
+  }
+  return null;
 };
 
 const timeOf = (at: Date | string): number => new Date(at).getTime();
@@ -198,7 +250,48 @@ export const makeConversationPatcher = (
     }
   };
 
+  /** One stream event's change to the held pages, if they are held. */
+  const patch = (sessionId: string, change: (data: Pages) => Pages | null): Pages | null => {
+    const { queryKey } = conversationQuery(trpc, client, sessionId);
+    let changed: Pages | null = null;
+    queryClient.setQueryData<Pages>(queryKey, (data) => {
+      if (data === undefined) return data;
+      changed = change(data);
+      return changed ?? data;
+    });
+    return changed;
+  };
+
+  const streamedItem = (sessionId: string, item: AgentItemDto) => {
+    const patched = patch(sessionId, (data) => withStreamedItem(data, item));
+    // An item of a turn no page holds: its turn is read, with what else it has.
+    if (patched === null) return void read(sessionId);
+    const held = heldConversation(patched.pages);
+    pruneArrived(sessionId, held);
+    if (isShownItem(item)) turnOutputShown([item.turnId]);
+  };
+
   return {
+    /**
+     * One event of the session's conversation stream (`GET /api/sessions/:id/stream`): words and
+     * items go straight into the held pages; a turn or a request that moved, or a `resync`, reads
+     * on from the newest page's feed, as an event of the workbench stream does.
+     */
+    streamed: (sessionId: string, event: ConversationEvent): void => {
+      switch (event.type) {
+        case "item.delta":
+          patch(sessionId, (data) => withStreamedDelta(data, event));
+          return;
+        case "item.upsert":
+        case "item.completed":
+          streamedItem(sessionId, itemView(event.item));
+          return;
+        default: {
+          const { queryKey } = conversationQuery(trpc, client, sessionId);
+          if (queryClient.getQueryData(queryKey) !== undefined) void read(sessionId);
+        }
+      }
+    },
     /** One event: the session it names, when its pages are held. */
     apply: (event: WorkbenchEventDto): void => {
       if (event.sessionId === undefined) return;
@@ -217,6 +310,26 @@ export const makeConversationPatcher = (
       }
     },
   };
+};
+
+export type ConversationPatcher = ReturnType<typeof makeConversationPatcher>;
+
+const patchers = new WeakMap<QueryClient, ConversationPatcher>();
+
+/**
+ * The query client's one patcher, shared by the workbench stream and every conversation stream,
+ * so reads of one session never overlap whichever of them asked.
+ */
+export const conversationPatcherOf = (
+  queryClient: QueryClient,
+  trpc: TrpcProxy,
+  client: TrpcClient,
+): ConversationPatcher => {
+  const held = patchers.get(queryClient);
+  if (held !== undefined) return held;
+  const made = makeConversationPatcher(queryClient, trpc, client);
+  patchers.set(queryClient, made);
+  return made;
 };
 
 const sessionOfKey = (queryKey: ReadonlyArray<unknown>): string | null => {

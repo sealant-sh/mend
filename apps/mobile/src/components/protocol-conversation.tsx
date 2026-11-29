@@ -496,7 +496,7 @@ export function ProtocolConversation({
   // to every reader, steering or not; read only while someone is live in the executor and
   // control is shared, and re-read on a timer while this phone's composer is live.
   const readsWait = readsWaiting(sessionRead?.session);
-  const waitRead = useConversationWait(sessionId, active, readsWait).data ?? null;
+  const waitRead = useConversationWait(sessionId, readsWait).data ?? null;
   const waiting = readsWait ? waitRead : null;
   const landings = sessionRead?.landings;
   const cards = useMemo(() => pullRequestCards(landings ?? []), [landings]);

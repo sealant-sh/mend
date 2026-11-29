@@ -3,6 +3,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { Keyboard } from "react-native";
 
 import { createAsker, type Asker } from "@/data/ask";
+import { followMachineEvents } from "@/data/live-events";
 import { openMachine, type Machine } from "@/data/machine";
 import { useConfig, type Connection } from "@/data/pairing-config";
 import { pairingKeyOf, type PairingKey } from "@/data/pairing-key";
@@ -45,17 +46,25 @@ const heldFor = (key: PairingKey, config: Connection): Held => {
   if (held?.machine.key !== key) {
     held?.client.clear();
     held?.end();
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: 1 },
+        // A write the person asked for runs now against its pairing's machine, offline or not:
+        // a paused one would sit in this cache, which the next pairing clears.
+        mutations: { networkMode: "always" },
+      },
+    });
+    const { machine, end } = openMachine(config);
+    // The machine's events re-read what they name for as long as the pairing lasts.
+    const stopEvents = followMachineEvents(machine, client);
     held = {
-      client: new QueryClient({
-        defaultOptions: {
-          queries: { retry: 1 },
-          // A write the person asked for runs now against its pairing's machine, offline or not:
-          // a paused one would sit in this cache, which the next pairing clears.
-          mutations: { networkMode: "always" },
-        },
-      }),
+      client,
       asker: createAsker({ beforeAsk: () => Keyboard.dismiss() }),
-      ...openMachine(config),
+      machine,
+      end: () => {
+        stopEvents();
+        end();
+      },
     };
   }
   return held;

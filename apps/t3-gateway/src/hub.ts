@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 
+import {
+  applyItemDelta,
+  type ConversationEvent,
+  newerItemCopy,
+} from "@mend/api-contracts/conversation-events";
 import { AgentTurnId as MendAgentTurnId, CheckpointId as MendCheckpointId } from "@mend/domain";
 import type { SessionHistoryView, ForkPoint, McpAppRef } from "@mend/domain/workbench";
 import {
@@ -12,6 +17,7 @@ import {
   hasProvenOwner,
   OWNERLESS_OUTSIDE_MEND,
 } from "@mend/domain/workbench";
+import type { AgentItem } from "@mend/domain/workbench";
 import {
   EventId,
   CheckpointId,
@@ -997,6 +1003,8 @@ interface Watch {
   chainRetries: number;
   /** A read again is already set for when the last one is `CHAIN_REREAD_MS` old. */
   chainRecheck: boolean;
+  /** Its session's conversation stream, followed while the session is live; null otherwise. */
+  following: Fiber.Fiber<void> | null;
 }
 
 /**
@@ -1395,11 +1403,58 @@ const optionalRead = <A>(
 
 const mergeItems = (watch: Watch, read: ReadonlyArray<MendItem>) => {
   for (const item of read) {
-    const known = watch.items.get(item.id);
-    if (known === undefined || known.seq <= item.seq) watch.items.set(item.id, item);
+    takeStreamedItem(watch, item);
     watch.cursor = Math.max(watch.cursor, item.seq);
   }
 };
+
+/**
+ * One item into the watch: its newer copy, keeping the words a conversation stream added past a
+ * stored copy. The cursor is the reads' alone: an item the stream carried says nothing of items
+ * stored meanwhile that no stream carries (a page, a proof).
+ */
+const takeStreamedItem = (watch: Watch, item: MendItem) => {
+  const known = watch.items.get(item.id);
+  watch.items.set(item.id, known === undefined ? item : newerItemCopy(known, item));
+};
+
+/** One `item.delta` into the item it names; whether its text changed. */
+const takeStreamedDelta = (
+  watch: Watch,
+  delta: Extract<ConversationEvent, { readonly type: "item.delta" }>,
+): boolean => {
+  for (const item of watch.items.values()) {
+    if (item.processId !== delta.processId || item.providerItemId !== delta.providerItemId)
+      continue;
+    const text = applyItemDelta(item.text, delta);
+    if (text === null || text === item.text) return false;
+    watch.items.set(item.id, { ...item, text });
+    return true;
+  }
+  return false;
+};
+
+/** An item as Mend's conversation stream carries it, as the gateway reads one. */
+const mendItemOf = (item: AgentItem): MendItem => ({
+  id: item.id,
+  processId: item.processId,
+  providerItemId: item.providerItemId,
+  turnId: item.turnId,
+  seq: item.seq,
+  kind: item.kind,
+  status: item.status,
+  title: item.title,
+  text: item.text,
+  data: item.data,
+  createdAt: item.createdAt.toISOString(),
+  updatedAt: item.updatedAt.toISOString(),
+});
+
+/**
+ * How long the words of a followed conversation are gathered before its thread is published: a
+ * reply streams faster than a client draws it.
+ */
+const STREAMED_PUBLISH = "100 millis";
 
 /** Whether `key` names a refresh `refreshOf` makes; any other does nothing. */
 const isRefreshKey = (key: string): boolean =>
@@ -2863,6 +2918,89 @@ export const makePersonHub = (input: {
       Effect.andThen(holdWhileBusy),
     );
 
+    // ─── Following a live conversation ─────────────────────────────────────
+
+    /** Threads whose publish is set for a beat from now, gathering the words that stream in. */
+    const publishSoon = new Set<string>();
+    const publishStreamed = (threadId: string) =>
+      Effect.suspend(() => {
+        if (publishSoon.has(threadId)) return Effect.void;
+        publishSoon.add(threadId);
+        return Effect.sleep(STREAMED_PUBLISH).pipe(
+          Effect.andThen(
+            locked(
+              Effect.suspend(() => {
+                publishSoon.delete(threadId);
+                return watches.has(threadId) ? publishThread(threadId) : Effect.void;
+              }),
+            ),
+          ),
+          Effect.forkIn(hubScope),
+          Effect.asVoid,
+        );
+      });
+
+    /**
+     * One event of a watched thread's conversation stream: words and stored items go straight into
+     * the watch and the thread is published; a turn or a request that moved, or a `resync`, reads
+     * the conversation as a pointer would.
+     */
+    const onConversation = (threadId: string, watch: Watch, event: ConversationEvent) => {
+      switch (event.type) {
+        case "item.upsert":
+        case "item.completed":
+          return locked(Effect.sync(() => takeStreamedItem(watch, mendItemOf(event.item)))).pipe(
+            Effect.andThen(publishStreamed(threadId)),
+          );
+        case "item.delta":
+          return locked(Effect.sync(() => takeStreamedDelta(watch, event))).pipe(
+            Effect.flatMap((changed) => (changed ? publishStreamed(threadId) : Effect.void)),
+          );
+        default:
+          return requestRefresh(`conversation:${threadId}`);
+      }
+    };
+
+    /**
+     * A watched thread follows its session's conversation stream while the session is live
+     * (`GET /api/sessions`), and stops once it is not: a settled session has no stream, and each
+     * one counts against the person's budget. A stream Mend refuses (a Mend from before it) ends,
+     * and the pointers keep the thread current as before.
+     */
+    const followLive = (threadId: string) =>
+      Effect.suspend(() => {
+        const watch = watches.get(threadId);
+        if (watch === undefined) return Effect.void;
+        const live = active.has(threadId);
+        if (live && watch.following === null) {
+          // A stream that ends on its own (Mend refused it) stays the watch's until the session
+          // is no longer live: it is not asked for again on every pointer.
+          return asPerson((token) =>
+            mend
+              .conversation(token, threadId)
+              .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event))),
+          ).pipe(
+            Effect.catch(() => Effect.void),
+            // It outlives the read that started it: what it reads is a trace of its own.
+            detachTrace,
+            Effect.forkIn(hubScope),
+            Effect.map((started) => {
+              watch.following = started;
+            }),
+          );
+        }
+        if (!live && watch.following !== null) {
+          const following = watch.following;
+          watch.following = null;
+          return Effect.forkIn(Fiber.interrupt(following), hubScope).pipe(Effect.asVoid);
+        }
+        return Effect.void;
+      });
+
+    const followEveryLive = Effect.suspend(() =>
+      Effect.forEach([...watches.keys()], followLive, { discard: true }),
+    );
+
     // ─── Reading Mend ──────────────────────────────────────────────────────
 
     /** Every item whose change-feed cursor is past `after`, page by page. */
@@ -3099,6 +3237,7 @@ export const makePersonHub = (input: {
           for (const sessionId of finished) removing.delete(sessionId);
           yield* removed(finished);
           active = facts;
+          yield* followEveryLive;
           applyRetirements(kept(retiredRead));
           const previous = new Map(conversations);
           for (const id of previous.keys())
@@ -3233,6 +3372,7 @@ export const makePersonHub = (input: {
               }
             }
             active = facts;
+            yield* followEveryLive;
             applyRetirements(retired);
             for (const session of entry?.sessions ?? []) {
               if (
@@ -3292,6 +3432,7 @@ export const makePersonHub = (input: {
             }
             const current = watches.get(sessionId);
             if (current !== undefined) mergeItems(current, items);
+            yield* followLive(sessionId);
             sawSession(sessionId);
             yield* publishAll;
           }),
@@ -3519,6 +3660,13 @@ export const makePersonHub = (input: {
       if (pointer.type === "user" && pointer.facet === "accounts") {
         return providerSignals.publish(["accounts"]);
       }
+      // The stream came back, or Mend dropped pointers: the logins may have moved too.
+      if (pointer.type === "resync") {
+        return requestRefresh("all").pipe(
+          Effect.andThen(providerSignals.publish(["accounts"])),
+          Effect.asVoid,
+        );
+      }
       const key = refreshKeyOf(pointer);
       const refresh = key === null ? Effect.void : requestRefresh(key);
       // Retained native boundaries change no session or process status.
@@ -3542,7 +3690,8 @@ export const makePersonHub = (input: {
     const sse = yield* Effect.gen(function* () {
       let failures = 0;
       for (let attempt = 0; ; attempt++) {
-        // A reconnect may have missed pointers: read everything again, the logins too.
+        // The stream reconnects on its own and says `resync`; it ends only when Mend refuses it
+        // or cannot be reached. Subscribed again, what it missed is read again, the logins too.
         if (attempt > 0) {
           yield* requestRefresh("all");
           yield* providerSignals.publish(["accounts"]);
@@ -7171,6 +7320,7 @@ export const makePersonHub = (input: {
               chainReadAt: 0,
               chainRetries: 0,
               chainRecheck: false,
+              following: null,
             };
             watches.set(threadId, fresh);
             return fresh;
@@ -7184,9 +7334,13 @@ export const makePersonHub = (input: {
               const idle = ++held.idle;
               return Effect.sleep(WATCH_GRACE).pipe(
                 Effect.andThen(
-                  Effect.sync(() => {
-                    if (held.count === 0 && held.idle === idle && watches.get(threadId) === held)
-                      watches.delete(threadId);
+                  Effect.suspend(() => {
+                    if (held.count !== 0 || held.idle !== idle || watches.get(threadId) !== held)
+                      return Effect.void;
+                    watches.delete(threadId);
+                    const following = held.following;
+                    held.following = null;
+                    return following === null ? Effect.void : Fiber.interrupt(following);
                   }),
                 ),
                 Effect.forkIn(hubScope),
@@ -7211,6 +7365,7 @@ export const makePersonHub = (input: {
                 : watch.log.since(afterSequence, sequence);
             mergeItems(watch, read);
             applyRetirements(retired);
+            yield* followLive(threadId);
             const projection = yield* publishThread(threadId);
             return { missed, projection, at: sequence };
           }),

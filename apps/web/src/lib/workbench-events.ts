@@ -1,8 +1,10 @@
+import { MendEvent } from "@mend/api-contracts/events";
+import { subscribeSse } from "@mend/api-contracts/sse";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import type { WorkbenchEventDto } from "./api.ts";
-import { isConversationKey, makeConversationPatcher } from "./conversation-live.ts";
+import { conversationPatcherOf, isConversationKey } from "./conversation-live.ts";
 import { invalidationsFor } from "./event-scope.ts";
 import { makeInboxPatcher, sessionsButPatched } from "./inbox-live.ts";
 import { signedInOptions } from "./sign-in.ts";
@@ -10,39 +12,44 @@ import { liveUpdate } from "./telemetry.ts";
 import { loginWalk, type TrpcProxy, useTRPC, useTRPCClient } from "./trpc.ts";
 
 /**
- * One SSE stream per tab, joined by every page that listens (`makeWorkbenchStream`): workbench
- * events invalidate exactly
- * the query families they point at (plan §9.4 — payloads are pointers,
- * clients re-read through the API), using the tRPC proxy's typed filters so
- * keys can never drift from the router. `session-progress` is deliberately
- * NOT an invalidation — it fires per record entry; pages that render live
- * lines take it through `onEvent` and keep component state.
+ * One SSE stream per tab, joined by every page that listens (`makeWorkbenchStream`), over the
+ * shared client (`@mend/api-contracts/sse`): workbench events invalidate exactly the query
+ * families they point at (plan §9.4 — payloads are pointers, clients re-read through the API),
+ * using the tRPC proxy's typed filters so keys can never drift from the router.
+ * `session-progress` is deliberately NOT an invalidation — it fires per record entry; pages that
+ * render live lines take it through `onEvent` and keep component state.
  */
 const LADDER_MS = [3_000, 4_000, 8_000, 16_000] as const;
 
 /** How long the stream outlives its last listener: a navigation hands it from page to page. */
 export const LINGER_MS = 1_000;
 
+/**
+ * A stream that answers nothing, not even its 25-second heartbeat, for this long is dead (a laptop
+ * that slept, a network that changed), and is opened again.
+ */
+const EVENTS_IDLE = "60 seconds";
+
 export interface WorkbenchStreamMember {
   /** Re-reads the query families an event points at (the same client for every member). */
   readonly apply: (event: WorkbenchEventDto) => void;
-  /** After a reconnect: what SSE could not replay, re-read once. */
+  /** After a `resync` (a reconnect, or pointers the server lost): what was missed, re-read once. */
   readonly reconnected: () => void;
   readonly onEvent: ((event: WorkbenchEventDto) => void) | undefined;
 }
 
-/** One connection, as the stream sees it: the browser's `EventSource` behind `theTabStream`. */
+/** One subscription, as the stream sees it: the shared client behind `theTabStream`. */
 export interface EventConnection {
-  /** Closed for good (an expired session answering 401, a dead server), not a transient drop. */
-  readonly closed: () => boolean;
   readonly close: () => void;
 }
 
 export interface WorkbenchStreamDeps {
   readonly connect: (on: {
-    readonly open: () => void;
-    readonly message: (data: string) => void;
-    readonly error: () => void;
+    /** Where the last subscription got to: the server says `resync` when it opens from there. */
+    readonly lastEventId: string | undefined;
+    readonly message: (event: WorkbenchEventDto, id: string | undefined) => void;
+    /** The server refused the stream (an expired sign-in): it is not opened again on its own. */
+    readonly stopped: () => void;
   }) => EventConnection;
   readonly later: (run: () => void, ms: number) => number;
   readonly cancel: (handle: number) => void;
@@ -56,7 +63,12 @@ export interface WorkbenchStreamDeps {
  * shell, so a page whose account was removed hears why (`access`) wherever it is (live pass
  * 2026-10-10: Settings had no stream and walked to a plain sign-in), and no page opens a second
  * connection against the socket budgets. An event re-reads what it points at once, then each
- * member's own listener runs.
+ * member's own listener runs; a `resync` re-reads what the stream may have missed instead.
+ *
+ * The shared client reconnects a dropped connection itself, with `Last-Event-ID`, so the server
+ * opens it again with `resync`. Only a refused one (an expired session answering 401) stops: it
+ * is subscribed again on a backoff ladder, and at once when the tab regains focus, from where the
+ * last one got to.
  */
 export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   const members = new Set<WorkbenchStreamMember>();
@@ -65,7 +77,8 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   let timer: number | null = null;
   let closing: number | null = null;
   let attempt = 0;
-  let openedOnce = false;
+  let lastEventId: string | undefined;
+  let subscribedBefore = false;
   let stopFocus: (() => void) | null = null;
 
   const stop = () => {
@@ -77,60 +90,49 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
     source?.close();
     source = null;
     attempt = 0;
-    openedOnce = false;
+    lastEventId = undefined;
+    subscribedBefore = false;
   };
 
-  const handleMessage = (data: string) => {
-    let event: WorkbenchEventDto;
-    try {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the stream's shape is the server's promise, as its tRPC answers are; a newer server's event types pass through unread
-      event = JSON.parse(data) as WorkbenchEventDto;
-    } catch {
-      return;
-    }
+  const handle = (event: WorkbenchEventDto) => {
     const [first] = members;
     // What an event reads, and the refetches it starts, are a trace of their own (SLNT-1408).
     liveUpdate(() => {
-      first?.apply(event);
+      if (event.type === "resync") first?.reconnected();
+      else first?.apply(event);
       for (const member of members) member.onEvent?.(event);
     });
     // The account was removed from its organization: nothing more will be said to it.
     if (event.type === "user" && event.facet === "access") stop();
   };
 
-  // The browser retries transient drops on its own; CLOSED is permanent
-  // (an expired session answering 401, a dead server) and silently freezes
-  // every page that trusts this stream — so a closed source is replaced on
-  // a backoff ladder, and immediately when the tab regains focus.
   const open = () => {
     if (!running) return;
     timer = null;
     const next: EventConnection = deps.connect({
-      open: () => {
+      // A subscription after a refused one says where it got to, `0` before any frame: the
+      // server then opens it with `resync`.
+      lastEventId: lastEventId ?? (subscribedBefore ? "0" : undefined),
+      message: (event, id) => {
         if (next !== source) return;
         attempt = 0;
-        if (openedOnce) {
-          const [first] = members;
-          liveUpdate(() => first?.reconnected());
-        }
-        openedOnce = true;
+        if (id !== undefined) lastEventId = id;
+        handle(event);
       },
-      message: handleMessage,
-      error: () => {
+      stopped: () => {
         if (!running || next !== source) return;
-        if (!next.closed()) return;
-        next.close();
+        source = null;
         const delay = LADDER_MS[Math.min(attempt, LADDER_MS.length - 1)] ?? LADDER_MS[0];
         attempt += 1;
         timer = deps.later(open, delay);
       },
     });
+    subscribedBefore = true;
     source = next;
   };
 
   const onFocus = () => {
-    if (!running) return;
-    if (source !== null && !source.closed()) return;
+    if (!running || source !== null) return;
     if (timer !== null) deps.cancel(timer);
     timer = null;
     attempt = 0;
@@ -170,16 +172,17 @@ let tabStream: ReturnType<typeof makeWorkbenchStream> | null = null;
 const theTabStream = () => {
   tabStream ??= makeWorkbenchStream({
     connect: (on) => {
-      const source = new EventSource("/api/events");
-      source.addEventListener("open", on.open);
-      source.addEventListener("message", (message: MessageEvent<unknown>) =>
-        on.message(typeof message.data === "string" ? message.data : ""),
-      );
-      source.addEventListener("error", on.error);
-      return {
-        closed: () => source.readyState === EventSource.CLOSED,
-        close: () => source.close(),
-      };
+      const controller = new AbortController();
+      subscribeSse({
+        url: "/api/events",
+        schema: MendEvent,
+        lastEventId: on.lastEventId,
+        idleTimeout: EVENTS_IDLE,
+        signal: controller.signal,
+        onMessage: (message) => on.message(message.data, message.id),
+        onError: on.stopped,
+      });
+      return { close: () => controller.abort() };
     },
     later: (run, ms) => window.setTimeout(run, ms),
     cancel: (handle) => window.clearTimeout(handle),
@@ -195,8 +198,8 @@ const theTabStream = () => {
 export const closeTabStream = () => tabStream?.close();
 
 /**
- * After a reconnect: SSE carries pointers, not replay, so anything an event would have pointed at
- * meanwhile (a finished turn, a question the agent asked, a review comment, a landing, a Service)
+ * After a `resync` (a reconnect, or pointers the server lost): SSE carries pointers, not replay,
+ * so anything an event would have pointed at meanwhile (a finished turn, a question the agent asked, a review comment, a landing, a Service)
  * is read again once. A conversation reads on from the item cursor it already holds, so this
  * fetches only what changed while the stream was down.
  */
@@ -228,7 +231,7 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
   const client = useTRPCClient();
   useEffect(() => {
     const patchInbox = makeInboxPatcher(queryClient, trpc);
-    const patchConversation = makeConversationPatcher(queryClient, trpc, client);
+    const patchConversation = conversationPatcherOf(queryClient, trpc, client);
     const apply = (event: WorkbenchEventDto) => {
       patchInbox(event);
       patchConversation.apply(event);
@@ -286,7 +289,7 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
     };
     return theTabStream().join({
       apply,
-      // SSE carries pointers, not replay. A reconnect may have missed process/forward/
+      // SSE carries pointers, not replay. A `resync` may have missed process/forward/
       // observation events, so refresh every mounted session's Service facts once.
       reconnected: () => {
         followSignInOrganization();

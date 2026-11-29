@@ -1,51 +1,52 @@
+import type { MendEvent } from "@mend/api-contracts/events";
 import { describe, expect, it } from "vitest";
 
-import { createSseParser, eventFamilies } from "./workbench-events.ts";
+import { eventFamilies } from "./workbench-events.ts";
 
-describe("sse frames", () => {
-  it("yields data payloads and swallows heartbeat comments", () => {
-    const parser = createSseParser();
-    expect(parser.push(': ping\n\ndata: {"type":"session"}\n\n')).toEqual(['{"type":"session"}']);
-  });
-
-  it("holds an incomplete frame until the rest arrives", () => {
-    const parser = createSseParser();
-    expect(parser.push('data: {"ty')).toEqual([]);
-    expect(parser.push('pe":"project"}\n\n')).toEqual(['{"type":"project"}']);
-  });
-
-  it("joins multi-line data the way the SSE spec reads it", () => {
-    const parser = createSseParser();
-    expect(parser.push("data: one\ndata: two\n\n")).toEqual(["one\ntwo"]);
-  });
-
-  it("handles several frames in one chunk", () => {
-    const parser = createSseParser();
-    expect(parser.push("data: a\n\n: ping\n\ndata: b\n\n")).toEqual(["a", "b"]);
-  });
-});
+const at = { sessionId: "s1", projectId: "p1" } as const;
 
 describe("what an event stales", () => {
   it("routes pointer events to their families", () => {
-    expect(eventFamilies('{"type":"project"}')).toEqual(["workbench"]);
-    expect(eventFamilies('{"type":"session-process"}')).toEqual(["workbench"]);
+    expect(eventFamilies({ type: "project", projectId: "p1" })).toEqual(["workbench"]);
+    expect(eventFamilies({ type: "session-process", ...at })).toEqual(["workbench"]);
     // A session's status and its turns also move the detail pane's read-only
     // output preview, which reads the same conversation record.
-    expect(eventFamilies('{"type":"session"}')).toEqual(["workbench", "review", "transcript"]);
-    expect(eventFamilies('{"type":"agent-conversation"}')).toEqual(["workbench", "review"]);
-    expect(eventFamilies('{"type":"agent-conversation","kind":"item"}')).not.toContain(
+    expect(eventFamilies({ type: "session", ...at })).toEqual([
+      "workbench",
+      "review",
       "transcript",
-    );
-    expect(eventFamilies('{"type":"session-change"}')).toEqual(["workbench", "review"]);
-    expect(eventFamilies('{"type":"worktree"}')).toEqual(["workbench"]);
-    expect(eventFamilies('{"type":"review-comment"}')).toEqual(["workbench", "review"]);
+    ]);
+    expect(eventFamilies({ type: "agent-conversation", ...at })).toEqual(["workbench", "review"]);
+    expect(
+      eventFamilies({ type: "session-change", changeId: "c1", worktreeId: "w1", ...at }),
+    ).toEqual(["workbench", "review"]);
+    expect(eventFamilies({ type: "worktree", worktreeId: "w1", projectId: "p1" })).toEqual([
+      "workbench",
+    ]);
+    expect(
+      eventFamilies({
+        type: "review-comment",
+        commentId: "m1",
+        changeId: "c1",
+        worktreeId: "w1",
+        projectId: "p1",
+      }),
+    ).toEqual(["workbench", "review"]);
   });
 
-  it("ignores per-record-line progress, queue-era types, and noise", () => {
+  it("re-reads everything after a resync: the stream came back and may have missed pointers", () => {
+    for (const reason of ["subscribed", "listen-resumed", "lagged"] as const)
+      expect(eventFamilies({ type: "resync", reason })).toEqual([
+        "workbench",
+        "review",
+        "transcript",
+      ]);
+  });
+
+  it("ignores per-record-line progress and queue-era types", () => {
+    const progress: MendEvent = { type: "session-progress", ...at, sequence: "1", line: "…" };
     // Per-line progress would otherwise refetch the preview on a 250ms loop.
-    expect(eventFamilies('{"type":"session-progress","line":"…"}')).toEqual([]);
-    expect(eventFamilies('{"type":"brief"}')).toEqual([]);
-    expect(eventFamilies("not json")).toEqual([]);
-    expect(eventFamilies("{}")).toEqual([]);
+    expect(eventFamilies(progress)).toEqual([]);
+    expect(eventFamilies({ type: "brief", changeId: "c1", issueId: "i1" })).toEqual([]);
   });
 });

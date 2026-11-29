@@ -1,8 +1,9 @@
 // The review loop's data: comments anchored to the diff (or the change as a
 // whole), the composed description/tour, the recorded machine passes, and
-// the follow-up bundle. Polling stands in for the web's SSE — passes poll
-// fast only while one is running, so a queued pass surfaces quickly and a
-// quiet screen stays cheap.
+// the follow-up bundle. Comments are read again on the machine's events; the
+// tour, the passes and the proof, which no event names yet, are polled —
+// passes fast only while one is running, so a queued pass surfaces quickly
+// and a quiet screen stays cheap.
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -197,8 +198,8 @@ export const usePinnedReview = (changeId: string | null, hold: boolean) => {
   });
   const review = diff.data ?? null;
 
-  // The session's detail carries the worktree's checkpoint chain and is
-  // already polled — it is the phone's stand-in for the web's live events.
+  // The session's detail carries the worktree's checkpoint chain, read
+  // again whenever the machine's events name the session or its change.
   const session = useSession(review?.change.sessionId ?? null);
   const chain = session.data?.checkpoints ?? [];
   const target = advanceTarget({
@@ -248,9 +249,8 @@ export const useChangeComments = (changeId: string | null) => {
   return useQuery({
     queryKey: ["change", changeId, "comments"],
     enabled: changeId !== null,
+    // Read again on each `review-comment` event: a draft finding a pass wrote lands the same way.
     queryFn: () => machine.read<ReadonlyArray<ReviewCommentDto>>(`/changes/${changeId}/comments`),
-    // Draft findings land asynchronously as passes complete.
-    refetchInterval: 10_000,
   });
 };
 

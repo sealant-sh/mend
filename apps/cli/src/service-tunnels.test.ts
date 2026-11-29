@@ -1,5 +1,6 @@
 import * as net from "node:net";
 
+import type { MendEvent } from "@mend/api-contracts/events";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -43,15 +44,15 @@ const accepts = (port: number): Promise<boolean> =>
 
 /** Server events a test fires by hand. */
 const manualEvents = () => {
-  let handlers: Parameters<ServerEvents>[0] | null = null;
+  let onEvent: Parameters<ServerEvents>[0] | null = null;
   const events: ServerEvents = (next, signal) =>
     new Promise<void>((resolve) => {
-      handlers = next;
+      onEvent = next;
       signal.addEventListener("abort", () => resolve(), { once: true });
     });
   return {
     events,
-    fire: (payload: unknown) => handlers?.onPayload(JSON.stringify(payload)),
+    fire: (event: MendEvent) => onEvent?.(event),
   };
 };
 
@@ -88,13 +89,22 @@ describe("what an attach tunnels", () => {
   });
 
   it("re-reads on the session's own process and session events only", () => {
-    expect(touchesSessionServices('{"type":"session-process","sessionId":"s1"}', "s1")).toBe(true);
-    expect(touchesSessionServices('{"type":"session","sessionId":"s1"}', "s1")).toBe(true);
-    expect(touchesSessionServices('{"type":"session-process","sessionId":"s2"}', "s1")).toBe(false);
-    expect(touchesSessionServices('{"type":"session-progress","sessionId":"s1"}', "s1")).toBe(
-      false,
-    );
-    expect(touchesSessionServices("not json", "s1")).toBe(false);
+    const process = (sessionId: string): MendEvent => ({
+      type: "session-process",
+      sessionId,
+      projectId: "p1",
+    });
+    expect(touchesSessionServices(process("s1"), "s1")).toBe(true);
+    expect(
+      touchesSessionServices({ type: "session", sessionId: "s1", projectId: "p1" }, "s1"),
+    ).toBe(true);
+    expect(touchesSessionServices(process("s2"), "s1")).toBe(false);
+    expect(
+      touchesSessionServices(
+        { type: "session-progress", sessionId: "s1", projectId: "p1", sequence: "1", line: "…" },
+        "s1",
+      ),
+    ).toBe(false);
   });
 });
 
