@@ -1566,21 +1566,22 @@ const build = Effect.gen(function* () {
       }
       return "incomplete" satisfies CaptureFlushObservation;
     }
-    const workspace = yield* sealant
+    // Read first, as the holder: a workspace sealant does not answer for within the flush's
+    // bound is not flushed.
+    const known = yield* sealant
       .workspaceStatus(workspaceId)
-      .pipe(Effect.as<WorkspaceRef>({ id: workspaceId }))
       .pipe(
         Effect.timeoutOption(CHECKPOINT_FLUSH_TIMEOUT),
         Effect.option,
         Effect.map(Option.flatten),
         asSealantUser(holder.ownerUserId),
       );
-    if (Option.isNone(workspace)) return "incomplete" satisfies CaptureFlushObservation;
+    if (Option.isNone(known)) return "incomplete" satisfies CaptureFlushObservation;
     // The flush is bounded by its own timeout, its publication by `CHECKPOINT_PUBLISH_WAIT`:
     // past both the checkpoint observes the registered head.
     const reading = yield* observeCaptureFlush(
       holder,
-      workspace.value,
+      { id: workspaceId },
       why,
       CHECKPOINT_FLUSH_TIMEOUT,
       ending ? "final" : "suspend",
