@@ -221,7 +221,16 @@
 # (`superviseExisting`), the screen beside the agent (`screenBesideAgent`) and the boot's login
 # reconcile. Tracing only: no hot-pool, claim, retire, drain or session-process call changes, so
 # no action changes. Full tlx run at 97c74af9fe: every row as expected.
-sync 6c25279d46ce33f30f21ba1fd364efdf1a11a0d9
+# e71a2f94bd73 (Effect error model, socket runtime and typed root, on main at c4b8802f58) changes
+# the covered files only in their errors and their runtime. engine.ts: the public resumeSession
+# answers the launch gate's `session_active` and `session_starting` refusals as a typed
+# SessionResumeRefusedError (the codes named by launch-gate.ts constants), and finishReplacement's
+# unsaved final flush is a typed ReplacementNotSavedError its onExit reads instead of an Error's
+# message. capture-channel.ts: dispatchCaptureRoute returns an Effect its listener runs in its own
+# runtime, logging a defect before its 500. None is a hot-pool, claim, retire, drain, discard or
+# session-process call, so no action changes. Full tlx run at e71a2f94bd73: every row as expected
+# (`code` 129,386,795 states, 238 s on four workers).
+sync e71a2f94bd73cf8edc4729eea18450afb2ffba9e
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
