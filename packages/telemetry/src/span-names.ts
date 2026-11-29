@@ -87,6 +87,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "mend.session.open_output": ["mend.session.open_output", "open agent output"],
   // A page's live updates, after the request that opened them (SLNT-1404)
   "mend.page.open_updates": ["mend.page.open_updates", "open page updates"],
+  "mend.session.open_conversation_stream": [
+    "mend.session.open_conversation_stream",
+    "open conversation stream",
+  ],
   "mend.page.refresh_view": ["mend.page.refresh_view", "refresh page view"],
   // The T3 gateway's own work, each a trace of its own (SLNT-1404)
   "mend.gateway.read_native_history": ["mend.gateway.read_native_history", "read native history"],
