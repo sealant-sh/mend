@@ -1162,8 +1162,10 @@ describe("capture channel routes", () => {
     holdLease(WORKTREE, "sess-quota");
     const call = (route: string, body: unknown) =>
       new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
-        void dispatchCaptureRoute(api, route, body, (status, payload) =>
-          resolve({ status, json: decodeRecord(payload) }),
+        void Effect.runPromise(
+          dispatchCaptureRoute(api, route, body, (status, payload) =>
+            resolve({ status, json: decodeRecord(payload) }),
+          ),
         );
       });
     const keys3 = captureKeys(WORKTREE, 3);
@@ -1265,19 +1267,21 @@ describe("capture channel routes", () => {
     const packRows = memory.packs.size;
     const refused = await new Promise<{ status: number; json: Record<string, unknown> }>(
       (resolve) => {
-        void dispatchCaptureRoute(
-          landed,
-          "/capture.register",
-          {
-            worktree_id: WORKTREE,
-            epoch: 3,
-            n: heavy.manifest.n,
-            parent: head.id,
-            capture_id: heavy.id,
-            manifest_key: heavy.key,
-            manifest: heavy.manifest,
-          },
-          (status, payload) => resolve({ status, json: decodeRecord(payload) }),
+        void Effect.runPromise(
+          dispatchCaptureRoute(
+            landed,
+            "/capture.register",
+            {
+              worktree_id: WORKTREE,
+              epoch: 3,
+              n: heavy.manifest.n,
+              parent: head.id,
+              capture_id: heavy.id,
+              manifest_key: heavy.key,
+              manifest: heavy.manifest,
+            },
+            (status, payload) => resolve({ status, json: decodeRecord(payload) }),
+          ),
         );
       },
     );
@@ -1304,8 +1308,10 @@ describe("capture channel routes", () => {
     });
     const call = (route: string, body: unknown) =>
       new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
-        void dispatchCaptureRoute(api, route, body, (status, payload) =>
-          resolve({ status, json: decodeRecord(payload) }),
+        void Effect.runPromise(
+          dispatchCaptureRoute(api, route, body, (status, payload) =>
+            resolve({ status, json: decodeRecord(payload) }),
+          ),
         );
       });
     await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.init(wt)));
@@ -1459,8 +1465,10 @@ describe("capture channel routes", () => {
       });
       return (route: string, body: unknown) =>
         new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
-          void dispatchCaptureRoute(api, route, body, (status, payload) =>
-            resolve({ status, json: decodeRecord(payload) }),
+          void Effect.runPromise(
+            dispatchCaptureRoute(api, route, body, (status, payload) =>
+              resolve({ status, json: decodeRecord(payload) }),
+            ),
           );
         });
     };
@@ -1658,8 +1666,10 @@ describe("capture channel routes", () => {
     });
     const call = (route: string, body: unknown) =>
       new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
-        void dispatchCaptureRoute(api, route, body, (status, payload) =>
-          resolve({ status, json: decodeRecord(payload) }),
+        void Effect.runPromise(
+          dispatchCaptureRoute(api, route, body, (status, payload) =>
+            resolve({ status, json: decodeRecord(payload) }),
+          ),
         );
       });
     await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.init(wt)));

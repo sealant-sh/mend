@@ -19,6 +19,8 @@ import {
 } from "./capture-channel.ts";
 import {
   authenticateChannelRequest,
+  type ChannelRuntime,
+  makeChannelRuntime,
   parseChannelCredentials,
   refuseConnect,
   SessionChannelRegistry,
@@ -313,6 +315,7 @@ export const authenticateCaptureRequest = async (
   deps: {
     readonly tokens: SessionChannelTokensRepo["Service"];
     readonly registry: Pick<SessionChannelRegistry["Service"], "lookup">;
+    readonly runtime: ChannelRuntime;
   },
 ): Promise<CaptureAuthentication> => {
   const notAccepted = {
@@ -322,7 +325,7 @@ export const authenticateCaptureRequest = async (
   } as const;
   const credentials = parseChannelCredentials(headers);
   if (credentials === undefined) return notAccepted;
-  const resolved = await Effect.runPromise(deps.tokens.resolve(credentials.token));
+  const resolved = await deps.runtime.runPromise(deps.tokens.resolve(credentials.token));
   if (
     resolved === null ||
     resolved.launchId !== launchId ||
@@ -477,6 +480,7 @@ const makeExecutorSockets = (
   Effect.gen(function* () {
     const registry = yield* SessionChannelRegistry;
     const tokens = yield* SessionChannelTokensRepo;
+    const runtime = yield* makeChannelRuntime;
     const store = yield* objectStoreOfConfig(yield* BlobStoreConfig);
     const bound = new Map<string, ReadonlyArray<net.Server>>();
     /** What each scope serves now: whose launch, and whether it boots to recover. */
@@ -562,7 +566,7 @@ const makeExecutorSockets = (
           return;
         }
         if (sorted.kind !== "capture") return;
-        void authenticateCaptureRequest(request.headers, launchId, { tokens, registry })
+        void authenticateCaptureRequest(request.headers, launchId, { tokens, registry, runtime })
           .then(async (auth) => {
             if (!auth.ok) {
               respondJson(response, auth.status, { message: auth.message });
@@ -570,12 +574,14 @@ const makeExecutorSockets = (
               return;
             }
             const body = await readJson(request);
-            return dispatchCaptureRoute(
-              auth.capture,
-              sorted.route,
-              body,
-              (status, payload) => respondJson(response, status, payload),
-              { presignEndpoint: "internal" },
+            return runtime.runPromise(
+              dispatchCaptureRoute(
+                auth.capture,
+                sorted.route,
+                body,
+                (status, payload) => respondJson(response, status, payload),
+                { presignEndpoint: "internal" },
+              ),
             );
           })
           .catch(() => {
@@ -652,12 +658,20 @@ const makeExecutorSockets = (
       // the launch's own, which a shared layout's processes carry. A recovery boot has no
       // session.sock, so its capture credential reaches captures alone. Captures travel over
       // capture.sock: the routes this socket serves carry none.
-      const handlers = tokenChannelHandlers(async (headers) => {
-        const auth = await authenticateChannelRequest(headers, { tokens, registry }, { launchId });
-        if (!auth.ok) return auth;
-        const api: SessionSocketApi = { ...auth.api, capture: undefined, captureAs: undefined };
-        return { ...auth, api };
-      }, registry);
+      const handlers = tokenChannelHandlers(
+        async (headers) => {
+          const auth = await authenticateChannelRequest(
+            headers,
+            { tokens, registry, runtime },
+            { launchId },
+          );
+          if (!auth.ok) return auth;
+          const api: SessionSocketApi = { ...auth.api, capture: undefined, captureAs: undefined };
+          return { ...auth, api };
+        },
+        registry,
+        runtime,
+      );
 
       const server = http.createServer(handlers.onRequest);
       server.on("connect", (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => {

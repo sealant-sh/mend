@@ -42,6 +42,7 @@ import { ProjectAccess } from "./access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "./connections.ts";
 import { publicNetworkPolicy } from "./public-network-policy.ts";
+import { RemovalFenceLive } from "./removal-refusal.ts";
 import { AuthMiddlewareLive } from "./routes/api-live.ts";
 import { UrlBearers } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
@@ -141,6 +142,7 @@ const startServer = async () => {
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(gitKeysGroup).prefix("/api")).pipe(
     Layer.provide(GitKeysGroupLive),
     Layer.provide(AuthMiddlewareLive),
+    Layer.provide(RemovalFenceLive),
   );
   const connections = Layer.effect(
     ConnectionRegistry,

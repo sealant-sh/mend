@@ -269,7 +269,7 @@ import {
 } from "../services/workspace-environment.ts";
 import { budgetExceeded } from "../session-budgets.ts";
 import { nameOnMessage } from "../session-naming.ts";
-import { LAUNCH_ANSWER_WINDOW, makeSessionStart } from "../session-start.ts";
+import { LAUNCH_ANSWER_WINDOW, SessionStart } from "../session-start.ts";
 import {
   requireOwnerRuns,
   SessionSteering,
@@ -473,12 +473,6 @@ const rewarmAllHotSessions = Effect.gen(function* () {
   );
 });
 
-/** What a resume says when another request's resume of the same session got there first. */
-const ALREADY_LIVE = /already (has a )?live/i;
-
-/** What a resume says while another request's launch of the same session is still under way. */
-const LAUNCH_UNDER_WAY = /a launch of this session is already under way/;
-
 /**
  * `attempt` in a stopped conversation the request asks to resume. When `attempt` finds nothing
  * live, Mend resumes the session on its own harness and tries `attempt` once more. A resume
@@ -502,30 +496,38 @@ const resumingInto = <A, E, R>(
         );
         if (runsInTerminal(mode)) return yield* Effect.fail(refused);
         const engine = yield* SessionEngine;
+        // Another request's resume got there first (its agent is live), or is still under way
+        // (waited for): either way this request's resume is made.
         const joined = yield* resumeAgent(sessionId, null, false).pipe(
           Effect.as(false),
-          Effect.catchIf(
-            (error) => error._tag === "StoreFailure" && ALREADY_LIVE.test(error.message),
-            () => Effect.succeed(false),
-          ),
-          Effect.catchIf(
-            (error) => error._tag === "StoreFailure" && LAUNCH_UNDER_WAY.test(error.message),
-            () => engine.awaitLaunch(sessionId).pipe(Effect.as(true)),
+          Effect.catchTag("SessionResumeRefusedError", (refusal) =>
+            refusal.reason === "agent-live"
+              ? Effect.succeed(false)
+              : engine.awaitLaunch(sessionId).pipe(Effect.as(true)),
           ),
         );
         if (!joined) return yield* attempt;
         return yield* attempt.pipe(
           Effect.catchIf(notLive, () =>
-            resumeAgent(sessionId, null, false).pipe(Effect.andThen(attempt)),
+            resumeAgent(sessionId, null, false).pipe(
+              Effect.catchTag("SessionResumeRefusedError", asStoreFailure),
+              Effect.andThen(attempt),
+            ),
           ),
         );
       }),
     ),
   );
 
+/** A refusal a client shows as it is, in the engine's words. */
+const asStoreFailure = (error: { readonly message: string }) =>
+  Effect.fail(new StoreFailure({ message: error.message }));
+
 /**
  * Relaunch the agent a session ended (`POST /sessions/:id/resume`, and a message that asks to
- * resume), its refusals in words a client shows as they are.
+ * resume), its refusals in words a client shows as they are. A resume the session does not take
+ * (`SessionResumeRefusedError`: already live, or a launch under way) keeps its tag, so a message
+ * that asks to resume can tell the two apart.
  */
 const resumeAgent = (sessionId: SessionId, harness: string | null, fresh: boolean) =>
   Effect.gen(function* () {
@@ -3221,7 +3223,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         // The auth middleware guarantees a real account here (the CLI's static token included).
         const caller = yield* CurrentUser;
-        const start = yield* makeSessionStart;
+        const start = yield* SessionStart;
         return yield* start.createAs(signInOf(caller), params.id, {
           harness: payload.harness,
           label: payload.label,
@@ -4653,7 +4655,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         ) {
           yield* requireOwnerRuns(session, "terminal");
         }
-        return yield* resumeAgent(params.id, payload.harness, payload.fresh ?? false);
+        return yield* resumeAgent(params.id, payload.harness, payload.fresh ?? false).pipe(
+          Effect.catchTag("SessionResumeRefusedError", asStoreFailure),
+        );
       }),
     )
     .handle("launch", ({ params, payload }) =>
@@ -4664,7 +4668,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // workspace's login: the owner's alone (docs/adr/0013). A conversation is anyone's.
         if (payload.mode !== "protocol") yield* requireOwnerRuns(session, "terminal");
         const caller = yield* CurrentUser;
-        const start = yield* makeSessionStart;
+        const start = yield* SessionStart;
         // Answers within the window; a longer launch goes on and the session says where it is.
         return yield* start.launchAs(caller.user.id, session, payload, {
           within: LAUNCH_ANSWER_WINDOW,

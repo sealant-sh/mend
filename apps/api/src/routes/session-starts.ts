@@ -17,7 +17,11 @@ export const SessionStartsGroupLive = HttpApiBuilder.group(MendApi, "sessionStar
           target._tag === "Worktree"
             ? yield* (yield* ProjectAccess)
                 .worktree(target.worktreeId)
-                .pipe(Effect.mapError(() => new WorktreeNotFound({ id: target.worktreeId })))
+                .pipe(
+                  Effect.catchTag("NotFound", () =>
+                    Effect.fail(new WorktreeNotFound({ id: target.worktreeId })),
+                  ),
+                )
             : null;
         return yield* (yield* SessionStarts).start(signInOf(caller), payload, worktree);
       }),

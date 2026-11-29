@@ -1,5 +1,6 @@
 import {
   CurrentUser,
+  type RemovalInProgress,
   SessionNotSteerable,
   StoreFailure,
   WorktreeNotFound,
@@ -19,13 +20,13 @@ export const writeWorktreeContents = (
   input: { readonly path: string; readonly contents: string },
 ): Effect.Effect<
   { readonly path: string },
-  WorktreeNotFound | SessionNotSteerable | StoreFailure,
+  WorktreeNotFound | RemovalInProgress | SessionNotSteerable | StoreFailure,
   ProjectAccess | CurrentUser | SessionsRepo | SessionEngine
 > =>
   Effect.gen(function* () {
     const worktree = yield* (yield* ProjectAccess)
       .worktree(id)
-      .pipe(Effect.mapError(() => new WorktreeNotFound({ id })));
+      .pipe(Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id }))));
     const caller = (yield* CurrentUser).user.id;
     const members = yield* (yield* SessionsRepo).listForWorktree(id);
     const first = members

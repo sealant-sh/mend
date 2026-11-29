@@ -43,7 +43,7 @@ import {
   startFromBase,
   type LaunchOver,
 } from "@mend/sessions";
-import { Duration, Effect, Fiber, Layer, Option } from "effect";
+import { Cause, Duration, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 
 import { type Actor, ProjectAccess } from "./access.ts";
@@ -86,6 +86,9 @@ export interface CreateSessionInput {
  */
 export const LAUNCH_ANSWER_WINDOW = Duration.seconds(30);
 
+/** What a session reads when its launch broke on the server, not on a refusal. */
+const LAUNCH_BROKE = "Mend couldn't launch this session. The server log has the detail.";
+
 /** How a caller of `launchAs` waits. */
 export interface LaunchAnswer {
   /**
@@ -114,13 +117,16 @@ export interface StartSessionInput {
   readonly launch: LaunchRequest;
 }
 
-type StartError =
+/** Why a session was not made: unseen, refused by the project, a budget or its harness layout. */
+type CreateError =
   | NotFound
   | StoreFailure
   | BudgetExceeded
   | HarnessLayoutRefused
-  | SessionMovedOn
-  | SessionAgentLive;
+  | RemovalInProgress;
+
+/** Why a made session's launch did not go: it moved on, its agent is live, or it was refused. */
+type LaunchError = NotFound | StoreFailure | BudgetExceeded | SessionMovedOn | SessionAgentLive;
 
 /**
  * What a launch may launch over (SLNT-167): the attempt its caller saw wins; else `restart`
@@ -171,7 +177,7 @@ export class SessionStart extends Context.Service<
       actor: Actor,
       projectId: ProjectId,
       input: CreateSessionInput,
-    ) => Effect.Effect<Session, StartError | RemovalInProgress>;
+    ) => Effect.Effect<Session, CreateError>;
     /** A new session in a worktree the caller already resolved, and so may see. */
     readonly createInWorktreeAs: (
       actor: Actor,
@@ -183,7 +189,7 @@ export class SessionStart extends Context.Service<
       session: Session,
       input: LaunchRequest,
       answer?: LaunchAnswer,
-    ) => Effect.Effect<Session, StartError>;
+    ) => Effect.Effect<Session, LaunchError>;
     /**
      * End a session whose launch never got under way: failed, with `launch failed: <message>`,
      * and what waited for its agent with it. A session that launched is left as it is.
@@ -193,416 +199,12 @@ export class SessionStart extends Context.Service<
     readonly startAs: (
       actor: Actor,
       input: StartSessionInput,
-    ) => Effect.Effect<Session, StartError | RemovalInProgress>;
+    ) => Effect.Effect<Session, CreateError | LaunchError>;
   }
 >()("@mend/api/SessionStart") {}
 
-/**
- * The implementation, over the services it reads. The HTTP handlers build it per request from
- * the services they are already given, so the routes need nothing they did not need before.
- */
-export const makeSessionStart = Effect.gen(function* () {
-  const access = yield* ProjectAccess;
-  const engine = yield* SessionEngine;
-  const budgets = yield* Budgets;
-  const sessions = yield* SessionsRepo;
-  const projects = yield* ProjectsRepo;
-  const settingsRepo = yield* SettingsRepo;
-  const jobs = yield* JobRunner;
-  const conversations = yield* AgentConversationRepo;
-  const harnessModels = yield* HarnessModelsRepo;
-  const fences = yield* RemovalFencesRepo;
-  const previewContext = yield* Effect.context<PreviewsRepo | PreviewSetupConfig>();
-
-  /**
-   * Whether the session's opening turn carries the prompt guard (docs/adr/0007-landing.md,
-   * "Questions do not open pull requests"): every Slack request, and any session that lands by
-   * itself. Only the opening turn does: a resumed conversation heard it already.
-   */
-  const guardsLanding = Effect.fnUntraced(function* (session: Session) {
-    if (session.purpose === "setup") return false;
-    if (session.origin !== "slack") {
-      const project = yield* projects.byId(session.projectId);
-      const settings = yield* settingsRepo.forPerson(project.organizationId, session.ownerUserId);
-      const on = resolveAutoLand({
-        origin: session.origin,
-        project: project.autoLand,
-        settings: settings.autoLand,
-        session: session.autoLand,
-        slack: false,
-      });
-      if (!on) return false;
-    }
-    return (yield* conversations.listTurns(session.id)).length === 0;
-  });
-
-  const createAs = Effect.fn("SessionStart.createAs")(function* (
-    actor: Actor,
-    projectId: ProjectId,
-    input: CreateSessionInput,
-  ) {
-    const userId = actor.userId;
-    const project = yield* access.projectAs(actor, projectId);
-    if (input.purpose === "setup" && input.name !== null) {
-      return yield* new StoreFailure({
-        message: "A setup session needs a new anonymous worktree; start it without a name.",
-      });
-    }
-    // The harness layout is the operator's to choose, for the benchmark (docs/adr/0016).
-    if (input.harnessLayout !== undefined && !(yield* access.isOperator(userId))) {
-      return yield* new HarnessLayoutRefused({
-        message: "harnessLayout is for the instance operator; start the session without it",
-      });
-    }
-    // After authorization, before the worktree exists: a refusal leaves nothing behind.
-    yield* requireSessionRoom(userId, project.organizationId).pipe(
-      Effect.provideService(Budgets, budgets),
-      Effect.provideService(SessionsRepo, sessions),
-    );
-    yield* refuseStartWhileRemoving({ projectId, worktreeId: null }).pipe(
-      Effect.provideService(RemovalFencesRepo, fences),
-    );
-    // Ownership is stamped at provision: launches apply the OWNER's dotfiles.
-    return yield* engine
-      .provision({
-        projectId,
-        harness: input.harness,
-        label: input.label ?? (input.purpose === "setup" ? "Set up this project" : null),
-        name: input.name,
-        start: startFromBase(input.base),
-        ownerUserId: userId,
-        origin: input.origin,
-        autoLand: input.purpose === "setup" ? false : (input.autoLand ?? null),
-        ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
-        ...(input.harnessLayout === undefined ? {} : { harnessLayout: input.harnessLayout }),
-      })
-      .pipe(
-        Effect.catchTag("HarnessLayoutNotAppliedError", (error) =>
-          Effect.fail(new HarnessLayoutRefused({ message: error.message })),
-        ),
-        Effect.catchTag("ProjectNotFoundError", () => Effect.fail(new NotFound({ id: projectId }))),
-        Effect.catchTag("GitError", (error) =>
-          Effect.fail(
-            new StoreFailure({
-              message: error.stderr,
-              ...(error.unknownBase === undefined ? {} : { unknownBase: error.unknownBase }),
-            }),
-          ),
-        ),
-        Effect.catchTags({
-          WorktreeNameTakenError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          WorktreeStartUnsupportedError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-        }),
-        Effect.catchTag("WorktreeBaseConflictError", (error) =>
-          Effect.fail(
-            new StoreFailure({
-              message: `worktree "${error.name}" is based on ${error.baseRef ?? "its pinned commit"} — joining with base "${error.requestedBase}" would silently re-base it; drop the base to join as it stands`,
-            }),
-          ),
-        ),
-        refusedWhileRemoving,
-      );
-  });
-
-  const createInWorktreeAs = Effect.fn("SessionStart.createInWorktreeAs")(function* (
-    actor: Actor,
-    worktree: Worktree,
-    input: CreateInWorktreeInput,
-  ) {
-    yield* refuseStartWhileRemoving({
-      projectId: worktree.projectId,
-      worktreeId: worktree.id,
-    }).pipe(Effect.provideService(RemovalFencesRepo, fences));
-    return yield* engine
-      .provisionSessionIn(worktree.id, {
-        harness: input.harness,
-        label: input.label,
-        ownerUserId: actor.userId,
-        autoLand: input.autoLand,
-      })
-      .pipe(
-        Effect.catchTag("WorktreeNotFoundError", () =>
-          Effect.fail(new WorktreeNotFound({ id: worktree.id })),
-        ),
-        Effect.catchTag("ProjectNotFoundError", (error) =>
-          Effect.fail(new WorktreeNotFound({ id: error.projectId })),
-        ),
-        // A project Mend refuses (SHA-256, reftable): the reason, as the person reads it.
-        Effect.catchTag("GitError", (error) =>
-          Effect.fail(new StoreFailure({ message: error.stderr })),
-        ),
-      );
-  });
-
-  // What waited for its agent (SLNT-1237) ends with the start: nothing will take it now.
-  const settleUnlaunched = (session: Session, message: string) =>
-    settleIfUnlaunched(sessions, session, `launch failed: ${message}`).pipe(
-      Effect.andThen(sessions.byId(session.id)),
-      Effect.flatMap((settled) =>
-        settled.settledAt === null
-          ? Effect.void
-          : conversations.endWaitingTurns(session.id, {
-              status: "failed",
-              error: WAITING_TURN_NOT_STARTED,
-            }),
-      ),
-    );
-
-  const launchAs = Effect.fnUntraced(function* (
-    userId: string,
-    session: Session,
-    request: LaunchRequest,
-    answer: LaunchAnswer = {},
-  ) {
-    if (request.mode === "protocol" && request.argv !== undefined) {
-      return yield* new StoreFailure({
-        message: "Protocol launches use the supported harness adapter and cannot take argv.",
-      });
-    }
-    const openingSetup =
-      session.purpose === "setup" &&
-      session.startedAt === null &&
-      (yield* conversations.listTurns(session.id)).length === 0;
-    if (
-      openingSetup &&
-      (request.argv !== undefined || !PROMPTABLE_HARNESSES.has(session.harness))
-    ) {
-      return yield* new StoreFailure({
-        message:
-          "A setup session needs a supported agent and structured launch options so Mend can supply its first message.",
-      });
-    }
-    const fixedOrigin = openingSetup
-      ? yield* fixedProjectPreviewOrigin(session.projectId).pipe(
-          Effect.provideContext(previewContext),
-        )
-      : null;
-    const fixedNote =
-      fixedOrigin === null
-        ? ""
-        : `\n\n## Project preview reported by Mend\n\nThe fixed preview origin reported by Mend is ${fixedOrigin}. Use this exact origin plus the app's actual callback paths in .mend/verify.md's provider registration rows. It serves the project's explicitly selected target, which may differ from this setup worktree. Do not switch or start its target during setup. Still record the separate localhost callback rows and mend service connect <service> --port <local-port> instructions. Never include tickets, cookies or secret values.`;
-    const ownNote = request.prompt?.trim() ?? "";
-    const composed = openingSetup
-      ? new LaunchRequest({
-          ...request,
-          prompt:
-            SETUP_SESSION_PROMPT +
-            fixedNote +
-            (ownNote === "" ? "" : `\n\n## The person's own note\n\n${ownNote}`),
-        })
-      : request;
-    // The model and effort the session runs on (docs/models-audit.md): the request's, else what
-    // the session was started with (a Slack follow-up relaunching a settled session names none),
-    // else the harness's catalog default; the effort clamped to what that model takes. A verbatim
-    // argv is the person's own command and names its own model, so nothing is resolved for it.
-    const resolved =
-      composed.argv === undefined
-        ? resolveLaunchOptions(yield* harnessModels.forHarness(session.harness), {
-            model: composed.model ?? session.model,
-            effort: composed.effort ?? session.effort,
-          })
-        : null;
-    const input: LaunchRequest =
-      resolved === null
-        ? composed
-        : new LaunchRequest({
-            ...composed,
-            ...(resolved.model === null ? { model: undefined } : { model: resolved.model }),
-            ...(resolved.effort === null ? { effort: undefined } : { effort: resolved.effort }),
-          });
-    // Verbatim argv wins only for PTY mode. Protocol flags and turn settings are split by the
-    // server because model and effort ride on provider turns, not the long-lived process argv.
-    const argv = input.argv ?? composeLaunchArgv(session.harness, input);
-    const prompt = input.prompt?.trim() ?? "";
-    // The protocol opening turn is the one Mend composes; a PTY argv is the person's own.
-    const guarded =
-      input.mode === "protocol" &&
-      prompt !== "" &&
-      (yield* guardsLanding(session).pipe(
-        Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(false)),
-      ));
-    const inlineNamePrompt =
-      input.argv === undefined && prompt !== "" && PROMPTABLE_HARNESSES.has(session.harness)
-        ? prompt
-        : null;
-    // Session auto-naming: queue the namer at launch so a label appears in
-    // lists while the session still runs. A composed start knows the first
-    // prompt already, so the namer runs immediately on it; a bare launch
-    // keeps the delayed first attempt + spaced retries that cover "the
-    // user hasn't typed the first prompt yet". The worker re-checks
-    // label/setting and no-ops when either changed. Best-effort — a
-    // launch never fails because naming could not queue.
-    const queueAutoName = Effect.gen(function* () {
-      if (session.label !== null) return;
-      const project = yield* projects.byId(session.projectId);
-      const settings = yield* settingsRepo.forPerson(project.organizationId, session.ownerUserId);
-      if (!resolveAutomation(project.autoName, settings.autoName)) return;
-      yield* jobs.enqueue({
-        name: "name-session",
-        payload:
-          inlineNamePrompt === null
-            ? { sessionId: session.id }
-            : { sessionId: session.id, firstUserTurn: inlineNamePrompt },
-        idempotencyKey: `name-session:${session.id}`,
-        startAfterSeconds: inlineNamePrompt === null ? 45 : 0,
-        retryDelaySeconds: 30,
-        retryLimit: 6,
-        // Runs and retries for minutes after the start answered: its own traces (SLNT-1393).
-        trace: "link",
-      });
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.annotateLogs(Effect.logWarning("auto-name enqueue failed; continuing"), {
-          sessionId: session.id,
-          cause: String(cause),
-        }),
-      ),
-      Effect.asVoid,
-    );
-    // Inline naming has no transcript dependency and a first launch can take minutes: it is
-    // enqueued as the launch is admitted, so the label lands while the workspace still
-    // provisions, and a refused launch names nothing from its prompt (SLNT-167).
-    const nameOnAdmission = (inlineNamePrompt === null ? Effect.void : queueAutoName).pipe(
-      Effect.andThen(answer.onAdmitted ?? Effect.void),
-    );
-    const over = launchOverOf(request);
-    // A PTY launch's model and effort, recorded once it is admitted (a protocol launch records its
-    // own). A verbatim argv names its own flags, which Mend did not resolve: the row says so with
-    // null.
-    const launch =
-      input.mode === "protocol"
-        ? engine.launchProtocol(
-            session.id,
-            guarded ? { ...input, prompt: withLandingGuard(prompt) } : input,
-            userId,
-            undefined,
-            undefined,
-            { over, onAdmitted: nameOnAdmission },
-          )
-        : engine.launch(session.id, argv, {
-            over,
-            onAdmitted: Effect.suspend(() =>
-              sessions.setLaunchOptions(session.id, resolved ?? { model: null, effort: null }),
-            ).pipe(Effect.andThen(nameOnAdmission)),
-          });
-    // A launch holds a platform workspace build for minutes. One account starts a bounded
-    // number at once; a launch already under way is never touched. The slot is held for the
-    // launch's whole course, in the background too: it is taken and given back inside the
-    // detached fiber, never by the caller's answer.
-    const running = budgets.withLaunchSlot(
-      userId,
-      launch.pipe(
-        Effect.tap(() => (inlineNamePrompt === null ? queueAutoName : Effect.void)),
-        Effect.catchTag("SessionNotFoundError", () =>
-          Effect.fail(new NotFound({ id: session.id })),
-        ),
-        Effect.catchTag("LegacyBenchReadOnlyError", () =>
-          Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
-        ),
-        Effect.catchTag("ProjectNotFoundError", () =>
-          Effect.fail(new NotFound({ id: session.id })),
-        ),
-        Effect.catchTag("SealantPlatformError", (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        ),
-        Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        ),
-        Effect.catchTags({
-          SessionMovedOnError: (error) =>
-            Effect.fail(
-              new SessionMovedOn({
-                sessionId: session.id,
-                status: error.status,
-                settledAt: error.settledAt,
-                reason: error.reason,
-                message: error.message,
-              }),
-            ),
-          SessionAgentLiveError: (error) =>
-            Effect.fail(
-              new SessionAgentLive({
-                sessionId: session.id,
-                status: error.status,
-                settledAt: error.settledAt,
-                message: error.message,
-              }),
-            ),
-        }),
-        Effect.catchTags({
-          HarnessStateNotFoundError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          HarnessStateIOError: (error) => Effect.fail(new StoreFailure({ message: error.message })),
-          HarnessStateInvalidError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          HarnessStateCommandError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          SessionLaunchSetupError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          DotfilesResolveError: (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-        }),
-        Effect.tapError((error) =>
-          error._tag === "StoreFailure"
-            ? settleUnlaunched(session, error.message).pipe(Effect.ignore)
-            : Effect.void,
-        ),
-      ),
-    );
-    // Detached from the caller: a client that goes away, or an answer given before the launch
-    // ended, never cuts the launch short.
-    // Its own span, parented on the caller's explicitly: it outlives the request that started it.
-    const caller = yield* Effect.option(Effect.currentParentSpan);
-    const fiber = yield* engine.detach(
-      running.pipe(
-        Effect.withSpan("mend.session.launch", {
-          ...(Option.isSome(caller) ? { parent: caller.value } : {}),
-          attributes: { "mend.session_id": session.id },
-        }),
-      ),
-    );
-    const answered =
-      answer.within === undefined
-        ? Option.some(yield* Fiber.join(fiber))
-        : yield* Fiber.join(fiber).pipe(Effect.timeoutOption(answer.within));
-    if (Option.isNone(answered)) {
-      // Still under way: the session as it stands, which says where the launch is.
-      return yield* sessions
-        .byId(session.id)
-        .pipe(
-          Effect.catchTag("SessionNotFoundError", () =>
-            Effect.fail(new NotFound({ id: session.id })),
-          ),
-        );
-    }
-    if (answered.value === null) {
-      return yield* budgetExceeded("accountLaunchesInFlight", budgets.limits);
-    }
-    return answered.value;
-  });
-
-  const startAs = Effect.fnUntraced(function* (actor: Actor, input: StartSessionInput) {
-    const session = yield* createAs(actor, input.projectId, input.session);
-    return yield* launchAs(actor.userId, session, input.launch);
-  });
-
-  return {
-    createAs,
-    createInWorktreeAs,
-    launchAs,
-    settleUnlaunched: (session: Session, message: string) =>
-      settleUnlaunched(session, message).pipe(
-        Effect.catchTag("SessionNotFoundError", () => Effect.void),
-      ),
-    startAs,
-  };
-});
-
-export const SessionStartLive: Layer.Layer<
-  SessionStart,
-  never,
+/** What `SessionStart` reads: the services the root provides it, once for every caller. */
+type SessionStartRequirements =
   | AgentConversationRepo
   | Budgets
   | HarnessModelsRepo
@@ -614,5 +216,427 @@ export const SessionStartLive: Layer.Layer<
   | RemovalFencesRepo
   | SessionEngine
   | SessionsRepo
-  | SettingsRepo
-> = Layer.effect(SessionStart, makeSessionStart);
+  | SettingsRepo;
+
+/**
+ * The implementation, over the services it reads. Built once by `SessionStartLive`; the HTTP
+ * handlers, the queue, client starts and Slack all yield the one `SessionStart`.
+ */
+const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequirements> = Effect.gen(
+  function* () {
+    const access = yield* ProjectAccess;
+    const engine = yield* SessionEngine;
+    const budgets = yield* Budgets;
+    const sessions = yield* SessionsRepo;
+    const projects = yield* ProjectsRepo;
+    const settingsRepo = yield* SettingsRepo;
+    const jobs = yield* JobRunner;
+    const conversations = yield* AgentConversationRepo;
+    const harnessModels = yield* HarnessModelsRepo;
+    const fences = yield* RemovalFencesRepo;
+    const previewContext = yield* Effect.context<PreviewsRepo | PreviewSetupConfig>();
+
+    /**
+     * Whether the session's opening turn carries the prompt guard (docs/adr/0007-landing.md,
+     * "Questions do not open pull requests"): every Slack request, and any session that lands by
+     * itself. Only the opening turn does: a resumed conversation heard it already.
+     */
+    const guardsLanding = Effect.fnUntraced(function* (session: Session) {
+      if (session.purpose === "setup") return false;
+      if (session.origin !== "slack") {
+        const project = yield* projects.byId(session.projectId);
+        const settings = yield* settingsRepo.forPerson(project.organizationId, session.ownerUserId);
+        const on = resolveAutoLand({
+          origin: session.origin,
+          project: project.autoLand,
+          settings: settings.autoLand,
+          session: session.autoLand,
+          slack: false,
+        });
+        if (!on) return false;
+      }
+      return (yield* conversations.listTurns(session.id)).length === 0;
+    });
+
+    const createAs = Effect.fn("SessionStart.createAs")(function* (
+      actor: Actor,
+      projectId: ProjectId,
+      input: CreateSessionInput,
+    ) {
+      const userId = actor.userId;
+      const project = yield* access.projectAs(actor, projectId);
+      if (input.purpose === "setup" && input.name !== null) {
+        return yield* new StoreFailure({
+          message: "A setup session needs a new anonymous worktree; start it without a name.",
+        });
+      }
+      // The harness layout is the operator's to choose, for the benchmark (docs/adr/0016).
+      if (input.harnessLayout !== undefined && !(yield* access.isOperator(userId))) {
+        return yield* new HarnessLayoutRefused({
+          message: "harnessLayout is for the instance operator; start the session without it",
+        });
+      }
+      // After authorization, before the worktree exists: a refusal leaves nothing behind.
+      yield* requireSessionRoom(userId, project.organizationId).pipe(
+        Effect.provideService(Budgets, budgets),
+        Effect.provideService(SessionsRepo, sessions),
+      );
+      yield* refuseStartWhileRemoving({ projectId, worktreeId: null }).pipe(
+        Effect.provideService(RemovalFencesRepo, fences),
+      );
+      // Ownership is stamped at provision: launches apply the OWNER's dotfiles.
+      return yield* engine
+        .provision({
+          projectId,
+          harness: input.harness,
+          label: input.label ?? (input.purpose === "setup" ? "Set up this project" : null),
+          name: input.name,
+          start: startFromBase(input.base),
+          ownerUserId: userId,
+          origin: input.origin,
+          autoLand: input.purpose === "setup" ? false : (input.autoLand ?? null),
+          ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+          ...(input.harnessLayout === undefined ? {} : { harnessLayout: input.harnessLayout }),
+        })
+        .pipe(
+          Effect.catchTag("HarnessLayoutNotAppliedError", (error) =>
+            Effect.fail(new HarnessLayoutRefused({ message: error.message })),
+          ),
+          Effect.catchTag("ProjectNotFoundError", () =>
+            Effect.fail(new NotFound({ id: projectId })),
+          ),
+          Effect.catchTag("GitError", (error) =>
+            Effect.fail(
+              new StoreFailure({
+                message: error.stderr,
+                ...(error.unknownBase === undefined ? {} : { unknownBase: error.unknownBase }),
+              }),
+            ),
+          ),
+          Effect.catchTags({
+            WorktreeNameTakenError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            WorktreeStartUnsupportedError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+          }),
+          Effect.catchTag("WorktreeBaseConflictError", (error) =>
+            Effect.fail(
+              new StoreFailure({
+                message: `worktree "${error.name}" is based on ${error.baseRef ?? "its pinned commit"} — joining with base "${error.requestedBase}" would silently re-base it; drop the base to join as it stands`,
+              }),
+            ),
+          ),
+          refusedWhileRemoving,
+        );
+    });
+
+    const createInWorktreeAs = Effect.fn("SessionStart.createInWorktreeAs")(function* (
+      actor: Actor,
+      worktree: Worktree,
+      input: CreateInWorktreeInput,
+    ) {
+      yield* refuseStartWhileRemoving({
+        projectId: worktree.projectId,
+        worktreeId: worktree.id,
+      }).pipe(Effect.provideService(RemovalFencesRepo, fences));
+      return yield* engine
+        .provisionSessionIn(worktree.id, {
+          harness: input.harness,
+          label: input.label,
+          ownerUserId: actor.userId,
+          autoLand: input.autoLand,
+        })
+        .pipe(
+          Effect.catchTag("WorktreeNotFoundError", () =>
+            Effect.fail(new WorktreeNotFound({ id: worktree.id })),
+          ),
+          Effect.catchTag("ProjectNotFoundError", (error) =>
+            Effect.fail(new WorktreeNotFound({ id: error.projectId })),
+          ),
+          // A project Mend refuses (SHA-256, reftable): the reason, as the person reads it.
+          Effect.catchTag("GitError", (error) =>
+            Effect.fail(new StoreFailure({ message: error.stderr })),
+          ),
+        );
+    });
+
+    // What waited for its agent (SLNT-1237) ends with the start: nothing will take it now.
+    const settleUnlaunched = (session: Session, message: string) =>
+      settleIfUnlaunched(sessions, session, `launch failed: ${message}`).pipe(
+        Effect.andThen(sessions.byId(session.id)),
+        Effect.flatMap((settled) =>
+          settled.settledAt === null
+            ? Effect.void
+            : conversations.endWaitingTurns(session.id, {
+                status: "failed",
+                error: WAITING_TURN_NOT_STARTED,
+              }),
+        ),
+      );
+
+    const launchAs = Effect.fnUntraced(function* (
+      userId: string,
+      session: Session,
+      request: LaunchRequest,
+      answer: LaunchAnswer = {},
+    ) {
+      if (request.mode === "protocol" && request.argv !== undefined) {
+        return yield* new StoreFailure({
+          message: "Protocol launches use the supported harness adapter and cannot take argv.",
+        });
+      }
+      const openingSetup =
+        session.purpose === "setup" &&
+        session.startedAt === null &&
+        (yield* conversations.listTurns(session.id)).length === 0;
+      if (
+        openingSetup &&
+        (request.argv !== undefined || !PROMPTABLE_HARNESSES.has(session.harness))
+      ) {
+        return yield* new StoreFailure({
+          message:
+            "A setup session needs a supported agent and structured launch options so Mend can supply its first message.",
+        });
+      }
+      const fixedOrigin = openingSetup
+        ? yield* fixedProjectPreviewOrigin(session.projectId).pipe(
+            Effect.provideContext(previewContext),
+          )
+        : null;
+      const fixedNote =
+        fixedOrigin === null
+          ? ""
+          : `\n\n## Project preview reported by Mend\n\nThe fixed preview origin reported by Mend is ${fixedOrigin}. Use this exact origin plus the app's actual callback paths in .mend/verify.md's provider registration rows. It serves the project's explicitly selected target, which may differ from this setup worktree. Do not switch or start its target during setup. Still record the separate localhost callback rows and mend service connect <service> --port <local-port> instructions. Never include tickets, cookies or secret values.`;
+      const ownNote = request.prompt?.trim() ?? "";
+      const composed = openingSetup
+        ? new LaunchRequest({
+            ...request,
+            prompt:
+              SETUP_SESSION_PROMPT +
+              fixedNote +
+              (ownNote === "" ? "" : `\n\n## The person's own note\n\n${ownNote}`),
+          })
+        : request;
+      // The model and effort the session runs on (docs/models-audit.md): the request's, else what
+      // the session was started with (a Slack follow-up relaunching a settled session names none),
+      // else the harness's catalog default; the effort clamped to what that model takes. A verbatim
+      // argv is the person's own command and names its own model, so nothing is resolved for it.
+      const resolved =
+        composed.argv === undefined
+          ? resolveLaunchOptions(yield* harnessModels.forHarness(session.harness), {
+              model: composed.model ?? session.model,
+              effort: composed.effort ?? session.effort,
+            })
+          : null;
+      const input: LaunchRequest =
+        resolved === null
+          ? composed
+          : new LaunchRequest({
+              ...composed,
+              ...(resolved.model === null ? { model: undefined } : { model: resolved.model }),
+              ...(resolved.effort === null ? { effort: undefined } : { effort: resolved.effort }),
+            });
+      // Verbatim argv wins only for PTY mode. Protocol flags and turn settings are split by the
+      // server because model and effort ride on provider turns, not the long-lived process argv.
+      const argv = input.argv ?? composeLaunchArgv(session.harness, input);
+      const prompt = input.prompt?.trim() ?? "";
+      // The protocol opening turn is the one Mend composes; a PTY argv is the person's own.
+      const guarded =
+        input.mode === "protocol" &&
+        prompt !== "" &&
+        (yield* guardsLanding(session).pipe(
+          Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(false)),
+        ));
+      const inlineNamePrompt =
+        input.argv === undefined && prompt !== "" && PROMPTABLE_HARNESSES.has(session.harness)
+          ? prompt
+          : null;
+      // Session auto-naming: queue the namer at launch so a label appears in
+      // lists while the session still runs. A composed start knows the first
+      // prompt already, so the namer runs immediately on it; a bare launch
+      // keeps the delayed first attempt + spaced retries that cover "the
+      // user hasn't typed the first prompt yet". The worker re-checks
+      // label/setting and no-ops when either changed. Best-effort — a
+      // launch never fails because naming could not queue.
+      const queueAutoName = Effect.gen(function* () {
+        if (session.label !== null) return;
+        const project = yield* projects.byId(session.projectId);
+        const settings = yield* settingsRepo.forPerson(project.organizationId, session.ownerUserId);
+        if (!resolveAutomation(project.autoName, settings.autoName)) return;
+        yield* jobs.enqueue({
+          name: "name-session",
+          payload:
+            inlineNamePrompt === null
+              ? { sessionId: session.id }
+              : { sessionId: session.id, firstUserTurn: inlineNamePrompt },
+          idempotencyKey: `name-session:${session.id}`,
+          startAfterSeconds: inlineNamePrompt === null ? 45 : 0,
+          retryDelaySeconds: 30,
+          retryLimit: 6,
+          // Runs and retries for minutes after the start answered: its own traces (SLNT-1393).
+          trace: "link",
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.annotateLogs(Effect.logWarning("auto-name enqueue failed; continuing"), {
+            sessionId: session.id,
+            cause: String(cause),
+          }),
+        ),
+        Effect.asVoid,
+      );
+      // Inline naming has no transcript dependency and a first launch can take minutes: it is
+      // enqueued as the launch is admitted, so the label lands while the workspace still
+      // provisions, and a refused launch names nothing from its prompt (SLNT-167).
+      const nameOnAdmission = (inlineNamePrompt === null ? Effect.void : queueAutoName).pipe(
+        Effect.andThen(answer.onAdmitted ?? Effect.void),
+      );
+      const over = launchOverOf(request);
+      // A PTY launch's model and effort, recorded once it is admitted (a protocol launch records its
+      // own). A verbatim argv names its own flags, which Mend did not resolve: the row says so with
+      // null.
+      const launch =
+        input.mode === "protocol"
+          ? engine.launchProtocol(
+              session.id,
+              guarded ? { ...input, prompt: withLandingGuard(prompt) } : input,
+              userId,
+              undefined,
+              undefined,
+              { over, onAdmitted: nameOnAdmission },
+            )
+          : engine.launch(session.id, argv, {
+              over,
+              onAdmitted: Effect.suspend(() =>
+                sessions.setLaunchOptions(session.id, resolved ?? { model: null, effort: null }),
+              ).pipe(Effect.andThen(nameOnAdmission)),
+            });
+      // A launch holds a platform workspace build for minutes. One account starts a bounded
+      // number at once; a launch already under way is never touched. The slot is held for the
+      // launch's whole course, in the background too: it is taken and given back inside the
+      // detached fiber, never by the caller's answer.
+      const running = budgets.withLaunchSlot(
+        userId,
+        launch.pipe(
+          Effect.tap(() => (inlineNamePrompt === null ? queueAutoName : Effect.void)),
+          Effect.catchTag("SessionNotFoundError", () =>
+            Effect.fail(new NotFound({ id: session.id })),
+          ),
+          Effect.catchTag("LegacyBenchReadOnlyError", () =>
+            Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
+          ),
+          Effect.catchTag("ProjectNotFoundError", () =>
+            Effect.fail(new NotFound({ id: session.id })),
+          ),
+          Effect.catchTag("SealantPlatformError", (error) =>
+            Effect.fail(new StoreFailure({ message: error.message })),
+          ),
+          Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
+            Effect.fail(new StoreFailure({ message: error.message })),
+          ),
+          Effect.catchTags({
+            SessionMovedOnError: (error) =>
+              Effect.fail(
+                new SessionMovedOn({
+                  sessionId: session.id,
+                  status: error.status,
+                  settledAt: error.settledAt,
+                  reason: error.reason,
+                  message: error.message,
+                }),
+              ),
+            SessionAgentLiveError: (error) =>
+              Effect.fail(
+                new SessionAgentLive({
+                  sessionId: session.id,
+                  status: error.status,
+                  settledAt: error.settledAt,
+                  message: error.message,
+                }),
+              ),
+          }),
+          Effect.catchTags({
+            HarnessStateNotFoundError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            HarnessStateIOError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            HarnessStateInvalidError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            HarnessStateCommandError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            SessionLaunchSetupError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            DotfilesResolveError: (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+          }),
+          // A launch that ends without its agent never leaves the session reading Starting: a
+          // refusal settles it in the refusal's words, a defect in the server's, logged here since
+          // nothing may be waiting for it. An interruption is the engine shutting down, whose
+          // restart picks the session up.
+          Effect.onError((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+            const refusal = Cause.findErrorOption(cause);
+            if (Option.isSome(refusal)) {
+              return refusal.value._tag === "StoreFailure"
+                ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore)
+                : Effect.void;
+            }
+            return Effect.logError("session start: the launch broke").pipe(
+              Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
+              Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore)),
+            );
+          }),
+        ),
+      );
+      // Detached from the caller: a client that goes away, or an answer given before the launch
+      // ended, never cuts the launch short.
+      // Its own span, parented on the caller's explicitly: it outlives the request that started it.
+      const caller = yield* Effect.option(Effect.currentParentSpan);
+      const fiber = yield* engine.detach(
+        running.pipe(
+          Effect.withSpan("mend.session.launch", {
+            ...(Option.isSome(caller) ? { parent: caller.value } : {}),
+            attributes: { "mend.session_id": session.id },
+          }),
+        ),
+      );
+      const answered =
+        answer.within === undefined
+          ? Option.some(yield* Fiber.join(fiber))
+          : yield* Fiber.join(fiber).pipe(Effect.timeoutOption(answer.within));
+      if (Option.isNone(answered)) {
+        // Still under way: the session as it stands, which says where the launch is.
+        return yield* sessions
+          .byId(session.id)
+          .pipe(
+            Effect.catchTag("SessionNotFoundError", () =>
+              Effect.fail(new NotFound({ id: session.id })),
+            ),
+          );
+      }
+      if (answered.value === null) {
+        return yield* budgetExceeded("accountLaunchesInFlight", budgets.limits);
+      }
+      return answered.value;
+    });
+
+    const startAs = Effect.fnUntraced(function* (actor: Actor, input: StartSessionInput) {
+      const session = yield* createAs(actor, input.projectId, input.session);
+      return yield* launchAs(actor.userId, session, input.launch);
+    });
+
+    return SessionStart.of({
+      createAs,
+      createInWorktreeAs,
+      launchAs,
+      settleUnlaunched: (session: Session, message: string) =>
+        settleUnlaunched(session, message).pipe(
+          Effect.catchTag("SessionNotFoundError", () => Effect.void),
+        ),
+      startAs,
+    });
+  },
+);
+
+export const SessionStartLive: Layer.Layer<SessionStart, never, SessionStartRequirements> =
+  Layer.effect(SessionStart, make);

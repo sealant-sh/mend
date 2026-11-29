@@ -89,10 +89,13 @@ export const startPickupChannel = async (
       }),
   };
   const server = http.createServer((request, response) => {
-    void handleSessionRequest(api, request, response, {
-      mcp: () => undefined,
-      resources: () => undefined,
-    });
+    void handleSessionRequest(
+      api,
+      request,
+      response,
+      { mcp: () => undefined, resources: () => undefined },
+      { runPromise: Effect.runPromise },
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();

@@ -299,7 +299,7 @@ export const LandingsGroupLive = HttpApiBuilder.group(MendApi, "landings", (hand
         // Visible exactly when its change is; the id in a refusal is the one asked for.
         const change = yield* (yield* ProjectAccess)
           .change(landing.changeId)
-          .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
+          .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: params.id }))));
         const caller = yield* CurrentUser;
         // `gh` speaks as the change's owner, so only they ask it.
         const owner = yield* changeOwnerOfWorktree(change.worktreeId);

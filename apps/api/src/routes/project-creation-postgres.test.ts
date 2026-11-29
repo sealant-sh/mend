@@ -61,6 +61,7 @@ import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
 import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { ProjectCreationLive } from "../project-creation.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { Removal } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
@@ -199,6 +200,7 @@ const api = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
     Layer.provide(ProjectsGroupLive),
     Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+    Layer.provide(RemovalFenceLive),
   ),
   errorBoundary({ mode: "redacted" }),
 ).pipe(Layer.provide(HttpServer.layerServices));

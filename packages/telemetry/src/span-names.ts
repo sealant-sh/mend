@@ -375,6 +375,12 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "request workspace capture flush",
   ],
   "SessionCaptureApi.uploadUrls": ["mend.capture.sign_upload_urls", "sign capture upload urls"],
+  "SessionCaptureChannel.route": ["mend.capture.serve_route", "serve capture route"],
+  "SessionChannel.request": ["mend.session.serve_channel_request", "serve session channel request"],
+  "SessionChannel.gitTransport": [
+    "mend.session.plan_git_transport",
+    "plan workspace git transport",
+  ],
   // blob
   "BlobStore.remove": ["mend.blob.delete", "delete stored blob"],
   "BlobStore.createMultipart": ["mend.blob.start_upload", "start multipart blob upload"],

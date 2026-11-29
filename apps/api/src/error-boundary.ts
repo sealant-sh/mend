@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import type { RemovalInProgress } from "@mend/api-contracts";
+import { RemovalInProgress } from "@mend/api-contracts";
 import {
   HOST_USER_NAMESPACE_FIXES,
   hostUserNamespacesRefusalParts,
@@ -26,7 +26,9 @@ import { removalInProgressOf } from "./removal-refusal.ts";
  * - A request that does not decode (its params, headers, query or payload; the HttpApi builder
  *   raises it as a defect) is the client's: `400 BadRequest`, naming which part (e2e run 6: a
  *   discard without its confirmation answered 500).
- * - A start a removal's mark refused in the database is `409 RemovalInProgress`, on any route.
+ * - A change a removal refused is `409 RemovalInProgress`, on any route: in the access check (a
+ *   typed failure; HttpApi routes encode it themselves, the other routes are answered here) or in
+ *   the database's fence (a failed query, so a defect).
  * - A defect, or any 5xx nobody declared, crosses as `InternalError` and a reference. The detail
  *   goes to the log under that reference, which is what an operator searches for, in either mode.
  *   A failed query's parameters never reach it: the patched Drizzle query error does not hold them
@@ -132,9 +134,9 @@ const undecodedRequestPart = (cause: Cause.Cause<unknown>): string | null => {
 };
 
 /**
- * New work a removal's mark refused (migration 0166's triggers): a session that would become
- * live, a shell, a Service, a forward. Every route that can start something declares it, and
- * answers it as the conflict it is, whichever query met the mark.
+ * New work a removal refused: a session that would become live, a shell, a Service, a forward, or
+ * any change to a removed project. Every endpoint declares it (`RemovalFence`), and it is answered
+ * as the conflict it is, whichever check met the removal.
  */
 const removalInProgress = (refusal: RemovalInProgress) =>
   HttpServerResponse.jsonUnsafe({ _tag: refusal._tag, message: refusal.message }, { status: 409 });
@@ -259,9 +261,15 @@ export const errorBoundary = (
           detail.mode === "verbose" ? Effect.succeed(response) : redactErrorResponse(response),
         ),
         Effect.catchCause((cause) => {
-          // Only a defect is answered here. An interruption is the client going away, and a typed
-          // failure (a route that does not exist, a malformed request) is the router's to answer
-          // with its own status; both pass through untouched.
+          // A removal's refusal on a route outside the HttpApi contract (a socket, a preview), which
+          // nothing else encodes.
+          for (const reason of cause.reasons) {
+            if (Cause.isFailReason(reason) && reason.error instanceof RemovalInProgress)
+              return Effect.succeed(removalInProgress(reason.error));
+          }
+          // Otherwise only a defect is answered here. An interruption is the client going away, and
+          // a typed failure (a route that does not exist, a malformed request) is the router's to
+          // answer with its own status; both pass through untouched.
           if (!Cause.hasDies(cause)) return Effect.failCause(cause);
           const part = undecodedRequestPart(cause);
           if (part !== null) return Effect.succeed(badRequest(part));

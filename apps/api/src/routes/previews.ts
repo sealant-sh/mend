@@ -65,7 +65,7 @@ export const PreviewsGroupLive = HttpApiBuilder.group(MendApi, "previews", (hand
         if (view === null || view.preview.state !== "kept") return yield* notFound;
         yield* (yield* ProjectAccess)
           .project(view.preview.projectId)
-          .pipe(Effect.mapError(() => notFound));
+          .pipe(Effect.catchTag("NotFound", () => Effect.fail(notFound)));
         const credential = caller.credential;
         if (credential === undefined) {
           return yield* new PreviewNotOpenable({ reason: "no-credential", message: NO_CREDENTIAL });

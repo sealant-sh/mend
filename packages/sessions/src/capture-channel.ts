@@ -3715,8 +3715,10 @@ export const CAPTURE_ROUTES = new Set([
 ]);
 
 /**
- * Serve one capture route. `api` is undefined for a session whose deployment is not in capture
- * mode — the routes then answer 404, exactly like any unknown route.
+ * Serve one capture route, answering through `respond`. `api` is undefined for a session whose
+ * deployment is not in capture mode — the routes then answer 404, exactly like any unknown route.
+ * The listener runs it in its own runtime, so the route's logs and spans reach the app's. A
+ * defect (a bucket or a database away) answers 500 and is logged; sealantd asks again.
  */
 export const dispatchCaptureRoute = (
   api: SessionCaptureApi | undefined,
@@ -3724,55 +3726,66 @@ export const dispatchCaptureRoute = (
   body: unknown,
   respond: (status: number, payload: unknown) => void,
   options?: { readonly presignEndpoint?: PresignEndpoint },
-): Promise<void> => {
-  if (api === undefined) {
-    respond(404, { message: `unknown route: POST ${pathname}` });
-    return Promise.resolve();
-  }
+): Effect.Effect<void> => {
+  const unknownRoute = Effect.sync(() =>
+    respond(404, { message: `unknown route: POST ${pathname}` }),
+  );
+  if (api === undefined) return unknownRoute;
   // One line per registrar call, so an operator can watch an executor claim, ship and register
   // from the API log alone (`POST /plan.get`, `POST /capture.register n=3 … 200`).
   const requested = asRequestSummary(body);
+  const route = `POST ${pathname}`;
   const observed = (status: number, detail: string) =>
     Effect.logInfo("session channel: capture route").pipe(
-      Effect.annotateLogs({ route: `POST ${pathname}`, ...requested, status, detail }),
+      Effect.annotateLogs({ route, ...requested, status, detail }),
     );
   const presignEndpoint = options?.presignEndpoint;
-  const run = <A>(effect: Effect.Effect<A, CaptureRouteError>) => {
-    const scoped =
-      presignEndpoint === undefined
-        ? effect
-        : effect.pipe(Effect.provideService(BlobStorePresignEndpoint, presignEndpoint));
-    return Effect.runPromise(
-      scoped.pipe(
-        Effect.tap(() => observed(200, "ok")),
-        Effect.map((value) => respond(200, value)),
-        Effect.catchTag("CaptureRouteError", (error) =>
-          observed(error.status, `${error.reason}: ${error.message}`).pipe(
-            Effect.andThen(
-              Effect.sync(() =>
-                respond(error.status, {
-                  reason: error.reason,
-                  message: error.message,
-                  ...(error.live_epoch === undefined ? {} : { live_epoch: error.live_epoch }),
-                  ...(error.head_n === undefined ? {} : { head_n: error.head_n }),
-                  ...(error.head_capture_id === undefined
-                    ? {}
-                    : { head_capture_id: error.head_capture_id }),
-                  ...(error.missing === undefined ? {} : { missing: error.missing }),
-                  ...(error.key === undefined ? {} : { key: error.key }),
-                  ...(error.limit === undefined ? {} : { limit: error.limit }),
-                  ...(error.used === undefined ? {} : { used: error.used }),
-                  ...(error.requested === undefined ? {} : { requested: error.requested }),
-                }),
-              ),
+  const run = <A>(effect: Effect.Effect<A, CaptureRouteError>): Effect.Effect<void> =>
+    (presignEndpoint === undefined
+      ? effect
+      : effect.pipe(Effect.provideService(BlobStorePresignEndpoint, presignEndpoint))
+    ).pipe(
+      Effect.tap(() => observed(200, "ok")),
+      Effect.map((value) => respond(200, value)),
+      Effect.catchTag("CaptureRouteError", (error) =>
+        observed(error.status, `${error.reason}: ${error.message}`).pipe(
+          Effect.andThen(
+            Effect.sync(() =>
+              respond(error.status, {
+                reason: error.reason,
+                message: error.message,
+                ...(error.live_epoch === undefined ? {} : { live_epoch: error.live_epoch }),
+                ...(error.head_n === undefined ? {} : { head_n: error.head_n }),
+                ...(error.head_capture_id === undefined
+                  ? {}
+                  : { head_capture_id: error.head_capture_id }),
+                ...(error.missing === undefined ? {} : { missing: error.missing }),
+                ...(error.key === undefined ? {} : { key: error.key }),
+                ...(error.limit === undefined ? {} : { limit: error.limit }),
+                ...(error.used === undefined ? {} : { used: error.used }),
+                ...(error.requested === undefined ? {} : { requested: error.requested }),
+              }),
             ),
           ),
         ),
       ),
-    ).catch((error: unknown) => {
-      respond(500, { message: error instanceof Error ? error.message : String(error) });
-    });
-  };
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.logError("session channel: capture route failed").pipe(
+              Effect.annotateLogs({ route, ...requested, cause: Cause.pretty(cause) }),
+              Effect.andThen(
+                Effect.sync(() => {
+                  const error = Cause.squash(cause);
+                  respond(500, { message: error instanceof Error ? error.message : String(error) });
+                }),
+              ),
+            ),
+      ),
+      Effect.withSpan("SessionCaptureChannel.route", {
+        attributes: { "mend.capture.route": route },
+      }),
+    );
   switch (pathname) {
     case "/plan.get":
       return run(decodeBody(PlanGetRequest)(body).pipe(Effect.flatMap(api.planGet)));
@@ -3787,8 +3800,7 @@ export const dispatchCaptureRoute = (
     case "/lease.heartbeat":
       return run(decodeBody(HeartbeatRequest)(body).pipe(Effect.flatMap(api.heartbeat)));
     default:
-      respond(404, { message: `unknown route: POST ${pathname}` });
-      return Promise.resolve();
+      return unknownRoute;
   }
 };
 

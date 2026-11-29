@@ -65,6 +65,7 @@ import {
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { publicNetworkPolicy } from "../../src/public-network-policy.ts";
+import { RemovalFenceLive } from "../../src/removal-refusal.ts";
 import { AuthMiddlewareLive } from "../../src/routes/api-live.ts";
 import { PreviewAuthRoutes } from "../../src/routes/preview-auth.ts";
 import { PreviewsGroupLive } from "../../src/routes/previews.ts";
@@ -160,6 +161,7 @@ export const previewsApi = HttpApiBuilder.layer(
   Layer.provide(PreviewsGroupLive),
   Layer.provide(AuthMiddlewareLive),
   Layer.provide(HttpServer.layerServices),
+  Layer.provide(RemovalFenceLive),
 );
 
 export const statements: Array<string> = [];

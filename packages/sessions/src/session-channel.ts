@@ -16,7 +16,18 @@ import {
 } from "@mend/domain/workbench";
 import { redactDetail } from "@mend/network";
 import { DeploymentConfig } from "@mend/store";
-import { Cause, Effect, Exit, Layer, Predicate, Redacted, Schema, Stream } from "effect";
+import {
+  Cause,
+  Effect,
+  Exit,
+  FiberSet,
+  Layer,
+  Predicate,
+  Redacted,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
 import * as Context from "effect/Context";
 
 import { CAPTURE_ROUTES, dispatchCaptureRoute, MAX_CAPTURE_BODY_BYTES } from "./capture-channel.ts";
@@ -122,6 +133,28 @@ export const SessionChannelRegistryLive: Layer.Layer<SessionChannelRegistry> = L
   },
 );
 
+// ─── The listeners' runtime ─────────────────────────────────────────────────
+
+/**
+ * Runs a channel request's effects in its listener's own runtime: the services the listener's
+ * layer was built with (the app's logger and tracer among them), in fibers that layer's scope
+ * owns. A request on a workspace socket so logs and traces like any request to the API, and a
+ * listener that shuts down interrupts what it is still running. Node's `http` callbacks are the
+ * only host here that is not an Effect, so this is the one bridge out of it.
+ */
+export interface ChannelRuntime {
+  readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+}
+
+/** A listener's `ChannelRuntime`, built in its layer: the layer's services and its scope. */
+export const makeChannelRuntime: Effect.Effect<ChannelRuntime, never, Scope.Scope> = Effect.gen(
+  function* () {
+    const fibers = yield* FiberSet.make();
+    const runPromise = yield* FiberSet.runtimePromise(fibers)();
+    return { runPromise: (effect) => runPromise(effect) };
+  },
+);
+
 // ─── Shared request handling ────────────────────────────────────────────────
 
 /** Largest JSON body either listener accepts; the helper's requests are tiny. */
@@ -196,6 +229,7 @@ const isToolCall = (body: Buffer): boolean => {
 };
 
 const relayMcp = async (
+  run: ChannelRuntime["runPromise"],
   api: SessionSocketApi,
   server: MendMcp["Service"] | undefined,
   request: http.IncomingMessage,
@@ -205,7 +239,7 @@ const relayMcp = async (
     response.writeHead(503, { "content-type": "application/json" });
     response.end(JSON.stringify({ message }));
   };
-  const caller = await Effect.runPromise(
+  const caller = await run(
     Effect.result(api.mcpCaller(agentProcessNamed(request.headers[MEND_MCP_AGENT_PROCESS_HEADER]))),
   );
   if (caller._tag === "Failure") return unavailable(caller.failure.message);
@@ -242,7 +276,7 @@ const relayMcp = async (
   }
   const left = new AbortController();
   response.once("close", () => left.abort());
-  const answer = await Effect.runPromise(
+  const answer = await run(
     server.handle(
       new Request(`http://mend.session${MEND_MCP_PATH}`, {
         method,
@@ -326,6 +360,7 @@ export const handleSessionRequest = async (
   request: http.IncomingMessage,
   response: http.ServerResponse,
   registry: Pick<SessionChannelRegistry["Service"], "mcp" | "resources" | "resourceLoads">,
+  runtime: ChannelRuntime,
 ): Promise<void> => {
   const respond = (status: number, payload: unknown): void => {
     response.writeHead(status, { "content-type": "application/json" });
@@ -333,18 +368,31 @@ export const handleSessionRequest = async (
   };
   const url = new URL(request.url ?? "/", "http://mend.sock");
   const route = `${request.method} ${url.pathname}`;
+  // Every effect of the request, in the listener's runtime and under the request's span.
+  const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+    runtime.runPromise(
+      effect.pipe(
+        Effect.withSpan("SessionChannel.request", { attributes: { "mend.channel.route": route } }),
+      ),
+    );
   try {
     if (url.pathname === MEND_MCP_PATH) {
-      return await relayMcp(api, registry.mcp(), request, response);
+      return await relayMcp(run, api, registry.mcp(), request, response);
     }
     if (request.method === "POST" && CAPTURE_ROUTES.has(url.pathname)) {
       // sealantd's registrar (ADR-0002 "Session channel routes"): a manifest can run to
       // megabytes, so these read a larger body than the helper's tiny requests. Arrival is
       // logged before the body is read, so a hung executor call is visible as "received"
       // without its "capture route" completion line.
-      console.info(`session channel: capture route received · ${route}`);
+      void run(
+        Effect.logInfo("session channel: capture route received").pipe(
+          Effect.annotateLogs({ route }),
+        ),
+      );
       const body = await readBody(request, MAX_CAPTURE_BODY_BYTES);
-      return await dispatchCaptureRoute(api.capture, url.pathname, body, respond);
+      return await runtime.runPromise(
+        dispatchCaptureRoute(api.capture, url.pathname, body, respond),
+      );
     }
     // A pickup (`pickup-tickets.ts`): the secret an exec holds a ticket for, never its argv's.
     // The ticket is never logged, and neither is what it answers.
@@ -353,14 +401,13 @@ export const handleSessionRequest = async (
       const body = asRecord(await readBody(request));
       const ticket = typeof body["ticket"] === "string" ? body["ticket"] : "";
       if (ticket === "") return respond(400, { message: "ticket is required" });
-      const answer = await Effect.runPromise(Effect.result(api.pickup(ticket)));
+      const answer = await run(Effect.result(api.pickup(ticket)));
       return answer._tag === "Success"
         ? respond(200, answer.success)
         : respond(403, { message: answer.failure.message });
     }
     if (route === "POST /session/screen-secret") {
-      const passwords =
-        api.screenSecret === undefined ? null : await Effect.runPromise(api.screenSecret());
+      const passwords = api.screenSecret === undefined ? null : await run(api.screenSecret());
       if (passwords === null) {
         return respond(409, { message: "no screen of this session is waiting for its passwords" });
       }
@@ -372,15 +419,15 @@ export const handleSessionRequest = async (
     if (route === "POST /doppler") {
       if (api.doppler === undefined)
         return respond(403, { message: "Doppler requires your own session channel" });
-      return respond(200, await Effect.runPromise(api.doppler(await readBody(request))));
+      return respond(200, await run(api.doppler(await readBody(request))));
     }
-    if (route === "GET /recipes") return respond(200, await Effect.runPromise(api.recipes()));
-    if (route === "GET /services") return respond(200, await Effect.runPromise(api.listServices()));
+    if (route === "GET /recipes") return respond(200, await run(api.recipes()));
+    if (route === "GET /services") return respond(200, await run(api.listServices()));
     if (route === "POST /services/recipe") {
       const body = asRecord(await readBody(request));
       const name = typeof body["name"] === "string" ? body["name"] : "";
       if (name === "") return respond(400, { message: "name is required" });
-      return respond(200, await Effect.runPromise(api.runServiceRecipe(name)));
+      return respond(200, await run(api.runServiceRecipe(name)));
     }
     if (route === "POST /services/run") {
       const body = asRecord(await readBody(request));
@@ -393,10 +440,7 @@ export const handleSessionRequest = async (
       }
       const scheme = browserSchemeOf(body, protocol);
       if (!scheme.ok) return respond(400, { message: scheme.message });
-      return respond(
-        200,
-        await Effect.runPromise(api.runService(argv, port, name, protocol, scheme.value)),
-      );
+      return respond(200, await run(api.runService(argv, port, name, protocol, scheme.value)));
     }
     if (route === "POST /services/add") {
       const body = asRecord(await readBody(request));
@@ -406,25 +450,22 @@ export const handleSessionRequest = async (
       if (!Number.isInteger(port)) return respond(400, { message: "port is required" });
       const scheme = browserSchemeOf(body, protocol);
       if (!scheme.ok) return respond(400, { message: scheme.message });
-      return respond(
-        200,
-        await Effect.runPromise(api.addService(port, name, protocol, scheme.value)),
-      );
+      return respond(200, await run(api.addService(port, name, protocol, scheme.value)));
     }
     const action = /^POST \/services\/([^/]+)\/(stop|restart)$/.exec(route);
     if (action?.[1] !== undefined) {
       const effect =
         action[2] === "stop" ? api.stopService(action[1]) : api.restartService(action[1]);
-      return respond(200, await Effect.runPromise(effect));
+      return respond(200, await run(effect));
     }
     // Repositories in a session (docs/adr/0011): `mend repo list|projects|add`. The add answers
     // 202 with the row in `adding`; the clone runs in the engine's lifetime, past this
     // request's 30 s, and the helper polls the list for `ready` or `failed`.
     if (route === "GET /repositories") {
-      return respond(200, await Effect.runPromise(api.listRepositories()));
+      return respond(200, await run(api.listRepositories()));
     }
     if (route === "GET /repositories/projects") {
-      return respond(200, await Effect.runPromise(api.addableProjects()));
+      return respond(200, await run(api.addableProjects()));
     }
     if (route === "POST /repositories") {
       const body = asRecord(await readBody(request));
@@ -433,7 +474,7 @@ export const handleSessionRequest = async (
       const name = typeof body["name"] === "string" && body["name"] !== "" ? body["name"] : null;
       const worktree =
         typeof body["worktree"] === "string" && body["worktree"] !== "" ? body["worktree"] : null;
-      return respond(202, await Effect.runPromise(api.addRepository({ project, name, worktree })));
+      return respond(202, await run(api.addRepository({ project, name, worktree })));
     }
     if (
       url.pathname === "/resources/loads" ||
@@ -452,26 +493,29 @@ export const handleSessionRequest = async (
         request,
         () => new Error("upload ended"),
       );
-      const sessionId = await Effect.runPromise(api.resourceSession());
-      const result = await Effect.runPromiseExit(
-        Effect.result(
-          Effect.suspend(() =>
-            serve(
-              sessionId,
-              request.method ?? "GET",
-              url.pathname.split("/")[3] ?? null,
-              raw,
-              bytes,
-              { now: new Date(), timeZone: zone.value },
+      const sessionId = await run(api.resourceSession());
+      const result = await run(
+        Effect.exit(
+          Effect.result(
+            Effect.suspend(() =>
+              serve(
+                sessionId,
+                request.method ?? "GET",
+                url.pathname.split("/")[3] ?? null,
+                raw,
+                bytes,
+                { now: new Date(), timeZone: zone.value },
+              ),
             ),
           ),
         ),
       );
       if (Exit.isFailure(result)) {
-        console.error("session channel: resource load failed", {
-          sessionId,
-          cause: resourceFailureDetails(result.cause),
-        });
+        await run(
+          Effect.logError("session channel: resource load failed").pipe(
+            Effect.annotateLogs({ sessionId, cause: resourceFailureDetails(result.cause) }),
+          ),
+        );
         return respond(503, { message: "the load could not finish" });
       }
       return result.value._tag === "Success"
@@ -488,19 +532,22 @@ export const handleSessionRequest = async (
       }
       const body = asRecord(await readBody(request));
       const argv = Array.isArray(body["argv"]) ? body["argv"].map(String) : [];
-      const sessionId = await Effect.runPromise(api.resourceSession());
-      const answer = await Effect.runPromiseExit(
-        Effect.result(
-          Effect.suspend(() =>
-            serve(sessionId, argv, { now: new Date(), timeZone: timeZone.value }),
+      const sessionId = await run(api.resourceSession());
+      const answer = await run(
+        Effect.exit(
+          Effect.result(
+            Effect.suspend(() =>
+              serve(sessionId, argv, { now: new Date(), timeZone: timeZone.value }),
+            ),
           ),
         ),
       );
       if (Exit.isFailure(answer)) {
-        console.error("session channel: resource command failed", {
-          sessionId,
-          cause: resourceFailureDetails(answer.cause),
-        });
+        await run(
+          Effect.logError("session channel: resource command failed").pipe(
+            Effect.annotateLogs({ sessionId, cause: resourceFailureDetails(answer.cause) }),
+          ),
+        );
         return respond(503, { message: "resources could not be reached now" });
       }
       if (answer.value._tag === "Failure")
@@ -512,7 +559,7 @@ export const handleSessionRequest = async (
     if (route === `POST ${MEND_MCP_SIGN_INS_PATH}`) {
       const harvest = harvestedSignInsOf(await readBody(request, SIGN_INS_BODY_MAX_BYTES));
       if (harvest === null) return respond(400, { message: "not a list of MCP sign-ins" });
-      const answer = await Effect.runPromise(
+      const answer = await run(
         api.keepMcpSignIns(
           agentProcessNamed(request.headers[MEND_MCP_AGENT_PROCESS_HEADER]),
           harvest,
@@ -524,12 +571,12 @@ export const handleSessionRequest = async (
     }
     if (route === "POST /session/land") {
       // The landing answers when it has pushed and its pull request step is done, or refused.
-      return respond(200, await Effect.runPromise(api.land()));
+      return respond(200, await run(api.land()));
     }
     if (route === "POST /session/agent-hook") {
       const report = decodeAgentHookReport(await readBody(request, MAX_AGENT_HOOK_BODY_BYTES));
       if (Exit.isFailure(report)) return respond(400, { message: "not an agent hook report" });
-      const outcome = await Effect.runPromise(api.agentHook(report.value));
+      const outcome = await run(api.agentHook(report.value));
       if (typeof outcome === "object") {
         response.writeHead(429, {
           "content-type": "application/json",
@@ -563,7 +610,7 @@ export const handleSessionRequest = async (
       // Answer before acting: the stop closes this workspace's PTYs, so
       // awaiting completion races the response against the caller's teardown.
       respond(202, { status: "stopping" });
-      void Effect.runPromise(Effect.ignore(api.stopSession()));
+      void run(Effect.ignore(api.stopSession()));
       return;
     }
     return respond(404, { message: `unknown route: ${route}` });
@@ -581,8 +628,8 @@ export const handleSessionRequest = async (
  * rejection, which ends the Mend process (e2e8 F8: a statement timeout in the token lookup
  * took the API down with every session on it).
  */
-const unanswered = (cause: unknown) =>
-  Effect.runFork(
+const unanswered = (runtime: ChannelRuntime, cause: unknown) =>
+  void runtime.runPromise(
     Effect.logWarning("session channel: a request could not be answered · 503").pipe(
       Effect.annotateLogs({
         cause: cause instanceof Error ? cause.message : String(cause),
@@ -613,6 +660,7 @@ export const handleGitConnect = async (
   request: http.IncomingMessage,
   socket: net.Socket,
   head: Buffer,
+  runtime: ChannelRuntime,
   established: string = GIT_CONNECT_ESTABLISHED,
 ): Promise<void> => {
   if ((request.url ?? "") !== "/git/transport") {
@@ -636,7 +684,11 @@ export const handleGitConnect = async (
   }
   let plan: GitTransportPlan;
   try {
-    plan = await Effect.runPromise(api.gitTransport({ host, port, command }));
+    plan = await runtime.runPromise(
+      api
+        .gitTransport({ host, port, command })
+        .pipe(Effect.withSpan("SessionChannel.gitTransport")),
+    );
   } catch (error) {
     return refuseConnect(
       socket,
@@ -674,9 +726,11 @@ export const handleGitConnect = async (
       );
       socket.end();
     }
-    void Effect.runPromise(
-      api.gitTransportDone(plan.opId, code, sniffer === null ? null : sniffer.updates()),
-    ).catch(() => {});
+    void runtime
+      .runPromise(
+        api.gitTransportDone(plan.opId, code, sniffer === null ? null : sniffer.updates()),
+      )
+      .catch(() => {});
   });
   const feed = makeFrameFeed((type, payload) => {
     if (type === "i") {
@@ -747,12 +801,13 @@ export const authenticateChannelRequest = async (
   deps: {
     readonly tokens: SessionChannelTokensRepo["Service"];
     readonly registry: Pick<SessionChannelRegistry["Service"], "lookup">;
+    readonly runtime: ChannelRuntime;
   },
   options: {
     readonly launchId?: string;
   } = {},
 ): Promise<ChannelAuthentication> => {
-  const { tokens, registry } = deps;
+  const { tokens, registry, runtime } = deps;
   const credentials = parseChannelCredentials(headers);
   if (credentials === undefined) {
     return {
@@ -765,7 +820,7 @@ export const authenticateChannelRequest = async (
   // session too, and a session id sent with it must be that one. A person's token (docs/adr/
   // 0016, decision 4) is good for any session live in its launch that the person may act on:
   // the process names its session, and the engine checks both.
-  const resolved = await Effect.runPromise(tokens.resolve(credentials.token));
+  const resolved = await runtime.runPromise(tokens.resolve(credentials.token));
   const notAccepted = {
     ok: false,
     status: 401,
@@ -798,7 +853,7 @@ export const authenticateChannelRequest = async (
     ...(resolved.writeOnly ? { writeOnly: true } : {}),
   };
   if (api.channelFor !== undefined) {
-    const grant = await Effect.runPromise(api.channelFor(scope));
+    const grant = await runtime.runPromise(api.channelFor(scope));
     return grant.ok ? { ok: true, api: grant.api, pickupOnly: resolved.writeOnly } : grant;
   }
   // A session served without a grant takes its launch's own token, as before, and no
@@ -827,6 +882,7 @@ export const authenticateChannelRequest = async (
 export const tokenChannelHandlers = (
   authenticate: (headers: http.IncomingHttpHeaders) => Promise<ChannelAuthentication>,
   registry: Pick<SessionChannelRegistry["Service"], "mcp" | "resources" | "resourceLoads">,
+  runtime: ChannelRuntime,
 ): {
   readonly onRequest: (request: http.IncomingMessage, response: http.ServerResponse) => void;
   readonly onConnect: (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => void;
@@ -856,10 +912,10 @@ export const tokenChannelHandlers = (
           response.end(JSON.stringify(pickupOnlyRefusal));
           return;
         }
-        return handleSessionRequest(auth.api, request, response, registry);
+        return handleSessionRequest(auth.api, request, response, registry, runtime);
       })
       .catch((cause: unknown) => {
-        unanswered(cause);
+        unanswered(runtime, cause);
         if (!response.headersSent) {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(
@@ -890,10 +946,10 @@ export const tokenChannelHandlers = (
         if (auth.pickupOnly) {
           return refuseConnect(socket, "403 Forbidden", pickupOnlyRefusal.message);
         }
-        return handleGitConnect(auth.api, request, socket, head, established);
+        return handleGitConnect(auth.api, request, socket, head, runtime, established);
       })
       .catch((cause: unknown) => {
-        unanswered(cause);
+        unanswered(runtime, cause);
         if (socket.writable) {
           refuseConnect(
             socket,
@@ -949,10 +1005,12 @@ export const SessionChannelNetworkHostLive: Layer.Layer<
     if (config === undefined) {
       return { endpoint: undefined, address: undefined };
     }
+    const runtime = yield* makeChannelRuntime;
 
     const { onRequest, onConnect, onUpgrade } = tokenChannelHandlers(
-      (headers) => authenticateChannelRequest(headers, { tokens, registry }),
+      (headers) => authenticateChannelRequest(headers, { tokens, registry, runtime }),
       registry,
+      runtime,
     );
 
     const server =

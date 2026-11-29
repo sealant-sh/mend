@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { DiscardUnsavedRequest } from "@mend/api-contracts";
+import { DiscardUnsavedRequest, RemovalInProgress } from "@mend/api-contracts";
 import { failedQuery } from "@mend/db/testing";
 import { SessionId } from "@mend/domain";
 import {
@@ -12,7 +12,11 @@ import {
   hostUserNamespacesRefusal,
   hostUserNamespacesRefusalParts,
 } from "@mend/domain/host-user-namespaces";
-import { HistoryAdmissionRefusedError, REMOVAL_START_REFUSED } from "@mend/domain/workbench";
+import {
+  HistoryAdmissionRefusedError,
+  REMOVAL_START_REFUSED,
+  REMOVED_PROJECT_WORK_REFUSED,
+} from "@mend/domain/workbench";
 import { ErrorReporter } from "@mend/telemetry";
 import { Cause, Effect, Layer, Logger, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
@@ -118,6 +122,10 @@ const serve = (
           }),
         ),
       );
+      // A route outside the HttpApi contract (a socket, a preview), refused by ProjectAccess.
+      yield* router.add("GET", "/api/removed-project", () =>
+        Effect.fail(new RemovalInProgress({ message: REMOVED_PROJECT_WORK_REFUSED })),
+      );
       yield* router.add("GET", "/api/undeclared", () =>
         Effect.succeed(
           HttpServerResponse.jsonUnsafe({ stack: `Error\n    at ${STORE_PATH}` }, { status: 500 }),
@@ -202,6 +210,15 @@ describe("the error boundary", () => {
     expect(await response.json()).toEqual({
       _tag: "RemovalInProgress",
       message: REMOVAL_START_REFUSED,
+    });
+  });
+
+  it("answers a removed project's typed refusal on a route the contract does not encode", async () => {
+    const response = await serve("redacted")("/api/removed-project");
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      _tag: "RemovalInProgress",
+      message: REMOVED_PROJECT_WORK_REFUSED,
     });
   });
 

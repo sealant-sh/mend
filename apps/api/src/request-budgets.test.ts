@@ -23,6 +23,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_BUDGET_LIMITS, makeBudgets, type BudgetLimits } from "./budgets.ts";
 import { apiMiddleware } from "./http-middleware.ts";
+import { RemovalFenceLive } from "./removal-refusal.ts";
 import {
   bodyBudgetFor,
   boundedWebRequest,
@@ -356,6 +357,7 @@ describe("bodies are bounded before they are decoded", () => {
             }),
         }),
       ),
+      Layer.provide(RemovalFenceLive),
     );
     const server = createServer();
     const runtime = ManagedRuntime.make(

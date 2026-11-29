@@ -19,7 +19,7 @@ import {
 import type { QueuedSessionId } from "@mend/domain";
 import { Cause, Context, DateTime, Duration, Effect, Layer, Result, Schema, Scope } from "effect";
 
-import { type Actor, ProjectAccess } from "./access.ts";
+import { type ProjectRefusal, type Actor, ProjectAccess } from "./access.ts";
 import { type AdoptionEnd, Adoptions, type WatchedAdoption } from "./adoptions.ts";
 import { type CreateSessionInput, SessionStart } from "./session-start.ts";
 
@@ -54,18 +54,21 @@ export class QueuedSessions extends Context.Service<
     readonly queue: (
       caller: SignIn,
       request: QueueSessionRequest,
-    ) => Effect.Effect<QueuedSession, NotFound>;
+    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
     readonly list: (caller: SignIn) => Effect.Effect<ReadonlyArray<QueuedSession>>;
-    readonly read: (caller: SignIn, id: QueuedSessionId) => Effect.Effect<QueuedSession, NotFound>;
+    readonly read: (
+      caller: SignIn,
+      id: QueuedSessionId,
+    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
     readonly start: (
       caller: SignIn,
       id: QueuedSessionId,
       target: StartQueuedSessionRequest,
-    ) => Effect.Effect<QueuedSession, NotFound | QueuedSessionMovedOn>;
+    ) => Effect.Effect<QueuedSession, ProjectRefusal | QueuedSessionMovedOn>;
     readonly cancel: (
       caller: SignIn,
       id: QueuedSessionId,
-    ) => Effect.Effect<void, NotFound | QueuedSessionMovedOn>;
+    ) => Effect.Effect<void, ProjectRefusal | QueuedSessionMovedOn>;
   }
 >()("@mend/api/QueuedSessions") {}
 

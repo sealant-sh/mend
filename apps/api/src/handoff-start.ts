@@ -39,7 +39,7 @@ import {
 import { Clock, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 
-import { ProjectAccess } from "./access.ts";
+import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 import { budgetMessage, Budgets } from "./budgets.ts";
 import { budgetExceeded, requireSessionRoom } from "./session-budgets.ts";
 import { LAUNCH_ANSWER_WINDOW } from "./session-start.ts";
@@ -49,7 +49,7 @@ export interface HandoffQueryInput {
   readonly hold: "true" | "false";
 }
 
-type HandoffError = NotFound | HandoffRefused | BudgetExceeded | StoreFailure;
+type HandoffError = ProjectRefusal | HandoffRefused | BudgetExceeded | StoreFailure;
 
 const NAME_TRIES = 5;
 
@@ -64,7 +64,7 @@ export class HandoffStart extends Context.Service<
     readonly termsAs: (
       caller: SignIn,
       projectId: ProjectId,
-    ) => Effect.Effect<HandoffTerms, NotFound | HandoffRefused>;
+    ) => Effect.Effect<HandoffTerms, ProjectRefusal | HandoffRefused>;
     readonly instanceTerms: Effect.Effect<HandoffTerms, HandoffRefused>;
     readonly receiveAs: (
       caller: SignIn,
