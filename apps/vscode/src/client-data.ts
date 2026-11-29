@@ -1,4 +1,5 @@
 import type { AgentInputQuestionDto, AgentRequestDto } from "@mend/agent-conversation";
+import type { MendEvent } from "@mend/api-contracts/events";
 import { LaunchAdmissionRule } from "@mend/domain/workbench";
 import { Option, Schema } from "effect";
 
@@ -297,22 +298,14 @@ export interface EventPointer {
   readonly facet: string | null;
 }
 
-export const parseEventPointer = (data: string): EventPointer | null => {
-  let value: unknown;
-  try {
-    value = JSON.parse(data);
-  } catch {
-    return null;
-  }
-  if (!isRecord(value) || typeof value["type"] !== "string") return null;
-  return {
-    type: value["type"],
-    sessionId: typeof value["sessionId"] === "string" ? value["sessionId"] : null,
-    projectId: typeof value["projectId"] === "string" ? value["projectId"] : null,
-    changeId: typeof value["changeId"] === "string" ? value["changeId"] : null,
-    facet: typeof value["facet"] === "string" ? value["facet"] : null,
-  };
-};
+/** The pointer of one `/api/events` frame, as the store and the review read it. */
+export const pointerOf = (event: MendEvent): EventPointer => ({
+  type: event.type,
+  sessionId: "sessionId" in event ? event.sessionId : null,
+  projectId: "projectId" in event ? event.projectId : null,
+  changeId: "changeId" in event ? event.changeId : null,
+  facet: "facet" in event ? event.facet : null,
+});
 
 /** What the event stream tells its subscriber. */
 export type StreamSignal =

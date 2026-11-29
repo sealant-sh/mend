@@ -140,7 +140,7 @@ import {
   SURFACE,
   WASH,
 } from "./tui-theme.ts";
-import { createSseParser, eventFamilies, type InvalidateFamily } from "./workbench-events.ts";
+import { eventFamilies, type InvalidateFamily, watchServerEvents } from "./workbench-events.ts";
 
 /**
  * The workbench dashboard (bare `mend`): the session pane takes three quarters
@@ -3220,8 +3220,8 @@ export const runDashboard = async (ctx: DashboardContext): Promise<void> => {
     process.nextTick(() => renderer.destroy());
   };
 
-  // The SSE stream invalidates the cache from outside React. Frames are
-  // parsed and each pointer event stales only its query families — the
+  // The SSE stream invalidates the cache from outside React. Each pointer
+  // event stales only its query families — the
   // 25-second heartbeat and per-record-line progress invalidate nothing, so
   // an idle dashboard makes no requests and a busy session doesn't turn push
   // into a refetch loop. The flush waits out in-flight mutations: their
@@ -3245,38 +3245,13 @@ export const runDashboard = async (ctx: DashboardContext): Promise<void> => {
     for (const family of families) pendingFamilies.add(family);
     if (eventTimer === null) eventTimer = setTimeout(flushInvalidations, 250);
   };
-  const watch = async (): Promise<void> => {
-    while (!controller.signal.aborted) {
-      try {
-        const headers: Record<string, string> = {};
-        if (ctx.config.token !== null) headers["authorization"] = `Bearer ${ctx.config.token}`;
-        const response = await fetch(`${ctx.config.url}/api/events`, {
-          headers,
-          signal: controller.signal,
-        });
-        if (!response.ok || response.body === null) throw new Error(String(response.status));
-        const reader = response.body.getReader();
-        const parser = createSseParser();
-        const decoder = new TextDecoder();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (const payload of parser.push(decoder.decode(value, { stream: true }))) {
-            scheduleInvalidate(eventFamilies(payload));
-          }
-        }
-      } catch {
-        if (controller.signal.aborted) return;
-      }
-      // A dropped stream may have swallowed events — re-read once on reconnect.
-      pendingFamilies.add("workbench").add("review").add("transcript");
-      if (eventTimer === null && !controller.signal.aborted) {
-        eventTimer = setTimeout(flushInvalidations, 250);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-  };
-  void watch();
+  // The shared client reconnects with `Last-Event-ID`; a dropped stream comes back with a
+  // `resync`, which stales every family once.
+  void watchServerEvents(
+    ctx.config,
+    (event) => scheduleInvalidate(eventFamilies(event)),
+    controller.signal,
+  );
 
   createRoot(renderer).render(
     <QueryClientProvider client={queryClient}>

@@ -76,9 +76,26 @@ const turnView = (turn: WireTurn): TurnView => ({
   selection: turn.selection,
 });
 
-const itemView = (item: WireItem): AgentItemDto => ({
+/** An item as the API sends it, read through tRPC or decoded from the conversation stream. */
+type ItemWire = Pick<
+  WireItem,
+  | "id"
+  | "seq"
+  | "turnId"
+  | "kind"
+  | "status"
+  | "title"
+  | "text"
+  | "data"
+  | "processId"
+  | "providerItemId"
+> & { readonly createdAt: Date; readonly updatedAt: Date };
+
+const itemView = (item: ItemWire): AgentItemDto => ({
   id: item.id,
   seq: item.seq,
+  processId: item.processId,
+  providerItemId: item.providerItemId,
   turnId: item.turnId,
   kind: item.kind,
   status: item.status,

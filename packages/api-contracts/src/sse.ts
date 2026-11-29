@@ -2,12 +2,14 @@
  * One client for Mend's server-sent event streams (`GET /api/events`, `GET /api/sessions/:id/stream`),
  * for every client app: web, desktop, CLI, VS Code, the t3 gateway and mobile. It imports nothing
  * but `effect`, and takes the `fetch` to use, so it runs anywhere a streaming `fetch` does: a
- * browser, Node, or React Native's `expo/fetch`.
+ * browser, Node, or React Native's `expo/fetch`. A caller that speaks HTTP through Effect's
+ * `HttpClient` hands it `connect` instead.
  *
- * It reconnects on its own, sending the last frame's id as `Last-Event-ID`, after a jittered
- * exponential wait that starts again from the shortest once a frame arrives. It stops when the
- * server refuses the stream (a 4xx other than 408 and 429), when the caller interrupts it, or when
- * the caller's `AbortSignal` fires.
+ * It reconnects on its own, after a jittered exponential wait that starts again from the shortest
+ * once a frame arrives. Every reconnect sends `Last-Event-ID`: the last frame's id, or `0` when no
+ * frame had one yet, so the server always says (`resync`) when the client may have missed
+ * something. It stops when the server refuses the stream (a 4xx other than 408 and 429), when the
+ * caller interrupts it, or when the caller's `AbortSignal` fires.
  */
 import { type Duration, Effect, Fiber, Ref, Result, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
@@ -25,7 +27,37 @@ export type SseFetch = (
   init: { readonly headers: Record<string, string>; readonly signal: AbortSignal },
 ) => Promise<SseResponse>;
 
+/** One connection's request: where, and every header it must carry. */
+export interface SseRequest {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** One connection's answer: its status, and its body as bytes when it has one. */
+export interface SseOpened {
+  readonly status: number;
+  readonly body: Stream.Stream<Uint8Array, SseConnectionError> | null;
+}
+
+/**
+ * Opens one connection, in place of `fetch`: for a caller whose HTTP goes through Effect (its
+ * tracing, its test doubles). Interrupting the effect, or the body, closes the connection.
+ */
+export type SseConnect = (request: SseRequest) => Effect.Effect<SseOpened, SseConnectionError>;
+
 export type SseHeaders = Readonly<Record<string, string>>;
+
+/**
+ * What happened beneath the frames, for a client that shows whether it is connected:
+ *
+ * - `opened`: the server answered and the stream is being read.
+ * - `heard`: bytes arrived on it, a heartbeat comment included.
+ * - `lost`: it ended, failed or went quiet; it is opened again after a wait.
+ */
+export type SseConnectionEvent =
+  | { readonly _tag: "opened" }
+  | { readonly _tag: "heard" }
+  | { readonly _tag: "lost" };
 
 export interface SseOptions<A> {
   readonly url: string;
@@ -33,6 +65,8 @@ export interface SseOptions<A> {
   readonly schema: Schema.Decoder<A>;
   /** Defaults to the global `fetch`. */
   readonly fetch?: SseFetch | undefined;
+  /** Opens each connection instead of `fetch`, when given. */
+  readonly connect?: SseConnect | undefined;
   /** Sent on every connection; an effect is run again for each one (a token that rotates). */
   readonly headers?: SseHeaders | Effect.Effect<SseHeaders> | undefined;
   /** Where to resume from on the first connection. */
@@ -40,8 +74,17 @@ export interface SseOptions<A> {
   /** The first wait before a reconnect (default 500 ms), doubled up to `maxDelay` (15 s). */
   readonly baseDelay?: Duration.Input | undefined;
   readonly maxDelay?: Duration.Input | undefined;
+  /**
+   * A connection that answers nothing for this long, not even a heartbeat, is dropped and opened
+   * again: a laptop that slept or changed networks leaves one open that nothing will ever close.
+   * Set it above the server's heartbeat (25 s on `/api/events`, 20 s on a conversation). None by
+   * default.
+   */
+  readonly idleTimeout?: Duration.Input | undefined;
   /** A frame whose data did not decode; it is dropped. Logged as a warning by default. */
   readonly onMalformed?: ((frame: SseMalformed) => Effect.Effect<void>) | undefined;
+  /** Each change of the connection beneath the frames. */
+  readonly onConnection?: ((event: SseConnectionEvent) => Effect.Effect<void>) | undefined;
 }
 
 /** One decoded frame: its `id:`, when the server sent one, and its data. */
@@ -72,7 +115,7 @@ export class SseConnectionError extends Schema.TaggedError<SseConnectionError>()
   { cause: Schema.Defect() },
 ) {}
 
-/** The server ended the stream; it is opened again. Never seen outside this module. */
+/** The server ended the stream, or it went quiet; it is opened again. Never seen outside. */
 class SseEnded extends Schema.TaggedError<SseEnded>()("SseEnded", {}) {}
 
 /** Why a stream stopped for good: refused, or a frame larger than the parser allows. */
@@ -89,6 +132,29 @@ const isFinal = (error: Attempt): error is SseStreamError =>
 
 const globalFetch: SseFetch = (url, init) => globalThis.fetch(url, init);
 
+/** `connect` over a `fetch`: the body read until it ends or the stream is interrupted. */
+export const connectWithFetch =
+  (fetch: SseFetch): SseConnect =>
+  (request) =>
+    Effect.tryPromise({
+      try: (signal) => fetch(request.url, { headers: { ...request.headers }, signal }),
+      catch: (cause) => new SseConnectionError({ cause }),
+    }).pipe(
+      Effect.map((response): SseOpened => {
+        const body = response.body;
+        return {
+          status: response.status,
+          body:
+            !response.ok || body === null
+              ? null
+              : Stream.fromReadableStream({
+                  evaluate: () => body,
+                  onError: (cause) => new SseConnectionError({ cause }),
+                }),
+        };
+      }),
+    );
+
 /**
  * The stream's frames, decoded, across as many connections as it takes. It ends only when it is
  * interrupted, or fails with `SseStreamError`.
@@ -96,7 +162,7 @@ const globalFetch: SseFetch = (url, init) => globalThis.fetch(url, init);
 export const sseStream = <A>(
   options: SseOptions<A>,
 ): Stream.Stream<SseMessage<A>, SseStreamError> => {
-  const fetch = options.fetch ?? globalFetch;
+  const connect = options.connect ?? connectWithFetch(options.fetch ?? globalFetch);
   const decodeData = Schema.decodeUnknownResult(Schema.fromJsonString(options.schema));
   const onMalformed =
     options.onMalformed ??
@@ -104,6 +170,7 @@ export const sseStream = <A>(
       Effect.logWarning("an event stream frame did not decode; dropped").pipe(
         Effect.annotateLogs({ url: options.url, event: frame.event, issue: frame.error.message }),
       ));
+  const tell = options.onConnection ?? (() => Effect.void);
   const headersOf: Effect.Effect<SseHeaders> =
     options.headers === undefined
       ? Effect.succeed({})
@@ -114,31 +181,43 @@ export const sseStream = <A>(
     Schedule.exponential(options.baseDelay ?? "500 millis"),
     Schedule.spaced(options.maxDelay ?? "15 seconds"),
   ]).pipe(Schedule.jittered);
+  const idle = options.idleTimeout;
+  const quiet = (cause: string) => Effect.fail(new SseConnectionError({ cause }));
 
   return Stream.unwrap(
-    Effect.map(Ref.make(options.lastEventId), (lastEventId) => {
+    Effect.gen(function* () {
+      const lastEventId = yield* Ref.make(options.lastEventId);
+      // Once a connection has been read, every later one says where it got to.
+      const openedOnce = yield* Ref.make(false);
       const open = Stream.unwrap(
         Effect.gen(function* () {
-          const resumeFrom = yield* Ref.get(lastEventId);
+          const heardTo = yield* Ref.get(lastEventId);
+          const resumeFrom = heardTo ?? ((yield* Ref.get(openedOnce)) ? "0" : undefined);
           const headers: Record<string, string> = {
             accept: "text/event-stream",
             "cache-control": "no-cache",
             ...(yield* headersOf),
             ...(resumeFrom === undefined ? {} : { "last-event-id": resumeFrom }),
           };
-          const response = yield* Effect.tryPromise({
-            try: (signal) => fetch(options.url, { headers, signal }),
-            catch: (cause) => new SseConnectionError({ cause }),
-          });
+          const connecting = connect({ url: options.url, headers });
+          const response = yield* idle === undefined
+            ? connecting
+            : connecting.pipe(
+                Effect.timeoutOrElse({
+                  duration: idle,
+                  orElse: () => quiet("no answer"),
+                }),
+              );
           if (refuses(response.status))
             return yield* new SseRefusedError({ status: response.status });
           const body = response.body;
-          if (!response.ok || body === null)
+          if (response.status < 200 || response.status >= 300 || body === null)
             return yield* new SseConnectionError({ cause: `status ${response.status}` });
-          return Stream.fromReadableStream({
-            evaluate: () => body,
-            onError: (cause) => new SseConnectionError({ cause }),
-          });
+          yield* Ref.set(openedOnce, true);
+          yield* tell({ _tag: "opened" });
+          const heard = body.pipe(Stream.tap(() => tell({ _tag: "heard" })));
+          // A body that goes quiet ends, and is opened again like one the server ended.
+          return idle === undefined ? heard : heard.pipe(Stream.timeout(idle));
         }),
       ).pipe(
         Stream.decodeText,
@@ -152,7 +231,7 @@ export const sseStream = <A>(
         Stream.retry(($) =>
           $(reconnect).pipe(
             Schedule.tap(({ input }: { readonly input: Attempt }) =>
-              isFinal(input) ? Effect.fail(input) : Effect.void,
+              isFinal(input) ? Effect.fail(input) : tell({ _tag: "lost" }),
             ),
           ),
         ),
@@ -183,14 +262,20 @@ export interface SseSubscription {
  * it without calling `onError`.
  */
 export const subscribeSse = <A>(
-  options: SseOptions<A> & {
+  options: Omit<SseOptions<A>, "onConnection"> & {
     readonly signal?: AbortSignal | undefined;
     readonly onMessage: (message: SseMessage<A>) => void;
     readonly onError?: ((error: SseStreamError) => void) | undefined;
+    readonly onConnection?: ((event: SseConnectionEvent) => void) | undefined;
   },
 ): SseSubscription => {
+  const onConnection = options.onConnection;
   const fiber = Effect.runFork(
-    sseStream(options).pipe(
+    sseStream({
+      ...options,
+      onConnection:
+        onConnection === undefined ? undefined : (event) => Effect.sync(() => onConnection(event)),
+    }).pipe(
       Stream.runForEach((message) => Effect.sync(() => options.onMessage(message))),
       Effect.catch((error) => Effect.sync(() => options.onError?.(error))),
     ),

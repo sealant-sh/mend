@@ -1,8 +1,9 @@
 import type * as net from "node:net";
 
+import type { MendEvent } from "@mend/api-contracts/events";
 import { tunnelListener } from "@mend/network/tunnel-client";
 
-import { createSseParser } from "./workbench-events.ts";
+import { type EventsConfig, watchServerEvents } from "./workbench-events.ts";
 
 /**
  * Attach tunnels (docs/SESSION-SERVICES.md): while this CLI is attached to a session on a
@@ -50,18 +51,8 @@ export const tunnelLine = (service: TunnelService, port: number): string =>
   `${service.label} → ${service.browserScheme ?? "tcp"}://localhost:${port}`;
 
 /** An event payload that can change one session's Services (or end the session). */
-export const touchesSessionServices = (payload: string, sessionId: string): boolean => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(payload);
-  } catch {
-    return false;
-  }
-  if (typeof parsed !== "object" || parsed === null) return false;
-  const type = "type" in parsed ? parsed.type : undefined;
-  const session = "sessionId" in parsed ? parsed.sessionId : undefined;
-  return (type === "session-process" || type === "session") && session === sessionId;
-};
+export const touchesSessionServices = (event: MendEvent, sessionId: string): boolean =>
+  (event.type === "session-process" || event.type === "session") && event.sessionId === sessionId;
 
 /**
  * Bind `127.0.0.1:<port>`. With `fallback`, a port this machine cannot give (taken, privileged)
@@ -87,43 +78,20 @@ export const listenLocal = (server: net.Server, port: number, fallback: boolean)
     attempt(port, !fallback || port === 0);
   });
 
-/** Where server events come from: one payload at a time, and a mark after every reconnect. */
+/**
+ * Where server events come from: each one, in order, until `signal` aborts. A `resync` says the
+ * stream came back and something may have been missed.
+ */
 export type ServerEvents = (
-  handlers: { readonly onPayload: (payload: string) => void; readonly onReconnect: () => void },
+  onEvent: (event: MendEvent) => void,
   signal: AbortSignal,
 ) => Promise<void>;
 
 /** `/api/events` (the SSE stream the web and the dashboard read), reconnecting until aborted. */
 export const serverEvents =
-  (config: { readonly url: string; readonly token: string | null }): ServerEvents =>
-  async (handlers, signal) => {
-    let connected = false;
-    while (!signal.aborted) {
-      try {
-        const headers: Record<string, string> = {};
-        if (config.token !== null) headers["authorization"] = `Bearer ${config.token}`;
-        const response = await fetch(`${config.url}/api/events`, { headers, signal });
-        if (!response.ok || response.body === null) throw new Error(String(response.status));
-        // A dropped stream may have swallowed events: say so once it is back.
-        if (connected) handlers.onReconnect();
-        connected = true;
-        const reader = response.body.getReader();
-        const parser = createSseParser();
-        const decoder = new TextDecoder();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (const payload of parser.push(decoder.decode(value, { stream: true }))) {
-            handlers.onPayload(payload);
-          }
-        }
-      } catch {
-        if (signal.aborted) return;
-      }
-      connected = true;
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-  };
+  (config: EventsConfig): ServerEvents =>
+  (onEvent, signal) =>
+    watchServerEvents(config, onEvent, signal);
 
 export type CloseReason = "stopped" | "unfocused" | "closed";
 
@@ -273,15 +241,11 @@ export const createServiceTunnels = (options: ServiceTunnelsOptions): ServiceTun
   const watch = (): void => {
     if (watching) return;
     watching = true;
-    void options.events(
-      {
-        onPayload: (payload) => {
-          if (focused !== null && touchesSessionServices(payload, focused)) scheduleRefresh();
-        },
-        onReconnect: scheduleRefresh,
-      },
-      controller.signal,
-    );
+    void options.events((event) => {
+      // A resync: the stream came back, and may have missed a Service starting or stopping.
+      if (event.type === "resync") scheduleRefresh();
+      else if (focused !== null && touchesSessionServices(event, focused)) scheduleRefresh();
+    }, controller.signal);
     pollTimer = setInterval(() => void refresh(), options.pollMs ?? 20_000);
     // The poll must never be what keeps a finished CLI alive.
     pollTimer.unref?.();

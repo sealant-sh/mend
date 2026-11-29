@@ -8,7 +8,6 @@ import {
 import * as Effect from "effect/Effect";
 
 import { refreshKeyOf } from "../src/hub.ts";
-import { pointerOfSseLine } from "../src/mend-client.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
@@ -200,9 +199,14 @@ describe("the shell", () => {
         // Mend restarts; a session is started while the gateway is not listening, and Mend's
         // reads fail for a while after its event stream is back.
         workbench.projectsDown = true;
+        const opened = workbench.eventStreamsOpened;
         workbench.dropStreams();
         workbench.addSession({ id: "session-missed", projectId: "project-1" });
-        yield* timers.runOut("1 second", "the reconnect to Mend's event stream");
+        yield* timers.drive(
+          { within: "1 second", deadline: "1 second" },
+          () => workbench.eventStreamsOpened > opened,
+          "the reconnect to Mend's event stream",
+        );
         yield* timers.parked("3 seconds", "the full read's retry after Mend failed it");
         workbench.projectsDown = false;
         yield* timers.runOut("3 seconds", "the full read's retry after Mend failed it");
@@ -376,16 +380,6 @@ describe("devices and late pointers", () => {
 });
 
 describe("Mend's pointers", () => {
-  it("reads SSE data lines and skips heartbeats", () => {
-    assert.deepStrictEqual(
-      pointerOfSseLine('data: {"type":"agent-conversation","sessionId":"s","projectId":"p"}'),
-      { type: "agent-conversation", sessionId: "s", projectId: "p" },
-    );
-    assert.isNull(pointerOfSseLine(": ping"));
-    assert.isNull(pointerOfSseLine(""));
-    assert.isNull(pointerOfSseLine("data: not json"));
-  });
-
   it("refreshes what each pointer names, and nothing for record lines", () => {
     assert.strictEqual(
       refreshKeyOf({ type: "session", sessionId: "s", projectId: "p" }),

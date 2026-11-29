@@ -1,5 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 
+import { MendEvent } from "@mend/api-contracts/events";
+import { subscribeSse } from "@mend/api-contracts/sse";
 import * as vscode from "vscode";
 
 import {
@@ -13,7 +15,7 @@ import {
   parseSessionProcess,
   parsePendingRequests,
   parseLanding,
-  parseEventPointer,
+  pointerOf,
   parseSessionDetail,
   type PendingRequest,
   type StreamSignal,
@@ -283,72 +285,49 @@ export class MendClient {
     return new vscode.Disposable(() => controller.abort());
   }
 
+  /**
+   * `/api/events` over the shared client (`@mend/api-contracts/sse`), which reconnects with
+   * `Last-Event-ID` and drops a stream that goes quiet past two heartbeats (a Mac mini asleep, a
+   * laptop that changed networks). A reconnect is told what it may have missed by the server's own
+   * `resync`; only a subscription's first connection says `opened`. A refused one is subscribed
+   * again after a wait, since a sign-in made elsewhere can make it good.
+   */
   private async eventLoop(
     signal: AbortSignal,
     onSignal: (signal: StreamSignal) => void,
   ): Promise<void> {
     let delay = 1_000;
     while (!signal.aborted) {
-      // One stream per attempt. A stream that goes quiet past the heartbeat is dead (a Mac mini
-      // asleep, a laptop that changed networks): nothing closes it, so the watchdog does.
-      const attempt = new AbortController();
-      const abortAttempt = () => attempt.abort();
-      signal.addEventListener("abort", abortAttempt, { once: true });
-      let watchdog: NodeJS.Timeout | undefined;
-      // A server that answers, even with a refusal, is reachable: only silence reads as lost.
-      let refused = false;
-      const feed = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(abortAttempt, EVENT_STREAM_STALL_MS);
-      };
-      try {
-        const connection = await this.connections.get();
-        const headers = new Headers({ accept: "text/event-stream" });
-        if (connection.token !== null) headers.set("authorization", `Bearer ${connection.token}`);
-        feed();
-        const response = await fetch(`${connection.url}/api/events`, {
-          headers,
-          signal: attempt.signal,
+      const connection = await this.connections.get().catch(() => null);
+      if (connection !== null && !signal.aborted) {
+        let fresh = true;
+        const subscription = subscribeSse({
+          url: `${connection.url}/api/events`,
+          schema: MendEvent,
+          headers: connection.token === null ? {} : { authorization: `Bearer ${connection.token}` },
+          idleTimeout: `${EVENT_STREAM_STALL_MS} millis`,
+          baseDelay: "1 second",
+          signal,
+          onConnection: (event) => {
+            if (event._tag === "lost") onSignal({ kind: "lost" });
+            else if (event._tag === "opened" && fresh) {
+              fresh = false;
+              delay = 1_000;
+              onSignal({ kind: "opened" });
+            } else onSignal({ kind: "heard" });
+          },
+          onMessage: (message) => onSignal({ kind: "event", event: pointerOf(message.data) }),
+          // A refused token comes from Mend itself; any other refusal is tried again later.
+          onError: (error) =>
+            onSignal(
+              error._tag === "SseRefusedError" && (error.status === 401 || error.status === 403)
+                ? { kind: "refused" }
+                : { kind: "lost" },
+            ),
         });
-        if (!response.ok || response.body === null) {
-          // A refused token comes from Mend itself; a 502 from an edge in front of it does not.
-          refused = response.status === 401 || response.status === 403;
-          if (refused) onSignal({ kind: "refused" });
-          throw new Error(`events responded ${response.status}`);
-        }
-        delay = 1_000;
-        onSignal({ kind: "opened" });
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (!attempt.signal.aborted) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          feed();
-          onSignal({ kind: "heard" });
-          buffer += decoder.decode(chunk.value, { stream: true });
-          let boundary = buffer.indexOf("\n\n");
-          while (boundary !== -1) {
-            const data = buffer
-              .slice(0, boundary)
-              .split("\n")
-              .filter((line) => line.startsWith("data:"))
-              .map((line) => line.slice(5).replace(/^ /, ""))
-              .join("\n");
-            buffer = buffer.slice(boundary + 2);
-            const event = data === "" ? null : parseEventPointer(data);
-            if (event !== null) onSignal({ kind: "event", event });
-            boundary = buffer.indexOf("\n\n");
-          }
-        }
-      } catch {
-        if (signal.aborted) return;
-      } finally {
-        if (!signal.aborted && !refused) onSignal({ kind: "lost" });
-        clearTimeout(watchdog);
-        signal.removeEventListener("abort", abortAttempt);
-        attempt.abort();
-      }
+        await subscription.done;
+      } else if (!signal.aborted) onSignal({ kind: "lost" });
+      if (signal.aborted) return;
       await wait(delay, undefined, { signal }).catch(() => undefined);
       delay = Math.min(delay * 2, 15_000);
     }

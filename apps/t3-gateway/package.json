@@ -17,6 +17,7 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@mend/agent-conversation": "workspace:*",
+    "@mend/api-contracts": "workspace:*",
     "@mend/domain": "workspace:*",
     "@mend/network": "workspace:*",
     "@mend/t3-contracts": "workspace:*",

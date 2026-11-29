@@ -27,6 +27,7 @@ import { pageItem } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";
+import { eventually } from "./support/steering.ts";
 import { GatewayTimers, withGatewayTimers } from "./support/timers.ts";
 
 /**
@@ -252,6 +253,52 @@ describe("a thread", () => {
     ),
   );
 
+  it.live("shows a live thread's words as Mend streams them, without reading the items", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("project-1", "mend");
+        workbench.addSession({ id: "session-1", projectId: "project-1" });
+        const turn = workbench.addTurn("session-1", "Explain it");
+        const answer = workbench.addItem(turn, {
+          kind: "assistant-message",
+          text: "Hel",
+          status: "in-progress",
+        });
+        const { rpc } = yield* pairAndConnect(mend, "STREAMED");
+        const thread = yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: ThreadId.make("session-1"),
+          }),
+        );
+        yield* thread.next(
+          (item): item is Extract<Item, { kind: "snapshot" }> => item.kind === "snapshot",
+        );
+        // The session is live: its thread follows the conversation stream.
+        yield* eventually(() => workbench.conversationStreamsOf("session-1") > 0);
+        yield* Effect.sleep("200 millis");
+        const reads = workbench.calls.filter((call) => call.path.endsWith("/items")).length;
+
+        workbench.streamDelta(answer, 3, "lo, wor");
+        workbench.streamDelta(answer, 10, "ld");
+        const streamed = yield* thread.next(
+          turnItemEvent(
+            (item) =>
+              item.type === "assistant_message" &&
+              item.id === answer.id &&
+              item.text === "Hello, world",
+          ),
+          "5 seconds",
+        );
+        assert.strictEqual(streamed.event.type, "turn-item.updated");
+        assert.strictEqual(
+          workbench.calls.filter((call) => call.path.endsWith("/items")).length,
+          reads,
+        );
+      }),
+    ),
+  );
+
   it.effect("catches up a watched thread's items after Mend's stream drops", () =>
     withGateway((mend) =>
       Effect.gen(function* () {
@@ -278,10 +325,15 @@ describe("a thread", () => {
         );
 
         // The final answer lands while the gateway is not listening.
+        const opened = workbench.eventStreamsOpened;
         workbench.dropStreams();
         workbench.updateItem(answer, { text: "The whole answer.", status: "completed" });
         workbench.setTurn(turn, "completed");
-        yield* timers.runOut("1 second", "the reconnect to Mend's event stream");
+        yield* timers.drive(
+          { within: "1 second", deadline: "1 second" },
+          () => workbench.eventStreamsOpened > opened,
+          "the reconnect to Mend's event stream",
+        );
 
         const caught = yield* TestClock.withLive(
           thread.next(

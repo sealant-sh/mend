@@ -95,9 +95,14 @@ kept two minutes after the last one closes. It holds one `GET /api/events` strea
 with one of the person's device tokens, and re-reads what each pointer names through Mend's API:
 `project`, `session`, `session-process`, `worktree` and `session-change` re-read the project
 (`GET /api/projects/:id`), `agent-conversation` re-reads the session's turns and requests, and
-`organization`, `user` and `resync` re-read everything. A project read also re-reads
-`GET /api/sessions` for the people live in each executor, whether control is shared and whether the
-executor waits to be replaced. A turns read also reads what holds the next sender's turn
+`organization`, `user` and `resync` re-read everything. The stream is Mend's shared SSE client
+(`@mend/api-contracts/sse`): it reconnects with `Last-Event-ID`, so a reconnect comes back with
+Mend's own `resync`. A watched thread whose session is live also follows that session's conversation
+stream (`GET /api/sessions/:id/stream`): the words as the agent says them and items as they are
+stored go straight into the thread, published at most every 100 ms, and a turn or request that moved
+reads the conversation as a pointer would. A project read also re-reads `GET /api/sessions` for the
+people live in each executor, whether control is shared and whether the executor waits to be
+replaced. A turns read also reads what holds the next sender's turn
 (`GET /api/sessions/:id/waiting`), but only while someone is live there and control is shared, and
 the retirement is read only while the session says one is under way: with neither, the gateway asks
 Mend nothing more. A server without these fields reads as nobody live and nothing waiting. A burst

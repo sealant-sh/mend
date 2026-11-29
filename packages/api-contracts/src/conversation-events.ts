@@ -106,3 +106,58 @@ export const applyItemDelta = (
   // Text past the delta came from a later delta or a newer stored copy: keep it.
   return known.length > end ? known : `${known.slice(0, delta.offset)}${delta.delta}`;
 };
+
+/** What a client holds of an item, as far as the stream's patches need it. */
+export interface StreamedItem {
+  readonly id: string;
+  /** The item's change-feed cursor: a copy with a higher one is newer. */
+  readonly seq: number;
+  readonly status: string;
+  readonly text: string | null;
+  /** The harness's id of the item, within its process: what an `item.delta` names. */
+  readonly processId?: string | undefined;
+  readonly providerItemId?: string | undefined;
+}
+
+/**
+ * `items` with one `item.delta` in the item it names, or null when nothing changed: no held item
+ * has that harness id (its first `item.upsert` brings it), or the delta skips text the client does
+ * not hold, or holds it already.
+ */
+export const withItemDelta = <I extends StreamedItem>(
+  items: ReadonlyArray<I>,
+  delta: {
+    readonly processId: string;
+    readonly providerItemId: string;
+    readonly offset: number;
+    readonly delta: string;
+  },
+): ReadonlyArray<I> | null => {
+  const at = items.findIndex(
+    (item) => item.processId === delta.processId && item.providerItemId === delta.providerItemId,
+  );
+  const held = items[at];
+  if (held === undefined) return null;
+  const text = applyItemDelta(held.text, delta);
+  if (text === null || text === held.text) return null;
+  const next = items.slice();
+  next[at] = { ...held, text };
+  return next;
+};
+
+/**
+ * The copy of one item to keep when a read or an `item.upsert` brings `incoming` and the client
+ * holds `held`. An older copy never replaces a newer one, and a stored copy of an item still
+ * streaming keeps the words the deltas added after it was written (it is written a few times a
+ * second, the words arrive as they are said).
+ */
+export const newerItemCopy = <I extends StreamedItem>(held: I, incoming: I): I => {
+  if (incoming.seq < held.seq) return held;
+  const heldText = held.text ?? "";
+  const stored = incoming.text ?? "";
+  return incoming.status === "in-progress" &&
+    heldText.length > stored.length &&
+    heldText.startsWith(stored)
+    ? { ...incoming, text: held.text }
+    : incoming;
+};

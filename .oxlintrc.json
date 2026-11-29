@@ -225,7 +225,8 @@
       }
     },
     {
-      "files": ["apps/mobile/src/**/*.test.{ts,tsx}"],
+      // Tests, and the fakes and stand-ins in src/test that only tests load.
+      "files": ["apps/mobile/src/**/*.test.{ts,tsx}", "apps/mobile/src/test/**"],
       "rules": { "no-restricted-globals": "off" }
     },
     {

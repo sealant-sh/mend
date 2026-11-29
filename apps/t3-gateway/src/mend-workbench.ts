@@ -142,6 +142,8 @@ export type MendTurn = typeof MendTurn.Type;
 /** `AgentItem` in @mend/domain/workbench, from `GET /api/sessions/:id/items`. */
 export const MendItem = Schema.Struct({
   id: Schema.String,
+  /** The process the item came from: with `providerItemId`, what a stream's word delta names. */
+  processId: Schema.optional(Schema.String),
   /** Native tool id used to join background task lifecycle to its launch. */
   providerItemId: Schema.optional(Schema.String),
   turnId: Schema.String,

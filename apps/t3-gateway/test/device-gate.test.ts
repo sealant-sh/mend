@@ -104,6 +104,7 @@ const revokedMend: DeviceCalls = {
   interruptTurn: () => refused("interrupt"),
   respondRequest: () => refused("respond"),
   events: () => Stream.fail(new MendDeviceRefused({ operation: "events" })),
+  conversation: () => Stream.fail(new MendDeviceRefused({ operation: "conversation" })),
 };
 
 // Compile-time: handing a hub Mend's raw client does not typecheck.
@@ -304,6 +305,7 @@ describe("the device gate", () => {
         interruptTurn: gated.interruptTurn("t-interruptTurn", "turn"),
         respondRequest: gated.respondRequest("t-respondRequest", "r", { decision: "accept" }),
         events: Stream.runDrain(gated.events("t-events")),
+        conversation: Stream.runDrain(gated.conversation("t-conversation", "s")),
       };
       for (const call of Object.values(calls)) yield* Effect.exit(call);
       assert.deepStrictEqual(

@@ -1,3 +1,5 @@
+import { ConversationEvent } from "@mend/api-contracts/conversation-events";
+import { SseConnectionError, type SseOpened, sseStream } from "@mend/api-contracts/sse";
 import type { ProofArtifactId } from "@mend/domain";
 import { isChosenDefault } from "@mend/domain/default-login";
 import { LoginClass, type ConversationWaitWork } from "@mend/domain/workbench";
@@ -831,12 +833,23 @@ export class MendClient extends Context.Service<
       response: MendRequestResponse,
     ) => MendCommand<MendRequest>;
     /**
-     * `GET /api/events`: Mend's SSE pointers, filtered by Mend to what the person can see. The
-     * stream ends when the connection does; the caller reconnects and re-reads.
+     * `GET /api/events`: Mend's SSE pointers, filtered by Mend to what the person can see. It
+     * reconnects on its own, and says `resync` when it may have missed some; it fails only when
+     * Mend refuses it.
      */
     readonly events: (
       deviceToken: string,
     ) => Stream.Stream<MendEventPointer, MendDeviceRefused | MendUnavailable>;
+    /**
+     * `GET /api/sessions/:id/stream`: the session's conversation as it happens, the words as
+     * they are said and items as they are stored. It reconnects on its own, and says `resync`
+     * when it could not carry on; it fails when Mend refuses it (a session that is gone, or a
+     * Mend from before the stream).
+     */
+    readonly conversation: (
+      deviceToken: string,
+      sessionId: string,
+    ) => Stream.Stream<ConversationEvent, MendDeviceRefused | MendUnavailable>;
   }
 >()("@mend/t3-gateway/MendClient") {}
 
@@ -894,15 +907,6 @@ const decodeRemovalRefusal = Schema.decodeUnknownOption(
     Schema.Struct({ _tag: Schema.Literal("RemovalForbidden"), owner: Person }),
   ]),
 );
-const decodePointer = Schema.decodeUnknownOption(Schema.fromJsonString(MendEventPointer));
-
-/** The pointer an SSE `data:` line carries, or null for a heartbeat, a blank or a stray line. */
-export const pointerOfSseLine = (line: string): MendEventPointer | null => {
-  if (!line.startsWith("data:")) return null;
-  const pointer = decodePointer(line.slice("data:".length).trim());
-  return pointer._tag === "Some" ? pointer.value : null;
-};
-
 const readJson = (
   operation: string,
   response: HttpClientResponse.HttpClientResponse,
@@ -920,6 +924,9 @@ const DELETE: unique symbol = Symbol("DELETE");
  * it lasts.
  */
 export const MEND_RESPONSE_DEADLINE = "2 minutes";
+
+/** An event stream silent past two of Mend's 25-second heartbeats is dead, and opened again. */
+const EVENTS_IDLE = "60 seconds";
 
 /** Speaks to the configured Mend through whatever `HttpClient` it is given. */
 export const MendClientLive: Layer.Layer<MendClient, never, GatewayConfig | HttpClient.HttpClient> =
@@ -2170,38 +2177,65 @@ export const MendClientLive: Layer.Layer<MendClient, never, GatewayConfig | Http
           decodeRequests,
         );
 
-      const events = (deviceToken: string) => {
-        const operation = "GET /api/events";
-        return Stream.unwrap(
-          Effect.gen(function* () {
-            const response = yield* send(
+      /**
+       * One of Mend's event streams over the shared client (`@mend/api-contracts/sse`), through
+       * this layer's `HttpClient`: it reconnects with `Last-Event-ID`, so a drop comes back with
+       * Mend's own `resync`, and drops a stream that answers nothing past two heartbeats. It ends
+       * only when Mend refuses it.
+       */
+      const eventStream = <A>(
+        operation: string,
+        path: string,
+        deviceToken: string,
+        schema: Schema.Decoder<A>,
+      ): Stream.Stream<A, MendDeviceRefused | MendUnavailable> =>
+        sseStream({
+          url: url(path).href,
+          schema,
+          headers: { authorization: `Bearer ${deviceToken}` },
+          idleTimeout: EVENTS_IDLE,
+          // A frame the gateway cannot read (a newer Mend's) is nothing, as before.
+          onMalformed: () => Effect.void,
+          connect: (request) =>
+            send(
               operation,
-              HttpClientRequest.get(url("/api/events")).pipe(
-                HttpClientRequest.accept("text/event-stream"),
-                HttpClientRequest.bearerToken(deviceToken),
+              HttpClientRequest.get(request.url).pipe(
+                HttpClientRequest.setHeaders(request.headers),
               ),
-            );
-            if (response.status === 401) return yield* new MendDeviceRefused({ operation });
-            if (response.status !== 200) {
-              return yield* new MendUnavailable({
-                operation,
-                status: response.status,
-                cause: null,
-              });
-            }
-            return response.stream.pipe(
-              Stream.mapError(
-                (cause) => new MendUnavailable({ operation, status: response.status, cause }),
+            ).pipe(
+              Effect.map(
+                (response): SseOpened => ({
+                  status: response.status,
+                  body: response.stream.pipe(
+                    Stream.mapError((cause) => new SseConnectionError({ cause })),
+                  ),
+                }),
               ),
-            );
-          }),
-        ).pipe(
-          Stream.decodeText,
-          Stream.splitLines,
-          Stream.map(pointerOfSseLine),
-          Stream.filter((pointer): pointer is MendEventPointer => pointer !== null),
+              Effect.mapError((cause) => new SseConnectionError({ cause })),
+            ),
+        }).pipe(
+          Stream.map((message) => message.data),
+          Stream.mapError((error) =>
+            error._tag === "SseRefusedError" && error.status === 401
+              ? new MendDeviceRefused({ operation })
+              : new MendUnavailable({
+                  operation,
+                  status: error._tag === "SseRefusedError" ? error.status : null,
+                  cause: error,
+                }),
+          ),
         );
-      };
+
+      const events = (deviceToken: string) =>
+        eventStream("GET /api/events", "/api/events", deviceToken, MendEventPointer);
+
+      const conversation = (deviceToken: string, sessionId: string) =>
+        eventStream(
+          "GET /api/sessions/:id/stream",
+          `/api/sessions/${encodeURIComponent(sessionId)}/stream`,
+          deviceToken,
+          ConversationEvent,
+        );
 
       return {
         nativeHistory,
@@ -2297,6 +2331,7 @@ export const MendClientLive: Layer.Layer<MendClient, never, GatewayConfig | Http
         interruptTurn,
         respondRequest,
         events,
+        conversation,
       };
     }),
   );

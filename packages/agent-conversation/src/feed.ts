@@ -63,6 +63,12 @@ export interface AgentItemDto {
   readonly data?: unknown;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /**
+   * The harness's id of the item within its process: what a conversation stream's `item.delta`
+   * names. Absent where a client does not follow the stream.
+   */
+  readonly processId?: string | undefined;
+  readonly providerItemId?: string | undefined;
 }
 
 export interface AgentInputOptionDto {

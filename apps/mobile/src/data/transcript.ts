@@ -27,12 +27,12 @@ export const readTranscript = (transcript: TranscriptWire) => ({
   ),
 });
 
-export const useTranscript = (sessionId: string, live: boolean) => {
+export const useTranscript = (sessionId: string) => {
   const { machine } = usePairing();
   return useQuery({
     queryKey: ["transcript", sessionId],
+    // Read again as its record grows (`session-progress`), and once the session settles.
     queryFn: async () =>
       readTranscript(await machine.read<TranscriptWire>(`/sessions/${sessionId}/transcript`)),
-    refetchInterval: live ? 1_500 : false,
   });
 };

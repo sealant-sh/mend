@@ -104,6 +104,7 @@ class GatedMendClient {
   readonly interruptTurn: DeviceCalls["interruptTurn"];
   readonly respondRequest: DeviceCalls["respondRequest"];
   readonly events: DeviceCalls["events"];
+  readonly conversation: DeviceCalls["conversation"];
 
   constructor(calls: DeviceCalls) {
     this.checkDevice = calls.checkDevice;
@@ -190,6 +191,7 @@ class GatedMendClient {
     this.interruptTurn = calls.interruptTurn;
     this.respondRequest = calls.respondRequest;
     this.events = calls.events;
+    this.conversation = calls.conversation;
   }
 
   /** Whether this client came through the gate; always true, for tests. */
@@ -332,6 +334,14 @@ export const gateDeviceCalls = (
     events: (token) =>
       mend
         .events(token)
+        .pipe(
+          Stream.tapError((error) =>
+            error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,
+          ),
+        ),
+    conversation: (token, sessionId) =>
+      mend
+        .conversation(token, sessionId)
         .pipe(
           Stream.tapError((error) =>
             error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,

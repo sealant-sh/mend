@@ -10,7 +10,7 @@ import { useSession } from "@/data/live";
 import { HttpPairingClient, type PairingDevice } from "@/data/pairing-client";
 import { clearConfig, loadConfig, saveConfig } from "@/data/pairing-config";
 import { PairingBoundary } from "@/data/pairing-scope";
-import { jsonBody, requestUrl } from "@/test/fake-fetch";
+import { fakeEventStreams, isEventStream, jsonBody, requestUrl } from "@/test/fake-fetch";
 
 vi.mock("@react-native-async-storage/async-storage", async () => ({
   default: (await import("@/test/memory-storage")).storage,
@@ -83,6 +83,8 @@ const pairedAs = (host: string, code: string) => ({
 let requests: Array<{ readonly line: string; readonly bearer: string | null }> = [];
 let ownerAnswersHeld: Array<() => void> | null = null;
 let ownerItems = [itemA(1, A_REPLY)];
+/** What the machines tell the phone on `/api/events`. */
+let machineEvents = fakeEventStreams();
 
 const answerOwner = (url: URL): Response => {
   if (url.pathname === `/api/sessions/${SESSION}`) return json(accountA);
@@ -96,6 +98,7 @@ const answerOwner = (url: URL): Response => {
 };
 
 const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  if (isEventStream(input)) return machineEvents.respond(init);
   const url = requestUrl(input);
   const bearer = new Headers(init?.headers).get("authorization");
   requests.push({ line: `${url.host} ${url.pathname}${url.search}`, bearer });
@@ -165,6 +168,7 @@ const readAsOwner = async () => {
 beforeEach(async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  machineEvents = fakeEventStreams();
   vi.stubGlobal("fetch", vi.fn(serve));
   requests = [];
   ownerAnswersHeld = null;
@@ -220,6 +224,8 @@ describe("a conversation under a pairing", () => {
     await readAsOwner();
     ownerAnswersHeld = [];
     ownerItems = [itemA(1, A_REPLY), itemA(2, A_LATE)];
+    // A's machine says the conversation moved: the phone reads it again.
+    machineEvents.say({ type: "agent-conversation", sessionId: SESSION, projectId: "project-a" });
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     const held = ownerAnswersHeld;
     expect(held.length).toBeGreaterThan(0);

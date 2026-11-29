@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
+import { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import { QueryClient } from "@tanstack/react-query";
+import { Schema } from "effect";
 import { deserialize, serialize, type SuperJSONResult } from "superjson";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -230,5 +232,87 @@ describe("a held conversation after the tab slept", () => {
         requests: [],
       }),
     ).toBe(false);
+  });
+});
+
+const decode = Schema.decodeUnknownSync(ConversationEvent);
+/** An item as the stream carries it: the stored row, harness ids and all. */
+const streamed = (row: ReturnType<typeof item>, overrides: Record<string, unknown> = {}) => ({
+  ...row,
+  sessionId: "s",
+  processId: "proc-1",
+  providerItemId: `msg-${row.id}`,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+  ...overrides,
+});
+const delta = (row: ReturnType<typeof item>, offset: number, words: string) =>
+  decode({
+    type: "item.delta",
+    processId: "proc-1",
+    providerTurnId: "t",
+    providerItemId: `msg-${row.id}`,
+    offset,
+    delta: words,
+  });
+
+describe("a conversation followed live, from its stream", () => {
+  const held = async () => {
+    const queryClient = new QueryClient();
+    const trpc = makeTrpcProxy(queryClient);
+    const options = conversationQuery(trpc, trpcClient, "s");
+    await queryClient.fetchInfiniteQuery(options);
+    const patcher = makeConversationPatcher(queryClient, trpc, trpcClient);
+    const view = () => heldConversation(queryClient.getQueryData(options.queryKey)?.pages ?? []);
+    calls = [];
+    return { patcher, view };
+  };
+
+  it("puts each word in the item as it is said, and each stored item in place, reading nothing", async () => {
+    const { patcher, view } = await held();
+    const reply = { ...item(5, 3), seq: 60, status: "in-progress", text: "Hel" };
+    patcher.streamed("s", decode({ type: "item.upsert", item: streamed(reply) }));
+    patcher.streamed("s", delta(reply, 3, "lo"));
+    patcher.streamed("s", delta(reply, 5, ", wor"));
+    // Seen again, as a reconnect replays it: nothing changes.
+    patcher.streamed("s", delta(reply, 3, "lo"));
+    expect(view().items.find((row) => row.id === reply.id)?.text).toBe("Hello, wor");
+
+    // The stored copy, written a beat behind the words, keeps them; the finished one replaces them.
+    patcher.streamed(
+      "s",
+      decode({ type: "item.upsert", item: streamed({ ...reply, seq: 61, text: "Hello" }) }),
+    );
+    expect(view().items.find((row) => row.id === reply.id)?.text).toBe("Hello, wor");
+    const done = { ...reply, seq: 62, status: "completed", text: "Hello, world." };
+    patcher.streamed("s", decode({ type: "item.completed", item: streamed(done) }));
+    expect(view().items.find((row) => row.id === reply.id)?.text).toBe("Hello, world.");
+    expect(calls).toEqual([]);
+  });
+
+  it("reads nothing for the resync a stream opens with: the pages beside it are current", async () => {
+    const { patcher } = await held();
+    patcher.streamed("s", decode({ type: "resync", reason: "subscribed" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toEqual([]);
+  });
+
+  it("reads on from the feed for a turn that moved, an item of a turn it does not hold, and events it missed", async () => {
+    const { patcher } = await held();
+    const reads = async (event: unknown) => {
+      calls = [];
+      patcher.streamed("s", decode(event));
+      for (let tick = 0; tick < 50 && calls.length === 0; tick += 1)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      return calls.map((call) => call.path).toSorted();
+    };
+    const window = ["sessions.historyRequests", "sessions.historyTurns", "sessions.items"];
+    expect(await reads({ type: "resync", reason: "expired" })).toEqual(window);
+    expect(await reads({ type: "resync", reason: "lagged" })).toEqual(window);
+    expect(
+      await reads({ type: "turn.completed", processId: "proc-1", providerTurnId: "t" }),
+    ).toEqual(window);
+    const elsewhere = { ...item(9, 1), seq: 90 };
+    expect(await reads({ type: "item.upsert", item: streamed(elsewhere) })).toEqual(window);
   });
 });

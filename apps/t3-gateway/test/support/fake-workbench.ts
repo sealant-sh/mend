@@ -99,6 +99,7 @@ export interface FakeTurn {
 export interface FakeItem {
   readonly id: string;
   readonly sessionId: string;
+  readonly processId: string;
   readonly turnId: string;
   seq: number;
   readonly providerItemId: string;
@@ -285,7 +286,15 @@ export class FakeWorkbench {
   readonly sharedControl = new Map<string, string>();
   readonly calls: Array<FakeCall> = [];
   readonly gitStatuses = new Map<string, WorktreeGitStatus>();
-  private readonly streams = new Set<ServerResponse>();
+  /** Each open `GET /api/events`, and the id of the last frame it was sent. */
+  private readonly streams = new Map<ServerResponse, number>();
+  /** Session id → each open `GET /api/sessions/:id/stream`. */
+  private readonly conversationStreams = new Map<string, Set<ServerResponse>>();
+  private conversationFrames = 0;
+  /** How many times `GET /api/events` was opened, reconnects included. */
+  eventStreamsOpened = 0;
+  /** How many times `GET /api/events` was refused for a sign-in Mend no longer takes. */
+  eventStreamsRefused = 0;
   private readonly firstEventStream = Promise.withResolvers<void>();
   private seq = 0;
   private ids = 0;
@@ -547,13 +556,43 @@ export class FakeWorkbench {
 
   /** A Mend pointer to every open `GET /api/events`. */
   emit(pointer: Record<string, string>): void {
-    const frame = `data: ${JSON.stringify(pointer)}\n\n`;
-    for (const stream of this.streams) stream.write(frame);
+    for (const stream of this.streams.keys()) this.send(stream, pointer);
+  }
+
+  /** One numbered frame, as Mend numbers each stream's frames from 1. */
+  private send(stream: ServerResponse, data: Record<string, string>): void {
+    const id = (this.streams.get(stream) ?? 0) + 1;
+    this.streams.set(stream, id);
+    stream.write(`id: ${id}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  /** How many conversation streams of the session are open now. */
+  conversationStreamsOf(sessionId: string): number {
+    return this.conversationStreams.get(sessionId)?.size ?? 0;
+  }
+
+  /** One frame of the session's conversation stream (`ConversationEvent`) to whoever follows it. */
+  streamConversation(sessionId: string, event: unknown): void {
+    this.conversationFrames += 1;
+    const frame = `id: fake-${this.conversationFrames}\ndata: ${JSON.stringify(event)}\n\n`;
+    for (const stream of this.conversationStreams.get(sessionId) ?? []) stream.write(frame);
+  }
+
+  /** Words the agent added to a stored item, streamed and not stored, as Mend's feed says them. */
+  streamDelta(item: FakeItem, offset: number, delta: string): void {
+    this.streamConversation(item.sessionId, {
+      type: "item.delta",
+      processId: item.processId,
+      providerTurnId: "provider-turn",
+      providerItemId: item.providerItemId,
+      offset,
+      delta,
+    });
   }
 
   /** Ends every open event stream, as a Mend restart would. */
   dropStreams(): void {
-    for (const stream of this.streams) stream.end();
+    for (const stream of this.streams.keys()) stream.end();
     this.streams.clear();
   }
 
@@ -776,6 +815,7 @@ export class FakeWorkbench {
     const item: FakeItem = {
       id: this.nextId("item"),
       sessionId: turn.sessionId,
+      processId: `process-${turn.sessionId}`,
       turnId: turn.id,
       seq: ++this.seq,
       providerItemId: this.nextId("provider-item"),
@@ -879,7 +919,10 @@ export class FakeWorkbench {
       path === "/api/skills" ||
       /^\/api\/(projects|sessions|turns|requests|changes|worktrees|landings)\//.test(path);
     if (!known) return false;
-    if (!accepted) return json(401, { _tag: "Unauthorized" });
+    if (!accepted) {
+      if (path === "/api/events") this.eventStreamsRefused += 1;
+      return json(401, { _tag: "Unauthorized" });
+    }
 
     const record = (value: unknown) => {
       this.calls.push({
@@ -962,9 +1005,28 @@ export class FakeWorkbench {
         "cache-control": "no-cache",
       });
       response.write(": ping\n\n");
-      this.streams.add(response);
+      this.streams.set(response, 0);
+      this.eventStreamsOpened += 1;
+      // A reconnect is told it may have missed something, as Mend tells it.
+      if (request.headers["last-event-id"] !== undefined)
+        this.send(response, { type: "resync", reason: "subscribed" });
       this.firstEventStream.resolve();
       request.on("close", () => this.streams.delete(response));
+      return true;
+    }
+    const conversation = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
+    if (method === "GET" && conversation?.[1] !== undefined) {
+      const sessionId = conversation[1];
+      if (!this.sessions.has(sessionId)) return json(404, { _tag: "NotFound" });
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      const open = this.conversationStreams.get(sessionId) ?? new Set();
+      open.add(response);
+      this.conversationStreams.set(sessionId, open);
+      this.conversationFrames += 1;
+      response.write(
+        `id: fake-${this.conversationFrames}\ndata: ${JSON.stringify({ type: "resync", reason: "subscribed" })}\n\n`,
+      );
+      request.on("close", () => open.delete(response));
       return true;
     }
     if (method === "POST" && path === "/api/projects") {

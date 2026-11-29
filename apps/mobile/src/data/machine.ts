@@ -1,3 +1,7 @@
+import { subscribeSse } from "@mend/api-contracts/sse";
+import { Effect, type Schema } from "effect";
+import { fetch as streamingFetch } from "expo/fetch";
+
 import { failureLogLine, failureWords, NO_ANSWER } from "@/data/failure-words";
 import type { Connection } from "@/data/pairing-config";
 import { pairingKeyOf, serverUrlOf, type PairingKey } from "@/data/pairing-key";
@@ -66,7 +70,25 @@ export interface Machine {
     body: unknown,
     onProgress?: (fraction: number) => void,
   ) => Upload<unknown>;
+  /**
+   * Follows one of the machine's event streams (`/events`, `/sessions/:id/stream`) over the shared
+   * client and `expo/fetch`, the fetch that streams on a phone: each frame's data to `onMessage`,
+   * in order, across reconnects, until the returned stop is called, the server refuses it, or the
+   * pairing ends; `onEnd` runs once it has stopped. A frame that does not decode is dropped.
+   */
+  readonly subscribe: <A>(
+    route: string,
+    schema: Schema.Decoder<A>,
+    onMessage: (data: A) => void,
+    onEnd?: () => void,
+  ) => () => void;
 }
+
+/**
+ * A stream silent past two of the server's heartbeats (25 s on `/events`, 20 s on a conversation)
+ * is dead, as a phone's connection is after a network change, and opened again.
+ */
+const STREAM_IDLE = "50 seconds";
 
 const parsedOrNull = (raw: string): unknown => {
   try {
@@ -209,11 +231,45 @@ export const openMachine = (
     return { result, abort: callOff };
   };
 
+  const subscribe = <A>(
+    route: string,
+    schema: Schema.Decoder<A>,
+    onMessage: (data: A) => void,
+    onEnd?: () => void,
+  ): (() => void) => {
+    if (connection.url === "" || ended.aborted) {
+      onEnd?.();
+      return () => undefined;
+    }
+    const following = new AbortController();
+    const stop = () => following.abort();
+    ended.addEventListener("abort", stop, { once: true });
+    void subscribeSse({
+      url: address(route),
+      schema,
+      fetch: streamingFetch,
+      headers: { authorization: bearer },
+      idleTimeout: STREAM_IDLE,
+      onMalformed: () => Effect.void,
+      signal: following.signal,
+      // An answer is the machine heard; a drop says nothing a read would not say better.
+      onConnection: (event) => {
+        if (event._tag === "opened") heardWhilePaired(true);
+      },
+      onMessage: (message) => onMessage(message.data),
+    }).done.finally(() => {
+      ended.removeEventListener("abort", stop);
+      onEnd?.();
+    });
+    return stop;
+  };
+
   return {
     machine: {
       key,
       connection,
       read,
+      subscribe,
       write,
       writeNoContent: async (method, route, body) => {
         await send(method, route, body, undefined);

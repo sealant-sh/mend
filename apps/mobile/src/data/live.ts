@@ -3,7 +3,13 @@ import {
   type EffortLevel,
   type HarnessModelCatalogView,
 } from "@mend/domain/workbench";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { harnessName } from "@/data/harness-name";
 import type { LaunchOptions } from "@/data/harness-options";
@@ -254,8 +260,8 @@ export const useProjects = () => {
   const { machine } = usePairing();
   return useQuery({
     queryKey: ["projects"],
+    // Read again when a `project` or `organization` event says the list moved.
     queryFn: () => machine.read<ReadonlyArray<ProjectDto>>("/projects"),
-    refetchInterval: 15_000,
   });
 };
 
@@ -327,37 +333,81 @@ export const useProjectBranches = (projectId: string | null, enabled: boolean) =
   });
 };
 
+/** One project's detail, as `useProjectSessions` reads it: the list shares its cache. */
+const projectDetailQuery = (machine: Machine, projectId: string) => ({
+  queryKey: ["project", projectId],
+  queryFn: () => machine.read<ProjectDetailDto>(`/projects/${projectId}`),
+});
+
 export const useProjectSessions = (projectId: string | null) => {
   const { machine } = usePairing();
   return useQuery({
-    queryKey: ["project", projectId],
+    ...projectDetailQuery(machine, projectId ?? ""),
     enabled: projectId !== null,
-    queryFn: () => machine.read<ProjectDetailDto>(`/projects/${projectId}`),
-    refetchInterval: 10_000,
+    // Read again when an event names the project, one of its sessions, worktrees or changes.
   });
 };
 
+/** One session the phone can see, with its project and its list decoration. */
+export interface ListedSession {
+  readonly session: SessionDto;
+  readonly project: ProjectDto;
+  readonly annotation: SessionAnnotationDto | undefined;
+}
+
+/** The every-session list: a failure, when it has one, says what it is. */
+export type AllSessionsRead = {
+  readonly data: ReadonlyArray<ListedSession> | undefined;
+  readonly isLoading: boolean;
+  readonly isFetching: boolean;
+  readonly refetch: () => Promise<void>;
+} & (
+  | { readonly isError: true; readonly error: Error }
+  | { readonly isError: false; readonly error: null }
+);
+
+/**
+ * Every session the phone can see, from each project's detail. Each detail is its own query,
+ * shared with the project's screen, so an event about one project reads that project alone.
+ */
 export const useAllSessions = () => {
   const { machine } = usePairing();
   const projects = useProjects();
-  return useQuery({
-    queryKey: ["all-sessions", projects.data?.map((p) => p.id).join(",")],
-    enabled: projects.data !== undefined,
-    queryFn: async () => {
-      const details = await Promise.all(
-        (projects.data ?? []).map((project) =>
-          machine.read<ProjectDetailDto>(`/projects/${project.id}`).then((detail) =>
-            detail.sessions.map((s) => ({
-              session: s,
-              project,
-              annotation: detail.annotations.find((row) => row.sessionId === s.id),
-            })),
-          ),
-        ),
-      );
-      return details.flat();
+  return useQueries({
+    queries: (projects.data ?? []).map((project) => projectDetailQuery(machine, project.id)),
+    combine: (details) => {
+      const listed = projects.data ?? [];
+      const error =
+        projects.error ?? details.find((detail) => detail.error !== null)?.error ?? null;
+      const data =
+        projects.data === undefined || details.some((detail) => detail.data === undefined)
+          ? undefined
+          : details.flatMap((detail, index): ReadonlyArray<ListedSession> => {
+              const project = listed[index];
+              const read = detail.data;
+              return project === undefined || read === undefined
+                ? []
+                : read.sessions.map((session) => ({
+                    session,
+                    project,
+                    annotation: read.annotations.find((row) => row.sessionId === session.id),
+                  }));
+            });
+      const isFetching = projects.isFetching || details.some((detail) => detail.isFetching);
+      const common = {
+        data,
+        isLoading: data === undefined && error === null && isFetching,
+        isFetching,
+        refetch: async () => {
+          await Promise.all([projects.refetch(), ...details.map((detail) => detail.refetch())]);
+        },
+      };
+      const read: AllSessionsRead =
+        error === null
+          ? { ...common, isError: false, error: null }
+          : { ...common, isError: true, error };
+      return read;
     },
-    refetchInterval: 8_000,
   });
 };
 
@@ -400,7 +450,7 @@ export const useSession = (id: string | null) => {
           readonly terminalInput?: boolean;
         };
       }>(`/sessions/${id}`),
-    refetchInterval: 5_000,
+    // Read again when an event names the session: its status, processes, change or control.
   });
 };
 
@@ -449,17 +499,16 @@ export const useViewerId = (): string | null => {
 /**
  * What holds the next sender's turn in a shared conversation, as both people see it (docs/adr/
  * 0016, decision 6). Under the conversation's key, so a turn sent or answered re-reads it. Read
- * only while `enabled` (`readsWaiting`: someone live in the executor, control shared); re-read on a
- * timer while the composer is live as well. A server from before shared steering answers 404: no
- * line.
+ * only while `enabled` (`readsWaiting`: someone live in the executor, control shared). A server
+ * from before shared steering answers 404: no line.
  */
-export const useConversationWait = (sessionId: string, live: boolean, enabled: boolean) => {
+export const useConversationWait = (sessionId: string, enabled: boolean) => {
   const { machine } = usePairing();
   return useQuery({
     queryKey: ["session", sessionId, "conversation", "waiting"],
     queryFn: () => machine.read<ConversationWaitDto | null>(`/sessions/${sessionId}/waiting`),
     enabled,
-    refetchInterval: live && enabled ? 4_000 : false,
+    // Under the conversation's key: a turn sent, ended or answered reads it again.
     retry: false,
   });
 };
@@ -476,7 +525,7 @@ export const useWorkspaceRetirement = (sessionId: string, enabled: boolean) => {
     queryFn: () =>
       machine.read<WorkspaceRetirementDto | null>(`/sessions/${sessionId}/workspace-retirement`),
     enabled,
-    refetchInterval: enabled ? 10_000 : false,
+    // Under the session's key: an event that names the session reads it again.
     retry: false,
   });
 };
@@ -600,7 +649,7 @@ export const usePendingFollowUp = (sessionId: string | undefined) => {
   return useQuery({
     queryKey: ["session", sessionId, "follow-up"],
     enabled: sessionId !== undefined,
-    refetchInterval: 10_000,
+    // Under the session's key; its delivery is a turn, which reads the session again.
     queryFn: () => machine.read<FollowUpDto | null>(`/sessions/${sessionId}/follow-up`),
   });
 };
