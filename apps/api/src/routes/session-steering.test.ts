@@ -147,7 +147,7 @@ describe("raw steering routes", () => {
       // (the platform is asked for it, read-only), and typing is never even considered.
       watching.world.setVisibility("shared-a", "private");
       await watching.rawRequest("carol", `/api/tty?process=${CAROL_SHELL_IN_SHARED_A}`);
-      expect(watching.world.calls).toContain("sealant.getWorkspace");
+      expect(watching.world.calls).toContain("sealant.attachSession");
       expect(watching.world.calls).not.toContain("workspaceCaller.mayAct");
       // Someone else's terminal in that project stays hidden.
       watching.world.calls.length = 0;
@@ -196,6 +196,6 @@ describe("raw steering routes", () => {
 
   it("the owner of a visible session gets past authorization to the platform", async () => {
     await api.rawRequest("bob", `/api/tty?session=${sharedB.session}`);
-    expect(api.world.calls).toContain("sealant.getWorkspace");
+    expect(api.world.calls).toContain("sealant.attachSession");
   });
 });

@@ -15,6 +15,7 @@ import {
   pickServiceAttempt,
   RUN_ARGV_MAX_WORD_BYTES,
   interactiveShellIssue,
+  streamLogs,
   runArgvIssue,
   answeredAttemptId,
   findStartAttempt,
@@ -446,7 +447,7 @@ describe("arguments", () => {
       error: "--process and --service each name one process; pass one of them",
     });
     expect(parseLogsArgs(["--from", "x"])).toEqual({
-      error: "--from takes a record sequence, e.g. 0",
+      error: "--from takes a sequence, e.g. 0",
     });
     expect(parseLogsArgs(["a", "b"])).toEqual({ error: 'one session only; "b" is extra' });
   });
@@ -991,5 +992,98 @@ describe("followServicePlan", () => {
     expect(await followServicePlan({ read: async () => null, deadline: null, ...clock })).toEqual({
       kind: "unknown",
     });
+  });
+});
+
+/** One frame of the log stream, as the server writes it. */
+const frame = (id: string | null, data: unknown) =>
+  `${id === null ? "" : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`;
+const output = (sequence: number, text: string) =>
+  frame(String(sequence + 1), {
+    t: "output",
+    sequence: String(sequence),
+    dataBase64: Buffer.from(text).toString("base64"),
+  });
+/** A response whose body is these frames, then closed (with or without the stream's end). */
+const body = (...frames: ReadonlyArray<string>) => ({
+  ok: true,
+  status: 200,
+  body: new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      for (const text of frames) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  }),
+});
+
+describe("streamLogs", () => {
+  it("writes each chunk once, across a cut, and stops at the process's end", async () => {
+    const asked: Array<{ url: string; lastEventId: string | undefined }> = [];
+    const answers = [
+      body(output(4, "listening\n"), output(5, "GET / 200\n")),
+      body(output(6, "bye\n"), frame(null, { t: "end", status: "exited", exitCode: 0 })),
+    ];
+    let written = "";
+    const outcome = await streamLogs({
+      serverUrl: "http://mend.local:3105/",
+      processId: "process-1",
+      headers: { authorization: "Bearer mdt_x" },
+      from: "0",
+      fetch: async (url, init) => {
+        asked.push({ url, lastEventId: init.headers["last-event-id"] });
+        const next = answers.shift();
+        if (next === undefined) throw new Error("asked again after the end");
+        return next;
+      },
+      write: async (bytes) => {
+        written += Buffer.from(bytes).toString();
+      },
+    });
+    expect(written).toBe("listening\nGET / 200\nbye\n");
+    expect(outcome).toEqual({ kind: "ended", next: "7", status: "exited", exitCode: 0 });
+    // The second connection carried on after the last chunk written.
+    expect(asked).toEqual([
+      { url: "http://mend.local:3105/api/processes/process-1/logs/stream", lastEventId: undefined },
+      { url: "http://mend.local:3105/api/processes/process-1/logs/stream", lastEventId: "6" },
+    ]);
+  });
+
+  it("starts at --from, and hands a server without the stream back to the page reads", async () => {
+    const asked: Array<string | undefined> = [];
+    const outcome = await streamLogs({
+      serverUrl: "http://mend.local:3105",
+      processId: "process-1",
+      headers: {},
+      from: "12",
+      fetch: async (_url, init) => {
+        asked.push(init.headers["last-event-id"]);
+        return { ok: false, status: 404, body: null };
+      },
+      write: async () => undefined,
+    });
+    expect(asked).toEqual(["12"]);
+    expect(outcome).toEqual({ kind: "unsupported" });
+  });
+
+  it("says why the platform would not read the log, and fails on any other refusal", async () => {
+    const unavailable = await streamLogs({
+      serverUrl: "http://mend.local:3105",
+      processId: "process-1",
+      headers: {},
+      from: "0",
+      fetch: async () => body(frame(null, { t: "unavailable", message: "Session not found." })),
+      write: async () => undefined,
+    });
+    expect(unavailable).toEqual({ kind: "unavailable", next: "0", message: "Session not found." });
+    await expect(
+      streamLogs({
+        serverUrl: "http://mend.local:3105",
+        processId: "process-1",
+        headers: {},
+        from: "0",
+        fetch: async () => ({ ok: false, status: 401, body: null }),
+        write: async () => undefined,
+      }),
+    ).rejects.toThrow("HTTP 401");
   });
 });

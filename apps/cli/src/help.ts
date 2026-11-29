@@ -663,7 +663,10 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     ],
     options: [
       { flag: "--follow, -f", text: "keep printing until the process ends" },
-      { flag: "--from <sequence>", text: "start at a record sequence. Default: 0" },
+      {
+        flag: "--from <sequence>",
+        text: "start at a record sequence; with --follow, an output journal sequence (the next sequence a follow prints). Default: 0",
+      },
       { flag: "--process <id>", text: "another process of the session, by a prefix of its id" },
       { flag: "--service <name-or-id>", text: "a Service's current attempt" },
     ],
@@ -1294,10 +1297,15 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     summary: "follow a supervised service's output",
     synopsis: ["<name-or-id> [--from <sequence>]"],
     description: [
-      "Replays the recorded output, then follows it live. Ctrl-C stops following.",
+      "Replays the recorded output, then follows it as the Service prints it, until it ends. A dropped connection carries on where it was. Ctrl-C stops following.",
       "The record is printed as it is, nothing taken out, and anyone who can read the project can read it: what the Service printed, a password included, reaches them too.",
     ],
-    options: [{ flag: "--from <sequence>", text: "start the replay at a record sequence" }],
+    options: [
+      {
+        flag: "--from <sequence>",
+        text: "start the replay at an output journal sequence (the next sequence it prints)",
+      },
+    ],
     see: ["service run"],
   },
   {

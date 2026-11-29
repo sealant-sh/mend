@@ -41,6 +41,7 @@ import { QueryError } from "#/components/route-screens";
 import { useSessionFacts } from "#/components/session/session-facts";
 import { SessionTerminal, type TerminalControls } from "#/components/terminal/session-terminal";
 import { copyTextChecked } from "#/lib/clipboard";
+import { useServiceLog } from "#/lib/process-log-stream";
 import { failureWords } from "#/lib/refusal";
 import { sessionDetailQuery } from "#/lib/session-queries";
 import { useTRPC, useTRPCClient } from "#/lib/trpc";
@@ -62,7 +63,6 @@ import {
 import type { ViewPlace } from "../views.tsx";
 import { LogText } from "./service-log.tsx";
 import { useShellOnOwn, wantsShellOnOwn } from "./shell-on-own.ts";
-import { useServiceLog } from "./use-workspace-services.ts";
 import { useWorkspaceShells } from "./use-workspace-shells.ts";
 
 /**
@@ -530,20 +530,14 @@ const focusOnMount = (input: HTMLInputElement | null) => {
 
 /** An ended shell's output as Mend kept it, from the start, its newest lines in view. */
 function ShellLog({ exit }: { readonly exit: ShellExit }) {
-  const log = useServiceLog(exit.processId, false);
-  if (log.isPending)
+  const { log, retry } = useServiceLog(exit.processId);
+  if (log.failure !== null)
+    return <QueryError error={new Error(log.failure)} retry={retry} retrying={false} />;
+  if (!log.opened)
     return <p className="text-meta text-muted-foreground">Reading what it printed…</p>;
-  if (log.isError)
-    return (
-      <QueryError error={log.error} retry={() => void log.refetch()} retrying={log.isFetching} />
-    );
   return (
     <div className="-mx-4 flex max-h-[60dvh] min-h-0 flex-col rounded-lg border">
-      <LogText
-        lines={logLines(log.data.pages.flatMap((page) => page.chunks))}
-        name={exit.name}
-        live={false}
-      />
+      <LogText lines={logLines(log.chunks)} name={exit.name} live={false} />
     </div>
   );
 }

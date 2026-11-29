@@ -523,17 +523,20 @@ its current attempt. `--service` takes a Service's id, its name or a prefix of i
 `mend service list` prints, and reads its current attempt, ended or not. A full id names its Service
 before any name does; a name two Services carry is refused, with both ids listed. A Service with no
 attempt (an adopted port, which Mend runs no process for) has nothing recorded, and `mend logs` says
-so and exits `1`. `--follow` keeps printing until the process ends. A record is printed as it is,
-with nothing taken out, and it is not the session owner's alone: anyone who can read the project can
-read it with `mend logs` or `mend service logs`, so what a command printed, a password included,
-reaches them too. `mend wait` exits with the code the platform reported, or `1` when it reported
-none. A session that is still starting (its workspace building, its image pulling) is waited
-through, and while a launch or a resume is starting the previous process's end does not count;
-`--process` binds the wait to one process, the `processId` that `mend run --json` prints.
-`--timeout` takes seconds (`90`, `90s` or `.5`), minutes (`5m`) or hours (`1h`), and covers
-everything, finding the session and every read and retry; `--json` then prints the last state read.
-Without it, `mend wait` waits as long as the command runs, as `mend run` does. Both take the session
-id, a prefix of it, or the worktree's name.
+so and exits `1`. `--follow` keeps printing, as the process prints, until it ends, and carries on
+after a dropped connection without printing anything twice. With `--follow`, `--from` and the
+`next sequence` it prints at the end count the process's output journal, so
+`mend logs --follow --from <next>` picks up where an earlier follow stopped; without `--follow`,
+`--from` counts the run's record. A record is printed as it is, with nothing taken out, and it is
+not the session owner's alone: anyone who can read the project can read it with `mend logs` or
+`mend service logs`, so what a command printed, a password included, reaches them too. `mend wait`
+exits with the code the platform reported, or `1` when it reported none. A session that is still
+starting (its workspace building, its image pulling) is waited through, and while a launch or a
+resume is starting the previous process's end does not count; `--process` binds the wait to one
+process, the `processId` that `mend run --json` prints. `--timeout` takes seconds (`90`, `90s` or
+`.5`), minutes (`5m`) or hours (`1h`), and covers everything, finding the session and every read and
+retry; `--json` then prints the last state read. Without it, `mend wait` waits as long as the
+command runs, as `mend run` does. Both take the session id, a prefix of it, or the worktree's name.
 
 The platform takes a command of at most 64 words and 1 MiB, at most 131,071 bytes a word, whose
 program has no leading or trailing whitespace and with no NUL byte in any word. An argument may be

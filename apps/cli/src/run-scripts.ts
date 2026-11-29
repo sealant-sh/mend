@@ -1,4 +1,11 @@
+import {
+  isFinalProcessLogEvent,
+  ProcessLogEvent,
+  processLogStreamPath,
+} from "@mend/api-contracts/process-log-events";
+import { type SseFetch, sseStream } from "@mend/api-contracts/sse";
 import { parseDuration, serviceStartCorrelation } from "@mend/domain/workbench";
+import { Effect, Stream } from "effect";
 
 import { GATEWAY_STATUSES, MendRequestError } from "./server-request.ts";
 
@@ -376,6 +383,108 @@ export const followLogs = async (
   }
 };
 
+// ─── output as it is written ─────────────────────────────────────────────────
+
+/** How a followed log stopped. */
+export type LogStreamOutcome =
+  | {
+      readonly kind: "ended";
+      /** The journal sequence after the last chunk written: `--follow --from` carries on there. */
+      readonly next: string;
+      readonly status: "exited" | "failed";
+      readonly exitCode: number | null;
+    }
+  /** The platform would not read the log; asking again will not change it. */
+  | { readonly kind: "unavailable"; readonly next: string; readonly message: string }
+  /** The server has no log stream (one older than it): the record is read page by page instead. */
+  | { readonly kind: "unsupported" };
+
+export interface StreamLogsOptions {
+  /** Mend's origin, as the CLI is configured with it. */
+  readonly serverUrl: string;
+  readonly processId: string;
+  /** Sent on every connection: the bearer, when there is one. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The journal sequence to start at; "0" is the whole log. */
+  readonly from: string;
+  /** Resolves once the bytes are handed on, so a slow reader holds the stream back. */
+  readonly write: (bytes: Uint8Array) => Promise<void>;
+  readonly fetch?: SseFetch;
+}
+
+/**
+ * A stream silent past two of its 20-second keepalives is dead (a laptop that slept), and is
+ * opened again from the last chunk it delivered.
+ */
+const LOG_STREAM_IDLE = "50 seconds";
+
+/** Thrown when the server refuses the stream for a reason other than not having it. */
+export class LogStreamRefused extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Mend refused the log stream (HTTP ${status})`);
+    this.status = status;
+  }
+}
+
+/**
+ * Write a process's output as it is written (`GET /api/processes/:id/logs/stream`), from `from`,
+ * until the process ends: no reads on a timer. A dropped stream is opened again from the last
+ * chunk written (`Last-Event-ID`), so nothing is written twice or skipped.
+ */
+export const streamLogs = (options: StreamLogsOptions): Promise<LogStreamOutcome> => {
+  /** The cursor after the last chunk written, and the frame the stream closed on. */
+  const place: { next: string; final: ProcessLogEvent | null } = {
+    next: options.from,
+    final: null,
+  };
+  return Effect.runPromise(
+    sseStream({
+      url: `${options.serverUrl.replace(/\/$/u, "")}${processLogStreamPath(options.processId)}`,
+      schema: ProcessLogEvent,
+      headers: options.headers,
+      fetch: options.fetch,
+      lastEventId: options.from === "0" ? undefined : options.from,
+      idleTimeout: LOG_STREAM_IDLE,
+      // A newer server's frame reaches this CLI as nothing; a warning would land in the output.
+      onMalformed: () => Effect.void,
+    }).pipe(
+      Stream.takeUntil((message) => isFinalProcessLogEvent(message.data)),
+      Stream.runForEach((message) => {
+        const event = message.data;
+        if (event.t !== "output") {
+          place.final = event;
+          return Effect.void;
+        }
+        return Effect.promise(() => options.write(Buffer.from(event.dataBase64, "base64"))).pipe(
+          Effect.map(() => {
+            place.next = message.id ?? place.next;
+          }),
+        );
+      }),
+      Effect.map((): LogStreamOutcome => {
+        const { next, final } = place;
+        if (final === null || final.t === "output") {
+          return { kind: "unavailable", next, message: "the stream ended without its end" };
+        }
+        return final.t === "end"
+          ? { kind: "ended", next, status: final.status, exitCode: final.exitCode }
+          : { kind: "unavailable", next, message: final.message };
+      }),
+      Effect.catch((error) =>
+        Effect.succeed<LogStreamOutcome | Error>(
+          error._tag !== "SseRefusedError"
+            ? // A frame larger than the parser takes: the stream cannot go on.
+              new Error("Mend sent a log frame too large to read")
+            : error.status === 404
+              ? { kind: "unsupported" }
+              : new LogStreamRefused(error.status),
+        ),
+      ),
+    ),
+  ).then((outcome) => (outcome instanceof Error ? Promise.reject(outcome) : outcome));
+};
+
 // ─── waiting for the end ────────────────────────────────────────────────────
 
 export type WaitOutcome =
@@ -473,7 +582,7 @@ export const parseLogsArgs = (args: ReadonlyArray<string>): Parsed<LogsArgs> => 
   const split = splitArgs(args, ["--from", "--process", "--service"], ["--follow", "-f"]);
   if ("error" in split) return split;
   const from = split.values.get("--from") ?? "0";
-  if (!/^(0|[1-9]\d*)$/u.test(from)) return { error: "--from takes a record sequence, e.g. 0" };
+  if (!/^(0|[1-9]\d*)$/u.test(from)) return { error: "--from takes a sequence, e.g. 0" };
   const process = split.values.get("--process") ?? null;
   const service = split.values.get("--service") ?? null;
   if (process !== null && service !== null) {

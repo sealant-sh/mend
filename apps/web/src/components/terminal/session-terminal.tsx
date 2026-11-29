@@ -1,3 +1,4 @@
+import { makeTtyCursor } from "@mend/api-contracts/tty-cursor";
 import { type AgentStartingFacts, agentStartingLine } from "@mend/domain/workbench";
 import { cn } from "@mend/ui/lib/utils";
 import { FitAddon, init as initGhostty, type ITheme, LinkDetector, Terminal } from "ghostty-web";
@@ -323,6 +324,9 @@ export function SessionTerminal({
       let attempt = 0;
       let connectedAt: number | null = null;
       let settled = false;
+      // Where the screen is in the session's output: a reconnect carries on after the last
+      // record drawn instead of replaying the session over what is already on screen.
+      const place = makeTtyCursor();
       let disposed = false;
       /** Bumped per connect, so a ticket that arrives after a newer connect opens nothing. */
       let connectSeq = 0;
@@ -350,10 +354,11 @@ export function SessionTerminal({
           processId === undefined ? "session" : "process",
           processId ?? sessionId,
         );
-        url.searchParams.set("from", "0");
+        const point = place.attachPoint();
+        url.searchParams.set("from", point.from);
         if (exchange === null) {
           if (token !== undefined && token !== "") url.searchParams.set("token", token);
-          open(url);
+          open(url, point.resumes);
           return;
         }
         // Tickets are single use, so every connect and reconnect trades for a fresh one.
@@ -363,7 +368,7 @@ export function SessionTerminal({
           (ticket) => {
             if (disposed || settled || seq !== connectSeq) return null;
             url.searchParams.set("ticket", ticket);
-            open(url);
+            open(url, point.resumes);
             return null;
           },
           (error: unknown) => {
@@ -385,7 +390,7 @@ export function SessionTerminal({
         timer = window.setTimeout(connect, delay);
       };
 
-      const open = (url: URL) => {
+      const open = (url: URL, resumes: boolean) => {
         const socket = new WebSocket(url);
         socket.binaryType = "arraybuffer";
         ws = socket;
@@ -393,12 +398,15 @@ export function SessionTerminal({
         socket.addEventListener("open", () => {
           if (disposed || socket !== ws) return;
           connectedAt = Date.now();
-          // The server replays from 0: the screen is replaced, not appended.
-          term.reset();
-          drawn = false;
-          if (processId === undefined && announceStart) {
-            setWaitingSince(Date.now());
-            setNow(Date.now());
+          // Carrying on from the last record drawn: the screen stays as it is. Otherwise the
+          // server replays from 0, and the screen is replaced, not appended.
+          if (!resumes) {
+            term.reset();
+            drawn = false;
+            if (processId === undefined && announceStart) {
+              setWaitingSince(Date.now());
+              setNow(Date.now());
+            }
           }
           setState("live");
           refit();
@@ -408,24 +416,16 @@ export function SessionTerminal({
         socket.addEventListener("message", (event) => {
           if (disposed || socket !== ws) return;
           if (typeof event.data === "string") {
-            try {
-              const frame: unknown = JSON.parse(event.data);
-              if (
-                typeof frame === "object" &&
-                frame !== null &&
-                "t" in frame &&
-                frame.t === "end"
-              ) {
-                settled = true;
-                setState("settled");
-              }
-            } catch {
-              // An unknown text frame: nothing to do.
+            // The cursor frame names the record after it; any other frame but `end` is ignored.
+            if (place.text(event.data) === "end") {
+              settled = true;
+              setState("settled");
             }
             return;
           }
           if (!(event.data instanceof ArrayBuffer)) return;
           const bytes = new Uint8Array(event.data);
+          place.drawn();
           if (bytes.length > 0 && !drawn) {
             drawn = true;
             setWaitingSince(null);

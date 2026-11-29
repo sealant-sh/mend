@@ -57,6 +57,7 @@ import {
   listWorkspacesOp,
   SealantApiClient,
   type SessionAttachError,
+  type SessionOutputChunk,
   Sessions,
   type SessionsShape,
   setConnectedAccountDefaultOp,
@@ -949,6 +950,17 @@ export interface SealantClientShape {
     sessionId: string,
     options?: { readonly fromSequence?: bigint },
   ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
+  /**
+   * A session's output as it is written (`Sessions.output`, sealant's journal-tailed SSE stream),
+   * read only: from `fromSequence` (inclusive, journal numbering, as `attachSession` counts), then
+   * live, ending at the session's end. A settled session's output is replayed from its record,
+   * then ends. A cut is reopened from the next sequence; a refusal (its status kept) fails it.
+   */
+  readonly sessionOutputStream: (
+    workspaceId: string,
+    sessionId: string,
+    options?: { readonly fromSequence?: bigint },
+  ) => Stream.Stream<SessionOutputChunk, SealantPlatformError>;
   /** Hangs the session up (`Sessions.close`): its process ends; its record stays. */
   readonly closeSession: (
     workspaceId: string,
@@ -1299,6 +1311,32 @@ const makeUserClient = (
         }),
       ).pipe(Effect.provideContext(sdk), Effect.withSpan("SealantClient.attachSession"));
 
+    const sessionOutputStream = (
+      _workspaceId: string,
+      sessionId: string,
+      options?: { readonly fromSequence?: bigint },
+    ): Stream.Stream<SessionOutputChunk, SealantPlatformError> =>
+      Stream.unwrap(
+        Effect.map(Sessions, (sessions) =>
+          sessions.output(
+            sessionId,
+            options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence },
+          ),
+        ),
+      ).pipe(
+        Stream.mapError(
+          (error) =>
+            new SealantPlatformError({
+              code: error._tag,
+              status: error.status ?? null,
+              message: error.message,
+              cause: error,
+            }),
+        ),
+        Stream.provideService(ActingOwner, ownerUserId),
+        Stream.provideContext(sdk),
+      );
+
     const closeSession = Effect.fn("SealantClient.closeSession")(
       (_workspaceId: string, sessionId: string) =>
         asOwner(Effect.flatMap(Sessions, (sessions) => sessions.close(sessionId))).pipe(
@@ -1541,6 +1579,7 @@ const makeUserClient = (
       sessionOutput,
       sessionStatus,
       attachSession,
+      sessionOutputStream,
       closeSession,
       execSync,
       exec,
@@ -2150,6 +2189,8 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
         via((c) => c.sessionStatus(workspaceId, sessionId)),
       attachSession: (workspaceId, sessionId, options) =>
         via((c) => c.attachSession(workspaceId, sessionId, options)),
+      sessionOutputStream: (workspaceId, sessionId, options) =>
+        viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
       closeSession: (workspaceId, sessionId) => via((c) => c.closeSession(workspaceId, sessionId)),
       execSync: (workspaceId, argv, options) => via((c) => c.execSync(workspaceId, argv, options)),
       exec: (workspace, argv, options) => via((c) => c.exec(workspace, argv, options)),

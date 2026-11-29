@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  attachableProcesses,
-  isEndFrame,
-  mintTtyTicket,
-  resizeFrame,
-  ttyUrl,
-} from "./tty-protocol.js";
+import { attachableProcesses, mintTtyTicket, resizeFrame, ttyUrl } from "./tty-protocol.js";
 import type { SessionProcess } from "./types.js";
 
 afterEach(() => {
@@ -49,10 +43,10 @@ describe("the terminal's address", () => {
     ).toEqual(["agent", "old-shell"]);
   });
 
-  it("reads the end frame and writes the resize frame the route expects", () => {
-    expect(isEndFrame('{"t":"end"}')).toBe(true);
-    expect(isEndFrame('{"t":"other"}')).toBe(false);
-    expect(isEndFrame("not json")).toBe(false);
+  it("names where a reattach carries on from, and writes the resize frame the route expects", () => {
+    expect(
+      ttyUrl("http://mend.local", { process: "shell-1" }, "tkt", "43").searchParams.get("from"),
+    ).toBe("43");
     expect(JSON.parse(resizeFrame(120, 40))).toEqual({ t: "resize", cols: 120, rows: 40 });
   });
 });

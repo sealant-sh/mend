@@ -327,7 +327,6 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "screens.handBack": "hand back screen",
 
   "services.list": "list services",
-  "services.logs": "load service logs",
   "services.restart": "restart service",
   "services.stop": "stop running service",
 

@@ -87,6 +87,7 @@ const startTunnel = async (script: DialScript) => {
       act: () => (self) => self,
       observeRun: () => (self) => self,
       observeRunStream: () => (self) => self,
+      observeStream: () => (self) => self,
     }),
     Layer.mock(SessionControlEventsRepo, { record: () => Effect.void }),
     Layer.mock(SessionEngine, { launchUnderWay: () => false }),

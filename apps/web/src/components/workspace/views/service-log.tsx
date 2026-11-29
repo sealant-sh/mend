@@ -4,9 +4,8 @@ import { type ReactNode, useCallback } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { QueryError } from "#/components/route-screens";
+import { useServiceLog } from "#/lib/process-log-stream";
 import { lastLogLine, logLines, type WorkspaceService } from "#/lib/workspace-services";
-
-import { useServiceLog } from "./use-workspace-services.ts";
 
 /**
  * A Service's log: one bar at the foot of the view with its newest line (the frame's "Logs · web
@@ -25,19 +24,19 @@ export function LogBar({
   readonly asSheet: boolean;
   readonly actions: ReactNode;
 }) {
-  const log = useServiceLog(service.logProcessId, service.live);
-  const lines =
-    log.isPending || log.isError ? [] : logLines(log.data.pages.flatMap((page) => page.chunks));
+  const { log, retry } = useServiceLog(service.logProcessId);
+  const lines = logLines(log.chunks);
   const last = lastLogLine(lines);
-  const body = log.isPending ? (
-    <p className="px-4 py-3 text-meta text-muted-foreground">Reading the log…</p>
-  ) : log.isError ? (
-    <div className="px-4 py-3">
-      <QueryError error={log.error} retry={() => void log.refetch()} retrying={log.isFetching} />
-    </div>
-  ) : (
-    <LogText lines={lines} name={service.name} live={service.live} />
-  );
+  const body =
+    log.failure !== null ? (
+      <div className="px-4 py-3">
+        <QueryError error={new Error(log.failure)} retry={retry} retrying={false} />
+      </div>
+    ) : !log.opened ? (
+      <p className="px-4 py-3 text-meta text-muted-foreground">Reading the log…</p>
+    ) : (
+      <LogText lines={lines} name={service.name} live={service.live && !log.ended} />
+    );
   const bar = (
     <div className="flex h-10 shrink-0 items-center gap-2 border-t px-3 max-lg:h-11">
       <Button

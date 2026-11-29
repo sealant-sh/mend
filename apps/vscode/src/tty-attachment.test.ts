@@ -36,6 +36,10 @@ class FakeSocket implements TtySocket {
   output(text: string): void {
     this.emit("message", new TextEncoder().encode(text).buffer);
   }
+  /** A text frame from the server: a cursor frame or `end`. */
+  text(frame: string): void {
+    this.emit("message", frame);
+  }
   drop(): void {
     this.readyState = 3;
     this.emit("close");
@@ -59,6 +63,7 @@ const harness = (
   } = {},
 ) => {
   const sockets: Array<FakeSocket> = [];
+  const urls: Array<URL> = [];
   const written: Array<string> = [];
   const ended: Array<number> = [];
   let mints = 0;
@@ -72,14 +77,15 @@ const harness = (
       mints += 1;
       return options.mint === undefined ? `tkt-${mints}` : options.mint();
     },
-    openSocket: () => {
+    openSocket: (url) => {
+      urls.push(url);
       const socket = new FakeSocket();
       sockets.push(socket);
       return socket;
     },
     sleep: async () => undefined,
   });
-  return { attachment, sockets, written, ended, mints: () => mints };
+  return { attachment, sockets, urls, written, ended, mints: () => mints };
 };
 
 describe("a session terminal's attachment", () => {
@@ -201,5 +207,44 @@ describe("a session terminal's attachment", () => {
     await settle();
     expect(refused.ended).toEqual([1]);
     expect(refused.sockets).toHaveLength(1);
+  });
+});
+
+/** `/api/tty`'s cursor frame: the journal sequence of the record after it. */
+const seq = (sequence: string) => JSON.stringify({ t: "seq", sequence });
+
+describe("a reattach after a dropped socket", () => {
+  it("carries on from the record after the last one drawn, over the screen as it is", async () => {
+    const h = harness();
+    h.attachment.start(null);
+    await settle();
+    const first = h.sockets[0];
+    if (first === undefined) throw new Error("no socket");
+    first.open();
+    first.text(seq("41"));
+    first.output("a");
+    first.text(seq("42"));
+    first.output("b");
+    first.drop();
+    await settle();
+    expect(h.urls.map((url) => url.searchParams.get("from"))).toEqual(["0", "43"]);
+    h.sockets[1]?.open();
+    h.sockets[1]?.text(seq("43"));
+    h.sockets[1]?.output("c");
+    // Nothing cleared, nothing drawn twice: the record, the attachment's own line, the next record.
+    expect(h.written).toEqual(["a", "b", expect.stringContaining("reattaching"), "c"]);
+  });
+
+  it("replays from 0 onto a cleared screen when the server named no records", async () => {
+    const h = harness();
+    h.attachment.start(null);
+    await settle();
+    h.sockets[0]?.open();
+    h.sockets[0]?.output("a");
+    h.sockets[0]?.drop();
+    await settle();
+    h.sockets[1]?.open();
+    expect(h.urls.map((url) => url.searchParams.get("from"))).toEqual(["0", "0"]);
+    expect(h.written).toEqual(["a", expect.stringContaining("reattaching"), "\x1bc"]);
   });
 });

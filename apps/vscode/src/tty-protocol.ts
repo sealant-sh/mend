@@ -26,13 +26,16 @@ export const attachableProcesses = (
     )
     .toReversed();
 
-/** The `ws:`/`wss:` URL of the terminal, with its addressing and replay point, without a credential. */
-export const ttyUrl = (serverUrl: string, address: TtyAddress, ticket: string): URL => {
+/**
+ * The `ws:`/`wss:` URL of the terminal, with its addressing, its ticket and its replay point: the
+ * journal sequence to start from (`from`, 0 for the whole session).
+ */
+export const ttyUrl = (serverUrl: string, address: TtyAddress, ticket: string, from = "0"): URL => {
   const url = new URL(`${serverUrl.replace(/\/$/, "")}/api/tty`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   if ("process" in address) url.searchParams.set("process", address.process);
   else url.searchParams.set("session", address.session);
-  url.searchParams.set("from", "0");
+  url.searchParams.set("from", from);
   url.searchParams.set("ticket", ticket);
   return url;
 };
@@ -58,16 +61,6 @@ export const mintTtyTicket = async (
     typeof minted === "object" && minted !== null ? Reflect.get(minted, "ticket") : undefined;
   if (typeof ticket !== "string") throw new Error("Mend answered the ticket without one.");
   return ticket;
-};
-
-/** One text control frame from the server; anything else is ignored. */
-export const isEndFrame = (data: string): boolean => {
-  try {
-    const frame: unknown = JSON.parse(data);
-    return typeof frame === "object" && frame !== null && Reflect.get(frame, "t") === "end";
-  } catch {
-    return false;
-  }
 };
 
 export const resizeFrame = (columns: number, rows: number): string =>

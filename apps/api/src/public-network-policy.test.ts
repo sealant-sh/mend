@@ -129,6 +129,7 @@ const startServer = async () => {
       act: () => (self) => self,
       observeRun: () => (self) => self,
       observeRunStream: () => (self) => self,
+      observeStream: () => (self) => self,
     }),
     Layer.mock(SessionsRepo, {}),
     Layer.mock(SessionProcessesRepo, {}),

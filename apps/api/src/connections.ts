@@ -20,6 +20,7 @@ export interface ConnectionHolder {
 export type ConnectionKind =
   | "event-stream"
   | "conversation-stream"
+  | "log-stream"
   | "terminal"
   | "tunnel"
   | "key-bridge"
@@ -34,6 +35,8 @@ const STEERS: Readonly<Record<ConnectionKind, boolean>> = {
   "event-stream": true,
   // Watching a conversation is reading it: anyone who can see the session can.
   "conversation-stream": false,
+  // Following a process's log is reading it: anyone who can see the session can.
+  "log-stream": false,
   terminal: true,
   tunnel: true,
   "key-bridge": true,

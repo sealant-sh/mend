@@ -10,9 +10,14 @@ import { SessionId, SessionProcessId, type SealantWorkspaceId } from "@mend/doma
 import { currentAgentProcess, TERMINAL_CLIENT_TOUCH_EVERY_MS } from "@mend/domain/workbench";
 import { requestOpened } from "@mend/network/http-observation";
 import { withSealantRequestPriority } from "@mend/sealant";
-import { asSealantUser, SealantClient, SealantPlatformError } from "@mend/sealant";
+import {
+  asSealantUser,
+  type PlatformSession,
+  SealantClient,
+  SealantPlatformError,
+} from "@mend/sealant";
 import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
-import { Clock, Duration, Effect, Option } from "effect";
+import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
@@ -30,6 +35,70 @@ export const TTY_ATTACH_BOUND = Duration.seconds(20);
 export type TtyInput =
   | { readonly kind: "input"; readonly data: string | Uint8Array }
   | { readonly kind: "resize"; readonly cols: number; readonly rows: number };
+
+/**
+ * `?from=`: the first journal sequence to replay, inclusive (default 0, the session's whole
+ * output). A client that kept its place asks for the sequence after the last cursor frame it was
+ * given; null when the value is no decimal sequence.
+ */
+export const ttyFromOf = (value: string | null): bigint | null =>
+  value === null || value === "" ? 0n : /^(0|[1-9]\d*)$/.test(value) ? BigInt(value) : null;
+
+/**
+ * The cursor frame sent before each binary output frame: the journal sequence of the bytes that
+ * follow it, as decimal text (a `bigint` survives JSON that way). It mirrors the platform's own
+ * attach socket (`sealant.attach.v1`'s `seq`). A client that keeps the last sequence it drew
+ * attaches again with `?from=<sequence + 1>` and draws nothing twice; one that ignores the frame
+ * replays from 0 as before.
+ */
+export const ttyCursorFrame = (sequence: bigint): string =>
+  JSON.stringify({ t: "seq", sequence: sequence.toString() });
+
+/** The session ended: sent once, after its last output, then the socket closes with 1000. */
+const TTY_END_FRAME = JSON.stringify({ t: "end" });
+
+/** What the platform's session errors mean over HTTP (their contract's `httpApiStatus`). */
+const SESSION_REFUSALS: Readonly<Record<string, number>> = {
+  SessionBadRequestError: 400,
+  SessionUnauthorizedError: 401,
+  SessionForbiddenError: 403,
+  SessionNotFoundError: 404,
+  SessionConflictError: 409,
+};
+
+const refusalStatusOf = (error: SealantPlatformError): number | null => {
+  if (error.status !== null && error.status >= 400 && error.status < 500) return error.status;
+  return SESSION_REFUSALS[error.code] ?? null;
+};
+
+type AttachRefused = { readonly ok: false; readonly status: number; readonly message: string };
+
+/**
+ * The answer for an attach the platform did not open. Its own refusal keeps its status (a
+ * terminal it has not, one it will not hand over yet); anything else is a gateway failure
+ * (review 4 of mend#558, P3). A WebSocket sees no status, so `status` reads the session once.
+ */
+const attachRefusal = (
+  error: unknown,
+  status: Effect.Effect<PlatformSession, SealantPlatformError>,
+): Effect.Effect<AttachRefused> => {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof SealantPlatformError) {
+    const refused = refusalStatusOf(error);
+    if (refused !== null) return Effect.succeed({ ok: false, status: refused, message });
+  }
+  return Effect.match(status, {
+    onSuccess: (session): AttachRefused =>
+      session.status === "starting"
+        ? { ok: false, status: 409, message: "the session is still starting · attach again" }
+        : { ok: false, status: 502, message },
+    onFailure: (read): AttachRefused => ({
+      ok: false,
+      status: refusalStatusOf(read) ?? 502,
+      message: read.message,
+    }),
+  });
+};
 
 /** Typing stamps the terminal idle stop's clock at most this often; the minute's stamp covers the rest. */
 const TERMINAL_TYPING_TOUCH_EVERY_MS = 10_000;
@@ -73,15 +142,20 @@ export const ttyInputOf = (data: string | Uint8Array, typing: boolean): TtyInput
  * through Mend, never the control plane directly — Mend's token is the only
  * credential a client holds. Auth happens ONCE at the upgrade, the platform
  * attachment (`session.attach`, itself one held WebSocket to the control
- * plane's held daemon connection) is opened ONCE, and after that a keystroke
+ * plane's held daemon connection, `Sessions.attach`) is opened ONCE, and after that a keystroke
  * is a binary frame on open sockets — no per-event auth, DB, HTTP, or
  * process spawns anywhere on the path.
  *
  * Wire protocol (mirrors the platform's `sealant.attach.v1`):
+ *   server → client   text   = `{"t":"seq","sequence":"<n>"}`: the journal sequence of the next
+ *                              binary frame (`ttyCursorFrame`)
  *   server → client   binary = PTY output bytes (replay from `?from=`, then live)
- *   server → client   text   = `{"t":"end"}` then close (session settled)
+ *   server → client   text   = `{"t":"end"}` then close 1000 (session settled)
  *   client → server   binary = PTY input bytes
  *   client → server   text   = `{"t":"resize","cols":n,"rows":n}`
+ *
+ * A close without `end` (1011 when the platform's socket could not be kept open) means the output
+ * was cut and the session may still run: attach again with `?from=<last sequence + 1>`.
  *
  * Any steerer may attach; only the session's owner types (`ttyInputOf`, docs/adr/0013).
  *
@@ -93,7 +167,7 @@ export const ttyInputOf = (data: string | Uint8Array, typing: boolean): TtyInput
  * `?session=<id>` (legacy) resolves to the session's CURRENT agent process
  * — the newest live one, else the newest ever — falling back to the row's
  * mirrored pointer for sessions that predate process rows. `&from=<seq>`
- * replays either.
+ * replays either from that journal sequence.
  */
 export const TtyRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -245,86 +319,73 @@ export const TtyRoutes = HttpRouter.use((router) =>
           return HttpServerResponse.text("missing ?process or ?session", { status: 400 });
         }
         const { sealantWorkspaceId, sealantSessionId, ownerUserId, sessionId } = target;
-        const from = BigInt(url.searchParams.get("from") ?? "0");
-
-        // An attachment the platform hands over after the bound below has nobody to pump it.
-        let closeLate: (() => void) | null = null;
-        const resolved = yield* Effect.gen(function* () {
-          // Typing into an existing terminal is acting in its workspace (review 2 of mend#558,
-          // P2-1): an owner who may no longer work there still watches, read-only, until the
-          // session is stopped; their keys and resizes are dropped (review 3, P3-5).
-          // Only someone who may steer the session types, and only its owner (docs/adr/0013); an
-          // owner who can no longer see the project watches (review 4 of mend#558, P1).
-          const typing =
-            steer &&
-            caller.userId === ownerUserId &&
-            (yield* workspaces.mayAct(sealantWorkspaceId).pipe(
-              Effect.as(true),
-              Effect.catch(() => Effect.succeed(false)),
-            ));
-          const workspace = yield* sealant.getWorkspace(sealantWorkspaceId);
-          const pty = yield* sealant.getSession(workspace, sealantSessionId);
-          const attaching = pty.attach({ from });
-          closeLate = () =>
-            void attaching.then(
-              (late) => late.close(),
-              () => undefined,
-            );
-          // A settled session has no PTY to attach — that is a state, not a crash.
-          const attachment = yield* Effect.tryPromise({
-            try: () => attaching,
-            catch: () => new Error(`the session has no live PTY (it may have settled)`),
+        const from = ttyFromOf(url.searchParams.get("from"));
+        if (from === null) {
+          return HttpServerResponse.text("from must be a decimal journal sequence", {
+            status: 400,
           });
-          return { ok: true as const, status: 200, attachment, typing };
-        }).pipe(
-          // As the session's owner, after the caller was authorized above. A joined session's PTY
-          // runs in another person's executor: the client asks about it as that executor's
-          // creator, for an owner who may work there (`WorkspaceCaller`, alpha 2026-10-06).
-          asSealantUser(ownerUserId),
-          withSealantRequestPriority(
-            steer && caller.userId === ownerUserId ? "interactive" : "normal",
-          ),
-          // The platform's own refusal keeps its status (a terminal it has not, one it will not
-          // hand over); anything else is a gateway failure (review 4 of mend#558, P3).
-          Effect.catch((error) =>
-            Effect.succeed({
-              ok: false as const,
-              status:
-                error instanceof SealantPlatformError &&
-                error.status !== null &&
-                error.status >= 400 &&
-                error.status < 500
-                  ? error.status
-                  : 502,
-              message: error.message,
-            }),
-          ),
-          // Bounded, so the upgrade is answered before a client gives up on it (the CLI waits
-          // 30 s): a platform slow to attach reads as that, and the session keeps running.
-          Effect.timeoutOrElse({
-            duration: TTY_ATTACH_BOUND,
-            orElse: () =>
-              Effect.sync(() => {
-                closeLate?.();
-                return {
-                  ok: false as const,
-                  status: 504,
-                  message: `the platform did not attach the terminal within ${Duration.toSeconds(TTY_ATTACH_BOUND)} s · the session keeps running · attach again`,
-                };
-              }),
-          }),
-        );
-        if (!resolved.ok) {
-          return HttpServerResponse.text(resolved.message, { status: resolved.status });
         }
-        const attachment = resolved.attachment;
 
-        // The pump, scope-bound to this handler fiber: the client closing the
-        // socket interrupts it, and the finalizer drops the platform
-        // attachment (the session itself keeps running).
-        yield* Effect.scoped(
+        // Everything the platform hands over lives in this scope: the attach socket, its pump. The
+        // client closing its socket ends the handler, and with it the attachment (the session
+        // itself keeps running). A refusal or a slow platform answers the upgrade without one.
+        return yield* Effect.scoped(
           Effect.gen(function* () {
-            yield* Effect.addFinalizer(() => Effect.sync(() => attachment.close()));
+            const resolved = yield* Effect.gen(function* () {
+              // Typing into an existing terminal is acting in its workspace (review 2 of mend#558,
+              // P2-1): an owner who may no longer work there still watches, read-only, until the
+              // session is stopped; their keys and resizes are dropped (review 3, P3-5).
+              // Only someone who may steer the session types, and only its owner (docs/adr/0013);
+              // an owner who can no longer see the project watches (review 4 of mend#558, P1).
+              const typing =
+                steer &&
+                caller.userId === ownerUserId &&
+                (yield* workspaces.mayAct(sealantWorkspaceId).pipe(
+                  Effect.as(true),
+                  Effect.catch(() => Effect.succeed(false)),
+                ));
+              // One held socket to the platform, replaying from `from` (`Sessions.attach`). A
+              // settled session still attaches: its output, then its end.
+              const attachment = yield* sealant.attachSession(
+                sealantWorkspaceId,
+                sealantSessionId,
+                {
+                  fromSequence: from,
+                },
+              );
+              return { ok: true as const, attachment, typing };
+            }).pipe(
+              // Why the socket did not open: the platform answers a session it has not, or will not
+              // hand over, with its status before any upgrade, and a WebSocket cannot read it. One
+              // read of the session tells them apart; anything else is a gateway failure.
+              Effect.catch((error) =>
+                attachRefusal(error, sealant.sessionStatus(sealantWorkspaceId, sealantSessionId)),
+              ),
+              // As the session's owner, after the caller was authorized above. A joined session's
+              // PTY runs in another person's executor: the client asks about it as that executor's
+              // creator, for an owner who may work there (`WorkspaceCaller`, alpha 2026-10-06).
+              asSealantUser(ownerUserId),
+              withSealantRequestPriority(
+                steer && caller.userId === ownerUserId ? "interactive" : "normal",
+              ),
+              // Bounded, so the upgrade is answered before a client gives up on it (the CLI waits
+              // 30 s): a platform slow to attach reads as that, and the session keeps running. An
+              // attach still opening is interrupted, and the scope closes what it had opened.
+              Effect.timeoutOrElse({
+                duration: TTY_ATTACH_BOUND,
+                orElse: () =>
+                  Effect.succeed({
+                    ok: false as const,
+                    status: 504,
+                    message: `the platform did not attach the terminal within ${Duration.toSeconds(TTY_ATTACH_BOUND)} s · the session keeps running · attach again`,
+                  }),
+              }),
+            );
+            if (!resolved.ok) {
+              return HttpServerResponse.text(resolved.message, { status: resolved.status });
+            }
+            const attachment = resolved.attachment;
+
             const socket = yield* request.upgrade;
             const { write } = yield* socket.writer;
             // Anyone but the owner watches: output streams, their keys and resizes are dropped.
@@ -386,32 +447,39 @@ export const TtyRoutes = HttpRouter.use((router) =>
                   );
             const typed = Effect.andThen(typedTouch, keystrokeClear);
 
-            const iterator = attachment.output[Symbol.asyncIterator]();
-            const pumpOutput = Effect.gen(function* () {
-              for (;;) {
-                const next = yield* Effect.promise(() => iterator.next());
-                if (next.done === true) break;
-                yield* write(next.value);
-              }
-              yield* write(JSON.stringify({ t: "end" }));
-              yield* write(new Socket.CloseEvent(1000, "session settled"));
-            }).pipe(Effect.ignore);
+            // Each record goes out as its cursor frame, then its bytes; the session's end as
+            // `end` and a clean close. A platform socket that could not be kept open closes this one
+            // without `end`, so the client attaches again from the sequence after its last record.
+            const pumpOutput = attachment.output.pipe(
+              Stream.runForEach((chunk) =>
+                write(ttyCursorFrame(chunk.sequence)).pipe(Effect.andThen(write(chunk.data))),
+              ),
+              Effect.matchEffect({
+                onSuccess: () =>
+                  write(TTY_END_FRAME).pipe(
+                    Effect.andThen(write(new Socket.CloseEvent(1000, "session settled"))),
+                  ),
+                onFailure: () => write(new Socket.CloseEvent(1011, "terminal output was cut")),
+              }),
+              Effect.ignore,
+            );
             yield* Effect.forkScoped(pumpOutput);
 
+            // Input in the order it was typed; a key for a session that ended is dropped.
             yield* forEachFrame(socket, (data) => {
               if (guard.revoked()) return Effect.void;
               const overFrame = frames.refuse(data);
               if (overFrame !== null) return overFrame;
               const input = ttyInputOf(data, typing);
-              if (input?.kind === "resize") attachment.resize(input.cols, input.rows);
+              if (input?.kind === "resize")
+                return Effect.ignore(attachment.resize(input.cols, input.rows));
               if (input?.kind !== "input") return Effect.void;
-              attachment.send(input.data);
-              return isTyping(input.data) ? typed : Effect.void;
+              const sent = Effect.ignore(attachment.write(input.data));
+              return isTyping(input.data) ? Effect.andThen(sent, typed) : sent;
             });
+            return HttpServerResponse.empty();
           }),
         );
-
-        return HttpServerResponse.empty();
       }),
     );
   }),

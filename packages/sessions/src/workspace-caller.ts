@@ -60,6 +60,10 @@ export class WorkspaceCaller extends Context.Service<
     readonly observe: (
       workspaceId: string,
     ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    /** `observe` for a stream about something of `workspaceId`: a session's output as it is written. */
+    readonly observeStream: (
+      workspaceId: string,
+    ) => <A, E, R>(self: Stream.Stream<A, E, R>) => Stream.Stream<A, E, R>;
     /** Run `self`, which acts in `workspaceId`, under the rule: refused without standing. */
     readonly act: (
       workspaceId: string,
@@ -107,6 +111,18 @@ const as =
     userId === null
       ? self
       : Effect.provideService(self, SealantPrincipal, { kind: "user", userId });
+
+/** `as` for a stream, the lender read once when it opens. */
+const asLentStream =
+  (lender: Effect.Effect<string | null>) =>
+  <A, E, R>(self: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
+    Stream.unwrap(
+      Effect.map(lender, (userId) =>
+        userId === null
+          ? self
+          : self.pipe(Stream.provideService(SealantPrincipal, { kind: "user", userId })),
+      ),
+    );
 
 const asLent =
   (lender: Effect.Effect<string | null>) =>
@@ -258,23 +274,13 @@ export const WorkspaceCallerLive: Layer.Layer<
       // act itself still re-reads it.
       mayAct: (workspaceId) => Effect.asVoid(actor(workspaceId, true)),
       observe: (workspaceId) => asLent(observer(workspaceId)),
+      observeStream: (workspaceId) => asLentStream(observer(workspaceId)),
       act:
         (workspaceId) =>
         <A, E, R>(self: Effect.Effect<A, E, R>) =>
           Effect.flatMap(actor(workspaceId), (userId) => as(userId)(self)),
       observeRun: (runId) => asLent(runObserver(runId)),
-      observeRunStream:
-        (runId) =>
-        <A, E, R>(self: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
-          Stream.unwrap(
-            runObserver(runId).pipe(
-              Effect.map((userId) =>
-                userId === null
-                  ? self
-                  : self.pipe(Stream.provideService(SealantPrincipal, { kind: "user", userId })),
-              ),
-            ),
-          ),
+      observeRunStream: (runId) => asLentStream(runObserver(runId)),
       refuseHarnessForOthers: (workspaceId) =>
         Effect.gen(function* () {
           const principal = yield* SealantPrincipal;
@@ -344,6 +350,10 @@ export const byWorkspaceCreator = (
       look(workspaceId)(client.sessionStatus(workspaceId, sessionId)),
     attachSession: (workspaceId, sessionId, options) =>
       look(workspaceId)(client.attachSession(workspaceId, sessionId, options)),
+    sessionOutputStream: (workspaceId, sessionId, options) =>
+      caller.observeStream(workspaceId)(
+        client.sessionOutputStream(workspaceId, sessionId, options),
+      ),
     closeSession: (workspaceId, sessionId) =>
       look(workspaceId)(client.closeSession(workspaceId, sessionId)),
     // Acting: lent only while both people may work there, refused otherwise.

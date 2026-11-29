@@ -177,6 +177,8 @@ import {
   exitStatusOf,
   followLogs,
   isSessionId,
+  type LogStreamOutcome,
+  streamLogs,
   parseLogsArgs,
   parseWaitArgs,
   pickProcess,
@@ -3087,30 +3089,13 @@ const serviceLogs = async (config: CliConfig, args: ReadonlyArray<string>) => {
   );
   say("");
 
-  let cursor = from;
-  let telemetryReported = false;
-  for (;;) {
-    const page = await api<ProcessLogPageDto>(
-      config,
-      "GET",
-      `/processes/${attempt.id}/logs?from=${encodeURIComponent(cursor)}&limit=256`,
-    );
-    if (!telemetryReported) {
-      say(dim(`telemetry loss: ${page.telemetryLoss} · ${page.telemetryNote}`));
-      telemetryReported = true;
-    }
-    for (const chunk of page.chunks) {
-      process.stdout.write(Buffer.from(chunk.dataBase64, "base64"));
-    }
-    const advanced = page.nextFrom !== cursor;
-    cursor = page.nextFrom;
-    const ended = page.status === "exited" || page.status === "failed";
-    if (ended && !advanced) break;
-    if (!advanced) await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-
+  // As it is written, and an ended attempt's record replayed, from one stream: no reads on a timer.
+  const followed = await followProcessLogs(config, attempt.id, from).catch((error: unknown) =>
+    fail(`output not delivered · ${error instanceof Error ? error.message : String(error)}`),
+  );
   say("");
-  say(dim(`stream ended · next sequence ${cursor}`));
+  if (followed.kind === "unavailable") return fail(`log not readable · ${followed.message}`);
+  say(dim(`stream ended · next sequence ${followed.next}`));
 };
 
 const serviceRestart = async (config: CliConfig, args: ReadonlyArray<string>) => {
@@ -5302,6 +5287,33 @@ const writeProcessLogs = (config: CliConfig, processId: string, from: string, fo
   });
 
 /**
+ * Write a process's output to stdout as it is written, from the journal sequence `from`, until it
+ * has ended (`GET /api/processes/:id/logs/stream`). A server older than the stream answers it 404:
+ * its record is followed page by page instead, as before.
+ */
+const followProcessLogs = async (
+  config: CliConfig,
+  processId: string,
+  from: string,
+): Promise<Exclude<LogStreamOutcome, { readonly kind: "unsupported" }>> => {
+  const outcome = await streamLogs({
+    serverUrl: config.url,
+    processId,
+    headers: config.token === null ? {} : { authorization: `Bearer ${config.token}` },
+    from,
+    write: writeOutput,
+  });
+  if (outcome.kind !== "unsupported") return outcome;
+  const last = await writeProcessLogs(config, processId, from, true);
+  return {
+    kind: "ended",
+    next: last.next,
+    status: last.status === "failed" ? "failed" : "exited",
+    exitCode: null,
+  };
+};
+
+/**
  * Read the session until its command has ended, or the deadline passes. `processId` binds the wait
  * to one process: the one `mend run` started, or one a script names.
  */
@@ -5580,9 +5592,17 @@ const logsCommand = async (config: CliConfig, args: ReadonlyArray<string>) => {
       : "stopped reading the record",
   );
   try {
-    const last = await writeProcessLogs(config, target.processId, from, follow);
-    restoreTerminal();
-    if (follow) say(dim(`\nrecord ended · ${last.status} · next sequence ${last.next}`));
+    if (follow) {
+      const followed = await followProcessLogs(config, target.processId, from);
+      restoreTerminal();
+      if (followed.kind === "unavailable") {
+        return failFlushed(`log not readable · ${followed.message}`);
+      }
+      say(dim(`\nrecord ended · ${followed.status} · next sequence ${followed.next}`));
+    } else {
+      await writeProcessLogs(config, target.processId, from, false);
+      restoreTerminal();
+    }
   } catch (error) {
     return failFlushed(
       `output not delivered · ${error instanceof Error ? error.message : String(error)}`,

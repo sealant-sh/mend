@@ -1,6 +1,8 @@
+import { makeTtyCursor } from "@mend/api-contracts/tty-cursor";
+
 import type { MendConnection } from "./config.js";
 import { MendApiError } from "./mend-http.js";
-import { isEndFrame, mintTtyTicket, resizeFrame, ttyUrl, type TtyAddress } from "./tty-protocol.js";
+import { mintTtyTicket, resizeFrame, ttyUrl, type TtyAddress } from "./tty-protocol.js";
 
 /**
  * One terminal's attachment to a session's PTY over `/api/tty` (apps/api/src/routes/tty.ts), with
@@ -64,6 +66,8 @@ export class TtyAttachment {
   private decoder = new TextDecoder();
   private closed = false;
   private attempts = 0;
+  /** Where the terminal is in the session's output: a reattach carries on after it. */
+  private readonly place = makeTtyCursor();
   private readonly mint: (connection: MendConnection, address: TtyAddress) => Promise<string>;
   private readonly openSocket: (url: URL) => TtySocket;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -130,12 +134,13 @@ export class TtyAttachment {
   private async connect(reattach: boolean): Promise<void> {
     if (this.closed) return;
     let url: URL;
+    const point = this.place.attachPoint();
     try {
       const connection = await this.deps.connection();
       if (this.closed) return;
       const ticket = await this.mint(connection, this.deps.address);
       if (this.closed) return;
-      url = ttyUrl(connection.url, this.deps.address, ticket);
+      url = ttyUrl(connection.url, this.deps.address, ticket, point.from);
     } catch (cause) {
       if (this.closed) return;
       const reason = cause instanceof Error ? cause.message : String(cause);
@@ -164,8 +169,9 @@ export class TtyAttachment {
       }
       opened = true;
       this.attempts = 0;
-      if (reattach) {
-        // The replay starts from the beginning again: clear what the last attachment drew.
+      if (reattach && !point.resumes) {
+        // The replay starts from the beginning again: clear what the last attachment drew. A
+        // reattach that carries on from the last record drawn leaves the screen as it is.
         this.decoder = new TextDecoder();
         this.deps.write("\x1bc");
       }
@@ -175,10 +181,11 @@ export class TtyAttachment {
     socket.addEventListener("message", (event) => {
       const data = event.data;
       if (typeof data === "string") {
-        if (isEndFrame(data)) ended = true;
+        if (this.place.text(data) === "end") ended = true;
         return;
       }
       if (data instanceof ArrayBuffer) {
+        this.place.drawn();
         this.deps.write(this.decoder.decode(new Uint8Array(data), { stream: true }));
       }
     });

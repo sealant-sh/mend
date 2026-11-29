@@ -91,6 +91,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.open_conversation_stream",
     "open conversation stream",
   ],
+  "mend.process.open_log_stream": ["mend.process.open_log_stream", "open process log stream"],
   "mend.page.refresh_view": ["mend.page.refresh_view", "refresh page view"],
   // The T3 gateway's own work, each a trace of its own (SLNT-1404)
   "mend.gateway.read_native_history": ["mend.gateway.read_native_history", "read native history"],
