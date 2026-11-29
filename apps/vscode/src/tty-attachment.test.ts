@@ -210,9 +210,10 @@ describe("a session terminal's attachment", () => {
   });
 });
 
-describe("a reattach after a dropped socket", () => {
-  const seq = (sequence: string) => JSON.stringify({ t: "seq", sequence });
+/** `/api/tty`'s cursor frame: the journal sequence of the record after it. */
+const seq = (sequence: string) => JSON.stringify({ t: "seq", sequence });
 
+describe("a reattach after a dropped socket", () => {
   it("carries on from the record after the last one drawn, over the screen as it is", async () => {
     const h = harness();
     h.attachment.start(null);

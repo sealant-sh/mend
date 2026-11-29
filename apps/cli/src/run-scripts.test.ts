@@ -995,27 +995,28 @@ describe("followServicePlan", () => {
   });
 });
 
-describe("streamLogs", () => {
-  const frame = (id: string | null, data: unknown) =>
-    `${id === null ? "" : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`;
-  const output = (sequence: number, text: string) =>
-    frame(String(sequence + 1), {
-      t: "output",
-      sequence: String(sequence),
-      dataBase64: Buffer.from(text).toString("base64"),
-    });
-  /** A response whose body is these frames, then closed (with or without the stream's end). */
-  const body = (...frames: ReadonlyArray<string>) => ({
-    ok: true,
-    status: 200,
-    body: new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        for (const text of frames) controller.enqueue(new TextEncoder().encode(text));
-        controller.close();
-      },
-    }),
+/** One frame of the log stream, as the server writes it. */
+const frame = (id: string | null, data: unknown) =>
+  `${id === null ? "" : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`;
+const output = (sequence: number, text: string) =>
+  frame(String(sequence + 1), {
+    t: "output",
+    sequence: String(sequence),
+    dataBase64: Buffer.from(text).toString("base64"),
   });
+/** A response whose body is these frames, then closed (with or without the stream's end). */
+const body = (...frames: ReadonlyArray<string>) => ({
+  ok: true,
+  status: 200,
+  body: new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      for (const text of frames) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  }),
+});
 
+describe("streamLogs", () => {
   it("writes each chunk once, across a cut, and stops at the process's end", async () => {
     const asked: Array<{ url: string; lastEventId: string | undefined }> = [];
     const answers = [

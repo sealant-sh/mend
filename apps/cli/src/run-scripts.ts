@@ -420,8 +420,10 @@ const LOG_STREAM_IDLE = "50 seconds";
 
 /** Thrown when the server refuses the stream for a reason other than not having it. */
 export class LogStreamRefused extends Error {
-  constructor(readonly status: number) {
+  readonly status: number;
+  constructor(status: number) {
     super(`Mend refused the log stream (HTTP ${status})`);
+    this.status = status;
   }
 }
 

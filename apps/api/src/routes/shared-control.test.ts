@@ -112,7 +112,7 @@ describe("shared control", () => {
     // A steerer still attaches the owner's shell to read it; the route drops their keys (tty.test.ts).
     api.world.calls.splice(0, api.world.calls.length);
     await api.rawRequest("carol", `/api/tty?process=${sharedA.process}`);
-    expect(api.world.calls).toContain("sealant.getWorkspace");
+    expect(api.world.calls).toContain("sealant.attachSession");
 
     // The owner still opens one: past authorization to the engine.
     api.world.calls.splice(0, api.world.calls.length);
