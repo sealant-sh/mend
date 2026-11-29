@@ -91,9 +91,10 @@ const parentAsSpan = (
 });
 
 /**
- * The SDK's wrappers that had no parent (SLNT-1404): never exported, and never a parent. Their
- * children start the trace, so a call made outside every span of Mend's is a root named by its
- * route (`GET /v1/runs/:runId`), still joined to sealant's side, never `sealant.sdk.runs.get_run`.
+ * Wrapper spans that had no parent (SLNT-1404, SLNT-1438): never exported, and never a parent.
+ * Their children start with no parent instead — an orphan SQL query under `drizzle.operation` is
+ * then dropped (`isOrphanQuery`), and a sealant call outside every Mend span starts at its route
+ * (`GET /v1/runs/:runId`), never at `drizzle.operation` or `sealant.sdk.runs.get_run`.
  */
 const elided = new WeakSet<Tracer.AnySpan>();
 
@@ -106,9 +107,9 @@ const pastElided = (
     : options;
 
 /**
- * `tracer` without wrapper spans (`isWrapperSpan`): each becomes its parent, and an SDK wrapper
- * with none is elided (`elided`). Either way the call is said when it had no Mend span to serve
- * (`reportStrayCall`), as is a `SealantClient` call that starts a trace of its own.
+ * `tracer` without wrapper spans (`isWrapperSpan`): each becomes its parent, and any wrapper with
+ * none is elided (`elided`). A stray `sealant.sdk.*` or `SealantClient` call with no Mend span to
+ * serve is also reported (`reportStrayCall`).
  */
 export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
   Tracer.make({
@@ -116,12 +117,10 @@ export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
       const options = pastElided(given);
       if (isWrapperSpan(options.name)) {
         if (Option.isSome(options.parent)) return parentAsSpan(options.parent.value, options);
-        if (options.name.startsWith("sealant.sdk.")) {
-          reportStrayCall(options.name, { named: true });
-          const span = Tracer.nativeTracer.span(options);
-          elided.add(span);
-          return span;
-        }
+        if (options.name.startsWith("sealant.sdk.")) reportStrayCall(options.name, { named: true });
+        const span = Tracer.nativeTracer.span(options);
+        elided.add(span);
+        return span;
       } else if (options.name.startsWith("SealantClient") && Option.isNone(options.parent)) {
         reportStrayCall(options.name);
       }

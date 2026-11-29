@@ -3548,22 +3548,22 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   `sealantd.control.open_session` ("open session", with `sealantd.session.create_journal` and
   `sealantd.session.spawn` "spawn pipe session" under it, for a conversation agent) sits in the
   session start's trace under `mend.sealant — open sealant session` and sealant's
-  `POST /v1/sessions/as-user` (SLNT-1405). The start's trace holds under a few hundred mend-server
-  spans, and none from after the launch: no `GET /v1/runs/:runId` polling, no
-  `observe capture flush`, no naming job. Traces end (SLNT-1404), over the run's window in project
-  3: no trace holds more than 2,000 spans or lasts more than 30 minutes, and no span lasts more than
-  10 minutes; the page's `GET /api/events` server span lasts under a second though the page stayed
-  open, and the stream's later work reads as short `mend.page — refresh page view` traces linked to
-  it; a terminal's `GET /api/tty` span ends with status 101 as it connects; no root trace from a
-  timer's pass that did nothing (no `sweep retirements`, `capture reaper` or
-  `observe external agents` root whose only children are `SELECT` queries); and the session's own
-  background work (`settle run`, `record first output`, `record process end`, `mend.job.process` for
-  `name-session`) shows as roots carrying a link to the start's launch. In project 2 over the same
-  window (SLNT-1405), no span lasts more than 10 minutes, however long a session ran: sealant's
-  `GET /v1/sessions/:sessionId/output/stream` ends with status 200 within a second of opening, and
-  once the stream ends (the session settled, or Mend stopped following it) a root
-  `sealant.session — end session output stream` linked to it says how (`sealant.output.outcome`
-  `settled` or `client_closed`; `failed` is a defect); a terminal's
+  `POST /v1/sessions/as-user` (SLNT-1405). The start's trace holds under 600 mend-server spans (no
+  readiness or exec polling — no `GET /v1/workspaces/:workspaceId` loop and no `GET /v1/runs/:runId`
+  polling), and none from after the launch: no `observe capture flush`, no naming job. Traces end
+  (SLNT-1404), over the run's window in project 3: no trace holds more than 2,000 spans or lasts
+  more than 30 minutes, and no span lasts more than 10 minutes; the page's `GET /api/events` server
+  span lasts under a second though the page stayed open, and the stream's later work reads as short
+  `mend.page — refresh page view` traces linked to it; a terminal's `GET /api/tty` span ends with
+  status 101 as it connects; no root trace from a timer's pass that did nothing (no
+  `sweep retirements`, `capture reaper` or `observe external agents` root whose only children are
+  `SELECT` queries); and the session's own background work (`settle run`, `record first output`,
+  `record process end`, `mend.job.process` for `name-session`) shows as roots carrying a link to the
+  start's launch. In project 2 over the same window (SLNT-1405), no span lasts more than 10 minutes,
+  however long a session ran: sealant's `GET /v1/sessions/:sessionId/output/stream` ends with status
+  200 within a second of opening, and once the stream ends (the session settled, or Mend stopped
+  following it) a root `sealant.session — end session output stream` linked to it says how
+  (`sealant.output.outcome` `settled` or `client_closed`; `failed` is a defect); a terminal's
   `GET /v1/sessions/:sessionId/attach` ends with status 101 as it connects, and each input frame is
   a short root `sealant.daemon — call daemon: write session input` linked to it (a resize,
   `call daemon: resize pty`).
