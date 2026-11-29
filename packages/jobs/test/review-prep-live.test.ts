@@ -33,11 +33,12 @@ import {
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, GitError } from "@mend/store";
 import { buildManifest } from "@mend/store/testing";
-import { Deferred, Effect, Fiber, Layer, Logger, Queue, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Logger } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { type Enqueued, JobRunner, type JobSpec } from "../src/job-runner.ts";
 import { reviewPrep } from "../src/review-prep.ts";
+import { makeBusSignals } from "./bus-signals.ts";
 
 const PROJECT = ProjectId.make("review-project");
 const WORKTREE = WorktreeId.make("review-worktree");
@@ -144,48 +145,7 @@ const agentRow = (kind: "agent-pty" | "service", live: boolean) =>
     updatedAt: NOW,
   });
 
-interface EventRecord {
-  readonly payload: string;
-  readonly handled: Deferred.Deferred<void>;
-}
-const makeEvents = Effect.gen(function* () {
-  const records = yield* Queue.unbounded<EventRecord>();
-  const ready = yield* Deferred.make<void>();
-  let closed = false;
-  // One record per pull, with no prefetch. The next demand acknowledges the previous callback.
-  const stream = Stream.fromPull(
-    Effect.sync(() => {
-      let previous: Deferred.Deferred<void> | undefined;
-      return Effect.gen(function* () {
-        yield* Deferred.succeed(ready, undefined);
-        if (previous !== undefined) yield* Deferred.succeed(previous, undefined);
-        const record = yield* Queue.take(records);
-        previous = record.handled;
-        return [record.payload] as const;
-      });
-    }),
-  ).pipe(
-    Stream.ensuring(
-      Effect.sync(() => {
-        closed = true;
-      }),
-    ),
-  );
-  const publish = (payload: string) =>
-    Effect.gen(function* () {
-      const handled = yield* Deferred.make<void>();
-      yield* Queue.offer(records, { payload, handled });
-      yield* Deferred.await(handled);
-    }).pipe(Effect.timeout("2 seconds"));
-  return {
-    stream,
-    publish,
-    ready,
-    closed: () => closed,
-    shutdown: Queue.shutdown(records),
-  };
-});
-type Events = Effect.Success<typeof makeEvents>;
+type Events = Effect.Success<typeof makeBusSignals>;
 interface Options {
   readonly baseline?: "running" | "completed" | "unknown";
   readonly captured?: boolean;
@@ -356,7 +316,7 @@ const withWorld = <E>(
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const events = yield* makeEvents;
+      const events = yield* makeBusSignals;
       yield* Effect.addFinalizer(() => events.shutdown);
       const world = makeWorld(events, options);
       const head = yield* world.seed;
@@ -442,6 +402,28 @@ describe("ReviewPrepLive event worker", () => {
         world.setSession({ status: "stopped", settledAt: NOW });
         yield* world.publish();
         expect(world.jobs).toEqual(expectedPasses);
+      }),
+    ));
+
+  it("after a resync, prepares a settle nobody heard, once, and keeps hearing events", () =>
+    withWorld({}, (world) =>
+      Effect.gen(function* () {
+        // The bus lost its LISTEN while the session settled: nobody heard its event.
+        world.setSession({ status: "completed", settledAt: NOW });
+        yield* world.events.resync;
+        expect(world.jobs).toEqual(expectedPasses);
+        // The bus says `resync` again once it listens: a settle already prepared queues nothing.
+        yield* world.events.resync;
+        expect(world.jobs).toEqual(expectedPasses);
+        // A session that runs and settles again is heard by its events as ever.
+        world.setSession({ status: "running", settledAt: null, liveMark: 2 });
+        yield* world.publish();
+        world.setSession({ status: "completed", settledAt: NOW });
+        yield* world.publish();
+        expect(world.reads).toEqual([
+          [PROJECT, WORKTREE, BASE],
+          [PROJECT, WORKTREE, BASE],
+        ]);
       }),
     ));
 

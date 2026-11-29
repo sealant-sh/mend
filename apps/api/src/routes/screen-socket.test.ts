@@ -15,6 +15,8 @@ import {
   ScreensRepo,
   type TicketCredential,
   UpgradeTicketsRepo,
+  type BusSignal,
+  EventBus,
 } from "@mend/db";
 import { ScreenId, SealantWorkspaceId, SessionProcessId, ViewerConnectionId } from "@mend/domain";
 import { DisplayNumber } from "@mend/domain/workbench";
@@ -54,7 +56,6 @@ import {
 import { ProjectAccessLive } from "../access.ts";
 import { type BudgetLimits, Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, ConnectionRegistryLive } from "../connections.ts";
-import { type BusSignal, EventBus } from "../events-bus.ts";
 import { type ScreenRtc, makeScreenRtcLayer } from "../screen-rtc.ts";
 import { ScreenVideoSourceLive } from "../screen-video-source.ts";
 import { makeScreenWatchLayer } from "../screen-watch.ts";

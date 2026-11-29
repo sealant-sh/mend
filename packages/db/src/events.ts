@@ -151,7 +151,7 @@ const poolSize = (sql: PgClient.PgClient) => {
 export const listenBudget = (sql: PgClient.PgClient) => poolSize(sql) - 1;
 
 export const listenRefusal = (sql: PgClient.PgClient, channel: string) =>
-  `a LISTEN on ${channel} would pin connection ${(pinned.get(sql) ?? 0) + 1} of a pool of ${poolSize(sql)}, and a pool whose every connection listens answers no query · subscribe to the events bus (apps/api/src/events-bus.ts) instead of calling listenEvents`;
+  `a LISTEN on ${channel} would pin connection ${(pinned.get(sql) ?? 0) + 1} of a pool of ${poolSize(sql)}, and a pool whose every connection listens answers no query · subscribe to the events bus (packages/db/src/events-bus.ts) instead of calling listenEvents`;
 
 const guarded = new WeakSet<PgClient.PgClient>();
 

@@ -32,6 +32,7 @@ import {
   UsersRepoLive,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
+  EventBusLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, PreviewId, PreviewLabel } from "@mend/domain";
@@ -54,7 +55,6 @@ import { SqlClient } from "effect/sql";
 import { expect, vi } from "vitest";
 
 import { ProjectAccess, ProjectAccessLive } from "../../src/access.ts";
-import { EventBusLive } from "../../src/events-bus.ts";
 import { PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "../../src/preview-gateway-settings.ts";
 import {

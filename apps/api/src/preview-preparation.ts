@@ -7,6 +7,8 @@ import {
   SessionsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
+  busPayloads,
+  EventBus,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -34,8 +36,6 @@ import {
   Stream,
 } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
-
-import { busPayloads, EventBus } from "./events-bus.ts";
 
 const TURN_FRESHNESS_MS = 15 * 60_000;
 export const PREPARATION_LEASE_MS = 2 * 60_000;

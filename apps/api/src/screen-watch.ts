@@ -1,5 +1,5 @@
 import { NotFound } from "@mend/api-contracts";
-import { UpgradeTicketsRepo } from "@mend/db";
+import { UpgradeTicketsRepo, EventBus } from "@mend/db";
 import type { SessionId, ViewerConnectionId } from "@mend/domain";
 import { Data, Effect, Layer, type Scope } from "effect";
 import * as Context from "effect/Context";
@@ -11,7 +11,6 @@ import {
   type RecheckTiming,
 } from "./access-recheck.ts";
 import { ProjectAccess } from "./access.ts";
-import { EventBus } from "./events-bus.ts";
 
 /** One viewer of a session's screen, admitted: whose access it runs on, and on what. */
 export interface ScreenViewer extends Admission {

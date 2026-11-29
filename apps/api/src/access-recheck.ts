@@ -1,5 +1,6 @@
 import { accessKeyIdOf, deviceIdOf } from "@mend/api-contracts";
 import type { TicketCredential } from "@mend/db";
+import { type BusSignal, EventBus } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { forkSealantAwaited } from "@mend/sealant";
 import { quietWhenIdle } from "@mend/telemetry";
@@ -15,8 +16,6 @@ import {
   type Scope,
   Stream,
 } from "effect";
-
-import { type BusSignal, EventBus } from "./events-bus.ts";
 
 /**
  * One admission-and-recheck policy for connections that outlive their admission: a preview's open

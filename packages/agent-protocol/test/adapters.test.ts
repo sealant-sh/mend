@@ -546,6 +546,43 @@ describe("CodexAdapter", () => {
     ),
   );
 
+  it.effect("ends the process where people see it when handling an event dies", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // The host's write of an item died (a database blip). The reader used to catch typed
+        // failures only, so it ended without a word: the turn read "running" until Stop.
+        const fake = yield* codexTransport;
+        const errors: Array<string> = [];
+        const session = yield* CodexAdapter.start(fake.transport, {
+          cwd: "/workspace/repo",
+          permissionMode: "bypass",
+          onEvent: (event) =>
+            event._tag === "item.updated"
+              ? Effect.die(new Error("connection terminated unexpectedly"))
+              : event._tag === "runtime.error"
+                ? Effect.sync(() => {
+                    errors.push(event.message);
+                  })
+                : Effect.void,
+        });
+        yield* session.sendTurn("inspect");
+        const ended = yield* firstEvent(session.events, "runtime.error").pipe(Effect.forkChild);
+        fake.push({
+          method: "item/started",
+          params: {
+            turnId: "turn-1",
+            item: { id: "item-1", type: "agentMessage", text: "hello" },
+          },
+        });
+        yield* Fiber.join(ended);
+        expect(errors).toEqual(["Mend stopped reading Codex's output after an error."]);
+        // Nothing waits on a reader that is gone: the next request fails at once.
+        const refused = yield* session.sendTurn("again").pipe(Effect.flip);
+        expect(refused.message).toContain("Mend stopped reading Codex's output");
+      }),
+    ),
+  );
+
   it.effect("turns malformed provider lines into warnings", () =>
     Effect.scoped(
       Effect.gen(function* () {

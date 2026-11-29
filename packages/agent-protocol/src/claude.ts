@@ -50,6 +50,7 @@ import {
   withMendScreenResult,
 } from "./mend-screen-call.ts";
 import { createNdjsonDecoder } from "./ndjson.ts";
+import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
   AgentTurnBusyError,
@@ -1075,23 +1076,28 @@ export const ClaudeAdapter: AgentAdapter = {
         );
 
       yield* controls.replayDue;
-      yield* transport.output.pipe(
-        Stream.runForEach(handleBytes),
-        Effect.andThen(
-          Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+      yield* readOutput(
+        "Claude",
+        transport.output.pipe(
+          Stream.runForEach(handleBytes),
+          Effect.andThen(
+            Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
+          ),
+          Effect.ensuring(
+            failSelectionControls("Claude output ended before acknowledging its selection."),
+          ),
         ),
-        Effect.ensuring(
-          failSelectionControls("Claude output ended before acknowledging its selection."),
-        ),
-        Effect.andThen(controls.outputEnded),
-        Effect.tap(() =>
-          publish({ _tag: "runtime.error", message: "Claude process output ended." }),
-        ),
-        Effect.catch((error) =>
-          publish({ _tag: "runtime.error", message: `Claude transport ended: ${error.message}` }),
-        ),
-        Effect.forkScoped,
-      );
+        {
+          ended: () =>
+            controls.outputEnded.pipe(
+              // Built once `outputEnded` has run: the events it folds out come first.
+              Effect.andThen(() =>
+                publish({ _tag: "runtime.error", message: "Claude process output ended." }),
+              ),
+            ),
+          failed: (message) => publish({ _tag: "runtime.error", message }),
+        },
+      ).pipe(Effect.forkScoped);
 
       if (options.nativeBootstrap !== undefined) {
         if (

@@ -9,6 +9,7 @@ import {
   type SignIn,
   type TicketCredential,
   UpgradeTicketsRepo,
+  EventBus,
 } from "@mend/db";
 import { PreviewId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
@@ -35,7 +36,6 @@ import {
   withinDeadline,
 } from "./access-recheck.ts";
 import { ProjectAccess } from "./access.ts";
-import { EventBus } from "./events-bus.ts";
 import {
   previewAtOrigin,
   previewOriginOf,

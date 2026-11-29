@@ -221,7 +221,7 @@
 # (`superviseExisting`), the screen beside the agent (`screenBesideAgent`) and the boot's login
 # reconcile. Tracing only: no hot-pool, claim, retire, drain or session-process call changes, so
 # no action changes. Full tlx run at 97c74af9fe: every row as expected.
-sync 97c74af9fe9574921aef319f33b9129700085876
+sync 6c25279d46ce33f30f21ba1fd364efdf1a11a0d9
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

@@ -156,6 +156,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
   | McpServersRepo
   | DopplerRepo
   | ProjectsRepo
+  | AccessPolicyStore
 > = Layer.effect(
   AccessPolicyEnforcement,
   Effect.gen(function* () {
@@ -168,6 +169,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
     const mcpServers = yield* McpServersRepo;
     const doppler = yield* DopplerRepo;
     const projects = yield* ProjectsRepo;
+    const store = yield* AccessPolicyStore;
 
     /** Each running workspace of a worktree, with the harnesses and people of its sessions. */
     const runningWorkspaces = (worktreeId: WorktreeId) =>
@@ -253,7 +255,6 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
               new AccessPolicyApplyError({ message: "the worktree's project could not be read" }),
           ),
         );
-      const store = yield* AccessPolicyStore;
       const projectPolicy = yield* store.projectPolicy(worktree.projectId);
       const pin = accessPolicyPin(
         projectPolicy.rules,

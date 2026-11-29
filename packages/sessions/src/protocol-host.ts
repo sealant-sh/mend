@@ -88,6 +88,7 @@ import {
   Fiber,
   Layer,
   Option,
+  Schedule,
   Schema,
   Scope,
   Stream,
@@ -1474,18 +1475,26 @@ export const ProtocolHostLive: Layer.Layer<
           // when it attaches, and a sweep here would cancel them first (2026-10-09, e4028ea7).
           if (entry.stopping || hosted.get(entry.process.id) !== entry) return;
           hosted.delete(entry.process.id);
+          yield* Effect.logError(event.message).pipe(
+            Effect.annotateLogs({ processId: entry.process.id, harness: entry.process.harness }),
+          );
           // Close the adapter first: it answers held provider requests and stops the output
           // fiber, so no request.opened can land after the cancel sweep below.
           yield* entry.adapter.close().pipe(Effect.ignore);
-          yield* conversations.cancelOpenForProcess(entry.process.id);
+          // Nobody else will end these turns: the process is no longer hosted. An output that
+          // ended because storage went away (a Postgres restart takes sealant's reads with it)
+          // finds storage away here too, so the sweep lands once it is back, never reads
+          // "running" for good.
+          yield* retried(
+            conversations.cancelOpenForProcess(entry.process.id),
+            "protocol host: an ended process's turns were not cancelled · retrying",
+            { processId: entry.process.id },
+          );
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
           yield* Effect.tryPromise({
             try: () => entry.pipe.close(),
             catch: () => new Error("protocol pipe close failed"),
           }).pipe(Effect.ignore);
-          yield* Effect.logError(event.message).pipe(
-            Effect.annotateLogs({ processId: entry.process.id, harness: entry.process.harness }),
-          );
       }
     });
 
@@ -1661,9 +1670,48 @@ export const ProtocolHostLive: Layer.Layer<
         }
       >();
       let writingItems = false;
-      let itemFailure: Cause.Cause<never> | null = null;
+      /**
+       * One item's write, again a second apart until it lands or its process is gone: a write
+       * that fails while storage is away (a restart, a failover, a statement timeout) lands once
+       * it is back, and the items after it follow. A failed write used to be kept and replayed to
+       * every later one, so one blip left the turn reading "running" with nothing new until Stop.
+       */
+      const saveItem = (
+        entry: HostedProcess,
+        pending: {
+          readonly event: Extract<AgentEvent, { readonly _tag: "item.updated" }>;
+          readonly position: ProviderEventPosition;
+        },
+      ): Effect.Effect<void> => {
+        const about = {
+          processId: entry.process.id,
+          providerItemId: pending.event.item.providerItemId,
+        };
+        const live = () => hosted.get(entry.process.id) === entry && !entry.stopping;
+        return projectEvent(entry, pending.event, pending.position).pipe(
+          Effect.sandbox,
+          Effect.tapError((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
+                  Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
+                ),
+          ),
+          Effect.retry({
+            schedule: Schedule.spaced("1 second"),
+            while: (cause) => !Cause.hasInterruptsOnly(cause) && live(),
+          }),
+          // Stopped or handed over meanwhile: whoever detached the process settles its turns.
+          Effect.catch((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning(
+                  "protocol host: a streamed item was not saved before its process ended",
+                ).pipe(Effect.annotateLogs(about)),
+          ),
+        );
+      };
       const drainItems: Effect.Effect<void> = Effect.gen(function* () {
-        if (itemFailure !== null) return yield* Effect.failCause(itemFailure);
         for (;;) {
           const next = pendingItems.values().next().value;
           if (next === undefined || activeEntry === null) {
@@ -1673,7 +1721,7 @@ export const ProtocolHostLive: Layer.Layer<
             return;
           }
           pendingItems.delete(next.event.item.providerItemId);
-          yield* projectEvent(activeEntry, next.event, next.position);
+          yield* saveItem(activeEntry, next);
         }
       });
       const flushItems = itemPermit.withPermits(1)(drainItems);
@@ -1682,14 +1730,13 @@ export const ProtocolHostLive: Layer.Layer<
         position: ProviderEventPosition,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
-          if (itemFailure !== null) return yield* Effect.failCause(itemFailure);
           pendingItems.set(event.item.providerItemId, { event, position });
           if (writingItems) return;
           writingItems = true;
           yield* flushItems.pipe(
-            Effect.catchCause((cause) =>
+            // A writer cut short leaves its snapshots queued: the next item starts another.
+            Effect.onError(() =>
               Effect.sync(() => {
-                itemFailure = cause;
                 writingItems = false;
               }),
             ),

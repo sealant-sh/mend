@@ -26,6 +26,7 @@ import { DEFAULT_MESSAGE_SETTINGS } from "@mend/domain/workbench";
 import { Session, SessionProcess, SessionRun } from "@mend/domain/workbench";
 import { PersonLayoutPlatformNone, SealantPlatformError } from "@mend/sealant";
 import {
+  AccessPoliciesStandard,
   CaptureRuntimeOff,
   HarnessStateNotFoundError,
   SessionEngine,
@@ -1054,6 +1055,7 @@ describe("SessionEngine", () => {
     const engineLayer = SessionEngineLive.pipe(
       Layer.provide(
         Layer.mergeAll(
+          AccessPoliciesStandard,
           Layer.mock(RemovalFencesRepo, {
             admit: () => Effect.succeed(SessionAdmissionId.make("adm-1")),
             renewAdmission: () => Effect.void,

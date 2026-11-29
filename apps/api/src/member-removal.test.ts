@@ -9,6 +9,8 @@ import {
   type SshKeyRevocation,
   SshKeyRevocationsRepo,
   UserEvents,
+  EventBus,
+  makeEventBus,
 } from "@mend/db";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
@@ -28,7 +30,6 @@ import {
   guardSocket,
   makeConnectionRegistry,
 } from "./connections.ts";
-import { EventBus, makeEventBus } from "./events-bus.ts";
 import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
 import {
   SSH_KEY_REVOCATION_LEASE,

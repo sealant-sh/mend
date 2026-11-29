@@ -260,6 +260,8 @@ import {
   type AccessPolicySource,
   AccessPolicyStore,
   type AccessPolicyStoreShape,
+  STANDARD_POLICY_SOURCE,
+  STANDARD_POLICY_STORE,
 } from "../../src/access-policy.ts";
 import { type ExecutorSockets, LaunchExecutorSockets } from "../../src/executor-sockets.ts";
 import { HarnessLayoutConfig } from "../../src/harness-layout-steps.ts";
@@ -4563,12 +4565,9 @@ export const withPreparedEngineEffect = <B, A, E>(
           historyLayer,
           (options.importedConversations ?? makeImportedConversationsMemory()).layer,
           options.mendKeysLayer ?? mendKeysStubLayer,
-          options.accessPolicies === undefined
-            ? Layer.empty
-            : Layer.succeed(AccessPolicies, options.accessPolicies),
-          options.accessPolicyStore === undefined
-            ? Layer.empty
-            : Layer.succeed(AccessPolicyStore, options.accessPolicyStore),
+          // A test's world stores no policies: Standard, unless the case names its own.
+          Layer.succeed(AccessPolicies, options.accessPolicies ?? STANDARD_POLICY_SOURCE),
+          Layer.succeed(AccessPolicyStore, options.accessPolicyStore ?? STANDARD_POLICY_STORE),
           options.launchSockets === undefined
             ? Layer.empty
             : Layer.succeed(LaunchExecutorSockets, options.launchSockets),

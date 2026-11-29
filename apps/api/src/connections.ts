@@ -1,10 +1,8 @@
-import { OrganizationsRepo, type TicketCredential } from "@mend/db";
+import { OrganizationsRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
 import { Effect, Layer, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
 import { Socket } from "effect/socket";
-
-import { EventBus, type BusSignal } from "./events-bus.ts";
 
 /**
  * The long-lived connections this process holds for each account: terminals, Service tunnels,

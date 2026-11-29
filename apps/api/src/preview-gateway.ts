@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { EventBus } from "@mend/db";
 import type { PreviewId, SealantWorkspaceId } from "@mend/domain";
 import { asSealantUser } from "@mend/sealant";
 import { type ForwardAdapter, WorkspaceCaller } from "@mend/sessions";
@@ -20,7 +21,6 @@ import {
 
 import { budgetMessage, Budgets, ceilingMessage, overCeiling } from "./budgets.ts";
 import { ConnectionRegistry } from "./connections.ts";
-import { EventBus } from "./events-bus.ts";
 import { makePreviewActivity } from "./preview-activity.ts";
 import type { PreviewGatewayLimits, PreviewGatewaySettings } from "./preview-gateway-settings.ts";
 import {

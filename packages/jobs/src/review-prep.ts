@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 
-import { PgClient } from "@effect/sql-pg";
 import {
+  type BusSignal,
   ChangePassesRepo,
-  listenEvents,
-  MendEvent,
+  EventBus,
+  type MendEvent,
   ProjectsRepo,
   WorktreeChangesRepo,
   SessionProcessesRepo,
@@ -24,8 +24,7 @@ import {
 import { CaptureRuntime, WorktreeReads } from "@mend/sessions";
 import type { GitError } from "@mend/store";
 import { quietWhenIdle } from "@mend/telemetry";
-import { Cause, Duration, Effect, FiberMap, Layer, Schema, Stream } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { Cause, Duration, Effect, FiberMap, Layer, Stream } from "effect";
 
 import { JobRunner } from "./job-runner.ts";
 import { queueReviewPass } from "./review-passes.ts";
@@ -60,8 +59,6 @@ import { queueReviewPass } from "./review-passes.ts";
  * - a session started from Slack always queues the tour, whatever the switch
  *   says: its summary is the thread's end-of-session reply (docs/adr/0006-slack.md).
  */
-
-const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(MendEvent));
 
 const SETTLED = new Set(["completed", "failed", "stopped"]);
 
@@ -220,7 +217,20 @@ export const readFailureAnnotations = (
   stderr: error.stderr.trim(),
 });
 
-export const reviewPrep = (events: Stream.Stream<string, SqlError>) =>
+/**
+ * One event's failure is logged and ends nothing. `Cause.pretty` renders the failure itself (its
+ * tag and fields), where `String(cause)` reads `Cause([Fail(GitError)])` and names nothing.
+ */
+const logged = <E>(effect: Effect.Effect<void, E>) =>
+  effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("review prep: event handling failed").pipe(
+        Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+      ),
+    ),
+  );
+
+export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -478,37 +488,42 @@ export const reviewPrep = (events: Stream.Stream<string, SqlError>) =>
       seen.set(session.id, { settled, liveMark: session.liveMark });
     }
 
-    yield* events.pipe(
-      Stream.runForEach((payload) =>
-        decodeEvent(payload).pipe(
-          // Settled for review reads the live agents as well as the status: an agent that exits
-          // while a shell keeps the session `idle` changes only its process row.
-          Effect.flatMap((event) =>
-            event.type === "session" || event.type === "session-process"
-              ? observe(SessionId.make(event.sessionId)).pipe(
-                  // A removed session's last event: forget it.
-                  Effect.catchTag("SessionNotFoundError", () =>
-                    Effect.sync(() => seen.delete(SessionId.make(event.sessionId))),
-                  ),
-                )
-              : // A pass row's write: the pass a prep waits behind may have ended.
-                event.type === "session-change" && behind.has(ChangeId.make(event.changeId))
-                ? follow(ChangeId.make(event.changeId), "row write")
-                : Effect.void,
-          ),
-          // `Cause.pretty` renders the failure itself (its tag and fields), where
-          // `String(cause)` reads `Cause([Fail(GitError)])` and names nothing.
-          Effect.catchCause((cause) =>
-            Effect.logWarning("review prep: event handling failed").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-            ),
-          ),
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("review prep: listen stream ended").pipe(
-          Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-        ),
+    // Settled for review reads the live agents as well as the status: an agent that exits while
+    // a shell keeps the session `idle` changes only its process row.
+    const handle = (event: MendEvent) =>
+      event.type === "session" || event.type === "session-process"
+        ? observeOrForget(SessionId.make(event.sessionId))
+        : // A pass row's write: the pass a prep waits behind may have ended.
+          event.type === "session-change" && behind.has(ChangeId.make(event.changeId))
+          ? follow(ChangeId.make(event.changeId), "row write")
+          : Effect.void;
+
+    const observeOrForget = (sessionId: SessionId) =>
+      observe(sessionId).pipe(
+        // A removed session's last event: forget it.
+        Effect.catchTag("SessionNotFoundError", () => Effect.sync(() => seen.delete(sessionId))),
+      );
+
+    /**
+     * Events notified while the bus was not listening are gone. Every session read before, and
+     * every active one, is read again: a live mark that moved meanwhile is a turn that ran, so a
+     * settle missed is prepared as its event would have prepared it. Every change waiting behind
+     * a running pass looks again too, since that pass may have ended unheard.
+     */
+    const resync = Effect.gen(function* () {
+      const sessionIds = new Set<SessionId>(seen.keys());
+      for (const session of yield* sessions.listActive()) sessionIds.add(session.id);
+      for (const sessionId of sessionIds) {
+        yield* logged(observeOrForget(sessionId).pipe(Effect.annotateLogs({ sessionId })));
+      }
+      for (const changeId of behind.keys()) {
+        yield* logged(follow(changeId, "row write").pipe(Effect.annotateLogs({ changeId })));
+      }
+    });
+
+    yield* signals.pipe(
+      Stream.runForEach((signal) =>
+        signal.kind === "resync" ? logged(resync) : logged(handle(signal.event)),
       ),
       // An event that prepares nothing leaves no trace (SLNT-1404).
       quietWhenIdle,
@@ -516,10 +531,11 @@ export const reviewPrep = (events: Stream.Stream<string, SqlError>) =>
     );
   });
 
+/** On the process's events bus: it reconnects after the database drops, and says `resync`. */
 export const ReviewPrepLive: Layer.Layer<
   never,
   never,
-  | PgClient.PgClient
+  | EventBus
   | SessionsRepo
   | SessionProcessesRepo
   | ChangePassesRepo
@@ -529,4 +545,9 @@ export const ReviewPrepLive: Layer.Layer<
   | WorktreeReads
   | CaptureRuntime
   | JobRunner
-> = Layer.effectDiscard(Effect.flatMap(PgClient.PgClient, (sql) => reviewPrep(listenEvents(sql))));
+> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const subscription = yield* (yield* EventBus).subscribe;
+    yield* reviewPrep(Stream.fromSubscription(subscription));
+  }),
+);

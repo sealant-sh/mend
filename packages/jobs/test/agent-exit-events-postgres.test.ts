@@ -4,7 +4,8 @@ import {
   AgentConversationRepoLive,
   ChangePassesRepo,
   ChangePassesRepoLive,
-  listenEvents,
+  makeEventBus,
+  openEvents,
   MendDBLive,
   migrations,
   NotificationSettingsRepoLive,
@@ -196,8 +197,8 @@ interface Observed {
 }
 
 /**
- * Starts the session notifier and review prep on their own `listenEvents` streams over the
- * scratch database, with only the push transport, the job queue and the git read faked. Returns
+ * Starts the session notifier and review prep on one events bus over the scratch database, as a
+ * server runs them, with only the push transport, the job queue and the git read faked. Returns
  * once both streams have heard a NOTIFY, so the LISTEN is in place before the caller triggers.
  * Given `queue`, review prep queues on it instead of the fake. Given `lag`, review prep reads
  * each event only while that latch is open, as a worker behind its events does.
@@ -233,14 +234,19 @@ const startWorkers = (
       }),
     );
     const heard = { notifier: false, prep: false };
+    const bus = yield* makeEventBus(openEvents(sql));
     const listening = (mark: () => void) =>
-      listenEvents(sql).pipe(Stream.tap(() => Effect.sync(mark)));
-    yield* sessionNotifier(listening(() => (heard.notifier = true))).pipe(Effect.provide(fakes));
-    const prepEvents = listening(() => (heard.prep = true));
+      Effect.map(bus.subscribe, (subscription) =>
+        Stream.fromSubscription(subscription).pipe(Stream.tap(() => Effect.sync(mark))),
+      );
+    yield* sessionNotifier(yield* listening(() => (heard.notifier = true))).pipe(
+      Effect.provide(fakes),
+    );
+    const prepSignals = yield* listening(() => (heard.prep = true));
     yield* reviewPrep(
       lag === undefined
-        ? prepEvents
-        : prepEvents.pipe(Stream.mapEffect((payload) => Effect.as(lag.await, payload))),
+        ? prepSignals
+        : prepSignals.pipe(Stream.mapEffect((signal) => Effect.as(lag.await, signal))),
     ).pipe(Effect.provide(fakes));
     const listeningNow = yield* notifyEvent(sql, {
       type: "project",

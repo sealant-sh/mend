@@ -1,7 +1,13 @@
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { SessionHistoryRepo, CaptureStoreRepo } from "@mend/db";
+import {
+  SessionHistoryRepo,
+  CaptureStoreRepo,
+  type BusSignal,
+  EventBus,
+  makeEventBus,
+} from "@mend/db";
 import { ExecutorRepo } from "@mend/db";
 import { ProofArtifactsRepo } from "@mend/db";
 import { McpAppsRepo } from "@mend/db";
@@ -201,7 +207,6 @@ import {
 } from "../../src/connections.ts";
 import { ConversationImportLive } from "../../src/conversation-import.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
-import { type BusSignal, EventBus, makeEventBus } from "../../src/events-bus.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
 import { GithubIdentityLive } from "../../src/github-identity.ts";
 import { HandoffStartLive } from "../../src/handoff-start.ts";

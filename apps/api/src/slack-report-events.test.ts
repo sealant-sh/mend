@@ -1,8 +1,8 @@
+import { type BusSignal, EventBus } from "@mend/db";
 import { SlackReports, type SlackReportTarget } from "@mend/jobs";
 import { Effect, Layer, PubSub, Queue } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { type BusSignal, EventBus } from "./events-bus.ts";
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
 import { SlackReportEventsLive } from "./slack-report-events.ts";

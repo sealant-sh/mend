@@ -1,6 +1,7 @@
 import type { ClientRequest } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { BusSignal } from "@mend/db";
 import type { PreviewId } from "@mend/domain";
 import type { PreviewBoundAttempt, PreviewGatewayResolution } from "@mend/domain/workbench";
 import { asSealantUser, ForwardSessionOwner } from "@mend/sealant";
@@ -17,7 +18,6 @@ import {
 import { Cause, Effect, Option, type Scope } from "effect";
 
 import { ceilingMessage, overCeiling } from "./budgets.ts";
-import type { BusSignal } from "./events-bus.ts";
 import {
   budgetPage,
   CEILING_RETRY_SECONDS,
