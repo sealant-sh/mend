@@ -6,17 +6,16 @@ import {
   MendPageCall,
   type MendPageCallFailure,
 } from "@mend/domain/workbench";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
-type JsonObject = Readonly<Record<string, unknown>>;
-
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const text = (value: JsonObject, key: string): string | null => {
-  const field = value[key];
-  return typeof field === "string" ? field : null;
-};
+import {
+  isJsonObject,
+  isString,
+  isUnknownArray,
+  type JsonObject,
+  stringField,
+  tolerant,
+} from "./wire.ts";
 
 // Codex gives an MCP tool's call a namespace of `mcp__<server>__` (or the bare server name when
 // it does not prefix MCP tools) beside the bare tool name (codex-rs `codex-mcp/src/tools.rs`).
@@ -29,6 +28,10 @@ const MEND_NAMESPACES = new Set([
 const IMPORTED = /^(?:imported_)+/;
 
 export const TOOL_INPUT_ENVELOPE = "$mend.toolInput";
+
+/** What Mend wraps a tool's input in, under `TOOL_INPUT_ENVELOPE`: the input as JSON text. */
+const ToolInputEnvelope = Schema.Struct({ value: Schema.String });
+export const isToolInputEnvelope = Schema.is(ToolInputEnvelope);
 
 export interface ToolIdentity {
   readonly name: string | null;
@@ -65,13 +68,13 @@ export const isMendPageTool = (identity: ToolIdentity): boolean =>
   isMendTool(HTML_RENDER_TOOL, identity);
 
 export const toolIdentityOf = (data: JsonObject): ToolIdentity | null => {
-  switch (text(data, "type")) {
+  switch (stringField(data, "type")) {
     case "tool_use":
-      return { name: text(data, "name"), namespace: null };
+      return { name: stringField(data, "name"), namespace: null };
     case "mcpToolCall":
-      return { name: text(data, "tool"), namespace: text(data, "server") };
+      return { name: stringField(data, "tool"), namespace: stringField(data, "server") };
     case "function_call":
-      return { name: text(data, "name"), namespace: text(data, "namespace") };
+      return { name: stringField(data, "name"), namespace: stringField(data, "namespace") };
     default:
       return null;
   }
@@ -85,11 +88,14 @@ const parsed = (raw: string): unknown => {
   }
 };
 
+/** What `html_render` answers with: the attachment holding the page it rendered. */
+const HtmlRenderAnswer = Schema.Struct({
+  htmlRender: Schema.Struct({ attachmentId: Schema.String }),
+});
+const decodeHtmlRenderAnswer = Schema.decodeUnknownOption(HtmlRenderAnswer);
+
 const referenceOf = (value: unknown): string | null => {
-  if (!isObject(value)) return null;
-  const render = value["htmlRender"];
-  if (!isObject(render)) return null;
-  const id = text(render, "attachmentId");
+  const id = Option.getOrNull(decodeHtmlRenderAnswer(value))?.htmlRender.attachmentId ?? null;
   return id === null || id === "" ? null : id;
 };
 
@@ -98,16 +104,15 @@ const referenceOf = (value: unknown): string | null => {
 export const CODEX_TIMING = /^Wall time: [^\n]*\nOutput:\n?/;
 
 export const mendPageReferenceIn = (output: unknown): string | null => {
-  if (typeof output === "string")
-    return mendPageReferenceIn(parsed(output.replace(CODEX_TIMING, "")));
-  if (Array.isArray(output)) {
+  if (isString(output)) return mendPageReferenceIn(parsed(output.replace(CODEX_TIMING, "")));
+  if (isUnknownArray(output)) {
     for (const part of output) {
       const found = mendPageReferenceIn(part);
       if (found !== null) return found;
     }
     return null;
   }
-  if (!isObject(output)) return null;
+  if (!isJsonObject(output)) return null;
   return (
     referenceOf(output) ??
     mendPageReferenceIn(output["structuredContent"]) ??
@@ -117,13 +122,13 @@ export const mendPageReferenceIn = (output: unknown): string | null => {
 };
 
 const withoutHtml = (args: unknown): unknown => {
-  if (typeof args === "string") {
+  if (isString(args)) {
     const value = parsed(args);
-    return isObject(value) ? JSON.stringify(withoutHtml(value)) : null;
+    return isJsonObject(value) ? JSON.stringify(withoutHtml(value)) : null;
   }
-  if (!isObject(args)) return args;
+  if (!isJsonObject(args)) return args;
   const envelope = args[TOOL_INPUT_ENVELOPE];
-  if (isObject(envelope) && typeof envelope["value"] === "string") {
+  if (isToolInputEnvelope(envelope)) {
     return {
       ...args,
       [TOOL_INPUT_ENVELOPE]: { ...envelope, value: withoutHtml(envelope["value"]) ?? "{}" },
@@ -138,19 +143,27 @@ const FAILURE_MESSAGE_CHARS = 500;
 const failureMessage = (message: string): string =>
   message.length > FAILURE_MESSAGE_CHARS ? `${message.slice(0, FAILURE_MESSAGE_CHARS)}…` : message;
 
+/** How Mend's MCP server words a call it refused. */
+const MendMcpFailureWire = Schema.Struct({
+  _tag: Schema.Literal("MendMcpFailure"),
+  message: Schema.String,
+  code: tolerant(Schema.String),
+});
+const decodeMendMcpFailure = Schema.decodeUnknownOption(MendMcpFailureWire);
+
 const mendFailureIn = (output: unknown): MendPageCallFailure | null => {
-  if (typeof output === "string") return mendFailureIn(parsed(output.replace(CODEX_TIMING, "")));
-  if (Array.isArray(output)) {
+  if (isString(output)) return mendFailureIn(parsed(output.replace(CODEX_TIMING, "")));
+  if (isUnknownArray(output)) {
     for (const part of output) {
       const found = mendFailureIn(part);
       if (found !== null) return found;
     }
     return null;
   }
-  if (!isObject(output)) return null;
-  const message = text(output, "message");
-  if (output["_tag"] === "MendMcpFailure" && message !== null) {
-    return { code: text(output, "code"), message: failureMessage(message) };
+  if (!isJsonObject(output)) return null;
+  const failure = Option.getOrNull(decodeMendMcpFailure(output));
+  if (failure !== null) {
+    return { code: failure.code ?? null, message: failureMessage(failure.message) };
   }
   return (
     mendFailureIn(output["structuredContent"]) ??
@@ -160,15 +173,15 @@ const mendFailureIn = (output: unknown): MendPageCallFailure | null => {
 };
 
 const firstTextIn = (output: unknown): string | null => {
-  if (typeof output === "string") return output.replace(CODEX_TIMING, "").trim() || null;
-  if (Array.isArray(output)) {
+  if (isString(output)) return output.replace(CODEX_TIMING, "").trim() || null;
+  if (isUnknownArray(output)) {
     for (const part of output) {
       const found = firstTextIn(part);
       if (found !== null) return found;
     }
     return null;
   }
-  if (!isObject(output)) return null;
+  if (!isJsonObject(output)) return null;
   return firstTextIn(output["text"]) ?? firstTextIn(output["content"]);
 };
 
@@ -176,9 +189,7 @@ const failureOf = (output: unknown, error: unknown): MendPageCallFailure =>
   mendFailureIn(output) ?? {
     code: null,
     message: failureMessage(
-      (isObject(error) ? text(error, "message") : null) ??
-        firstTextIn(output) ??
-        "The call failed.",
+      stringField(error, "message") ?? firstTextIn(output) ?? "The call failed.",
     ),
   };
 
@@ -187,20 +198,17 @@ const isMarker = Schema.is(MendPageCall);
 // Codex reports a tool's failure as the call's `status`: `failed` with an `error` when the call
 // never reached the server, or with the result when the server answered with `isError`, which
 // the app-server's result does not keep (codex-rs `core/src/mcp_tool_call.rs`).
-const callFailed = (data: JsonObject): boolean => {
-  const result = data["result"];
-  return (
-    text(data, "status") === "failed" ||
-    isObject(data["error"]) ||
-    (isObject(result) && result["isError"] === true)
-  );
-};
+const isErrorResult = Schema.is(Schema.Struct({ isError: Schema.Literal(true) }));
+const callFailed = (data: JsonObject): boolean =>
+  stringField(data, "status") === "failed" ||
+  isJsonObject(data["error"]) ||
+  isErrorResult(data["result"]);
 
 const compacted = (
   item: AgentEventItem,
 ): { readonly data: JsonObject; readonly marker: MendPageCall } | null => {
   const data = item.data;
-  if (item.kind !== "tool-call" || !isObject(data)) return null;
+  if (item.kind !== "tool-call" || !isJsonObject(data)) return null;
   const identity = toolIdentityOf(data);
   if (identity === null || !isMendPageTool(identity)) return null;
   const { result, error, input, arguments: args, [MEND_PAGE_CALL_FIELD]: kept, ...rest } = data;

@@ -4,6 +4,8 @@
  */
 import { Schema } from "effect";
 
+import { type JsonObject, objectOf } from "./wire.ts";
+
 /** A provider file cannot prove the selected native response. No approximate cutoff is used. */
 export class NativeHistoryError extends Schema.TaggedError<NativeHistoryError>()(
   "NativeHistoryError",
@@ -16,11 +18,6 @@ export interface NativeHistoryFile {
   readonly content: string;
 }
 
-export type JsonObject = Readonly<Record<string, unknown>>;
-export const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-export const object = (value: unknown): JsonObject | null => (isObject(value) ? value : null);
-export const field = (value: unknown, key: string): unknown => object(value)?.[key];
 /** Thrown only inside an `Effect.try` whose `catch` keeps a `NativeHistoryError` as it is. */
 export const refuse = (message: string): never => {
   throw new NativeHistoryError({ message });
@@ -48,7 +45,7 @@ export const eachLine = <A>(content: string, visit: (line: Line) => A): Array<A>
       endChar += line.length + 1;
       endByte += Buffer.byteLength(line) + 1;
       const parsed: unknown = JSON.parse(line);
-      const value = object(parsed);
+      const value = objectOf(parsed);
       if (value === null) return refuse("Native history contains a non-object record.");
       return visit({ value, endByte, endChar });
     });

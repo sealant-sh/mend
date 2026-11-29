@@ -12,18 +12,24 @@
  * `encrypted_content`), which the provider rejects on resume if a byte differs; ids, timestamps
  * and line order; and every other path, which the report lists when it is under the source home.
  */
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 
+import { NativeHistoryError, type NativeHistoryFile, eachLine, refuse } from "./native-records.ts";
 import {
-  type JsonObject,
-  NativeHistoryError,
-  type NativeHistoryFile,
-  eachLine,
   field,
-  isObject,
-  object,
-  refuse,
-} from "./native-records.ts";
+  isJsonObject,
+  isString,
+  isUnknownArray,
+  type JsonObject,
+  objectOf,
+} from "./wire.ts";
+
+/** `history_base` of a Codex rollout's `session_meta`: its ancestor, and where that prefix ends. */
+const RolloutAncestor = Schema.Struct({
+  thread_id: Schema.String,
+  end_byte_offset: Schema.Int,
+});
+const decodeRolloutAncestor = Schema.decodeUnknownOption(RolloutAncestor);
 
 /** Claude names a project directory after the working directory: `/workspace/repo` → `-workspace-repo`. */
 export const claudeProjectDirOf = (cwd: string): string => cwd.replaceAll(/[^A-Za-z0-9]/g, "-");
@@ -159,8 +165,8 @@ const textRewriter = (input: {
  */
 const jsonRewriter = (text: (value: string) => string) => {
   const rewrite = (value: unknown): unknown => {
-    if (typeof value === "string") return text(value);
-    if (Array.isArray(value)) {
+    if (isString(value)) return text(value);
+    if (isUnknownArray(value)) {
       let changed = false;
       const next = value.map((entry: unknown) => {
         const rewritten = rewrite(entry);
@@ -169,7 +175,7 @@ const jsonRewriter = (text: (value: string) => string) => {
       });
       return changed ? next : value;
     }
-    if (!isObject(value)) return value;
+    if (!isJsonObject(value)) return value;
     // Signed by the provider: one changed byte and the resumed conversation is refused.
     if (value["type"] === "thinking" || value["type"] === "redacted_thinking") return value;
     let changed = false;
@@ -297,11 +303,11 @@ export const rewriteNativeConversation = (
         if (
           provider !== "claude" ||
           branch === undefined ||
-          typeof value["gitBranch"] !== "string" ||
-          object(next)?.["gitBranch"] === branch
+          !isString(value["gitBranch"]) ||
+          objectOf(next)?.["gitBranch"] === branch
         )
           return next;
-        return { ...object(next), gitBranch: branch };
+        return { ...objectOf(next), gitBranch: branch };
       };
 
       const results = input.files.map((file) => {
@@ -352,37 +358,30 @@ export const rewriteNativeConversation = (
           const payload = field(rollout.head, "payload");
           const base = field(payload, "history_base");
           if (base != null) {
-            const id = field(base, "thread_id");
-            const bytes = field(base, "end_byte_offset");
-            if (
-              field(rollout.head, "type") !== "session_meta" ||
-              typeof id !== "string" ||
-              typeof bytes !== "number" ||
-              !Number.isSafeInteger(bytes)
-            )
-              refuse(
+            const ancestry = Option.getOrNull(decodeRolloutAncestor(base));
+            if (field(rollout.head, "type") !== "session_meta" || ancestry === null)
+              return refuse(
                 `Codex history has an unsupported ancestor boundary: ${rollout.relativePath}.`,
               );
+            const { thread_id: id, end_byte_offset: bytes } = ancestry;
             const ancestors = rollouts.filter((candidate) =>
-              candidate.relativePath.endsWith(`-${String(id)}.jsonl`),
+              candidate.relativePath.endsWith(`-${id}.jsonl`),
             );
             const ancestor = ancestors[0];
             if (ancestors.length !== 1 || ancestor === undefined)
-              return refuse(
-                `Codex rollout names an ancestor that is not among the files: ${String(id)}.`,
-              );
+              return refuse(`Codex rollout names an ancestor that is not among the files: ${id}.`);
             settle(ancestor);
-            const index = ancestor.sourceEndBytes.indexOf(Number(bytes));
+            const index = ancestor.sourceEndBytes.indexOf(bytes);
             if (index === -1)
               refuse(`Codex ancestor boundary falls inside a record: ${ancestor.relativePath}.`);
             let offset = 0;
             for (const line of ancestor.lines.slice(0, index + 1))
               offset += Buffer.byteLength(line) + 1;
             if (offset !== bytes) {
-              const head = { ...object(rollout.head) };
+              const head = { ...objectOf(rollout.head) };
               head["payload"] = {
-                ...object(payload),
-                history_base: { ...object(base), end_byte_offset: offset },
+                ...objectOf(payload),
+                history_base: { ...objectOf(base), end_byte_offset: offset },
               };
               rollout.lines[0] = JSON.stringify(head);
             }

@@ -9,7 +9,7 @@ import type {
   AgentRequestKind,
   AgentTurnUsage,
 } from "@mend/domain/workbench";
-import { Data, Deferred, Effect, PubSub, Stream } from "effect";
+import { Data, Deferred, Effect, PubSub, Schema, Stream } from "effect";
 
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { createNdjsonDecoder } from "./ndjson.ts";
@@ -25,6 +25,19 @@ import {
   type AgentSteerInput,
   type AgentTransport,
 } from "./types.ts";
+import {
+  countField,
+  decodeEach,
+  isJsonObject,
+  isString,
+  type JsonObject,
+  type JsonRpcId,
+  objectField,
+  objectOf,
+  rpcIdOf,
+  stringField,
+  tolerant,
+} from "./wire.ts";
 
 /**
  * Antigravity (`agy acp --stdio`) over the Agent Client Protocol: JSON-RPC 2.0, one message per
@@ -34,35 +47,6 @@ import {
  * `session/cancel` notification. The agent streams `session/update` notifications that carry no
  * turn id: everything between a prompt and its answer belongs to that prompt's turn.
  */
-
-type JsonObject = Readonly<Record<string, unknown>>;
-type JsonRpcId = string | number;
-
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const objectField = (value: unknown, key: string): JsonObject | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return isObject(field) ? field : null;
-};
-
-const stringField = (value: unknown, key: string): string | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "string" ? field : null;
-};
-
-const integerField = (value: unknown, key: string): number | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : null;
-};
-
-const rpcId = (value: unknown): JsonRpcId | null =>
-  typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value))
-    ? value
-    : null;
 
 const requestKey = (id: JsonRpcId): string => `${typeof id === "number" ? "n" : "s"}:${id}`;
 
@@ -175,6 +159,19 @@ const diffOf = (path: string, oldText: string | null, newText: string): string =
     ...linesOf(newText).map((line) => `+${line}`),
   ].join("\n");
 
+/** An ACP `diff` content block of a tool call: one file's text before and after. */
+const DiffBlockWire = Schema.Struct({
+  type: Schema.Literal("diff"),
+  path: Schema.String,
+  oldText: tolerant(Schema.String),
+  newText: Schema.String,
+});
+const diffBlocksOf = decodeEach(Schema.decodeUnknownOption(DiffBlockWire));
+
+/** A file an ACP tool call says it touches. */
+const LocationWire = Schema.Struct({ path: Schema.String });
+const locationsOf = decodeEach(Schema.decodeUnknownOption(LocationWire));
+
 /** The data of a tool call item: what the web reads for a command or an edit, and the rest. */
 const toolData = (call: JsonObject, kind: AgentItemKind): JsonObject => {
   const input = call["rawInput"] ?? call["args"] ?? null;
@@ -191,28 +188,20 @@ const toolData = (call: JsonObject, kind: AgentItemKind): JsonObject => {
       command: commandOf(input),
       cwd: cwdOf(input),
       aggregatedOutput: text === null ? null : bounded(text),
-      exitCode: integerField(output, "exit_code") ?? integerField(output, "exitCode"),
+      exitCode: countField(output, "exit_code") ?? countField(output, "exitCode"),
     };
   }
   if (kind === "file-change") {
-    const content = Array.isArray(call["content"]) ? call["content"].filter(isObject) : [];
-    const changes = content.flatMap((block) => {
-      const path = stringField(block, "path");
-      const newText = stringField(block, "newText");
-      if (stringField(block, "type") !== "diff" || path === null || newText === null) return [];
-      return [{ path, diff: bounded(diffOf(path, stringField(block, "oldText"), newText)) }];
-    });
-    const locations = Array.isArray(call["locations"])
-      ? call["locations"].flatMap((location) => {
-          const path = stringField(location, "path");
-          return path === null ? [] : [{ path, diff: null }];
-        })
-      : [];
+    const changes = diffBlocksOf(call["content"]).map(({ path, oldText, newText }) => ({
+      path,
+      diff: bounded(diffOf(path, oldText ?? null, newText)),
+    }));
+    const locations = locationsOf(call["locations"]).map(({ path }) => ({ path, diff: null }));
     return { ...base, changes: changes.length > 0 ? changes : locations };
   }
   return {
     ...base,
-    output: typeof output === "string" ? bounded(output) : output,
+    output: isString(output) ? bounded(output) : output,
     locations: call["locations"] ?? null,
   };
 };
@@ -224,10 +213,10 @@ const usageOf = (
   const usage = objectField(result, "usage");
   if (usage === null && context === null) return null;
   return {
-    inputTokens: integerField(usage, "inputTokens"),
-    outputTokens: integerField(usage, "outputTokens"),
-    cachedInputTokens: integerField(usage, "cachedReadTokens"),
-    totalTokens: integerField(usage, "totalTokens"),
+    inputTokens: countField(usage, "inputTokens"),
+    outputTokens: countField(usage, "outputTokens"),
+    cachedInputTokens: countField(usage, "cachedReadTokens"),
+    totalTokens: countField(usage, "totalTokens"),
     contextWindow: context?.size ?? null,
     ...(context === null ? {} : { contextTokens: context.used }),
   };
@@ -267,21 +256,36 @@ interface PermissionOption {
   readonly kind: string | null;
 }
 
-const optionsOf = (params: JsonObject): ReadonlyArray<PermissionOption> => {
-  const options = params["options"];
-  if (!Array.isArray(options)) return [];
-  return options.flatMap((option) => {
-    const optionId = stringField(option, "optionId");
-    if (optionId === null || optionId.trim() === "") return [];
-    return [
-      {
-        optionId,
-        name: stringField(option, "name") ?? optionId,
-        kind: stringField(option, "kind"),
-      },
-    ];
-  });
-};
+/** An option of `session/request_permission`; one without an id is not offered. */
+const PermissionOptionWire = Schema.Struct({
+  optionId: Schema.String,
+  name: tolerant(Schema.String),
+  kind: tolerant(Schema.String),
+});
+const permissionOptionsOf = decodeEach(Schema.decodeUnknownOption(PermissionOptionWire));
+
+const optionsOf = (params: JsonObject): ReadonlyArray<PermissionOption> =>
+  permissionOptionsOf(params["options"]).flatMap(({ optionId, name, kind }) =>
+    optionId.trim() === "" ? [] : [{ optionId, name: name ?? optionId, kind: kind ?? null }],
+  );
+
+/** A session config option and the value agy applied to it. */
+const ConfigOptionWire = Schema.Struct({
+  id: Schema.String,
+  currentValue: tolerant(Schema.String),
+});
+const configOptionsOf = decodeEach(Schema.decodeUnknownOption(ConfigOptionWire));
+
+/** One step of a `plan` update. */
+const PlanEntryWire = Schema.Struct({
+  content: tolerant(Schema.String),
+  status: tolerant(Schema.String),
+});
+const planEntriesOf = decodeEach(Schema.decodeUnknownOption(PlanEntryWire));
+
+/** An authentication method `initialize` offers. */
+const AuthMethodWire = Schema.Struct({ id: Schema.String });
+const authMethodsOf = decodeEach(Schema.decodeUnknownOption(AuthMethodWire));
 
 const selected = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });
 const CANCELLED = { outcome: { outcome: "cancelled" } } as const;
@@ -443,11 +447,9 @@ export const AntigravityAdapter: AgentAdapter = {
         );
 
       const readConfig = (result: unknown): void => {
-        const configOptions = isObject(result) ? result["configOptions"] : null;
-        if (!Array.isArray(configOptions)) return;
-        for (const option of configOptions) {
-          const value = stringField(option, "currentValue");
-          switch (stringField(option, "id")) {
+        for (const option of configOptionsOf(objectOf(result)?.["configOptions"])) {
+          const value = option.currentValue ?? null;
+          switch (option.id) {
             case MODEL_OPTION:
               applied.model = value;
               break;
@@ -539,10 +541,9 @@ export const AntigravityAdapter: AgentAdapter = {
         });
 
       const plan = (turnId: string, update: JsonObject): Effect.Effect<void> => {
-        const entries = Array.isArray(update["entries"]) ? update["entries"].filter(isObject) : [];
-        const steps = entries.map((entry) => ({
-          step: stringField(entry, "content") ?? "",
-          status: stringField(entry, "status") ?? "pending",
+        const steps = planEntriesOf(update["entries"]).map((entry) => ({
+          step: entry.content ?? "",
+          status: entry.status ?? "pending",
         }));
         return closeSegment(turnId).pipe(
           Effect.andThen(
@@ -587,8 +588,8 @@ export const AntigravityAdapter: AgentAdapter = {
           case "plan":
             return turnId === null ? Effect.void : plan(turnId, update);
           case "usage_update": {
-            const used = integerField(update, "used");
-            const size = integerField(update, "size");
+            const used = countField(update, "used");
+            const size = countField(update, "size");
             if (used !== null && size !== null) context = { used, size };
             return Effect.void;
           }
@@ -724,13 +725,13 @@ export const AntigravityAdapter: AgentAdapter = {
         });
 
       const handleMessage = (value: unknown): Effect.Effect<void> => {
-        if (!isObject(value)) {
+        if (!isJsonObject(value)) {
           return publish({
             _tag: "runtime.warning",
             message: "Antigravity emitted a non-object line.",
           });
         }
-        const id = rpcId(value["id"]);
+        const id = rpcIdOf(value["id"]);
         const method = stringField(value, "method");
         if (id !== null && method === null) {
           const promptTurn = turnOfPromptId(id);
@@ -832,11 +833,11 @@ export const AntigravityAdapter: AgentAdapter = {
           },
           clientInfo: { name: "mend", version: "0.0.0" },
         });
-        const methods = isObject(initialized) ? initialized["authMethods"] : null;
         // A personal Google login is the only one Mend places (`~/.gemini`).
         if (
-          Array.isArray(methods) &&
-          methods.some((method) => stringField(method, "id") === "oauth-personal")
+          authMethodsOf(objectOf(initialized)?.["authMethods"]).some(
+            (method) => method.id === "oauth-personal",
+          )
         ) {
           yield* request("authenticate", { methodId: "oauth-personal" });
         }

@@ -3,20 +3,19 @@ import { Option, Schema } from "effect";
 
 import { CODEX_TIMING, toolIdentityOf } from "./mend-page-call.ts";
 import { mendProofToolOf, ProofToolText } from "./mend-proof-tools.ts";
+import { isJsonObject, isString, isUnknownArray } from "./wire.ts";
 
-const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const decodeText = Schema.decodeUnknownOption(ProofToolText);
 export const proofToolTextIn = (value: unknown, depth = 0): ProofToolText | null => {
   if (depth >= 12) return null;
-  if (typeof value === "string") {
+  if (isString(value)) {
     try {
       return proofToolTextIn(JSON.parse(value.replace(CODEX_TIMING, "")), depth + 1);
     } catch {
       return null;
     }
   }
-  if (Array.isArray(value)) {
+  if (isUnknownArray(value)) {
     for (const part of value) {
       const text = proofToolTextIn(part, depth + 1);
       if (text !== null) return text;
@@ -25,7 +24,7 @@ export const proofToolTextIn = (value: unknown, depth = 0): ProofToolText | null
   }
   const text = decodeText(value);
   if (Option.isSome(text)) return text.value;
-  return isObject(value)
+  return isJsonObject(value)
     ? proofToolTextIn(value["structuredContent"] ?? value["content"] ?? value["text"], depth + 1)
     : null;
 };
@@ -34,7 +33,7 @@ export const MEND_PROOF_CALL_FIELD = "mendProofCall";
 
 const compacted = (item: AgentEventItem, output?: unknown): AgentEventItem | null => {
   const data = item.data;
-  if (item.kind !== "tool-call" || !isObject(data)) return null;
+  if (item.kind !== "tool-call" || !isJsonObject(data)) return null;
   const identity = toolIdentityOf(data);
   if (identity === null || mendProofToolOf(identity) === null) return null;
   const {

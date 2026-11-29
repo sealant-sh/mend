@@ -5,6 +5,9 @@ import type {
   AgentTaskData,
   AgentTaskStatus,
 } from "@mend/domain/workbench";
+import { Option, Schema } from "effect";
+
+import { Count, isUnknownArray, type JsonObject, stringField, tolerant } from "./wire.ts";
 
 /**
  * Claude's background tasks as Mend records them. Claude reports each task (a workflow, a
@@ -12,21 +15,6 @@ import type {
  * carries its phases and agents), `task_updated` and `task_notification`. They keep arriving after
  * the turn that started the task has ended, so the item stays on that turn and grows there.
  */
-
-type JsonObject = Readonly<Record<string, unknown>>;
-
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const stringOf = (value: JsonObject, key: string): string | null => {
-  const field = value[key];
-  return typeof field === "string" ? field : null;
-};
-
-const intOf = (value: JsonObject, key: string): number | null => {
-  const field = value[key];
-  return typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : null;
-};
 
 /** Agent previews are for a glance; the record keeps the full result. */
 const PREVIEW_LIMIT = 240;
@@ -60,51 +48,86 @@ const taskStatus = (raw: string | null): AgentTaskStatus | null => {
   }
 };
 
+/** A phase of a `workflow_progress` snapshot. */
+const WorkflowPhaseWire = Schema.Struct({
+  type: Schema.Literal("workflow_phase"),
+  index: Count,
+  title: Schema.String,
+});
+
+/** An agent of a `workflow_progress` snapshot; one without an index is dropped. */
+const WorkflowAgentWire = Schema.Struct({
+  type: Schema.Literal("workflow_agent"),
+  index: Count,
+  label: tolerant(Schema.String),
+  phaseIndex: tolerant(Count),
+  state: tolerant(Schema.String),
+  startedAt: Schema.optionalKey(Schema.Unknown),
+  blocked: tolerant(Schema.Boolean),
+  model: tolerant(Schema.String),
+  tokens: tolerant(Count),
+  toolCalls: tolerant(Count),
+  durationMs: tolerant(Count),
+  lastToolName: tolerant(Schema.String),
+  error: tolerant(Schema.String),
+  resultPreview: tolerant(Schema.String),
+});
+type WorkflowAgentWire = typeof WorkflowAgentWire.Type;
+
+const decodeWorkflowEntry = Schema.decodeUnknownOption(
+  Schema.Union([WorkflowPhaseWire, WorkflowAgentWire]),
+);
+
+/** The usage a `task_progress` or `task_notification` line reports so far. */
+const TaskUsageWire = Schema.Struct({
+  total_tokens: tolerant(Count),
+  tool_uses: tolerant(Count),
+  duration_ms: tolerant(Count),
+});
+const decodeTaskUsage = Schema.decodeUnknownOption(TaskUsageWire);
+
+/** What a `task_updated` line changes. */
+const TaskPatchWire = Schema.Struct({
+  status: tolerant(Schema.String),
+  description: tolerant(Schema.String),
+  error: tolerant(Schema.String),
+});
+const decodeTaskPatch = Schema.decodeUnknownOption(TaskPatchWire);
+
 /**
  * A workflow agent's state, in words a reader needs: queued, running, done or error. Claude says
  * `start` (queued until it has a start time), `progress`, `done` or `error`.
  */
-const agentState = (entry: JsonObject): string => {
-  if (entry["blocked"] === true) return "error";
-  const state = stringOf(entry, "state");
-  if (state === "start") return entry["startedAt"] === undefined ? "queued" : "running";
+const agentState = (entry: WorkflowAgentWire): string => {
+  if (entry.blocked === true) return "error";
+  const state = entry.state ?? null;
+  if (state === "start") return entry.startedAt === undefined ? "queued" : "running";
   if (state === "progress" || state === null) return "running";
   return state;
 };
 
-const workflowAgent = (entry: JsonObject): AgentTaskAgent | null => {
-  const index = intOf(entry, "index");
-  if (index === null) return null;
-  return {
-    index,
-    label: stringOf(entry, "label") ?? `agent ${index}`,
-    phaseIndex: intOf(entry, "phaseIndex"),
-    state: agentState(entry),
-    model: stringOf(entry, "model"),
-    tokens: intOf(entry, "tokens"),
-    toolCalls: intOf(entry, "toolCalls"),
-    durationMs: intOf(entry, "durationMs"),
-    lastTool: stringOf(entry, "lastToolName"),
-    preview: preview(stringOf(entry, "error") ?? stringOf(entry, "resultPreview")),
-  };
-};
+const workflowAgent = (entry: WorkflowAgentWire): AgentTaskAgent => ({
+  index: entry.index,
+  label: entry.label ?? `agent ${entry.index}`,
+  phaseIndex: entry.phaseIndex ?? null,
+  state: agentState(entry),
+  model: entry.model ?? null,
+  tokens: entry.tokens ?? null,
+  toolCalls: entry.toolCalls ?? null,
+  durationMs: entry.durationMs ?? null,
+  lastTool: entry.lastToolName ?? null,
+  preview: preview(entry.error ?? entry.resultPreview ?? null),
+});
 
 /** Phases and agents from a `workflow_progress` snapshot; null when the line carries none. */
 const workflowProgress = (value: unknown): Pick<AgentTaskData, "phases" | "agents"> | null => {
-  if (!Array.isArray(value)) return null;
+  if (!isUnknownArray(value)) return null;
   const phases: Array<AgentTaskData["phases"][number]> = [];
   const agents: Array<AgentTaskAgent> = [];
-  for (const entry of value) {
-    if (!isObject(entry)) continue;
-    const type = stringOf(entry, "type");
-    if (type === "workflow_phase") {
-      const index = intOf(entry, "index");
-      const title = stringOf(entry, "title");
-      if (index !== null && title !== null) phases.push({ index, title });
-    } else if (type === "workflow_agent") {
-      const agent = workflowAgent(entry);
-      if (agent !== null) agents.push(agent);
-    }
+  for (const raw of value) {
+    const entry = Option.getOrNull(decodeWorkflowEntry(raw));
+    if (entry?.type === "workflow_phase") phases.push({ index: entry.index, title: entry.title });
+    else if (entry?.type === "workflow_agent") agents.push(workflowAgent(entry));
   }
   return {
     phases: phases.toSorted((a, b) => a.index - b.index),
@@ -112,21 +135,22 @@ const workflowProgress = (value: unknown): Pick<AgentTaskData, "phases" | "agent
   };
 };
 
-const withUsage = (data: AgentTaskData, usage: unknown): AgentTaskData =>
-  isObject(usage)
-    ? {
-        ...data,
-        totalTokens: intOf(usage, "total_tokens") ?? data.totalTokens,
-        toolUses: intOf(usage, "tool_uses") ?? data.toolUses,
-        durationMs: intOf(usage, "duration_ms") ?? data.durationMs,
-      }
-    : data;
+const withUsage = (data: AgentTaskData, value: unknown): AgentTaskData =>
+  Option.match(decodeTaskUsage(value), {
+    onNone: () => data,
+    onSome: (usage) => ({
+      ...data,
+      totalTokens: usage.total_tokens ?? data.totalTokens,
+      toolUses: usage.tool_uses ?? data.toolUses,
+      durationMs: usage.duration_ms ?? data.durationMs,
+    }),
+  });
 
 const started = (taskId: string, message: JsonObject): AgentTaskData => ({
   taskId,
-  taskType: stringOf(message, "task_type") ?? "task",
-  workflow: stringOf(message, "workflow_name"),
-  description: stringOf(message, "description") ?? "",
+  taskType: stringField(message, "task_type") ?? "task",
+  workflow: stringField(message, "workflow_name"),
+  description: stringField(message, "description") ?? "",
   status: "running",
   summary: null,
   error: null,
@@ -135,7 +159,7 @@ const started = (taskId: string, message: JsonObject): AgentTaskData => ({
   totalTokens: null,
   toolUses: null,
   durationMs: null,
-  toolUseId: stringOf(message, "tool_use_id"),
+  toolUseId: stringField(message, "tool_use_id"),
 });
 
 /**
@@ -147,7 +171,7 @@ export const foldTaskLine = (
   subtype: string,
   message: JsonObject,
 ): AgentTaskData | null => {
-  const taskId = stringOf(message, "task_id");
+  const taskId = stringField(message, "task_id");
   if (taskId === null) return null;
   const base = previous ?? started(taskId, message);
   switch (subtype) {
@@ -158,21 +182,21 @@ export const foldTaskLine = (
       return withUsage(progress === null ? base : { ...base, ...progress }, message["usage"]);
     }
     case "task_updated": {
-      const patch = message["patch"];
-      if (!isObject(patch)) return base;
+      const patch = Option.getOrNull(decodeTaskPatch(message["patch"]));
+      if (patch === null) return base;
       return {
         ...base,
-        status: taskStatus(stringOf(patch, "status")) ?? base.status,
-        description: stringOf(patch, "description") ?? base.description,
-        error: stringOf(patch, "error") ?? base.error,
+        status: taskStatus(patch.status ?? null) ?? base.status,
+        description: patch.description ?? base.description,
+        error: patch.error ?? base.error,
       };
     }
     case "task_notification":
       return withUsage(
         {
           ...base,
-          status: taskStatus(stringOf(message, "status")) ?? base.status,
-          summary: stringOf(message, "summary") ?? base.summary,
+          status: taskStatus(stringField(message, "status")) ?? base.status,
+          summary: stringField(message, "summary") ?? base.summary,
         },
         message["usage"],
       );

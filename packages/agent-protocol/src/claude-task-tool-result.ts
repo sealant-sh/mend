@@ -1,6 +1,8 @@
 import type { AgentEventItem } from "@mend/domain/workbench";
 import { Option, Schema } from "effect";
 
+import { isJsonObject } from "./wire.ts";
+
 const taskCallOf = Schema.decodeUnknownOption(
   Schema.Struct({ name: Schema.Literals(["TaskCreate", "TaskUpdate", "TaskList"]) }),
 );
@@ -17,7 +19,7 @@ export const withClaudeTaskToolResult = (
 ): AgentEventItem | null => {
   if (Option.isNone(taskCallOf(item.data))) return null;
   const data = item.data;
-  if (typeof data !== "object" || data === null) return null;
+  if (!isJsonObject(data)) return null;
   const blocks = textBlocksOf(output);
   const result =
     structured ??

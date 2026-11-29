@@ -12,7 +12,7 @@ import type {
   UnreachableCause,
   McpAppModelContext,
 } from "@mend/domain/workbench";
-import { Effect, Deferred, PubSub, Stream } from "effect";
+import { Effect, Deferred, PubSub, Schema, Stream } from "effect";
 
 import {
   CodexRpcNotSent,
@@ -24,6 +24,7 @@ import {
   type CodexRpcFailure,
 } from "./codex-steer.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
+import { inputQuestionsOf } from "./input-questions.ts";
 import { makeCodexMcpApps } from "./mcp-apps.ts";
 import { compactMendPageCall } from "./mend-page-call.ts";
 import { compactMendProofCall } from "./mend-proof-call.ts";
@@ -42,9 +43,22 @@ import {
   type AgentSteerInput,
   type AgentTransport,
 } from "./types.ts";
-
-type JsonObject = Readonly<Record<string, unknown>>;
-type JsonRpcId = string | number;
+import {
+  arrayField,
+  commandLineOf,
+  countField,
+  decodeEach,
+  integerField,
+  isJsonObject,
+  isUnknownArray,
+  type JsonObject,
+  type JsonRpcId,
+  objectField,
+  objectOf,
+  rpcIdOf,
+  stringField,
+  tolerant,
+} from "./wire.ts";
 
 interface PendingRpcRequest {
   readonly method: string;
@@ -59,21 +73,6 @@ interface PendingServerRequest {
 /** An app-server method this Codex does not offer: what it would have said is not known. */
 const REFUSED = Symbol("refused");
 
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const objectField = (value: unknown, key: string): JsonObject | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return isObject(field) ? field : null;
-};
-
-const stringField = (value: unknown, key: string): string | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "string" ? field : null;
-};
-
 /**
  * Why a turn's error says Codex could not connect (docs/adr/0018, decision 11): 0.160.1 ends it
  * with `httpConnectionFailed` and no HTTP status, in words that do not say why the connection
@@ -85,17 +84,6 @@ const connectionFailureOf = (error: JsonObject | null): UnreachableCause | null 
     ? "connection-failed"
     : null;
 };
-
-const integerField = (value: unknown, key: string): number | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : null;
-};
-
-const rpcId = (value: unknown): JsonRpcId | null =>
-  typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value))
-    ? value
-    : null;
 
 const requestKey = (id: JsonRpcId): string => `${typeof id === "number" ? "n" : "s"}:${id}`;
 
@@ -187,11 +175,8 @@ const itemTitle = (item: JsonObject, kind: AgentItemKind): string | null => {
   const direct = stringField(item, "title") ?? stringField(item, "name");
   if (direct !== null) return direct;
   if (kind === "command-execution") {
-    const command = item["command"];
-    if (typeof command === "string") return command;
-    if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-      return command.join(" ");
-    }
+    const command = commandLineOf(item["command"]);
+    if (command !== null) return command;
   }
   if (kind === "file-change") return stringField(item, "path");
   return null;
@@ -204,15 +189,15 @@ const turnIdFrom = (params: JsonObject, currentTurnId: string | null): string | 
   stringField(params, "turnId") ?? stringField(objectField(params, "turn"), "id") ?? currentTurnId;
 
 const usageFrom = (value: unknown): AgentTurnUsage | null => {
-  if (!isObject(value)) return null;
+  if (!isJsonObject(value)) return null;
   const total = objectField(value, "total") ?? value;
-  const inputTokens = integerField(total, "inputTokens") ?? integerField(total, "input_tokens");
-  const outputTokens = integerField(total, "outputTokens") ?? integerField(total, "output_tokens");
+  const inputTokens = countField(total, "inputTokens") ?? countField(total, "input_tokens");
+  const outputTokens = countField(total, "outputTokens") ?? countField(total, "output_tokens");
   const cachedInputTokens =
-    integerField(total, "cachedInputTokens") ?? integerField(total, "cached_input_tokens");
-  const totalTokens = integerField(total, "totalTokens") ?? integerField(total, "total_tokens");
+    countField(total, "cachedInputTokens") ?? countField(total, "cached_input_tokens");
+  const totalTokens = countField(total, "totalTokens") ?? countField(total, "total_tokens");
   const contextWindow =
-    integerField(value, "modelContextWindow") ?? integerField(value, "model_context_window");
+    countField(value, "modelContextWindow") ?? countField(value, "model_context_window");
   if (
     inputTokens === null &&
     outputTokens === null &&
@@ -222,7 +207,7 @@ const usageFrom = (value: unknown): AgentTurnUsage | null => {
   ) {
     return null;
   }
-  const contextTokens = integerField(objectField(value, "last"), "totalTokens");
+  const contextTokens = countField(objectField(value, "last"), "totalTokens");
   return {
     inputTokens,
     outputTokens,
@@ -271,46 +256,29 @@ const requestKind = (method: string): AgentRequestKind => {
   }
 };
 
-const questionsFrom = (params: JsonObject): ReadonlyArray<AgentInputQuestion> | null => {
-  const questions = params["questions"];
-  if (!Array.isArray(questions)) return null;
-  return questions.flatMap((question): ReadonlyArray<AgentInputQuestion> => {
-    if (!isObject(question)) return [];
-    const id = stringField(question, "id");
-    const text = stringField(question, "question");
-    if (id === null || text === null) return [];
-    const rawOptions = question["options"];
-    const options = Array.isArray(rawOptions)
-      ? rawOptions.flatMap(
-          (option): ReadonlyArray<{ label: string; description: string | null }> => {
-            if (!isObject(option)) return [];
-            const label = stringField(option, "label");
-            return label === null
-              ? []
-              : [{ label, description: stringField(option, "description") }];
-          },
-        )
-      : [];
-    return [
-      {
-        id,
-        header: stringField(question, "header"),
-        question: text,
-        options,
-        multiSelect: question["multiSelect"] === true,
-      },
-    ];
-  });
-};
+const questionsFrom = (params: JsonObject): ReadonlyArray<AgentInputQuestion> | null =>
+  inputQuestionsOf(params["questions"], (id) => id ?? null);
 
-const requestTitle = (params: JsonObject): string | null => {
-  const command = params["command"];
-  if (typeof command === "string") return command;
-  if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    return command.join(" ");
-  }
-  return stringField(params, "reason") ?? stringField(params, "toolName");
-};
+const requestTitle = (params: JsonObject): string | null =>
+  commandLineOf(params["command"]) ??
+  stringField(params, "reason") ??
+  stringField(params, "toolName");
+
+/** One model in `model/list`'s answer, with the defaults a turn that names none would use. */
+const CodexModelWire = Schema.Struct({
+  id: tolerant(Schema.String),
+  model: tolerant(Schema.String),
+  isDefault: tolerant(Schema.Boolean),
+  defaultReasoningEffort: tolerant(Schema.String),
+});
+const codexModelsOf = decodeEach(Schema.decodeUnknownOption(CodexModelWire));
+
+/** One terminal in `thread/backgroundTerminals/list`'s answer; one without a process id is skipped. */
+const BackgroundTerminalWire = Schema.Struct({
+  processId: Schema.String,
+  command: tolerant(Schema.String),
+});
+const backgroundTerminalsOf = decodeEach(Schema.decodeUnknownOption(BackgroundTerminalWire));
 
 /** Codex app-server JSON-RPC adapter over NDJSON stdio. */
 export const CodexAdapter: AgentAdapter = {
@@ -623,7 +591,7 @@ export const CodexAdapter: AgentAdapter = {
             if (
               childThreadOf(params) !== null ||
               providerTurnId === null ||
-              !Array.isArray(params["plan"])
+              !isUnknownArray(params["plan"])
             ) {
               return Effect.void;
             }
@@ -668,10 +636,10 @@ export const CodexAdapter: AgentAdapter = {
       };
 
       const handleMessage = (value: unknown): Effect.Effect<void> => {
-        if (!isObject(value)) {
+        if (!isJsonObject(value)) {
           return publish({ _tag: "runtime.warning", message: "Codex emitted a non-object line." });
         }
-        const id = rpcId(value["id"]);
+        const id = rpcIdOf(value["id"]);
         const method = stringField(value, "method");
         if (id !== null && method === null) {
           const pending = pendingRpc.get(requestKey(id));
@@ -679,11 +647,10 @@ export const CodexAdapter: AgentAdapter = {
           pendingRpc.delete(requestKey(id));
           const error = objectField(value, "error");
           if (error !== null) {
-            const code = error["code"];
             return Deferred.fail(
               pending.deferred,
               new CodexRpcRejected({
-                code: typeof code === "number" && Number.isSafeInteger(code) ? code : null,
+                code: integerField(error, "code"),
                 message: stringField(error, "message") ?? "Codex request failed.",
                 error,
               }),
@@ -844,12 +811,12 @@ export const CodexAdapter: AgentAdapter = {
           );
         }
         if (fork !== undefined && fork.cutoff.provider === "codex") {
-          const turns = thread?.["turns"];
+          const turns = arrayField(thread, "turns");
           if (
             nativeFormat === null ||
             threadId === fork.cutoff.threadId ||
             stringField(thread, "forkedFromId") !== fork.cutoff.threadId ||
-            !Array.isArray(turns) ||
+            turns === null ||
             stringField(turns.at(-1), "id") !== fork.cutoff.throughTurnId
           )
             return yield* protocolError(
@@ -931,14 +898,13 @@ export const CodexAdapter: AgentAdapter = {
           // Public null preserves Codex's sticky settings. Compile explicit defaults from its
           // own catalog instead, so a previous turn's override cannot leak into this one.
           const catalog = yield* request("model/list", { includeHidden: true });
-          const data = isObject(catalog) ? catalog["data"] : undefined;
-          const models = Array.isArray(data) ? data.filter(isObject) : [];
+          const models = codexModelsOf(objectOf(catalog)?.["data"]);
           const selected =
             model === null
-              ? models.find((entry) => entry["isDefault"] === true)
-              : models.find((entry) => entry["model"] === model || entry["id"] === model);
-          if (model === null) model = stringField(selected, "model");
-          if (effort === null) effort = stringField(selected, "defaultReasoningEffort");
+              ? models.find((entry) => entry.isDefault === true)
+              : models.find((entry) => entry.model === model || entry.id === model);
+          if (model === null) model = selected?.model ?? null;
+          if (effort === null) effort = selected?.defaultReasoningEffort ?? null;
           if (model === null || effort === null)
             return yield* protocolError(
               "selection",
@@ -1097,18 +1063,13 @@ export const CodexAdapter: AgentAdapter = {
               endable: false,
             });
           }
-          const listed = isObject(terminals) ? terminals["data"] : null;
-          if (Array.isArray(listed)) {
-            for (const terminal of listed) {
-              const processId = stringField(terminal, "processId");
-              if (processId === null) continue;
-              work.push({
-                kind: "terminal",
-                id: processId,
-                description: stringField(terminal, "command"),
-                endable: true,
-              });
-            }
+          for (const terminal of backgroundTerminalsOf(objectOf(terminals)?.["data"])) {
+            work.push({
+              kind: "terminal",
+              id: terminal.processId,
+              description: terminal.command ?? null,
+              endable: true,
+            });
           }
           const goalAnswer = yield* optional("thread/goal/get", { threadId });
           if (goalAnswer === REFUSED) {
