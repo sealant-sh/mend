@@ -157,7 +157,7 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
   it.effect("keeps running through a mode switch to a conversation", () => {
     const attached: Array<{
       readonly process: SessionProcess;
-      readonly mode: string;
+      readonly sessionId: string;
     }> = [];
     return withScreens(
       (world) =>

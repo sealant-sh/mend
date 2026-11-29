@@ -55,7 +55,7 @@ ${buildPrompt(issue)}`;
  * brief recompiles after it settles and cites those events.
  */
 /** A full sha from a recorded `git rev-parse`, or null — never a guess. */
-const shaOf = (result: { readonly exitCode: number; readonly stdout: string }) => {
+const shaOf = (result: { readonly exitCode: number | null; readonly stdout: string }) => {
   const sha = result.exitCode === 0 ? result.stdout.trim() : "";
   return /^[0-9a-f]{40}$/.test(sha) ? Sha.make(sha) : null;
 };
@@ -119,18 +119,21 @@ export const runStarterLayer = Layer.effect(
     /**
      * The head the evidence describes, read from the workspace itself — each
      * exec is recorded, so even these facts have records behind them. Failures
-     * degrade to nulls: a gap is content, not a broken pipeline.
+     * degrade to nulls: a gap is content, not a broken pipeline. Each is one short
+     * command answered in one request (`execSync`).
      */
     const discoverHeadFacts = Effect.fnUntraced(function* (run: Run) {
-      if (run.sealantWorkspaceId === null) {
+      const workspaceId = run.sealantWorkspaceId;
+      if (workspaceId === null) {
         return { branch: "", baseSha: null, headSha: null };
       }
-      const workspace = yield* sealant.getWorkspace(run.sealantWorkspaceId);
-      const head = yield* sealant.exec(workspace, ["git", "rev-parse", "HEAD"]);
-      const branch = yield* sealant.exec(workspace, ["git", "branch", "--show-current"]);
+      const git = (...args: ReadonlyArray<string>) =>
+        sealant.execSync(workspaceId, ["git", ...args]);
+      const head = yield* git("rev-parse", "HEAD");
+      const branch = yield* git("branch", "--show-current");
       // origin/HEAD still points at the clone-time default-branch head — the
       // base the evidence was gathered against, surviving local commits.
-      const base = yield* sealant.exec(workspace, ["git", "rev-parse", "origin/HEAD"]);
+      const base = yield* git("rev-parse", "origin/HEAD");
       return {
         branch: branch.exitCode === 0 ? branch.stdout.trim() : "",
         baseSha: shaOf(base),
@@ -147,19 +150,17 @@ export const runStarterLayer = Layer.effect(
      * review. Every exec is recorded, so the snapshot commit is honest evidence.
      */
     const ensureCommitted = Effect.fnUntraced(function* (run: Run, issue: Issue) {
-      if (run.sealantWorkspaceId === null) return;
-      const workspace = yield* sealant.getWorkspace(run.sealantWorkspaceId);
-      const status = yield* sealant.exec(workspace, ["git", "status", "--porcelain"]);
+      const workspaceId = run.sealantWorkspaceId;
+      if (workspaceId === null) return;
+      const git = (...args: ReadonlyArray<string>) =>
+        sealant.execSync(workspaceId, ["git", ...args]);
+      // Only whether the tree is clean is read, so output past `execSync`'s bound changes nothing.
+      const status = yield* git("status", "--porcelain");
       // Clean tree: the agent committed (or genuinely did nothing) — leave it be.
       if (status.exitCode !== 0 || status.stdout.trim() === "") return;
 
-      const current = yield* sealant.exec(workspace, ["git", "branch", "--show-current"]);
-      const defRef = yield* sealant.exec(workspace, [
-        "git",
-        "rev-parse",
-        "--abbrev-ref",
-        "origin/HEAD",
-      ]);
+      const current = yield* git("branch", "--show-current");
+      const defRef = yield* git("rev-parse", "--abbrev-ref", "origin/HEAD");
       const currentBranch = current.exitCode === 0 ? current.stdout.trim() : "";
       const defaultBranch =
         defRef.exitCode === 0 ? defRef.stdout.trim().replace(/^origin\//, "") : "";
@@ -167,11 +168,10 @@ export const runStarterLayer = Layer.effect(
       const onDefault = currentBranch === "" || currentBranch === defaultBranch;
       const branch = onDefault ? `mend/${issue.id.slice(0, 8)}` : currentBranch;
       if (onDefault) {
-        yield* sealant.exec(workspace, ["git", "checkout", "-B", branch]);
+        yield* git("checkout", "-B", branch);
       }
-      yield* sealant.exec(workspace, ["git", "add", "-A"]);
-      yield* sealant.exec(workspace, [
-        "git",
+      yield* git("add", "-A");
+      yield* git(
         "-c",
         "user.email=mend@sealant.local",
         "-c",
@@ -179,7 +179,7 @@ export const runStarterLayer = Layer.effect(
         "commit",
         "-m",
         `mend: snapshot of the ${run.kind} run for "${issue.title}"`,
-      ]);
+      );
       yield* Effect.logInfo("run supervisor: committed the agent's uncommitted work").pipe(
         Effect.annotateLogs({ runId: run.id, branch }),
       );

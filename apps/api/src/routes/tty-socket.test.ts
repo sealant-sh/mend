@@ -72,6 +72,8 @@ const makeAttachment = () => {
       }),
     },
     closed: ended.promise,
+    signal: () => undefined,
+    exit: ended.promise.then(() => null),
     close: () => {
       closeCount++;
       finished = true;
@@ -113,6 +115,7 @@ const platformWorkspace = (id: string): Workspace => ({
   phase: unused,
   harness: { run: unused, start: unused, session: unused },
   exec: unused,
+  execSync: unused,
   bind: unused,
   capture: { flush: unused, status: unused, replan: unused },
   sessions: { open: unused, get: unused, list: unused },

@@ -6,6 +6,7 @@ import {
   asSealantUser,
   SealantClientLive,
   SealantClientsLive,
+  SealantSdkLayer,
   SealantEnv,
   SealantIdentityStore,
 } from "@mend/sealant";
@@ -59,7 +60,7 @@ const withCore = async (
       Layer.provide(
         Layer.mergeAll(
           SealantClientLive.pipe(
-            Layer.provide(SealantClientsLive),
+            Layer.provide(SealantClientsLive.pipe(Layer.provide(SealantSdkLayer))),
             Layer.provide(
               Layer.mergeAll(
                 Layer.succeed(SealantEnv, {

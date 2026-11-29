@@ -33,7 +33,7 @@ import {
 } from "./engine/fixture.ts";
 
 const detachingProtocolHostLayer = (
-  attached: Array<{ readonly process: SessionProcess; readonly mode: string }>,
+  attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }>,
   submitted: Array<string>,
   detached: Array<string> = [],
 ) =>
@@ -97,7 +97,7 @@ const conversationWorld = (
   const closes: Array<string> = [];
   const ptyStates = new Map<string, InteractiveSessionStatus>();
   const watcherSaw = new Map<string, () => void>();
-  const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+  const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
   const submitted: Array<string> = [];
   const detached: Array<string> = [];
   const turns: Array<AgentTurn> = [];
@@ -232,7 +232,7 @@ const liveOf = (world: World, sessionId: string, kind: SessionProcess["kind"]) =
 describe("a mode switch to the terminal the conversation cannot make (SLNT-142)", () => {
   it("refused for missing saved state, it leaves the conversation running and taking turns", async () => {
     const created: Array<CreateOptions> = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: Array<string> = [];
     let refusal: unknown = null;
     let after: Session | undefined;

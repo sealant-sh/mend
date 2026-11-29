@@ -334,6 +334,10 @@ export const sealantDeadLayer = Layer.succeed(SealantClient, {
   expireWorkspace: () => Effect.die("not in test"),
   getSession: () => Effect.die("not in test"),
   sessionOutput: () => Effect.die("not in test"),
+  sessionStatus: () => Effect.die("not in test"),
+  attachSession: () => Effect.die("not in test"),
+  closeSession: () => Effect.die("not in test"),
+  execSync: () => Effect.die("not in test"),
   exec: () => Effect.die("not in test"),
   bindWorkspace: () => Effect.succeed([]),
   diffCommits: () => Effect.die("not in test"),
@@ -731,6 +735,7 @@ export const sealantLaunchLayer = (
       session: async () => initialPty,
     },
     exec: async () => new Promise(() => undefined),
+    execSync: async () => new Promise(() => undefined),
     bind: async () => [],
     capture: {
       flush: async () => {
@@ -862,6 +867,27 @@ export const sealantLaunchLayer = (
           ? Effect.never
           : Effect.succeed(fakeExecRun),
     sessionOutput: () => Effect.die("not in test"),
+    // What the session's PTY says of itself, as sealant would answer `GET /v1/sessions/:id`.
+    sessionStatus: (workspaceId, id) =>
+      Effect.promise(async () => {
+        const pty = ptys.get(id) ?? initialPty;
+        const status = await pty.status();
+        return {
+          sessionId: pty.id,
+          workspaceId,
+          runId: pty.runId,
+          ownerUserId: "usr_fixture",
+          status: status.status,
+          argv: [],
+          cols: 80,
+          rows: 24,
+          outputHighWater: status.outputHighWater.toString(),
+          createdAt: "2026-11-29T00:00:00.000Z",
+        };
+      }),
+    attachSession: () => Effect.die("not in test"),
+    closeSession: (_workspaceId, id) => Effect.promise(() => (ptys.get(id) ?? initialPty).close()),
+    execSync: () => Effect.die("not in test"),
     recordCommands: () => Effect.die("not in test"),
     recordScrollback: () => Effect.die("not in test"),
     runHarness: () => Effect.die("not in test"),
@@ -1288,7 +1314,7 @@ export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
 
 /** Shared recordingProtocolHostLayer fixture for engine scenarios. */
 export const recordingProtocolHostLayer = (
-  attached: Array<{ readonly process: SessionProcess; readonly mode: string }>,
+  attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }>,
   submitted: string[],
   authors: Array<string | null> = [],
   permissionModes: Array<"bypass" | "ask"> = [],
@@ -1301,7 +1327,7 @@ export const recordingProtocolHostLayer = (
       beforeAttach().pipe(
         Effect.andThen(
           Effect.sync(() => {
-            attached.push({ process: input.process, mode: input.pipe.mode });
+            attached.push({ process: input.process, sessionId: input.pipe.sessionId });
             permissionModes.push(input.permissionMode);
             launchLogins.push(input.launchedWithLoginOf);
           }),
@@ -1309,7 +1335,7 @@ export const recordingProtocolHostLayer = (
       ),
     rehydrate: (input) =>
       Effect.sync(() => {
-        attached.push({ process: input.process, mode: input.pipe.mode });
+        attached.push({ process: input.process, sessionId: input.pipe.sessionId });
         launchLogins.push(input.launchedWithLoginOf);
       }),
     submitTurn: (sessionId, input, author) =>

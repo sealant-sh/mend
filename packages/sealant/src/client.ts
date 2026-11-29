@@ -39,11 +39,15 @@ import type {
   RevokeAccessOptions,
 } from "@sealant/sdk";
 import {
+  ActingOwner,
+  type AttachedSession,
   archiveConnectedAccountOp,
   archiveSshKeyOp,
+  bindUserPersonOp,
   createConnectedAccountOp,
   createRunOp,
   createSshKeyOp,
+  ensureUserOp,
   expireWorkspaceOp,
   getSessionOutputOp,
   getSetupStateOp,
@@ -51,12 +55,27 @@ import {
   listConnectedAccountsOp,
   listSshKeysOp,
   listWorkspacesOp,
-  resolveInternalConfig,
   SealantApiClient,
-  sealantApiClientLayer,
+  type SessionAttachError,
+  Sessions,
+  type SessionsShape,
   setConnectedAccountDefaultOp,
+  Workspaces,
 } from "@sealant/sdk/effect";
-import { Clock, type Config, Effect, Fiber, Layer, Option, Redacted, Scope, Stream } from "effect";
+import {
+  Cache,
+  Clock,
+  type Config,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Scope,
+  Stream,
+} from "effect";
 import * as Context from "effect/Context";
 
 import { ConnectedAccount, type ConnectAccountInput } from "./accounts.ts";
@@ -78,6 +97,7 @@ import {
   withSealantRequestPriority,
   type SealantRequestPriority,
 } from "./request-priority.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 export interface SessionOutputPage {
   readonly sessionId: string;
@@ -87,6 +107,22 @@ export interface SessionOutputPage {
   }>;
   readonly nextFrom: string;
   readonly status: "exited" | "failed" | "running" | "starting";
+}
+
+/** A session as the control plane reports it now (`Sessions.get`): its status and output high water. */
+export type PlatformSession = Effect.Success<ReturnType<SessionsShape["get"]>>;
+
+/**
+ * One short command's answer (`Workspaces.execSync`): its exit code (null when its exit was not
+ * seen), the first 64 KiB of each stream, and `truncated` when some of its output is not here.
+ * A nonzero exit is data, not a failure.
+ */
+export interface WorkspaceExecSyncReading {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+  readonly runId: string;
 }
 
 export interface WorkspacePackageResolution {
@@ -896,6 +932,39 @@ export interface SealantClientShape {
     options: { readonly from: string; readonly limit: string },
   ) => Effect.Effect<SessionOutputPage, SealantPlatformError>;
   /**
+   * The session as the control plane reports it now (`Sessions.get`): one read by id, with no
+   * workspace read first.
+   */
+  readonly sessionStatus: (
+    workspaceId: string,
+    sessionId: string,
+  ) => Effect.Effect<PlatformSession, SealantPlatformError>;
+  /**
+   * A `pty` or `pipe` session attached over one WebSocket for the scope's lifetime
+   * (`Sessions.attach`): stdin, stdout, signals and the session's end on one held socket, reopened
+   * from the next sequence after a cut so output arrives once, in order.
+   */
+  readonly attachSession: (
+    workspaceId: string,
+    sessionId: string,
+    options?: { readonly fromSequence?: bigint },
+  ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
+  /** Hangs the session up (`Sessions.close`): its process ends; its record stays. */
+  readonly closeSession: (
+    workspaceId: string,
+    sessionId: string,
+  ) => Effect.Effect<void, SealantPlatformError>;
+  /**
+   * One short command in one request (`Workspaces.execSync`): a probe, `git status`, a small read.
+   * Its output stops at 64 KiB a stream (`truncated` says so); a command whose output a caller
+   * needs whole runs through `exec`. A run that did not complete fails with `exec_failed`.
+   */
+  readonly execSync: (
+    workspaceId: string,
+    argv: readonly string[],
+    options?: PersonExecOptions,
+  ) => Effect.Effect<WorkspaceExecSyncReading, SealantPlatformError>;
+  /**
    * Deterministic check run (0.5.0): commands executed verbatim, recorded
    * into a run record like any process. The exit code is a check datum, not
    * an error — the effect fails only when execution machinery broke.
@@ -1009,21 +1078,29 @@ const strayCallContext = (): undefined => {
   return undefined;
 };
 
-/** The client for one Sealant user: the SDK facade + Effect core, both bound to `ownerUserId`. */
-const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
-  Effect.gen(function* () {
-    const publicConfig = publicConfigOf(env, ownerUserIdInput);
+/** The SDK's Effect services the adapter calls: one instance for the process, shared by every user. */
+type SdkServices = SealantApiClient | Workspaces | Sessions;
 
+/**
+ * The client for one Sealant user. Flat calls and the Effect-native verbs run on the process's one
+ * SDK context (`sdk`) as `ownerUserId` (`ActingOwner`); only the stateful object model (workspace,
+ * run and session handles) stays on a facade bound to the user, until Mend reads those by id.
+ */
+const makeUserClient = (
+  env: SealantEnvShape,
+  sdk: Context.Context<SdkServices>,
+  ownerUserId: string,
+): Effect.Effect<UserClient, never, Scope.Scope> =>
+  Effect.gen(function* () {
     // The facade, for the stateful object model.
     const sealant = yield* Effect.acquireRelease(
-      Effect.sync(() => new Sealant(publicConfig)),
+      Effect.sync(() => new Sealant(publicConfigOf(env, ownerUserId))),
       (client) => Effect.promise(() => client.close()),
     );
-
-    // The Effect core, for flat operations — built once, provided per call.
-    const internalConfig = resolveInternalConfig(publicConfig);
-    const apiContext = yield* Layer.build(sealantApiClientLayer(internalConfig));
-    const ownerUserId = internalConfig.hostLocal.ownerUserId;
+    /** An SDK effect run on the shared services as this user. */
+    const asOwner = <A, E>(effect: Effect.Effect<A, E, SdkServices>): Effect.Effect<A, E> =>
+      effect.pipe(Effect.provideService(ActingOwner, ownerUserId), Effect.provideContext(sdk));
+    const apiContext = sdk;
 
     const createWorkspace = Effect.fn("SealantClient.createWorkspace")((
       options: CreateOptions,
@@ -1205,6 +1282,72 @@ const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
       return yield* wrap(() => sealant.runs.get(wire.runId));
     });
 
+    // The workspace places the session for the caller rule (`byWorkspaceCreator`); sealant needs
+    // only the session's id.
+    const sessionStatus = Effect.fn("SealantClient.sessionStatus")(
+      (_workspaceId: string, sessionId: string) =>
+        asOwner(Effect.flatMap(Sessions, (sessions) => sessions.get(sessionId))).pipe(
+          Effect.mapError(toPlatformError),
+        ),
+    );
+
+    const attachSession = (
+      _workspaceId: string,
+      sessionId: string,
+      options?: { readonly fromSequence?: bigint },
+    ) =>
+      Effect.flatMap(Sessions, (sessions) =>
+        sessions.attach(sessionId, {
+          ownerUserId,
+          ...(options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence }),
+        }),
+      ).pipe(Effect.provideContext(sdk), Effect.withSpan("SealantClient.attachSession"));
+
+    const closeSession = Effect.fn("SealantClient.closeSession")(
+      (_workspaceId: string, sessionId: string) =>
+        asOwner(Effect.flatMap(Sessions, (sessions) => sessions.close(sessionId))).pipe(
+          Effect.asVoid,
+          Effect.mapError(toPlatformError),
+        ),
+    );
+
+    const execSync = Effect.fn("SealantClient.execSync")(function* (
+      workspaceId: string,
+      argv: readonly string[],
+      options?: PersonExecOptions,
+    ) {
+      const [executable, ...args] = argv;
+      if (executable === undefined || executable === "") {
+        return yield* platformFailure("invalid_argv", "execSync needs at least the executable.");
+      }
+      const commands = [
+        { executable, args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) },
+      ];
+      const user = options?.user;
+      const answered = yield* asOwner(
+        Effect.flatMap(Workspaces, (workspaces) =>
+          user === undefined
+            ? workspaces.execSync(workspaceId, { commands })
+            : workspaces.execSyncAsUser(workspaceId, { commands, user: user.name }),
+        ),
+      ).pipe(Effect.mapError(toPlatformError), Effect.mapError(personProcessRefusal));
+      // As for `exec`: a run that did not complete means its exit code cannot be trusted.
+      if (answered.run.status !== "completed") {
+        return yield* platformFailure(
+          "exec_failed",
+          `Workspace exec run ${answered.run.runId} did not complete: ${answered.run.errorMessage ?? `it is ${answered.run.status}`}`,
+        );
+      }
+      const [result] = answered.results;
+      return {
+        exitCode: result?.exitCode ?? null,
+        stdout: result?.stdout ?? "",
+        stderr: result?.stderr ?? "",
+        truncated: result?.truncated ?? false,
+        runId: answered.run.runId,
+      } satisfies WorkspaceExecSyncReading;
+    });
+
     const exec = (workspace: Workspace, argv: readonly string[], options?: PersonExecOptions) => {
       return withProcessUser(options, (sdkOptions) =>
         wrap(() => workspace.exec(argv, sdkOptions)),
@@ -1224,8 +1367,11 @@ const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
       const workspace = yield* wrap(() => sealant.workspaces.get(workspaceId));
       const range = `${base}..${head}`;
       const unified = yield* wrap(() => workspace.exec(["git", "diff", range]));
-      // `--numstat` gives exact per-file counts (tab-separated: adds, dels, path).
-      const numstat = yield* wrap(() => workspace.exec(["git", "diff", "--numstat", range]));
+      // `--numstat` gives exact per-file counts (tab-separated: adds, dels, path), in one request;
+      // a change too wide for its bound is read whole through the run's record instead.
+      const numstatArgv = ["git", "diff", "--numstat", range];
+      const short = yield* execSync(workspaceId, numstatArgv);
+      const numstat = short.truncated ? yield* wrap(() => workspace.exec(numstatArgv)) : short;
       const files = numstat.stdout
         .split("\n")
         .map((line) => line.trim())
@@ -1366,7 +1512,7 @@ const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
         } satisfies WorkspacePackageResolution;
       }).pipe(Effect.provideContext(apiContext), Effect.mapError(toPlatformError));
 
-    return {
+    const client = {
       createWorkspace,
       findWorkspaceByKey,
       fenceWorkspaceCreate,
@@ -1392,6 +1538,10 @@ const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
       expireWorkspace,
       getSession,
       sessionOutput,
+      sessionStatus,
+      attachSession,
+      closeSession,
+      execSync,
       exec,
       bindWorkspace,
       diffCommits,
@@ -1404,6 +1554,7 @@ const makeUserClient = (env: SealantEnvShape, ownerUserIdInput: string) =>
       connectionCheck,
       resolveWorkspacePackage,
     } satisfies SealantClientShape;
+    return { client, facade: sealant };
   });
 
 // ─── Per-user clients ────────────────────────────────────────────────────────
@@ -1572,47 +1723,53 @@ const toSshKey = (wire: {
   createdAt: wire.createdAt,
 });
 
+/** One Sealant user's client, and the facade it holds for the object model. */
+interface UserClient {
+  readonly client: SealantClientShape;
+  readonly facade: Sealant;
+}
+
 export const SealantClientsLive: Layer.Layer<
   SealantClients,
   never,
-  SealantEnv | SealantIdentityStore
+  SealantEnv | SealantIdentityStore | SdkServices
 > = Layer.effect(
   SealantClients,
   Effect.gen(function* () {
     const env = yield* SealantEnv;
     const identities = yield* SealantIdentityStore;
+    // The SDK's Effect services, one instance for the process: every flat call below runs on it,
+    // for whichever owner it names. Exactly these three: a context captured whole here would
+    // carry the layer's own scope and span over the caller's, and a session attached in it
+    // would live as long as the server instead of as long as its caller's scope.
+    const sdk: Context.Context<SdkServices> = Context.make(
+      SealantApiClient,
+      yield* SealantApiClient,
+    ).pipe(Context.add(Workspaces, yield* Workspaces), Context.add(Sessions, yield* Sessions));
     const scope = yield* Effect.scope;
 
-    // The service-level client: provisions users. Bound to no owner on purpose.
-    const adminConfig = publicConfigOf(env);
+    // The service-level facade: features, image keys, runtimes and Boat accounts, which the SDK
+    // composes only on its facade. Bound to no owner on purpose.
     const admin = yield* Effect.acquireRelease(
-      Effect.sync(() => new Sealant(adminConfig)),
+      Effect.sync(() => new Sealant(publicConfigOf(env))),
       (client) => Effect.promise(() => client.close()),
     );
-    const adminContext = yield* Layer.build(
-      sealantApiClientLayer(resolveInternalConfig(adminConfig)),
-    );
+    const adminContext = sdk;
 
-    // Per-Sealant-user clients, built once for the process. A failed build is
-    // not kept, so a transient outage at first use does not poison the user.
-    const clients = new Map<string, SealantClientShape>();
-    const building = new Map<string, Effect.Effect<SealantClientShape, SealantPlatformError>>();
-    const clientFor = Effect.fnUntraced(function* (sealantUserId: string) {
-      const ready = clients.get(sealantUserId);
-      if (ready !== undefined) return ready;
-      const inFlight = building.get(sealantUserId);
-      if (inFlight !== undefined) return yield* inFlight;
-      const build = makeUserClient(env, sealantUserId).pipe(
-        Effect.mapError(toPlatformError),
-        Effect.provideService(Scope.Scope, scope),
-        Effect.tap((client) => Effect.sync(() => clients.set(sealantUserId, client))),
-        Effect.ensuring(Effect.sync(() => building.delete(sealantUserId))),
-        Effect.cached,
-        Effect.flatten,
-      );
-      building.set(sealantUserId, build);
-      return yield* build;
-    });
+    // Per-Sealant-user clients, built once for the process and released with it: concurrent first
+    // calls for one user share one build. Building one never fails, so nothing failed is kept.
+    // Each holds a facade only for the handles (workspaces, runs, sessions) long-lived session
+    // fibers keep, which an idle release would close under them; its HTTP calls run on `sdk`.
+    const clients = yield* Cache.makeWith(
+      (sealantUserId: string) =>
+        makeUserClient(env, sdk, sealantUserId).pipe(Effect.provideService(Scope.Scope, scope)),
+      {
+        // One entry per person the server acts for; nothing is evicted before the process ends.
+        capacity: Number.MAX_SAFE_INTEGER,
+        timeToLive: (exit) => (Exit.isFailure(exit) ? Duration.zero : Duration.infinity),
+      },
+    );
+    const clientFor = (sealantUserId: string) => Cache.get(clients, sealantUserId);
 
     const sealantUserIdFor = Effect.fnUntraced(function* (userId: string) {
       const recorded = yield* identities.sealantUserId(userId);
@@ -1621,7 +1778,10 @@ export const SealantClientsLive: Layer.Layer<
       if (user === null) {
         return yield* platformFailure("UNKNOWN_USER", `Mend user ${userId} does not exist`);
       }
-      const ensured = yield* wrap(() => admin.users.ensure({ email: user.email, name: user.name }));
+      const ensured = yield* ensureUserOp({ email: user.email, name: user.name }).pipe(
+        Effect.provideContext(sdk),
+        Effect.mapError(toPlatformError),
+      );
       yield* identities.record(userId, ensured.userId);
       yield* Effect.logInfo("sealant identity: mapped user").pipe(
         Effect.annotateLogs({
@@ -1635,7 +1795,7 @@ export const SealantClientsLive: Layer.Layer<
 
     const forUser = Effect.fnUntraced(function* (userId: string) {
       const sealantUserId = yield* sealantUserIdFor(userId);
-      return yield* clientFor(sealantUserId);
+      return (yield* clientFor(sealantUserId)).client;
     });
 
     const forPrincipal = Effect.fnUntraced(function* () {
@@ -1869,26 +2029,6 @@ export const SealantClientsLive: Layer.Layer<
       };
     };
 
-    // One facade per Sealant user for reads the Effect core does not carry (`inspectImage`),
-    // made on first use and kept for the process.
-    const facades = new Map<string, Sealant>();
-    const facadeFor = (sealantUserId: string) =>
-      Effect.suspend(() => {
-        const known = facades.get(sealantUserId);
-        if (known !== undefined) return Effect.succeed(known);
-        return Effect.acquireRelease(
-          Effect.sync(() => {
-            const made = new Sealant(publicConfigOf(env, sealantUserId));
-            facades.set(sealantUserId, made);
-            return made;
-          }),
-          (client) =>
-            Effect.promise(() => client.close()).pipe(
-              Effect.ensuring(Effect.sync(() => facades.delete(sealantUserId))),
-            ),
-        ).pipe(Effect.provideService(Scope.Scope, scope));
-      });
-
     const imageKey = (options: CreateOptions) =>
       Effect.try({ try: () => admin.workspaces.imageKey(options), catch: toPlatformError });
 
@@ -1896,7 +2036,8 @@ export const SealantClientsLive: Layer.Layer<
       userId: string,
       options: CreateOptions,
     ) {
-      const facade = yield* facadeFor(yield* sealantUserIdFor(userId));
+      // The user's own facade: `inspectImage` plans the create exactly as that user's create would.
+      const { facade } = yield* clientFor(yield* sealantUserIdFor(userId));
       return yield* wrap(() => facade.workspaces.inspectImage(options));
     });
 
@@ -1912,12 +2053,16 @@ export const SealantClientsLive: Layer.Layer<
 
     const bindPerson = Effect.fnUntraced(function* (userId: string, person: PersonBindingInput) {
       const sealantUserId = yield* sealantUserIdFor(userId);
-      return yield* wrap(() => admin.users.bindPerson(sealantUserId, person)).pipe(
+      return yield* bindUserPersonOp(sealantUserId, {
+        id: person.id,
+        uid: person.uid,
+        home: person.home,
+      }).pipe(
+        Effect.provideContext(sdk),
         Effect.as("bound" as const),
-        Effect.catchIf(
-          (error) => error.status === 409,
-          () => Effect.succeed("refused" as const),
-        ),
+        // sealant holds another binding: a different one for this user, or this person's for another.
+        Effect.catchTag("UserPersonConflictError", () => Effect.succeed("refused" as const)),
+        Effect.mapError(toPlatformError),
       );
     });
 
@@ -1958,9 +2103,9 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
   Effect.gen(function* () {
     const clients = yield* SealantClients;
     const current = clients.forPrincipal();
-    const via = <A, R = never>(
-      call: (client: SealantClientShape) => Effect.Effect<A, SealantPlatformError, R>,
-    ): Effect.Effect<A, SealantPlatformError, R> => Effect.flatMap(current, call);
+    const via = <A, E = SealantPlatformError, R = never>(
+      call: (client: SealantClientShape) => Effect.Effect<A, E | SealantPlatformError, R>,
+    ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
     const viaStream = <A>(
       call: (client: SealantClientShape) => Stream.Stream<A, SealantPlatformError>,
     ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
@@ -2000,6 +2145,12 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
         via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
       getSession: (workspace, sessionId) => via((c) => c.getSession(workspace, sessionId)),
       sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
+      sessionStatus: (workspaceId, sessionId) =>
+        via((c) => c.sessionStatus(workspaceId, sessionId)),
+      attachSession: (workspaceId, sessionId, options) =>
+        via((c) => c.attachSession(workspaceId, sessionId, options)),
+      closeSession: (workspaceId, sessionId) => via((c) => c.closeSession(workspaceId, sessionId)),
+      execSync: (workspaceId, argv, options) => via((c) => c.execSync(workspaceId, argv, options)),
       exec: (workspace, argv, options) => via((c) => c.exec(workspace, argv, options)),
       bindWorkspace: (workspace, options) => via((c) => c.bindWorkspace(workspace, options)),
       diffCommits: (workspaceId, base, head) => via((c) => c.diffCommits(workspaceId, base, head)),
@@ -2046,7 +2197,11 @@ export const SealantLiveFromEnv: Layer.Layer<
   SealantClient | SealantClients,
   Config.ConfigError,
   SealantIdentityStore
-> = SealantClientLive.pipe(Layer.provideMerge(SealantClientsLive), Layer.provide(SealantEnv.layer));
+> = SealantClientLive.pipe(
+  Layer.provideMerge(SealantClientsLive),
+  Layer.provide(SealantSdkLayer),
+  Layer.provide(SealantEnv.layer),
+);
 
 /**
  * The facade's `true` means the chosen default, which sealant resolves the name `default` to; the

@@ -123,7 +123,7 @@ import type { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../mend-mcp/caller.ts";
 import { mcpPersonOf } from "../mend-mcp/personal.ts";
 import { personPlacesOf } from "../person-deliveries.ts";
-import { ProtocolHost } from "../protocol-host.ts";
+import { ProtocolHost, protocolPipeOf } from "../protocol-host.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
 import {
@@ -1280,7 +1280,7 @@ const build = Effect.gen(function* () {
                         );
                       const native = yield* protocolHost.prepareHistoryReplacement({
                         process,
-                        pipe,
+                        pipe: protocolPipeOf(sealant, workspaceId, pipe.id),
                         cwd: "/workspace/repo",
                         permissionMode: "bypass",
                         model: boundary.selection.model ?? undefined,

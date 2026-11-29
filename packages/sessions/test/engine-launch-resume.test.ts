@@ -22,7 +22,7 @@ import {
 describe("SessionEngine", () => {
   it("brings an ask session back asking: resume, follow-up and a relaunch that names no mode", async () => {
     const created: CreateOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     const authors: Array<string | null> = [];
     const permissionModes: Array<"bypass" | "ask"> = [];
@@ -104,7 +104,7 @@ describe("SessionEngine", () => {
 
   it("resumes a claude ask session without the bypass flag", async () => {
     const created: CreateOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     const permissionModes: Array<"bypass" | "ask"> = [];
     await withEngine(
@@ -146,7 +146,7 @@ describe("SessionEngine", () => {
 
   it("resumes a bypass session as bypass", async () => {
     const created: CreateOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     const permissionModes: Array<"bypass" | "ask"> = [];
     await withEngine(
@@ -185,7 +185,7 @@ describe("SessionEngine", () => {
 
   it("settles a stop with the summary it was given: the idle stop's words", async () => {
     const created: CreateOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     await withEngine(
       (world, tmp) =>
@@ -232,7 +232,7 @@ describe("SessionEngine", () => {
     const created: CreateOptions[] = [];
     const stopped: string[] = [];
     const openedOptions: SessionOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     await withEngine(
       (world, tmp) =>
@@ -263,7 +263,7 @@ describe("SessionEngine", () => {
           expect(stopped).toEqual([]);
           expect(world.processes.get(shell.id)?.exitedAt).toBeNull();
           expect(attached).toHaveLength(2);
-          expect(attached[1]?.mode).toBe("pipe");
+          expect(attached[1]?.sessionId).toBe(attached[1]?.process.sealantSessionId);
           expect(attached[1]?.process.kind).toBe("agent-protocol");
           expect(attached[1]?.process.sealantWorkspaceId).toBe(shell.sealantWorkspaceId);
         }),
@@ -286,7 +286,7 @@ describe("SessionEngine", () => {
   it("honors a fresh protocol resume while a shell retains the old workspace", async () => {
     const created: CreateOptions[] = [];
     const stopped: string[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     await withEngine(
       (world, tmp) =>
@@ -336,7 +336,7 @@ describe("SessionEngine", () => {
       const stopped: string[] = [];
       const spawned: ReadonlyArray<string>[] = [];
       const execCalls: ReadonlyArray<string>[] = [];
-      const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+      const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
       const submitted: string[] = [];
       const { world, tmp, untilChanged, changed } = yield* signalledFixture("mend-launch-test-");
       // Every exec the engine ran wakes `untilChanged`: the settle-path harvest runs forked.
@@ -432,7 +432,7 @@ describe("SessionEngine", () => {
   it("falls back to a fresh protocol launch when the retained workspace disappears", async () => {
     const created: CreateOptions[] = [];
     const stopped: string[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     let simulateDisappearance = false;
     let workspaceLookups = 0;

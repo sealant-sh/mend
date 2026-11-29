@@ -15,7 +15,7 @@ import {
 
 /** The recording host, keeping the hooks the engine attached each process with. */
 const hostKeepingHooks = (
-  attached: Array<{ readonly process: SessionProcess; readonly mode: string }>,
+  attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }>,
   hooks: Array<ProtocolHostHooks>,
 ) =>
   Layer.effect(
@@ -40,7 +40,7 @@ const hostKeepingHooks = (
 describe("a conversation turn's checkpoint", () => {
   /** Starts a Codex conversation, ends `turn` as Codex would, and returns the chain. */
   const endTurn = (turnsOf: (process: SessionProcess) => ReadonlyArray<AgentTurn>) => {
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const hooks: Array<ProtocolHostHooks> = [];
     const turns: Array<AgentTurn> = [];
     return withEngine(

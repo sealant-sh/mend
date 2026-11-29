@@ -2695,7 +2695,8 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         const created: Array<CreateOptions> = [];
         const memory = makeMemoryCaptureStore();
         const observed = yield* observedWorld;
-        const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+        const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> =
+          [];
         const submitted = yield* watchedList<string>();
         yield* withPreparedEngineEffect(
           (world, tmp) => setup(tmp, world),
@@ -2812,7 +2813,8 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         const created: Array<CreateOptions> = [];
         const memory = makeMemoryCaptureStore();
         const observed = yield* observedWorld;
-        const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+        const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> =
+          [];
         const submitted: string[] = [];
         yield* withPreparedEngineEffect(
           (world, tmp) => setup(tmp, world),

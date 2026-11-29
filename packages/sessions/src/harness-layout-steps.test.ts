@@ -131,6 +131,7 @@ const workspace: Workspace = {
   },
   harness: { run: never, start: never, session: never },
   exec: never,
+  execSync: never,
   bind: async () => [],
   capture: { flush: never, status: never, replan: never },
   sessions: { open: never, get: never, list: async () => [] },

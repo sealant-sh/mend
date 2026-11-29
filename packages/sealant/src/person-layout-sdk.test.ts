@@ -17,6 +17,7 @@ import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout-live.ts";
 import { type CaptureOwnerMap, PersonLayoutPlatform } from "./person-layout.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 interface Received {
   readonly method: string;
@@ -183,7 +184,7 @@ beforeEach(() => {
 /** The live platform on the live clients, as the server composes them. */
 const live = () =>
   PersonLayoutPlatformLive.pipe(
-    Layer.provide(SealantClientsLive),
+    Layer.provide(SealantClientsLive.pipe(Layer.provide(SealantSdkLayer))),
     Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
     Layer.provide(
       Layer.succeed(SealantIdentityStore, {

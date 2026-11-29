@@ -9,6 +9,7 @@ import type { ConnectAccountInput } from "./accounts.ts";
 import { SealantClients, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 interface Posted {
   readonly body: unknown;
@@ -128,6 +129,7 @@ const connect = (input: Omit<ConnectAccountInput, "secret">) =>
     }).pipe(
       Effect.provide(
         SealantClientsLive.pipe(
+          Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(
             Layer.succeed(SealantIdentityStore, {
@@ -253,6 +255,7 @@ const disconnect = (id: string) =>
     }).pipe(
       Effect.provide(
         SealantClientsLive.pipe(
+          Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(
             Layer.succeed(SealantIdentityStore, {

@@ -40,6 +40,7 @@ import {
   type PlacedLogin,
   SealantClients,
   SealantClientsLive,
+  SealantSdkLayer,
   SealantEnv,
   SealantIdentityStore,
   sealantRequestPriority,
@@ -48,6 +49,7 @@ import {
 } from "@mend/sealant";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { SealantApiError, type InteractiveSession } from "@sealant/sdk";
+import { SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
 import {
   Cause,
   Deferred,
@@ -63,11 +65,12 @@ import {
   Schema,
   Stream,
 } from "effect";
-import { describe, expect, it as httpIt, vi } from "vitest";
+import { describe, expect, vi } from "vitest";
 
 import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
 import {
   ProtocolHost,
+  type ProtocolPipe,
   ProtocolHostLive,
   STREAMED_ITEM_WRITE_DELAY,
   type MessageSendError,
@@ -76,6 +79,7 @@ import {
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import { makePipe, PeerRequest } from "./support/codex-peer.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
+import { pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
 
 const now = () => new Date();
@@ -754,7 +758,7 @@ const once = (effect: Effect.Effect<void>): Effect.Effect<void> => {
   });
 };
 
-const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
+const attachCodexOn = (host: ProtocolHost["Service"], pipe: ProtocolPipe) =>
   host.attach({
     process: agentProcess,
     pipe,
@@ -763,6 +767,9 @@ const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
     launchedWithLoginOf: "owner-1",
     hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
   });
+
+const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
+  attachCodexOn(host, pipeOf(pipe));
 
 const autonomousStarted = {
   method: "turn/started",
@@ -798,7 +805,7 @@ it.effect("holds a rollback candidate without publishing readiness or dispatchin
     const host = yield* ProtocolHost;
     yield* host.attach({
       process: agentProcess,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "user-1",
@@ -827,7 +834,7 @@ it.effect("refuses a native replacement that reuses its source identity without 
       host
         .prepareHistoryReplacement?.({
           process: agentProcess,
-          pipe: peer.pipe,
+          pipe: pipeOf(peer.pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: "user-1",
@@ -853,7 +860,7 @@ it.effect("refuses a different candidate identity before committing rollback pub
     const host = yield* ProtocolHost;
     yield* host.attach({
       process: agentProcess,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "user-1",
@@ -892,7 +899,7 @@ it.effect("retains a stopped verified candidate without reopening its dispatch g
     const host = yield* ProtocolHost;
     yield* host.attach({
       process: agentProcess,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "user-1",
@@ -969,7 +976,7 @@ it.effect("seals the origin before dispatching the first queued prompt", () => {
     const host = yield* ProtocolHost;
     yield* host.attach({
       process: agentProcess,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "user-1",
@@ -1027,7 +1034,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
           const host = yield* ProtocolHost;
           yield* host.attach({
             process: agentProcess,
-            pipe: peer.pipe,
+            pipe: pipeOf(peer.pipe),
             cwd: "/workspace/repo",
             permissionMode: "bypass",
             launchedWithLoginOf: "user-1",
@@ -1053,7 +1060,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
       const host = yield* ProtocolHost;
       yield* host.attach({
         process: agentProcess,
-        pipe: peer.pipe,
+        pipe: pipeOf(peer.pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "user-1",
@@ -1091,7 +1098,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
       const host = yield* ProtocolHost;
       yield* host.attach({
         process: agentProcess,
-        pipe: peer.pipe,
+        pipe: pipeOf(peer.pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "user-1",
@@ -1190,7 +1197,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           const host = yield* ProtocolHost;
           yield* host.attach({
             process: previous,
-            pipe: peer.pipe,
+            pipe: pipeOf(peer.pipe),
             cwd: "/repo",
             permissionMode: "ask",
             model: "chosen",
@@ -1208,7 +1215,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
                   yield* host.detachForHandOver(previous.id);
                   yield* host.attach({
                     process: successor,
-                    pipe: next.pipe,
+                    pipe: pipeOf(next.pipe),
                     cwd: "/repo",
                     permissionMode: "ask",
                     model: "chosen",
@@ -1246,7 +1253,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* ProtocolHost;
       yield* host.attach({
         process: agentProcess,
-        pipe,
+        pipe: pipeOf(pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "owner-1",
@@ -1296,7 +1303,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   ) =>
     host.attach({
       process: agentProcess,
-      pipe,
+      pipe: pipeOf(pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "owner-1",
@@ -1370,103 +1377,46 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
-  it.effect("retries a budget-refused follow-up without failing or delivering it twice", () => {
+  it.effect("sends turns over the one attachment it holds, and lets it go on detach", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b"]);
-    let refusals = 0;
-    const attemptedInputs: string[] = [];
-    const pipe: InteractiveSession = {
-      ...peer.pipe,
-      send: (bytes) => {
-        const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
-        if (text.includes("second")) {
-          expect(sealantRequestPriority()).toBe("interactive");
-          attemptedInputs.push(text);
-        }
-        if (text.includes("second") && refusals < 2) {
-          refusals += 1;
-          return Promise.reject(
-            new SealantApiError("Budget reached. Retry in 1s.", {
-              code: "BudgetExceededError",
-            }),
-          );
-        }
-        return peer.pipe.send(bytes);
-      },
-    };
+    const attachments = { opened: 0, released: 0 };
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
-      yield* attachCodex(host, pipe);
+      yield* attachCodexOn(host, pipeOf(peer.pipe, attachments));
       yield* submit(host, "first");
       peer.push({
         method: "turn/completed",
         params: { threadId: "thread-1", turn: { id: "turn-a", status: "completed" } },
       });
       yield* waitUntil(() => turnWith(world, "first")?.status === "completed");
-      const second = yield* submit(host, "second").pipe(Effect.exit, Effect.forkChild);
-      yield* waitUntil(() => refusals === 1);
-      expect(turnWith(world, "second")?.error).toBeNull();
-      yield* TestClock.adjust("1 second");
-      yield* TestClock.adjust("2 seconds");
-      yield* Fiber.join(second);
-      expect(refusals).toBe(2);
-      expect(attemptedInputs).toHaveLength(3);
-      expect(new Set(attemptedInputs).size).toBe(1);
+      yield* submit(host, "second");
       expect(turnWith(world, "second")).toMatchObject({
         status: "running",
         providerTurnId: "turn-b",
-        error: null,
       });
-      expect(startsWith(peer, "second")).toBe(1);
+      // Every turn, and the handshake before them, went over the attachment the host opened.
+      expect(attachments).toEqual({ opened: 1, released: 0 });
       yield* host.detach(processId);
+      expect(attachments).toEqual({ opened: 1, released: 1 });
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
-  it.effect("stops retrying a budget refusal when the process detaches", () => {
-    const world = makeConversationWorld();
-    const peer = makePipe(["turn-a"]);
-    let attempts = 0;
-    const pipe: InteractiveSession = {
-      ...peer.pipe,
-      send: (bytes) => {
-        const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
-        if (text.includes('"method":"turn/start"')) {
-          attempts += 1;
-          return Promise.reject(
-            new SealantApiError("Budget reached.", { code: "BudgetExceededError" }),
-          );
-        }
-        return peer.pipe.send(bytes);
-      },
-    };
-    return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
-      yield* attachCodex(host, pipe);
-      const sending = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
-      yield* waitUntil(() => attempts === 1);
-      yield* host.detach(processId);
-      yield* TestClock.adjust("2 seconds");
-      yield* Fiber.join(sending);
-      expect(attempts).toBe(1);
-      expect(turnStarts(peer)).toBe(0);
-    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
-  });
-
-  it.effect("reports a persistent budget refusal without claiming delivery was uncertain", () => {
+  it.effect("fails a turn the platform refused because the agent's session had ended", () => {
     const world = makeConversationWorld();
     const peer = makePipe([]);
-    let attempts = 0;
+    const ended = new SessionEndedError({
+      sessionId: peer.pipe.id,
+      ended: { status: "exited", exitCode: 0 },
+    });
+    let refused = 0;
     const pipe: InteractiveSession = {
       ...peer.pipe,
       send: (bytes) => {
         const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
         if (text.includes('"method":"turn/start"')) {
-          attempts += 1;
-          return Promise.reject(
-            new SealantApiError("Budget reached. Nothing was written.", {
-              code: "BudgetExceededError",
-            }),
-          );
+          refused += 1;
+          return Promise.reject(ended);
         }
         return peer.pipe.send(bytes);
       },
@@ -1474,18 +1424,61 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
       yield* attachCodex(host, pipe);
-      const sending = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
-      yield* waitUntil(() => attempts === 1);
-      yield* TestClock.adjust("60 seconds");
-      yield* Fiber.join(sending);
-      expect(attempts).toBe(61);
+      yield* submit(host, "first").pipe(Effect.exit);
+      // Refused once, and said so: nothing reached the agent, so nothing is unconfirmed.
+      expect(refused).toBe(1);
       expect(turnWith(world, "first")).toMatchObject({
         status: "failed",
-        error:
-          "The platform refused this turn before it reached the agent: Budget reached. Nothing was written.",
+        error: `The platform refused this turn before it reached the agent: ${ended.message}`,
       });
       expect(turnStarts(peer)).toBe(0);
       yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
+  it.effect("ends the process, and its running turn, when its attachment cannot be kept", () => {
+    const world = makeConversationWorld();
+    const peer = makePipe(["turn-a"]);
+    const cut = Deferred.makeUnsafe<void>();
+    const attachments = { opened: 0, released: 0 };
+    let hungUp = 0;
+    const base = pipeOf(peer.pipe, attachments);
+    // The socket was cut more times in a row than the SDK reconnects for.
+    const pipe: ProtocolPipe = {
+      ...base,
+      close: Effect.sync(() => {
+        hungUp += 1;
+      }),
+      attach: (from) =>
+        Effect.map(base.attach(from), (attached) => ({
+          ...attached,
+          output: attached.output.pipe(
+            Stream.merge(
+              Stream.fromEffect(Deferred.await(cut)).pipe(
+                Stream.flatMap(() =>
+                  Stream.fail(
+                    new SessionAttachError({
+                      sessionId: peer.pipe.id,
+                      message: "The attach socket was cut 8 times in a row without output.",
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        })),
+    };
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* attachCodexOn(host, pipe);
+      yield* submit(host, "first");
+      expect(turnWith(world, "first")).toMatchObject({ status: "running" });
+      yield* Deferred.succeed(cut, undefined);
+      yield* waitUntil(() => turnWith(world, "first")?.status === "cancelled");
+      // Not hosted and deaf: the process is gone, its socket let go and its session hung up.
+      expect(yield* host.has(processId)).toBe(false);
+      expect(attachments).toEqual({ opened: 1, released: 1 });
+      expect(hungUp).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
@@ -1920,7 +1913,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* Fiber.join(first);
       for (
         let attempt = 0;
-        attempt < 50 && turnWith(world, "second")?.status !== "running";
+        attempt < 50 && turnWith(world, "second")?.providerTurnId !== "turn-b";
         attempt += 1
       ) {
         yield* TestClock.adjust("1 second");
@@ -1956,7 +1949,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           yield* host
             .attach({
               process: successor,
-              pipe: next.pipe,
+              pipe: pipeOf(next.pipe),
               cwd: "/workspace/repo",
               permissionMode: "bypass",
               launchedWithLoginOf: "owner-1",
@@ -2007,7 +2000,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           yield* host
             .attach({
               process: successor,
-              pipe: next.pipe,
+              pipe: pipeOf(next.pipe),
               cwd: "/workspace/repo",
               permissionMode: "bypass",
               launchedWithLoginOf: "owner-1",
@@ -2326,7 +2319,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const input = {
           // Rehydrate addresses the surviving thread by its durable id.
           process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-          pipe,
+          pipe: pipeOf(pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass" as const,
           // Mend cannot say whose workspace it is: the turns it sends say no payer.
@@ -2383,7 +2376,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* ProtocolHost;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-        pipe,
+        pipe: pipeOf(pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: null,
@@ -2409,7 +2402,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const host = yield* ProtocolHost;
         yield* host.attach({
           process: agentProcess,
-          pipe,
+          pipe: pipeOf(pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: "owner-1",
@@ -2448,7 +2441,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const host = yield* ProtocolHost;
         yield* host.attach({
           process: new SessionProcess({ ...agentProcess, harness: "claude", label: "claude" }),
-          pipe: claude.pipe,
+          pipe: pipeOf(claude.pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: "owner-1",
@@ -2524,7 +2517,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* ProtocolHost;
       yield* host.attach({
         process: agentProcess,
-        pipe,
+        pipe: pipeOf(pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "owner-1",
@@ -2554,7 +2547,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   ) =>
     host.rehydrate({
       process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-      pipe,
+      pipe: pipeOf(pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       model: "gpt-test",
@@ -2933,7 +2926,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         yield* host
           .attach({
             process: successor,
-            pipe: next.pipe,
+            pipe: pipeOf(next.pipe),
             cwd: "/workspace/repo",
             permissionMode: "bypass",
             launchedWithLoginOf: "owner-1",
@@ -3354,7 +3347,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* attachCodex(host, original.pipe);
       yield* host.attach({
         process: other,
-        pipe: newer.pipe,
+        pipe: pipeOf(newer.pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "owner-1",
@@ -3428,7 +3421,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* ProtocolHost;
       yield* host.attach({
         process: agentProcess,
-        pipe: peer.pipe,
+        pipe: pipeOf(peer.pipe),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: "owner-1",
@@ -3458,7 +3451,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   ) =>
     host.attach({
       process: claudeProcess,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "owner-1",
@@ -4091,7 +4084,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           const host = yield* ProtocolHost;
           yield* host.rehydrate({
             process: new SessionProcess({ ...claudeProcess, providerSessionId: "claude-session" }),
-            pipe: replay.pipe,
+            pipe: pipeOf(replay.pipe),
             cwd: "/workspace/repo",
             permissionMode: "bypass",
             launchedWithLoginOf: "owner-1",
@@ -4163,7 +4156,7 @@ describe("ProtocolHost native Plan file permissions", () => {
           const host = yield* ProtocolHost;
           yield* host.attach({
             process: claudeProcess,
-            pipe: peer.pipe,
+            pipe: pipeOf(peer.pipe),
             cwd: "/workspace/repo",
             permissionMode: stance,
             launchedWithLoginOf: "owner-1",
@@ -4217,7 +4210,7 @@ describe("ProtocolHost native Plan file permissions", () => {
         const host = yield* ProtocolHost;
         yield* host.rehydrate({
           process: claudeProcess,
-          pipe: peer.pipe,
+          pipe: pipeOf(peer.pipe),
           cwd: "/workspace/repo",
           permissionMode: "ask",
           launchedWithLoginOf: "owner-1",
@@ -4577,321 +4570,6 @@ it.effect("a failed protocol handshake aborts its reader before a new start", ()
   }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
 });
 
-httpIt(
-  "public SDK HTTP keeps active protocol and record reads interactive, then demotes and recovers from idle refusal",
-  async () => {
-    const world = makeConversationWorld();
-    const requests: Array<{ path: string; priority: string | undefined; at: number }> = [];
-    const frames: Array<{ sequence: string; dataBase64: string }> = [];
-    const delivered: string[] = [];
-    let normalExhausted = false;
-    let recordEnded = false;
-    let turnNumber = 0;
-    const push = (frame: unknown) =>
-      frames.push({
-        sequence: String(frames.length),
-        dataBase64: Buffer.from(`${JSON.stringify(frame)}\n`).toString("base64"),
-      });
-    const date = "2026-11-06T00:00:00.000Z";
-    const wireRun = {
-      runId: "run-1",
-      workspaceId: "ws-1",
-      ownerUserId: "owner-1",
-      harnessId: "codex",
-      mode: "interactive",
-      status: "running",
-      createdAt: date,
-      updatedAt: date,
-    };
-    const server = createServer((request, response) => {
-      // A failed handler rejects unhandled, which fails the test run.
-      void (async () => {
-        const url = new URL(request.url ?? "/", "http://localhost");
-        const path = url.pathname;
-        const header = request.headers["x-sealant-request-priority"];
-        const priority = typeof header === "string" ? header : undefined;
-        requests.push({ path, priority, at: Date.now() });
-        const json = (value: unknown, status = 200) => {
-          response.writeHead(status, {
-            "content-type": "application/json",
-            ...(status === 429 ? { "retry-after": "1" } : {}),
-          });
-          response.end(JSON.stringify(value));
-        };
-        if (normalExhausted && priority !== "interactive")
-          return json(
-            {
-              _tag: "BudgetExceededError",
-              message: "normal owner allowance exhausted",
-              budget: "serviceOwnerRequestsPerMinute",
-              limit: 4800,
-              retryAfterSeconds: 1,
-              refusal: { phase: "before-work", bucket: "owner" },
-            },
-            429,
-          );
-        if (path === "/v1/workspaces/ws-1")
-          return json({
-            workspaceId: "ws-1",
-            name: "test",
-            ownerUserId: "owner-1",
-            status: "ready",
-            createdAt: date,
-            updatedAt: date,
-            spec: { harness: { id: "codex" } },
-          });
-        if (path === "/v1/sessions/sealant-session-1")
-          return json({
-            sessionId: "sealant-session-1",
-            workspaceId: "ws-1",
-            runId: "run-1",
-            ownerUserId: "owner-1",
-            mode: "pipe",
-            status: "running",
-            argv: ["codex"],
-            cols: 80,
-            rows: 24,
-            outputHighWater: "0",
-            createdAt: date,
-          });
-        if (path === "/v1/sessions/idle-session")
-          return json({
-            sessionId: "idle-session",
-            workspaceId: "ws-1",
-            runId: "idle-run",
-            ownerUserId: "owner-1",
-            mode: "pipe",
-            status: "running",
-            argv: ["codex"],
-            cols: 80,
-            rows: 24,
-            outputHighWater: "0",
-            createdAt: date,
-          });
-        if (path.endsWith("/output/stream")) return json({ message: "poll fallback fixture" }, 503);
-        if (path.endsWith("/output")) {
-          const from = BigInt(url.searchParams.get("from") ?? "0");
-          return json({
-            sessionId: "sealant-session-1",
-            status: "running",
-            chunks: frames.filter((frame) => BigInt(frame.sequence) >= from),
-            nextFrom: String(frames.length),
-          });
-        }
-        if (path.endsWith("/input")) {
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) chunks.push(Buffer.from(chunk));
-          const payload = Schema.decodeUnknownSync(Schema.Struct({ dataBase64: Schema.String }))(
-            JSON.parse(Buffer.concat(chunks).toString()),
-          );
-          const rpc = Schema.decodeUnknownSync(PeerRequest)(
-            JSON.parse(Buffer.from(payload.dataBase64, "base64").toString()),
-          );
-          if (rpc.id !== undefined) {
-            switch (rpc.method) {
-              case "model/list":
-                push({
-                  id: rpc.id,
-                  result: {
-                    data: [
-                      {
-                        id: "gpt-test",
-                        model: "gpt-test",
-                        isDefault: true,
-                        defaultReasoningEffort: "medium",
-                      },
-                    ],
-                    nextCursor: null,
-                  },
-                });
-                break;
-              case "thread/start":
-                push({ id: rpc.id, result: { thread: { id: "thread-1" } } });
-                break;
-              case "turn/start":
-                delivered.push(rpc.params?.input?.[0]?.text ?? "");
-                push({ id: rpc.id, result: { turn: { id: `http-turn-${++turnNumber}` } } });
-                break;
-              default:
-                push({ id: rpc.id, result: {} });
-            }
-          }
-          return json({ ok: true });
-        }
-        if (path === "/v1/runs/run-1")
-          return json({ ...wireRun, status: recordEnded ? "completed" : "running" });
-        if (path.endsWith("/timeline")) return json({ items: [] });
-        return json({ message: `unhandled ${path}` }, 404);
-      })();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address === "string") throw new Error("missing fixture address");
-    const clients = SealantClientsLive.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(SealantEnv, {
-            baseUrl: `http://127.0.0.1:${address.port}`,
-            serviceKey: Option.some(Redacted.make("fake-service-key")),
-          }),
-          Layer.succeed(SealantIdentityStore, {
-            sealantUserId: () => Effect.succeed("owner-1"),
-            user: () => Effect.succeed(null),
-            record: () => Effect.void,
-          }),
-        ),
-      ),
-    );
-    try {
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          const client = yield* Effect.flatMap(SealantClients, (all) => all.forUser("owner-1"));
-          const workspace = yield* client.getWorkspace("ws-1");
-          // Handles captured before the person sends must read priority at each dispatch.
-          const pipe = yield* client.getSession(workspace, "sealant-session-1");
-          const idlePipe = yield* client.getSession(workspace, "idle-session");
-          const run = yield* client.getRun("run-1");
-          normalExhausted = true;
-          const host = yield* ProtocolHost;
-          yield* attachCodex(host, pipe).pipe(withInteractiveSealant);
-          const first = yield* host
-            .submitTurn(sessionId, "first", "user-1")
-            .pipe(withInteractiveSealant);
-          expect(world.turns.get(first.id)?.status).toBe("running");
-          const idleReader = yield* Stream.fromAsyncIterable(
-            idlePipe.output(),
-            (cause) => cause,
-          ).pipe(Stream.runDrain, Effect.forkScoped);
-          expect(Exit.isFailure(yield* Fiber.await(idleReader))).toBe(true);
-          expect(
-            requests.find((r) => r.path === "/v1/sessions/idle-session/output/stream")?.priority,
-          ).toBe("normal");
-          const recordStart = requests.length;
-          const record = yield* client.recordStream(run).pipe(
-            Stream.runDrain,
-            withSealantRequestPriority(() => host.requestPriority(processId)),
-            Effect.forkScoped,
-          );
-          yield* waitUntil(() =>
-            requests.slice(recordStart).some((r) => r.path.endsWith("/timeline")),
-          );
-          expect(
-            requests
-              .slice(recordStart)
-              .filter((r) => r.path.endsWith("/timeline"))
-              .every((r) => r.priority === "interactive"),
-          ).toBe(true);
-          const idleStart = requests.length;
-          expect((yield* client.recordCommands(run).pipe(Effect.result))._tag).toBe("Failure");
-          // The commands read shares /timeline with the record stream, and the output and record
-          // pollers keep adding interactive requests, so the latest request need not be this one.
-          expect(
-            requests
-              .slice(idleStart)
-              .filter((r) => r.path.endsWith("/timeline") && r.priority !== "interactive")
-              .map((r) => r.priority),
-          ).toEqual(["normal"]);
-          push({
-            method: "turn/completed",
-            params: { threadId: "thread-1", turn: { id: "http-turn-1", status: "completed" } },
-          });
-          yield* waitUntil(() => world.turns.get(first.id)?.status === "completed");
-          yield* waitUntil(() =>
-            requests
-              .slice(idleStart)
-              .some((r) => r.path.endsWith("/timeline") && r.priority === "normal"),
-          );
-          expect(Exit.isFailure(yield* Fiber.await(record))).toBe(true);
-          yield* waitUntil(() =>
-            requests
-              .slice(idleStart)
-              .some((r) => r.path.endsWith("/output") && r.priority === "normal"),
-          );
-          // A refused idle poll must not kill the adapter before the next person sends.
-          const second = yield* host
-            .submitTurn(sessionId, "after-idle-refusal", "user-1")
-            .pipe(withInteractiveSealant);
-          expect(world.turns.get(second.id)?.status).toBe("running");
-          expect(delivered).toEqual(["first", "after-idle-refusal"]);
-          const refusal = requests
-            .slice(idleStart)
-            .find((r) => r.path.endsWith("/output") && r.priority === "normal");
-          const reconnected = requests.find(
-            (r) => r.path.endsWith("/output/stream") && r.at > (refusal?.at ?? Infinity),
-          );
-          expect(reconnected?.priority).toBe("interactive");
-          expect((reconnected?.at ?? 0) - (refusal?.at ?? 0)).toBeGreaterThanOrEqual(950);
-          const resumedRecordStart = requests.length;
-          const resumedRecord = yield* client.recordStream(run).pipe(
-            Stream.runDrain,
-            withSealantRequestPriority(() => host.requestPriority(processId)),
-            Effect.forkScoped,
-          );
-          yield* waitUntil(() =>
-            requests
-              .slice(resumedRecordStart)
-              .some((r) => r.path.endsWith("/timeline") && r.priority === "interactive"),
-          );
-          normalExhausted = false;
-          const completionStart = requests.length;
-          push({
-            method: "turn/completed",
-            params: { threadId: "thread-1", turn: { id: "http-turn-2", status: "completed" } },
-          });
-          yield* waitUntil(() => world.turns.get(second.id)?.status === "completed");
-          yield* waitUntil(() =>
-            requests
-              .slice(completionStart)
-              .some((r) => r.path.endsWith("/timeline") && r.priority === "normal"),
-          );
-          const normalRecordStart = requests.findIndex(
-            (r, index) =>
-              index >= completionStart && r.path.endsWith("/timeline") && r.priority === "normal",
-          );
-          recordEnded = true;
-          yield* Fiber.join(resumedRecord);
-          expect(
-            requests
-              .slice(normalRecordStart)
-              .filter((r) => r.path.endsWith("/timeline"))
-              .every((r) => r.priority === "normal"),
-          ).toBe(true);
-          normalExhausted = true;
-          const beforeStop = requests.length;
-          yield* waitUntil(() =>
-            requests
-              .slice(beforeStop)
-              .some((r) => r.path.endsWith("/output") && r.priority === "normal"),
-          );
-          yield* host.detach(processId);
-          expect(host.requestPriority(processId)).toBe("normal");
-          const stoppedAt = requests.length;
-          yield* Effect.sleep("1100 millis");
-          expect(requests.slice(stoppedAt).filter((r) => r.path.includes("/output"))).toEqual([]);
-          expect(
-            requests
-              .filter((r) => r.path.endsWith("/input"))
-              .every((r) => r.priority === "interactive"),
-          ).toBe(true);
-          console.log(JSON.stringify({ delivered, requests }, null, 2));
-        }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(hostLayer(world.layer), clients))),
-      );
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => {
-          if (error !== undefined) {
-            reject(error);
-            return;
-          }
-          resolve();
-        }),
-      );
-    }
-  },
-  15_000,
-);
-
 // Ordinary trigger: a child message arrives while the native fork's durable binding is pending.
 // Bootstrap can take seconds; this is part of every first send, not a timing-only edge case.
 it.effect(
@@ -4930,7 +4608,7 @@ it.effect(
       const attach = yield* host
         .attach({
           process: agentProcess,
-          pipe,
+          pipe: pipeOf(pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: "asker",

@@ -71,13 +71,18 @@ import {
 import {
   forkSealantBackground,
   type PlacedLogin,
+  type SealantClient,
   sealantRequestPriority,
   SealantPlatformError,
   type SealantRequestPriority,
   withSealantRequestPriority,
 } from "@mend/sealant";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { SealantApiError, SealantBudgetExceededError, type InteractiveSession } from "@sealant/sdk";
+import {
+  type AttachedSession,
+  type SessionAttachError,
+  SessionEndedError,
+} from "@sealant/sdk/effect";
 import {
   Cause,
   Clock,
@@ -258,6 +263,40 @@ interface WaitOutcome {
 }
 const WAIT_ABANDONED: WaitOutcome = { outcome: "abandoned", endedCrons: 0 };
 
+/**
+ * The agent's stdio as the host holds it: the platform's `pipe` session, attached over one
+ * duplex socket for as long as the process is hosted (stdin, stdout, signals and the session's
+ * end, resumed from the next sequence after a cut), and hung up when the process ends.
+ */
+export interface ProtocolPipe {
+  readonly sessionId: string;
+  /** Attach for the scope's lifetime, replaying output from `fromSequence`. */
+  readonly attach: (
+    fromSequence: bigint,
+  ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
+  /** Hang the session up: its process ends. A failure is logged, never raised. */
+  readonly close: Effect.Effect<void>;
+}
+
+/** A platform `pipe` session in `workspaceId` as a `ProtocolPipe`, through the principal's client. */
+export const protocolPipeOf = (
+  sealant: SealantClient["Service"],
+  workspaceId: string,
+  sessionId: string,
+): ProtocolPipe => ({
+  sessionId,
+  attach: (fromSequence) => sealant.attachSession(workspaceId, sessionId, { fromSequence }),
+  close: sealant
+    .closeSession(workspaceId, sessionId)
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("protocol host: the agent's session was not hung up").pipe(
+          Effect.annotateLogs({ sessionId, code: error.code }),
+        ),
+      ),
+    ),
+});
+
 /** Options needed to initialize a protocol adapter after the pipe process starts. */
 /** Internal correspondence between one operation and its unpublished native process. */
 export interface HistoryCandidateAuthority {
@@ -273,7 +312,7 @@ export interface HistoryCandidatePublication extends HistoryCandidateAuthority {
 
 export interface AttachProtocolProcessInput {
   readonly process: SessionProcess;
-  readonly pipe: InteractiveSession;
+  readonly pipe: ProtocolPipe;
   readonly cwd: string;
   readonly model?: string | undefined;
   readonly effort?: string | undefined;
@@ -367,7 +406,9 @@ interface HostedProcess {
   nativeIdentity: string | null;
   readonly process: SessionProcess;
   readonly adapter: AgentSession;
-  readonly pipe: InteractiveSession;
+  readonly pipe: ProtocolPipe;
+  /** Closes the process's own scope: its attachment to the pipe ends with it. */
+  readonly release: Effect.Effect<void>;
   readonly hooks: ProtocolHostHooks;
   readonly dispatchPermit: Semaphore.Semaphore;
   readonly steerPermit: Semaphore.Semaphore;
@@ -583,9 +624,9 @@ const adapterFor = (harness: string | null): AgentAdapter => {
   }
 };
 
-/** The public SDK names the budget middleware's refusal before any stdin write. */
-const isInputBudgetRefusal = (cause: unknown): cause is SealantApiError =>
-  cause instanceof SealantApiError && cause.code === "BudgetExceededError";
+/** stdin the platform refused because the session had ended: none of it reached the agent. */
+const isInputRefusal = (cause: unknown): cause is SessionEndedError =>
+  cause instanceof SessionEndedError;
 
 const toPlatformError = (operation: string, cause: unknown): SealantPlatformError =>
   new SealantPlatformError({
@@ -1011,12 +1052,12 @@ export const ProtocolHostLive: Layer.Layer<
           return "done";
         }
 
-        // A minute of budget refusals is still a definite refusal, not lost delivery. Keep
-        // the platform's explanation so the person knows nothing reached the agent.
+        // Input refused because the session had ended is a definite refusal, not lost delivery.
+        // Keep the platform's explanation so the person knows nothing reached the agent.
         if (
           failure._tag === "AgentTurnDeliveryError" &&
           failure.cause instanceof AgentProtocolError &&
-          isInputBudgetRefusal(failure.cause.cause)
+          isInputRefusal(failure.cause.cause)
         ) {
           yield* failClaimed(
             entry,
@@ -1567,10 +1608,8 @@ export const ProtocolHostLive: Layer.Layer<
             { processId: entry.process.id },
           );
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
-          yield* Effect.tryPromise({
-            try: () => entry.pipe.close(),
-            catch: () => new Error("protocol pipe close failed"),
-          }).pipe(Effect.ignore);
+          yield* entry.pipe.close;
+          yield* entry.release;
       }
     });
 
@@ -1604,29 +1643,21 @@ export const ProtocolHostLive: Layer.Layer<
           : activeEntry === null
             ? initializationPriority
             : requestPriority(input.process.id);
+      // The process's own scope: the attachment to its pipe lives exactly as long as it is hosted,
+      // and ends when it is detached, stopped or ends (`release`).
+      const processScope = yield* Scope.fork(scope, "sequential");
+      const release = Scope.close(processScope, Exit.void);
       // Always replay from 0: delta text accumulates in the adapter's in-memory items, so a
       // partial replay would rebuild an item from its tail alone. Replaying everything is
       // idempotent — upsertItem skips positions at or below what a row already carries — and
-      // rebuilds the accumulation state exactly. (Today attach only ever runs at process
-      // creation; boot ends live protocol rows rather than re-attaching.)
-      let currentOutputSequence = 0n;
-      let nextOutputSequence = 0n;
-      let projectedOutputSequence: bigint | null = null;
-      let currentEventIndex = 0;
-      const readOutput: Stream.Stream<
-        { readonly sequence: bigint; readonly data: Uint8Array },
-        SealantPlatformError
-      > = Stream.unwrap(
-        // The output stream lives as long as the agent does. Opened under a span of its own, a
-        // trace linked to the launch, it never keeps the launch's trace open: the SDK sends the
-        // span current when it opens the stream, and sealant serves it under that (SLNT-1393).
-        Effect.flatMap(currentOrigin, (origin) =>
-          Effect.sync(() =>
-            Stream.fromAsyncIterable(
-              input.pipe.output({ from: nextOutputSequence, signal: abort.signal }),
-              (cause) => toPlatformError("output", cause),
-            ),
-          ).pipe(
+      // rebuilds the accumulation state exactly. One socket carries stdin and stdout both ways;
+      // a cut reopens it from the next sequence, so each output record arrives once, in order.
+      // Opened under a span of its own, a trace linked to the launch, it never keeps the launch's
+      // trace open: sealant serves the attachment under the span current when it opens
+      // (SLNT-1393).
+      const attached = yield* currentOrigin.pipe(
+        Effect.flatMap((origin) =>
+          input.pipe.attach(0n).pipe(
             inOwnTrace("mend.session.open_output", {
               origin,
               attributes: { "mend.session_id": input.process.sessionId },
@@ -1634,91 +1665,53 @@ export const ProtocolHostLive: Layer.Layer<
             traced,
           ),
         ),
-      ).pipe(
-        Stream.catch(
-          (
-            error,
-          ): Stream.Stream<
-            { readonly sequence: bigint; readonly data: Uint8Array },
-            SealantPlatformError
-          > => {
-            const cause = error.cause;
-            if (
-              !(cause instanceof SealantBudgetExceededError) ||
-              cause.refusal?.phase !== "before-work"
-            )
-              return Stream.fail(error);
-            // A refused idle read does not end the agent. Reopen at the next unread sequence;
-            // the dispatch-time provider sees any turn that started during the server's wait.
-            return Stream.fromEffect(
-              Effect.sleep(Math.max(1, cause.retryAfterSeconds) * 1000),
-            ).pipe(Stream.flatMap(() => (abort.signal.aborted ? Stream.empty : readOutput)));
-          },
-        ),
+        Scope.provide(processScope),
+        Effect.onError(() => release),
+        Effect.mapError((cause) => toPlatformError("attach", cause)),
       );
-      const output = readOutput.pipe(
-        // One pipe chunk per stream chunk (fromAsyncIterable emits element-wise); the rechunk
-        // pins that so the position mutation stays aligned with the element being handled.
+      let currentOutputSequence = 0n;
+      let projectedOutputSequence: bigint | null = null;
+      let currentEventIndex = 0;
+      const output = attached.output.pipe(
+        // One record per stream element, so the position mutation stays aligned with the
+        // element being handled.
         Stream.rechunk(1),
         Stream.map((chunk) => {
           currentOutputSequence = chunk.sequence;
-          nextOutputSequence = chunk.sequence + 1n;
           currentEventIndex = 0;
           return chunk.data;
         }),
+        // A detached process stops reading at once, whatever the socket is doing.
+        Stream.interruptWhen(aborted(abort.signal)),
       );
-      const send = (bytes: Uint8Array) =>
-        Effect.gen(function* () {
-          for (let attempt = 0; ; attempt += 1) {
-            // Check after each sleep as well: Stop must prevent a delayed stdin write.
-            if (abort.signal.aborted || activeEntry?.stopping === true) {
-              return yield* new AgentProtocolError({
+      const transportError = (operation: string, cause: { readonly message: string }) =>
+        new AgentProtocolError({
+          adapter: adapterNameOf(input.process.harness),
+          operation,
+          message: cause.message,
+          cause,
+        });
+      // Stop must prevent a write still waiting for the socket to reopen.
+      const stopped = () =>
+        abort.signal.aborted || activeEntry?.stopping === true
+          ? Effect.fail(
+              new AgentProtocolError({
                 adapter: adapterNameOf(input.process.harness),
                 operation: "transport.send",
                 message: "The agent process stopped before input could be written.",
                 cause: null,
-              });
-            }
-            const sent = yield* Effect.tryPromise({
-              try: () => input.pipe.send(bytes),
-              catch: (cause) =>
-                new AgentProtocolError({
-                  adapter: adapterNameOf(input.process.harness),
-                  operation: "transport.send",
-                  message: cause instanceof Error ? cause.message : String(cause),
-                  cause,
-                }),
-            }).pipe(Effect.result);
-            if (sent._tag === "Success") return;
-            // A typed budget refusal precedes the write. Retry the same bytes/RPC id for
-            // up to a minute; I/O failures, 5xx and untyped 429s may have delivered them.
-            if (!isInputBudgetRefusal(sent.failure.cause) || attempt >= 60) {
-              return yield* sent.failure;
-            }
-            yield* Effect.sleep("1 second");
-          }
-        });
+              }),
+            )
+          : Effect.void;
       const transport = {
         send: (bytes: Uint8Array) =>
-          Effect.suspend(() => {
-            const callerPriority = sealantRequestPriority();
-            return send(bytes).pipe(
-              withSealantRequestPriority(() =>
-                callerPriority === "interactive" ? "interactive" : progressPriority(),
-              ),
-            );
-          }),
-        output: output.pipe(
-          Stream.mapError(
-            (cause) =>
-              new AgentProtocolError({
-                adapter: adapterNameOf(input.process.harness),
-                operation: "transport.output",
-                message: cause.message,
-                cause,
-              }),
+          Effect.suspend(stopped).pipe(
+            Effect.andThen(attached.write(bytes)),
+            Effect.mapError((cause) =>
+              cause instanceof AgentProtocolError ? cause : transportError("transport.send", cause),
+            ),
           ),
-        ),
+        output: output.pipe(Stream.mapError((cause) => transportError("transport.output", cause))),
         acknowledgeOutput: () =>
           (rehydrateInput === null ? Effect.void : flushItems).pipe(
             Effect.andThen(
@@ -1727,7 +1720,7 @@ export const ProtocolHostLive: Layer.Layer<
               }),
             ),
           ),
-        close: () => Effect.sync(() => abort.abort()),
+        close: () => Effect.sync(() => abort.abort()).pipe(Effect.andThen(release)),
       };
       let flushed = false;
       const pendingEvents: Array<{
@@ -1973,7 +1966,7 @@ export const ProtocolHostLive: Layer.Layer<
         .pipe(
           Effect.provideService(Scope.Scope, scope),
           withSealantRequestPriority(progressPriority),
-          Effect.onError(() => Effect.sync(() => abort.abort())),
+          Effect.onError(() => Effect.sync(() => abort.abort()).pipe(Effect.andThen(release))),
           Effect.mapError((cause) => toPlatformError("start", cause)),
         );
       const gate = yield* Deferred.make<void>();
@@ -1984,6 +1977,7 @@ export const ProtocolHostLive: Layer.Layer<
         process: input.process,
         adapter,
         pipe: input.pipe,
+        release,
         hooks: input.hooks,
         dispatchPermit: Semaphore.makeUnsafe(1),
         steerPermit: Semaphore.makeUnsafe(1),
@@ -2401,6 +2395,7 @@ export const ProtocolHostLive: Layer.Layer<
       hosted.delete(processId);
       yield* entry.adapter.close();
       entry.abort.abort();
+      yield* entry.release;
       yield* entry.flushItems;
     });
 
@@ -2438,6 +2433,7 @@ export const ProtocolHostLive: Layer.Layer<
       entry.stopping = true;
       yield* entry.adapter.close();
       entry.abort.abort();
+      yield* entry.release;
       yield* entry.flushItems;
       if (queueOnConversation) handingOver.set(entry.process.sessionId, processId);
       // A claim no dispatch of this host holds goes back to the queue; one a dispatch holds is

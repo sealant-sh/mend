@@ -229,7 +229,8 @@ describe("SessionEngine capture mode", () => {
     () =>
       Effect.gen(function* () {
         const created: Array<CreateOptions> = [];
-        const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+        const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> =
+          [];
         const launchLogins: Array<string | null> = [];
         const memory = makeMemoryCaptureStore();
         const clock = yield* makeJoiningClock;

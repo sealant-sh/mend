@@ -30,6 +30,7 @@ import {
   waitedOut,
 } from "../src/protocol-host.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
+import { pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
 
 /**
@@ -451,7 +452,7 @@ const attachAs = (process: SessionProcess, pipe: InteractiveSession, hooks: Prot
   Effect.flatMap(ProtocolHost, (host) =>
     host.attach({
       process,
-      pipe,
+      pipe: pipeOf(pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: ALICE,
@@ -998,7 +999,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         // Mend restarted over it: the process is taken over, not initialized again.
         yield* host.rehydrate({
           process: steered.processA,
-          pipe: alice.pipe,
+          pipe: pipeOf(alice.pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: ALICE,

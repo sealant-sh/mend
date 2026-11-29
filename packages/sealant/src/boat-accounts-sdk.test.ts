@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SealantClients, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 const KEY = "boat_live_0123456789abcdefghij";
 const ACCOUNT = "0b0a7c1e-4f3d-4a51-9d2e-1c8f6b7a9e30";
@@ -75,6 +76,7 @@ const run = <A, E>(use: (clients: SealantClients["Service"]) => Effect.Effect<A,
       Effect.result,
       Effect.provide(
         SealantClientsLive.pipe(
+          Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(
             Layer.succeed(SealantIdentityStore, {

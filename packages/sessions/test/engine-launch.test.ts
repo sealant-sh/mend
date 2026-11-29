@@ -447,7 +447,7 @@ describe("SessionEngine", () => {
     const created: CreateOptions[] = [];
     const spawned: ReadonlyArray<string>[] = [];
     const openedOptions: SessionOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     const authors: Array<string | null> = [];
     await withEngine(
@@ -494,7 +494,7 @@ describe("SessionEngine", () => {
             "app-server",
           ]);
           expect(attached).toHaveLength(1);
-          expect(attached[0]?.mode).toBe("pipe");
+          expect(attached[0]?.sessionId).toBe(attached[0]?.process.sealantSessionId);
           expect(attached[0]?.process.kind).toBe("agent-protocol");
           expect(attached[0]?.process.argv).toEqual(["codex", "app-server"]);
           expect(submitted).toEqual(["inspect replay"]);
@@ -619,7 +619,7 @@ describe("SessionEngine", () => {
   it("gives the agent and a shell their worktree's resources' env, and says what the agent starts without", async () => {
     const spawned: ReadonlyArray<string>[] = [];
     const openedOptions: SessionOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const prepared: Array<PrepareInput> = [];
     const resources = {
       MEND_DB_URL: "postgres://postgres@db:5432/own_0123456789ab",
@@ -1016,7 +1016,7 @@ describe("SessionEngine", () => {
   it("launches Claude stream-json with one provider session id", async () => {
     const created: CreateOptions[] = [];
     const spawned: ReadonlyArray<string>[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     await withEngine(
       (world, tmp) =>
@@ -1043,7 +1043,7 @@ describe("SessionEngine", () => {
           expect(process?.kind).toBe("agent-protocol");
           expect(process?.argv).toContain("stream-json");
           expect(process?.providerSessionId).toBe(process?.argv.at(sessionFlag + 1));
-          expect(attached[0]?.mode).toBe("pipe");
+          expect(attached[0]?.sessionId).toBe(attached[0]?.process.sealantSessionId);
           expect(spawned.flat().join(" ")).not.toContain("mend hook");
         }),
       {

@@ -339,10 +339,19 @@ export const byWorkspaceCreator = (
     // Addressed by a PTY id alone, which this cannot place: callers name the workspace
     // (`WorkspaceCaller.observe`), as the process logs route does.
     sessionOutput: (sessionId, options) => client.sessionOutput(sessionId, options),
+    // A session read, attached to or hung up as its workspace's creator, as `getSession` was.
+    sessionStatus: (workspaceId, sessionId) =>
+      look(workspaceId)(client.sessionStatus(workspaceId, sessionId)),
+    attachSession: (workspaceId, sessionId, options) =>
+      look(workspaceId)(client.attachSession(workspaceId, sessionId, options)),
+    closeSession: (workspaceId, sessionId) =>
+      look(workspaceId)(client.closeSession(workspaceId, sessionId)),
     // Acting: lent only while both people may work there, refused otherwise.
     openSession: (workspace, argv, options) =>
       act(workspace.id)(client.openSession(workspace, argv, options)),
     exec: (workspace, argv, options) => act(workspace.id)(client.exec(workspace, argv, options)),
+    execSync: (workspaceId, argv, options) =>
+      act(workspaceId)(client.execSync(workspaceId, argv, options)),
     forwardUdp: (workspace, port, host) =>
       act(workspace.id)(client.forwardUdp(workspace, port, host)),
     openForward: (workspace, port, destination, options) =>

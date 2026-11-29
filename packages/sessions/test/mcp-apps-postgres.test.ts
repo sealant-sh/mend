@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { McpAppRequests, McpAppRequestsLive } from "../src/mcp-app-requests.ts";
 import { ProtocolHost, ProtocolHostLive } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
+import { pipeOf } from "./support/protocol-pipe.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_mcp_apps_${process.pid}_${Date.now()}`;
@@ -121,7 +122,7 @@ const attached = (name: string, peer: ReturnType<typeof appPeer>) =>
     if (process === null) return yield* Effect.die("missing process");
     yield* host.attach({
       process,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "owner",

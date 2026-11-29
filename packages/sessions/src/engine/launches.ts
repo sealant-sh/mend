@@ -249,6 +249,7 @@ import {
   type ProtocolHostHooks,
   type RehydrateProtocolProcessInput,
   ProtocolHost,
+  protocolPipeOf,
 } from "../protocol-host.ts";
 import { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
@@ -3274,7 +3275,7 @@ const build = Effect.gen(function* () {
       yield* protocolHost
         .attach({
           process: launchedProcess,
-          pipe: pty,
+          pipe: protocolPipeOf(sealant, launchedProcess.sealantWorkspaceId, pty.id),
           cwd: "/workspace/repo",
           claudePlanFile: yield* claudePlanFileFor(launchedProcess),
           model: protocolStart.model,
@@ -4626,7 +4627,7 @@ const build = Effect.gen(function* () {
         yield* protocolHost
           .attach({
             process: agentProcess,
-            pipe: pty,
+            pipe: protocolPipeOf(sealant, agentProcess.sealantWorkspaceId, pty.id),
             cwd: "/workspace/repo",
             claudePlanFile: yield* claudePlanFileFor(agentProcess),
             model: protocolStart.model,
@@ -5460,20 +5461,16 @@ const build = Effect.gen(function* () {
 
   const reattachConversation = Effect.fnUntraced(function* (conversation: SessionProcess) {
     if (conversation.sealantSessionId === null) return;
-    const workspace = yield* sealant.getWorkspace(conversation.sealantWorkspaceId);
-    const pipe = yield* sealant.getSession(workspace, conversation.sealantSessionId);
-    const status = yield* Effect.tryPromise({
-      try: () => pipe.status(),
-      catch: (cause) =>
-        new SealantPlatformError({
-          code: "session_status_failed",
-          status: null,
-          message: `protocol pipe status failed: ${String(cause)}`,
-          cause,
-        }),
-    });
+    const status = yield* sealant.sessionStatus(
+      conversation.sealantWorkspaceId,
+      conversation.sealantSessionId,
+    );
     yield* protocolHost.rehydrate(
-      yield* rehydrateInputOf(conversation, pipe, status.outputHighWater),
+      yield* rehydrateInputOf(
+        conversation,
+        protocolPipeOf(sealant, conversation.sealantWorkspaceId, conversation.sealantSessionId),
+        BigInt(status.outputHighWater),
+      ),
     );
   });
 

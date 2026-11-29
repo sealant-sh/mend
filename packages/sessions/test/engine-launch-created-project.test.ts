@@ -106,7 +106,7 @@ describe.each([
     }) => Effect.Effect<A, unknown, SessionEngine>,
   ) => {
     const created: CreateOptions[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
     const memory = makeMemoryCaptureStore();
     return Effect.runPromise(

@@ -102,6 +102,7 @@ const fakeWorkspace: Workspace = {
     session: async () => new Promise(() => {}),
   },
   exec: async () => new Promise(() => {}),
+  execSync: async () => new Promise(() => {}),
   bind: async () => [],
   capture: {
     flush: async () => new Promise(() => {}),
@@ -157,6 +158,10 @@ const sealantFakeLayer = Layer.succeed(SealantClient, {
   expireWorkspace: () => Effect.die("not in test"),
   getSession: () => Effect.die("not in test"),
   sessionOutput: () => Effect.die("not in test"),
+  sessionStatus: () => Effect.die("not in test"),
+  attachSession: () => Effect.die("not in test"),
+  closeSession: () => Effect.die("not in test"),
+  execSync: () => Effect.die("not in test"),
   exec: () => Effect.die("not in test"),
   bindWorkspace: () => Effect.succeed([]),
   diffCommits: () => Effect.die("not in test"),
