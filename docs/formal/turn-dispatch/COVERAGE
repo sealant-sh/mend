@@ -153,7 +153,14 @@
 # fibers, which the model already allows between any two statements. No claim, bind, put-back,
 # completion, cancel or interrupt is added, removed or reordered, so no action changes. Full tlx run
 # at 6a20859b16: every row as expected.
-sync 6a20859b1682878b6b1b494fd2d8e331ba3e255f
+# 840cac781 (refactor/agent-protocol-schema-decoders) moves codex.ts's and antigravity.ts's reads of
+# what the agent writes onto Effect Schema: the isObject/stringField/integerField helpers become
+# wire.ts's Schema.is guards, and the model catalog, background terminals, input questions, ACP
+# options, plan entries and auth methods are decoded as structs, each accepting and dropping what
+# the hand-written checks did. sendTurn's not-written and uncertain branches, sendInFlight, the
+# turn/start and session/prompt writes, turn notifications and interrupt are unchanged, so no
+# action changes. Full tlx run at 840cac781: every row as expected.
+sync 840cac78146f80fe870d9022235137a13a6fde08
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
