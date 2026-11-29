@@ -48,6 +48,7 @@ import * as Context from "effect/Context";
 
 import { type Actor, ProjectAccess } from "./access.ts";
 import { Budgets } from "./budgets.ts";
+import { engineFailureAsStoreFailure } from "./engine-failure.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { fixedProjectPreviewOrigin } from "./preview-urls.ts";
 import { refusedWhileRemoving } from "./removal-refusal.ts";
@@ -528,9 +529,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
           Effect.catchTag("ProjectNotFoundError", () =>
             Effect.fail(new NotFound({ id: session.id })),
           ),
-          Effect.catchTag("SealantPlatformError", (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          ),
+          engineFailureAsStoreFailure,
           Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
             Effect.fail(new StoreFailure({ message: error.message })),
           ),
@@ -554,20 +553,6 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
                   message: error.message,
                 }),
               ),
-          }),
-          Effect.catchTags({
-            HarnessStateNotFoundError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            HarnessStateIOError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            HarnessStateInvalidError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            HarnessStateCommandError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            SessionLaunchSetupError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            DotfilesResolveError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
           }),
           // A launch that ends without its agent never leaves the session reading Starting: a
           // refusal settles it in the refusal's words, a defect in the server's, logged here since

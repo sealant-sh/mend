@@ -19,9 +19,9 @@ import type { InteractiveSession } from "@sealant/sdk";
 import { Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
 
+import { HandOverFailedError, LaunchStepFailedError } from "../src/engine/refusals.ts";
 import {
   type ConversationWait,
-  HAND_OVER_NOT_NOW,
   INTERRUPTED_BY_HAND_OVER,
   ProtocolHost,
   ProtocolHostLive,
@@ -368,9 +368,10 @@ const steeredWorld = (harness: "claude" | "codex") => {
    * The engine's preparation before the stop (the login, the user, the take), run before it asks
    * the host its last question; what the host answers decides whether anything stops.
    */
-  const preparation: { during: Effect.Effect<void, SealantPlatformError> } = {
-    during: Effect.void,
-  };
+  const preparation: { during: Effect.Effect<void, SealantPlatformError | LaunchStepFailedError> } =
+    {
+      during: Effect.void,
+    };
   /**
    * What the engine does between the old process's stop and the next one's attach: stage the
    * home, two sealant calls, open the pipe. About a second on the box, by which time the old
@@ -415,12 +416,7 @@ const steeredWorld = (harness: "claude" | "codex") => {
           const go = yield* check.stillQuiescent;
           atStop.push(go);
           if (!go) {
-            return yield* new SealantPlatformError({
-              code: HAND_OVER_NOT_NOW,
-              status: null,
-              message: "not now",
-              cause: null,
-            });
+            return yield* new HandOverFailedError({ reason: "not-now", message: "not now" });
           }
           const protocolHost = yield* ProtocolHost;
           yield* protocolHost.detachForHandOver(processA.id);
@@ -676,6 +672,11 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       const ownEnd = own?.endedAt?.getTime() ?? 0;
       expect((steered.handOvers[0]?.at ?? 0) - ownEnd).toBeGreaterThanOrEqual(900);
       yield* waitUntil(() => bob.state.turns === 1, "Bob's turn sent");
+      // Billed once Codex answers the send (`bindOwnSend`), a moment after the write.
+      yield* waitUntil(
+        () => steered.world.turns.get(bobs.id)?.billedUserId === BOB,
+        "Bob's turn billed",
+      );
       expect(steered.world.turns.get(bobs.id)).toMatchObject({
         processId: steered.processB.id,
         billedUserId: BOB,
@@ -1044,12 +1045,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       const words =
         "bob's logins could not be written into this workspace: the write exited with 1. Asked twice; nothing was started for bob.";
       steered.preparation.during = Effect.fail(
-        new SealantPlatformError({
-          code: "person_login_not_written",
-          status: 502,
-          message: words,
-          cause: null,
-        }),
+        new LaunchStepFailedError({ reason: "login-not-written", message: words }),
       );
       return Effect.gen(function* () {
         const host = yield* ProtocolHost;
@@ -1103,11 +1099,9 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       const steered = steeredWorld("claude");
       const alice = claudePipe("pipe-a");
       steered.preparation.during = Effect.fail(
-        new SealantPlatformError({
-          code: "person_login_not_written",
-          status: 502,
+        new LaunchStepFailedError({
+          reason: "login-not-written",
           message: "bob's logins could not be written into this workspace.",
-          cause: null,
         }),
       );
       return Effect.gen(function* () {

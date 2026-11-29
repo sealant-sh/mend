@@ -27,6 +27,7 @@ import { untraced } from "@mend/telemetry";
 import { Effect, Option, Schema, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
+import { type EngineRefusal, type LaunchRefusedError } from "./engine/refusals.ts";
 import type { ScreenPasswordsHeld } from "./screen/passwords.ts";
 import {
   SCREEN_REKEYED,
@@ -56,7 +57,7 @@ export interface ScreenProcessDeps<E> {
       readonly user: ProcessUser;
       readonly env: Readonly<Record<string, string>>;
     } | null,
-    SealantPlatformError
+    SealantPlatformError | EngineRefusal
   >;
   readonly open: (
     workspace: WorkspaceRef,
@@ -72,7 +73,7 @@ export interface ScreenProcessDeps<E> {
   readonly exec: (
     process: SessionProcess,
     argv: ReadonlyArray<string>,
-  ) => Effect.Effect<WorkspaceExecReading, SealantPlatformError>;
+  ) => Effect.Effect<WorkspaceExecReading, SealantPlatformError | LaunchRefusedError>;
   /** Closes a process's terminal; false when the platform would not. */
   readonly close: (workspaceId: SealantWorkspaceId, ptyId: string) => Effect.Effect<boolean>;
   readonly markExited: (process: SessionProcess, how: "exited" | "stopped") => Effect.Effect<void>;
@@ -94,7 +95,7 @@ export interface ScreenProcess<E> {
     sessionId: SessionId,
   ) => Effect.Effect<
     Screen,
-    E | SealantPlatformError | ScreenDisplaysFullError | ScreenNeedsPersonError
+    E | SealantPlatformError | EngineRefusal | ScreenDisplaysFullError | ScreenNeedsPersonError
   >;
   /**
    * `start` for one Mend makes on its own: `wanted`, read under the session's lock before anything
@@ -105,7 +106,7 @@ export interface ScreenProcess<E> {
     wanted: Effect.Effect<boolean>,
   ) => Effect.Effect<
     Screen | null,
-    E | SealantPlatformError | ScreenDisplaysFullError | ScreenNeedsPersonError
+    E | SealantPlatformError | EngineRefusal | ScreenDisplaysFullError | ScreenNeedsPersonError
   >;
   readonly stop: (sessionId: SessionId, reason: ScreenEndReason) => Effect.Effect<void>;
   /**

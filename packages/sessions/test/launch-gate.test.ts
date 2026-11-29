@@ -34,7 +34,7 @@ describe("launch gate", () => {
     );
     expect(outcome.underWay).toBe(true);
     expect(Exit.isFailure(outcome.second)).toBe(true);
-    expect(JSON.stringify(outcome.second)).toContain("session_starting");
+    expect(JSON.stringify(outcome.second)).toContain('"reason":"launch-under-way"');
     expect(outcome.other).toBe("other");
     expect(outcome.firstResult).toBe("first");
     expect(outcome.after).toBe(false);

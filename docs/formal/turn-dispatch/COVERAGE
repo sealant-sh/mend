@@ -144,7 +144,16 @@
 # bridge (`sealantRequestPriority()`), with the same answer: interactive while a turn runs, else the
 # caller's. A request's priority is no step of the model, so no action changes. Full tlx run at
 # 3c7bad7693: every row as expected.
-sync 3c7bad76937eccfec0a1d8892e08a5aec6382ab7
+# 6a20859b16 (typed engine refusals and Effect loops, refactor/typed-engine-refusals-and-protocol-loops)
+# rewrites protocol-host.ts's six for (;;) loops as Effect repetition: settleCompletion and
+# dispatchNext's drain run the same statements in the same order per pass (`Effect.repeat` until
+# settled), `retried` retries a defect a second apart and lets an interruption through as before,
+# and the hand-over, quiescence and streamed-item loops are unmodelled. A hand-over's "not now" is
+# HandOverFailedError (`not-now`) instead of a code. Between passes the repeat yields to other
+# fibers, which the model already allows between any two statements. No claim, bind, put-back,
+# completion, cancel or interrupt is added, removed or reordered, so no action changes. Full tlx run
+# at 6a20859b16: every row as expected.
+sync 6a20859b1682878b6b1b494fd2d8e331ba3e255f
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

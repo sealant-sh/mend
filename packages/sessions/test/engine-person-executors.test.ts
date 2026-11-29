@@ -19,7 +19,7 @@ import {
   type WorkspaceRetirement,
   Session,
 } from "@mend/domain/workbench";
-import { type CaptureFlushKind, SealantPlatformError } from "@mend/sealant";
+import { type CaptureFlushKind } from "@mend/sealant";
 import {
   ProtocolHost,
   Restart,
@@ -34,6 +34,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect, Fiber, Layer, Queue, type Scope } from "effect";
 import { describe, expect } from "vitest";
 
+import { WorkspaceRetiringError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   claudeLine,
@@ -658,7 +659,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
             });
             joinRefusal = yield* engine.launch(joined.id, ["claude"]).pipe(
               Effect.flip,
-              Effect.map((error) => (error instanceof SealantPlatformError ? error.message : "")),
+              Effect.map((error) => (error instanceof WorkspaceRetiringError ? error.message : "")),
             );
             turnRefusal = yield* engine.submitTurn(session.id, "hello", MARIA).pipe(
               Effect.flip,
@@ -671,7 +672,9 @@ describe("pre-release executors and the migration of their shared home (docs/adr
               .launchFollowUp(session.id, "address the comments", "follow-up-1", MARIA)
               .pipe(
                 Effect.flip,
-                Effect.map((error) => (error instanceof SealantPlatformError ? error.message : "")),
+                Effect.map((error) =>
+                  error instanceof WorkspaceRetiringError ? error.message : "",
+                ),
               );
             ownTurn = (yield* engine.submitTurn(session.id, "go on", "user-fixture")).input;
             expect(world.sessions.get(joined.id)?.status).toBe("failed");

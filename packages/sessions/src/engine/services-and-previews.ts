@@ -81,12 +81,7 @@ import {
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
-import {
-  SealantPlatformError,
-  forkSealantBackground,
-  asSealantUser,
-  SealantClient,
-} from "@mend/sealant";
+import { forkSealantBackground, asSealantUser, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -145,6 +140,7 @@ import { Executors } from "./executors.ts";
 import { interactiveShellArgv, SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import { WorkspaceRetiringError } from "./refusals.ts";
 import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP, planKey, ServiceStarts } from "./service-starts.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
@@ -430,12 +426,7 @@ const build = Effect.gen(function* () {
       openedBy ?? session.ownerUserId,
     );
     if (retired !== null) {
-      return yield* new SealantPlatformError({
-        code: "workspace_retiring",
-        status: 409,
-        message: retired,
-        cause: null,
-      });
+      return yield* new WorkspaceRetiringError({ message: retired });
     }
     const existing = yield* processes.listForSession(sessionId);
     const shellNumber =

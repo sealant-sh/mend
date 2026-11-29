@@ -54,7 +54,6 @@ import { type NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   asSealantUser,
-  type SealantPlatformError,
   type SealantClient,
   type PersonLayoutPlatform,
 } from "@mend/sealant";
@@ -83,6 +82,7 @@ import { SessionLaunches } from "./engine/launches.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
 import { refuseUnsupportedProject, WorkspaceProvisioning } from "./engine/provisioning.ts";
 import { Recovery } from "./engine/recovery.ts";
+import { type SessionBusyError } from "./engine/refusals.ts";
 import { planKey, ServiceStarts } from "./engine/service-starts.ts";
 import { SessionEngine } from "./engine/service.ts";
 import { ServicesAndPreviews } from "./engine/services-and-previews.ts";
@@ -92,7 +92,6 @@ import { WorkspaceServices } from "./engine/workspace-services.ts";
 import { type ForwardAdapter } from "./forward.ts";
 import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
-import { SESSION_ACTIVE, SESSION_STARTING } from "./launch-gate.ts";
 import { type ProtocolHost } from "./protocol-host.ts";
 import { type ResourceRuntime } from "./resources/runtime.ts";
 import { type ResourceStatusReads } from "./resources/status-reads.ts";
@@ -105,19 +104,15 @@ import { type WorkspaceGitHooks } from "./workspace-git-hooks.ts";
 import { type WorktreeReads } from "./worktree-reads.ts";
 
 /**
- * A launch refusal a resume answers with its own tag, by the engine's code for it; any other
- * platform error as it is.
+ * A resume refused because the session's agent is live or another launch of it is under way,
+ * with the resume's own tag; any other busy session as it is.
  */
 const resumeRefusalOf = (
   sessionId: SessionId,
-  error: SealantPlatformError,
-): SessionResumeRefusedError | SealantPlatformError =>
-  error.code === SESSION_ACTIVE || error.code === SESSION_STARTING
-    ? new SessionResumeRefusedError({
-        sessionId,
-        reason: error.code === SESSION_ACTIVE ? "agent-live" : "launch-under-way",
-        message: error.message,
-      })
+  error: SessionBusyError,
+): SessionResumeRefusedError | SessionBusyError =>
+  error.reason === "agent-live" || error.reason === "launch-under-way"
+    ? new SessionResumeRefusedError({ sessionId, reason: error.reason, message: error.message })
     : error;
 
 type SessionEngineRequirements =
@@ -552,7 +547,7 @@ const make: Effect.Effect<
       detached(
         owned(sessionId)(oneLaunch(sessionId)(resumeSession(sessionId, harness, fresh))),
       ).pipe(
-        Effect.catchTag("SealantPlatformError", (error) =>
+        Effect.catchTag("SessionBusyError", (error) =>
           Effect.fail(resumeRefusalOf(sessionId, error)),
         ),
         withInteractiveSealant,

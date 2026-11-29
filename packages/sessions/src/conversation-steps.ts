@@ -12,7 +12,7 @@ import {
   type LoginProvider,
   type PersonLayoutPlatform,
   type PlacedLogin,
-  SealantPlatformError,
+  type SealantPlatformError,
   type SealantClientShape,
   type WorkspaceRef,
 } from "@mend/sealant";
@@ -29,6 +29,7 @@ import {
   parseConversationReport,
   stageConversationHomeScript,
 } from "./conversation-home.ts";
+import { type EngineRefusal, HandOverFailedError } from "./engine/refusals.ts";
 import { loginRefusal, loginRefused, refusedAccountOf } from "./harness-layout-steps.ts";
 
 /** The provider whose login a conversation home holds: the harness's own, and nothing else. */
@@ -41,12 +42,15 @@ export const conversationMissingWords = (harness: ConversationHarness): string =
     ? "Codex could not find this conversation's thread. Nothing was sent."
     : "Claude could not find this conversation's transcript. Nothing was sent.";
 
-/** A hand-over that could not finish: nothing started, and the conversation is untouched. */
-/** A hand-over that found, at the stop, that it should not happen yet: the turn keeps waiting. */
-export const HAND_OVER_NOT_NOW = "hand_over_not_now";
-
-export const handOverFailed = (code: string, message: string, cause: unknown = null) =>
-  new SealantPlatformError({ code, status: null, message, cause });
+/**
+ * A hand-over that could not finish: nothing started, and the conversation is untouched. `not-now`
+ * is one that found, at the stop, that it should not happen yet: the turn keeps waiting.
+ */
+export const handOverFailed = (
+  reason: HandOverFailedError["reason"],
+  message: string,
+  cause?: unknown,
+) => new HandOverFailedError({ reason, message, ...(cause === undefined ? {} : { cause }) });
 
 export interface HandOverInput {
   readonly workspace: WorkspaceRef;
@@ -66,7 +70,7 @@ export interface HandOverInput {
    * The old process's stop (close its input, wait for it to exit), run beside the staging; null
    * when no process of the conversation runs in this executor.
    */
-  readonly stop: Effect.Effect<void, SealantPlatformError> | null;
+  readonly stop: Effect.Effect<void, SealantPlatformError | EngineRefusal> | null;
   /** The sender's own person environment (`personProcessEnv`), which the conversation's wins over. */
   readonly personEnv: Readonly<Record<string, string>>;
   /** Only after the engine verifies that the caller is the shared workspace's login holder. */
@@ -76,7 +80,7 @@ export interface HandOverInput {
    * replaces, before anything is stopped or touched: its fence. A take that fails stops the
    * hand-over there, with the old process still running.
    */
-  readonly take?: Effect.Effect<number, SealantPlatformError>;
+  readonly take?: Effect.Effect<number, SealantPlatformError | EngineRefusal>;
   /** Give a take back when the hand-over fails after it. */
   readonly untake?: (fence: number) => Effect.Effect<void>;
   /**
@@ -109,7 +113,9 @@ export interface ConversationSteps {
    * login written for anyone, when the sender has not connected the harness's provider or it needs
    * reconnecting; failed, with nothing started, when the conversation cannot be found in `C`.
    */
-  readonly handOver: (input: HandOverInput) => Effect.Effect<HandedOver, SealantPlatformError>;
+  readonly handOver: (
+    input: HandOverInput,
+  ) => Effect.Effect<HandedOver, SealantPlatformError | EngineRefusal>;
   /**
    * The process that started on a hand-over: the login in `H` is now its own, released when it
    * exits (`release`).
@@ -197,7 +203,7 @@ export const makeConversationSteps = (deps: {
             yield* input.keep === undefined ? untake : input.keep(fence);
           }
           return yield* handOverFailed(
-            HAND_OVER_NOT_NOW,
+            "not-now",
             "The conversation's agent is busy again, or the turn no longer waits; nothing was stopped.",
           );
         }
@@ -231,20 +237,20 @@ export const makeConversationSteps = (deps: {
             : yield* Effect.all([input.stop ?? Effect.void, stage], { concurrency: 2 });
           if (staged.exitCode !== 0) {
             return yield* handOverFailed(
-              "conversation_not_staged",
+              "not-staged",
               `This conversation's next process could not be prepared: ${staged.stderr.trim() || `exit ${staged.exitCode}`}`,
             );
           }
           const report = parseConversationReport(staged.stdout);
           if (report.missing) {
             return yield* handOverFailed(
-              "conversation_missing",
+              "conversation-missing",
               conversationMissingWords(input.harness),
             );
           }
           if (!report.empty) {
             return yield* handOverFailed(
-              "conversation_busy",
+              "conversation-busy",
               "This conversation's previous process did not end, so nothing was started. Try again.",
             );
           }
@@ -260,14 +266,14 @@ export const makeConversationSteps = (deps: {
     state: HomeState,
     report: ConversationReport,
     fence: number | null,
-  ): Effect.Effect<HandedOver, SealantPlatformError> =>
+  ): Effect.Effect<HandedOver, SealantPlatformError | EngineRefusal> =>
     Effect.gen(function* () {
       // DELETE first: sealant refuses a POST for another person on a held home.
       if (state.holder !== null) {
         yield* releaseHome(input.workspace, input.sessionId).pipe(
           Effect.mapError((error) =>
             handOverFailed(
-              "conversation_login_not_released",
+              "login-not-released",
               `The previous sender's login could not be taken out of this conversation's home, so nothing was started: ${error.message}`,
               error,
             ),
@@ -288,7 +294,7 @@ export const makeConversationSteps = (deps: {
       ]);
       if (exchanged.exitCode !== 0) {
         return yield* handOverFailed(
-          "conversation_not_exchanged",
+          "not-exchanged",
           `This conversation's home could not be handed over: ${exchanged.stderr.trim() || `exit ${exchanged.exitCode}`}`,
         );
       }
@@ -311,11 +317,11 @@ export const makeConversationSteps = (deps: {
               state.holder = "unknown";
             }),
           ),
-          Effect.catch((error) => {
+          Effect.mapError((error) => {
             const refused = refusedAccountOf(error);
             return refused !== null && refused.provider === provider
-              ? Effect.fail(loginRefused(loginRefusal(provider, refused.reason)))
-              : Effect.fail(error);
+              ? loginRefused(loginRefusal(provider, refused.reason))
+              : error;
           }),
         );
       state.holder = input.sender.accountId;

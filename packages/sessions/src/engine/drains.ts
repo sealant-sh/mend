@@ -125,6 +125,7 @@ import { ShellProcessNotFoundError, SessionNotLiveError } from "./errors.ts";
 import { Executors } from "./executors.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import { WorkspaceRetiringError, LaunchRefusedError } from "./refusals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 import { refusalWordsIn, WorkspaceServices } from "./workspace-services.ts";
@@ -1866,7 +1867,7 @@ const build = Effect.gen(function* () {
   });
 
   const screenProcess: ScreenProcess<
-    SessionNotFoundError | SessionNotLiveError | SealantPlatformError
+    SessionNotFoundError | SessionNotLiveError | SealantPlatformError | WorkspaceRetiringError
   > = makeScreenProcess({
     screens,
     processes,
@@ -1880,12 +1881,7 @@ const build = Effect.gen(function* () {
           session.ownerUserId,
         );
         if (retired !== null) {
-          return yield* new SealantPlatformError({
-            code: "workspace_retiring",
-            status: 409,
-            message: retired,
-            cause: null,
-          });
+          return yield* new WorkspaceRetiringError({ message: retired });
         }
         return { session, workspace };
       }),
@@ -1898,11 +1894,9 @@ const build = Effect.gen(function* () {
         const [person] =
           row.runsAs === null ? [] : yield* harnessLayouts.identitiesOf([row.runsAs]);
         if (person === undefined) {
-          return yield* new SealantPlatformError({
-            code: "process_person_unknown",
-            status: null,
+          return yield* new LaunchRefusedError({
+            reason: "no-one-to-run-as",
             message: "this process has no person to run as",
-            cause: null,
           });
         }
         const workspace = yield* sealant

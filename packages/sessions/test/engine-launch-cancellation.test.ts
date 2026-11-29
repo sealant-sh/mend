@@ -211,7 +211,7 @@ describe("SessionEngine", () => {
                       expect(settled?.summary ?? "").not.toContain(
                         "protocol initialization failed",
                       );
-                      expect(JSON.stringify(result)).toContain("launch_cancelled");
+                      expect(JSON.stringify(result)).toContain("LaunchCancelledError");
                     } else {
                       expect(settled?.status).toBe(
                         retained && seam === "protocol-attach" ? "idle" : "failed",
@@ -338,12 +338,12 @@ describe("SessionEngine", () => {
                   yield* Deferred.succeed(release, undefined);
                   const stopped = yield* driven(Fiber.await(launching));
                   const resumed = yield* driven(Fiber.await(followUp));
-                  expect(JSON.stringify(stopped)).toContain("launch_cancelled");
+                  expect(JSON.stringify(stopped)).toContain("LaunchCancelledError");
                   expect(beforeTeardown).toBeUndefined();
                   expect(waitingIsStarting).toBe(true);
                   if (action === "Stop again") {
                     expect(afterStopIsStarting).toBe(false);
-                    expect(JSON.stringify(resumed)).toContain("launch_cancelled");
+                    expect(JSON.stringify(resumed)).toContain("LaunchCancelledError");
                     expect(attached).toEqual([]);
                     expect(world.sessions.get(session.id)?.status).toBe("stopped");
                     return;
@@ -467,7 +467,7 @@ describe("SessionEngine", () => {
                   yield* Deferred.succeed(release, undefined);
                   const result = yield* driven(Fiber.await(launching));
                   expect(JSON.stringify(result)).toContain(
-                    stopped ? "launch_cancelled" : "executor_ending",
+                    stopped ? "LaunchCancelledError" : "executor_ending",
                   );
                   yield* untilChanged(
                     () =>

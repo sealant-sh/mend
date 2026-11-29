@@ -184,7 +184,7 @@ import {
   isConversationHarness,
   isForeignReasoningRefusal,
 } from "../conversation-home.ts";
-import { handOverFailed, HAND_OVER_NOT_NOW } from "../conversation-steps.ts";
+import { handOverFailed } from "../conversation-steps.ts";
 import type { DotfilesCloner } from "../dotfiles.ts";
 import { type ResolvedDotfilesArchive } from "../dotfiles.ts";
 import { type Continuation } from "../end-ownership.ts";
@@ -229,7 +229,7 @@ import {
   refusalOf,
   agentRanIn,
 } from "../launch-admission.ts";
-import { LAUNCH_UNDER_WAY_WORDS, SESSION_ACTIVE, SESSION_STARTING } from "../launch-gate.ts";
+import { LAUNCH_UNDER_WAY_WORDS } from "../launch-gate.ts";
 import {
   MEND_AGENT_PROCESS_ENV,
   agentProcessRefOf,
@@ -307,6 +307,21 @@ import {
   TakenAheadRef,
   WorkspaceProvisioning,
 } from "./provisioning.ts";
+import {
+  SessionBusyError,
+  CapturesNotSavedError,
+  WorkspaceRetiringError,
+  LaunchCancelledError,
+  LaunchRefusedError,
+  LaunchStepFailedError,
+  ProtocolProcessError,
+  HarnessUnsupportedError,
+  ModeSwitchFailedError,
+  HandOverFailedError,
+  isEngineRefusal,
+  launchUnderWayError,
+  type EngineRefusal,
+} from "./refusals.ts";
 import { WORKSPACE_STOP, ServiceStarts } from "./service-starts.ts";
 import {
   launchUnderWay as launchUnderWayIn,
@@ -514,7 +529,7 @@ const conversationStartOf = (
   previous: SessionProcess,
   providerSessionId: string | null,
   selection?: TurnSelection,
-): Effect.Effect<ConversationStart, SealantPlatformError> => {
+): Effect.Effect<ConversationStart, SealantPlatformError | EngineRefusal> => {
   const options =
     selection === undefined
       ? previous.protocolOptions
@@ -534,9 +549,8 @@ const conversationStartOf = (
   const argv = composeProtocolArgv(session.harness, start, providerSessionId ?? undefined);
   return argv instanceof ProtocolHarnessUnsupportedError
     ? Effect.fail(
-        new SealantPlatformError({
-          code: "conversation_not_handed_over",
-          status: null,
+        new HandOverFailedError({
+          reason: "harness-unsupported",
           message: argv.message,
           cause: argv,
         }),
@@ -546,12 +560,10 @@ const conversationStartOf = (
 
 const conversationEndedMeanwhile = () =>
   Effect.fail(
-    new SealantPlatformError({
-      code: "conversation_not_stopped",
-      status: null,
+    new ModeSwitchFailedError({
+      reason: "conversation-not-stopped",
       message:
         "The conversation ended while the terminal was being opened · resume the session to continue",
-      cause: null,
     }),
   );
 
@@ -572,7 +584,7 @@ interface RetainedLaunch {
    */
   readonly handOver?: {
     readonly sender: string;
-    readonly stop: Effect.Effect<void, SealantPlatformError>;
+    readonly stop: Effect.Effect<void, SealantPlatformError | EngineRefusal>;
     /** The process `stop` ends, which the conversation's take is made from. */
     readonly replacing: string | null;
     /** Asked right before the stop, after every preparation (review 2, P2-2). */
@@ -650,24 +662,35 @@ const causeWords = (cause: Cause.Cause<unknown>): string => {
   return squashed instanceof Error ? squashed.message : String(squashed);
 };
 
-/** Codes of a launch refused before anything ran: a login, a layout, a Boat workspace sealant refused. */
-const LAUNCH_REFUSED_CODES: ReadonlySet<string> = new Set([
-  "person_login_refused",
-  "harness_layout_refused",
-  ...BOAT_LAUNCH_REFUSAL_CODES,
-]);
+/**
+ * An executor create sealant refused (a 4xx), so it made nothing under that attempt: its own
+ * refusal, or Mend's words for one (a login or layout the create was refused for).
+ */
+const createRefused = (error: unknown): boolean =>
+  error instanceof SealantPlatformError
+    ? error.status !== null && error.status >= 400 && error.status < 500
+    : error instanceof LaunchRefusedError && error.reason !== "no-one-to-run-as";
+
+/** Boat workspaces sealant refused before anything ran, by sealant's code for them. */
+const BOAT_REFUSED_CODES: ReadonlySet<string> = new Set(BOAT_LAUNCH_REFUSAL_CODES);
 
 /**
  * A launch that did not start, for its session line: refused before anything ran (a login the
  * person has not connected, a layout Mend cannot run, a Boat workspace sealant refused), in a join's
  * words, failed in Boat (the Boat failure table's words), or failed.
  */
-export const launchEndWords = (error: unknown): string =>
-  error instanceof SealantPlatformError && LAUNCH_REFUSED_CODES.has(error.code)
-    ? `launch refused · ${error.message}`
-    : error instanceof SealantPlatformError && error.boat !== undefined
-      ? `launch failed · ${error.message}`
-      : `launch failed: ${error instanceof Error ? error.message : String(error)}`;
+export const launchEndWords = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error);
+  const refused =
+    (error instanceof LaunchRefusedError &&
+      (error.reason === "person-login" || error.reason === "harness-layout")) ||
+    (error instanceof SealantPlatformError && BOAT_REFUSED_CODES.has(error.code));
+  if (refused) return `launch refused · ${message}`;
+  if (error instanceof SealantPlatformError && error.boat !== undefined) {
+    return `launch failed · ${message}`;
+  }
+  return `launch failed: ${message}`;
+};
 
 /** A steerer's refusal, in a steerer's words ("Connect Claude to steer this session."). */
 const steerWords = (message: string) =>
@@ -1678,14 +1701,12 @@ const build = Effect.gen(function* () {
           : yield* resolveExecutorCreate(sessionId, pending, { drain: false });
         if (resolved === "reserved") reusedCreateKey = pending;
         else if (resolved !== "adopted" && resolved !== "cancelled" && resolved !== "gone") {
-          const error = new SealantPlatformError({
-            code: "executor_create_unresolved",
-            status: 409,
+          const error = new SessionBusyError({
+            reason: "executor-create-unresolved",
             message:
               resolved === "in-flight"
                 ? "executor create in flight · this session's create has not answered yet · nothing started"
                 : `executor create unresolved · the platform ${resolved === "unsupported" ? "cannot say" : "did not say"} whether this session's last create made an executor · nothing started · it may hold work not yet saved`,
-            cause: null,
           });
           yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
           return yield* error;
@@ -1715,11 +1736,9 @@ const build = Effect.gen(function* () {
     );
     const userNamespaces = onThisHost ? yield* hostUserNamespaces.observe() : null;
     if (userNamespaces !== null && !userNamespaces.allowed) {
-      const error = new SealantPlatformError({
-        code: "host_user_namespaces_refused",
-        status: 409,
+      const error = new LaunchRefusedError({
+        reason: "host-user-namespaces",
         message: hostUserNamespacesRefusal(userNamespaces.setting),
-        cause: null,
       });
       yield* settleSession(sessionId, "failed", `launch failed: ${error.message}`).pipe(
         Effect.ignore,
@@ -1805,11 +1824,8 @@ const build = Effect.gen(function* () {
         });
         if (outcome === "kept" || outcome === "discarded") {
           const drained = yield* sessions.byId(sessionId);
-          const error = new SealantPlatformError({
-            code: "capture_not_saved",
-            status: 409,
+          const error = new CapturesNotSavedError({
             message: `${captureStatusLine(drained) ?? "not saved · workspace kept"} · the previous workspace holds captures not yet saved · resume again once it saves, or discard unsaved and stop`,
-            cause: null,
           });
           yield* settleSession(sessionId, "stopped", error.message).pipe(Effect.ignore);
           return yield* error;
@@ -1822,11 +1838,9 @@ const build = Effect.gen(function* () {
             planned === null ||
             planIdOf(planned) !== relaunching.get(sessionId))
         ) {
-          return yield* new SealantPlatformError({
-            code: "relaunch_cancelled",
-            status: 409,
+          return yield* new LaunchCancelledError({
+            reason: "relaunch",
             message: "stopped while the previous workspace saved · nothing relaunched",
-            cause: null,
           });
         }
       }
@@ -1841,7 +1855,7 @@ const build = Effect.gen(function* () {
     // (the web) must never strand a row in "starting" with no error. A defect too (a call
     // that throws, as an SDK refusal of Mend's own options does): only an interruption (a
     // shutdown) leaves the row for the next start.
-    const settleOnFailure = <A>(effect: Effect.Effect<A, SealantPlatformError>) =>
+    const settleOnFailure = <A>(effect: Effect.Effect<A, SealantPlatformError | EngineRefusal>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)
@@ -1857,11 +1871,9 @@ const build = Effect.gen(function* () {
     if (ownerUserId === null) {
       return yield* settleOnFailure(
         Effect.fail(
-          new SealantPlatformError({
-            code: "NO_PRINCIPAL",
-            status: null,
+          new LaunchRefusedError({
+            reason: "no-one-to-run-as",
             message: "this session has no owner to run as; start a new session",
-            cause: null,
           }),
         ),
       );
@@ -2028,9 +2040,8 @@ const build = Effect.gen(function* () {
         ).pipe(
           Effect.catchTag("SessionNotLiveError", (error) =>
             Effect.fail(
-              new SealantPlatformError({
-                code: "worktree_leased",
-                status: 409,
+              new SessionBusyError({
+                reason: "worktree-leased",
                 message: `the lease holder's executor went away while joining: ${error.sessionId}`,
                 cause: error,
               }),
@@ -2056,11 +2067,9 @@ const build = Effect.gen(function* () {
         const waitedMinutes = Math.round(
           (clock.currentTimeMillisUnsafe() - waitStartedAt) / 60_000,
         );
-        const error = new SealantPlatformError({
-          code: "worktree_leased",
-          status: 409,
+        const error = new SessionBusyError({
+          reason: "worktree-leased",
           message: waitedMinutes >= 1 ? `${message} · waited ${waitedMinutes} min` : message,
-          cause: null,
         });
         yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
         return yield* error;
@@ -2073,9 +2082,8 @@ const build = Effect.gen(function* () {
       yield* ensureCaptureZero(project.id, session.worktreeId).pipe(
         Effect.mapError(
           (error) =>
-            new SealantPlatformError({
-              code: "capture_backfill_failed",
-              status: null,
+            new LaunchStepFailedError({
+              reason: "capture-zero-not-registered",
               message: `capture 0 could not be registered for worktree ${session.worktree}: ${error._tag === "GitError" ? error.stderr : error.message}`,
               cause: error,
             }),
@@ -2134,11 +2142,9 @@ const build = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
-              new SealantPlatformError({
-                code: "worktree_leased",
-                status: 409,
+              new SessionBusyError({
+                reason: "worktree-leased",
                 message: "worktree leased · another executor claimed it first",
-                cause: null,
               }),
           ),
           settleOnFailure,
@@ -2290,10 +2296,7 @@ const build = Effect.gen(function* () {
               // refusal — a validation sealant runs before its idempotent replay, an access
               // check — disproves nothing of that earlier request, which may still commit.
               // Only an executor found under the key or the platform's fence releases it.
-              error._tag === "SealantPlatformError" &&
-                error.status !== null &&
-                error.status >= 400 &&
-                error.status < 500
+              createRefused(error)
               ? createKey === reusedCreateKey
                 ? Effect.logWarning(
                     "session engine: capture mode · executor create · asked again and refused · the earlier attempt is still unresolved · the key stays reserved",
@@ -2301,7 +2304,7 @@ const build = Effect.gen(function* () {
                     Effect.annotateLogs({
                       sessionId,
                       key: createKey,
-                      status: error.status,
+                      status: error._tag === "SealantPlatformError" ? error.status : null,
                       error: error.message,
                     }),
                   )
@@ -2375,13 +2378,10 @@ const build = Effect.gen(function* () {
         });
         if (outcome === "kept" || outcome === "discarded") {
           const drained = yield* sessions.byId(sessionId);
-          const error = new SealantPlatformError({
-            code: "capture_not_saved",
-            status: 409,
-            // True whatever the drain found (SLNT-1053): the launch ran nothing in the standby,
-            // and Mend could not confirm it took this session's worktree.
+          // True whatever the drain found (SLNT-1053): the launch ran nothing in the standby,
+          // and Mend could not confirm it took this session's worktree.
+          const error = new CapturesNotSavedError({
             message: `${captureStatusLine(drained) ?? "not saved · workspace kept"} · ${CLAIMED_STANDBY_NEVER_RAN} · start again once it has ended, or discard unsaved and stop`,
-            cause: null,
           });
           yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
           return yield* error;
@@ -2392,11 +2392,8 @@ const build = Effect.gen(function* () {
           SealantWorkspaceId.make(provisioned.workspace.id),
         );
         if (standbyState !== "dead") {
-          const error = new SealantPlatformError({
-            code: "capture_not_saved",
-            status: 409,
+          const error = new CapturesNotSavedError({
             message: `the claimed standby's end is not observed yet · ${CLAIMED_STANDBY_NEVER_RAN} · nothing else started · start again once it has ended`,
-            cause: null,
           });
           yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
           return yield* error;
@@ -2425,11 +2422,9 @@ const build = Effect.gen(function* () {
           .pipe(
             Effect.mapError(
               () =>
-                new SealantPlatformError({
-                  code: "worktree_leased",
-                  status: 409,
+                new SessionBusyError({
+                  reason: "worktree-leased",
                   message: "worktree leased · another executor claimed it first",
-                  cause: null,
                 }),
             ),
             settleOnFailure,
@@ -3382,9 +3377,8 @@ const build = Effect.gen(function* () {
           timeLaunchStep(sessionId, "opening-turn"),
           Effect.mapError(
             (error) =>
-              new SealantPlatformError({
-                code: "agent_protocol_not_live",
-                status: null,
+              new ProtocolProcessError({
+                reason: "not-live",
                 message:
                   error._tag === "HistoryAdmissionRefusedError"
                     ? error.message
@@ -3509,12 +3503,10 @@ const build = Effect.gen(function* () {
           agentProcess.sealantSessionId,
         );
         if (!closed) {
-          return yield* new SealantPlatformError({
-            code: "conversation_not_stopped",
-            status: null,
+          return yield* new HandOverFailedError({
+            reason: "process-not-stopped",
             message:
               "This conversation's process could not be stopped, so nothing was started. Try again.",
-            cause: null,
           });
         }
       }
@@ -3565,10 +3557,10 @@ const build = Effect.gen(function* () {
     sender: string,
     turnId: AgentTurnId,
     check: HandOverCheck,
-  ): Effect.Effect<void, SealantPlatformError> =>
+  ): Effect.Effect<void, SealantPlatformError | EngineRefusal> =>
     gatedLaunch(
       agentProcess.sessionId,
-      Effect.fail(handOverFailed(HAND_OVER_NOT_NOW, LAUNCH_UNDER_WAY_WORDS)),
+      Effect.fail(handOverFailed("not-now", LAUNCH_UNDER_WAY_WORDS)),
     )(
       Effect.gen(function* () {
         // A hand-over to this sender that failed after its stop a moment ago is not tried again
@@ -3578,12 +3570,10 @@ const build = Effect.gen(function* () {
         const failedBefore = failedHandOvers.get(backoffKey);
         const now = yield* Clock.currentTimeMillis;
         if (failedBefore !== undefined && now - failedBefore.at < HAND_OVER_BACKOFF_MS) {
-          return yield* new SealantPlatformError({
-            code: "conversation_not_handed_over",
-            status: 409,
-            message: `The last hand-over of this conversation failed less than a minute ago (${failedBefore.words}), so this turn was not started and nothing was stopped. Send it again in a minute.`,
-            cause: null,
-          });
+          return yield* handOverFailed(
+            "backing-off",
+            `The last hand-over of this conversation failed less than a minute ago (${failedBefore.words}), so this turn was not started and nothing was stopped. Send it again in a minute.`,
+          );
         }
         const session = yield* sessions.byId(agentProcess.sessionId);
         // Read first: a workspace sealant no longer knows refuses the hand-over before anything
@@ -3607,12 +3597,7 @@ const build = Effect.gen(function* () {
           );
           const refused = yield* steeringRefusal(session, sender);
           if (refused !== null) {
-            return yield* new SealantPlatformError({
-              code: "person_login_refused",
-              status: 409,
-              message: refused,
-              cause: null,
-            });
+            return yield* new LaunchRefusedError({ reason: "person-login", message: refused });
           }
         }
         const nameOf = yield* namesFor(session.id);
@@ -3624,7 +3609,7 @@ const build = Effect.gen(function* () {
                 quiet
                   ? stopForHandOver(agentProcess, nameOf(sender), continuation)
                   : Effect.fail(
-                      handOverFailed(HAND_OVER_NOT_NOW, "The conversation has work in progress."),
+                      handOverFailed("not-now", "The conversation has work in progress."),
                     ),
               ),
               Effect.tap(() =>
@@ -3633,7 +3618,10 @@ const build = Effect.gen(function* () {
                 }),
               ),
             );
-            const launch = (as: string, stopping: Effect.Effect<void, SealantPlatformError>) =>
+            const launch = (
+              as: string,
+              stopping: Effect.Effect<void, SealantPlatformError | EngineRefusal>,
+            ) =>
               launchConversation(
                 session.id,
                 next,
@@ -3654,11 +3642,8 @@ const build = Effect.gen(function* () {
                     // Another start took the conversation first (a takeover into a terminal, a
                     // resume): nothing was stopped, and the turn keeps waiting for the
                     // conversation's next process (review 2 of mend#572, P3-1).
-                    if (
-                      error instanceof SealantPlatformError &&
-                      error.code === "conversation_held"
-                    ) {
-                      return yield* handOverFailed(HAND_OVER_NOT_NOW, error.message);
+                    if (error instanceof SessionBusyError && error.reason === "conversation-held") {
+                      return yield* handOverFailed("not-now", error.message);
                     }
                     return yield* Effect.fail(error);
                   }
@@ -3666,11 +3651,7 @@ const build = Effect.gen(function* () {
                   // with the words, and the conversation goes on in a process of the person who ran
                   // it before, on their own login, taking the turns queued behind (P2-2).
                   const words = steerWords(error.message);
-                  if (
-                    !(
-                      error instanceof SealantPlatformError && error.code === "person_login_refused"
-                    )
-                  ) {
+                  if (!(error instanceof LaunchRefusedError && error.reason === "person-login")) {
                     failedHandOvers.set(backoffKey, {
                       at: yield* Clock.currentTimeMillis,
                       words,
@@ -3721,13 +3702,13 @@ const build = Effect.gen(function* () {
         );
         if (handedOver.kind === "ending") {
           return yield* handOverFailed(
-            HAND_OVER_NOT_NOW,
+            "not-now",
             "The conversation's process is ending, so nothing was stopped.",
           );
         }
         if (handedOver.kind === "held") {
           return yield* handOverFailed(
-            HAND_OVER_NOT_NOW,
+            "not-now",
             "Another start is replacing the conversation's process, so nothing was stopped.",
           );
         }
@@ -3741,14 +3722,13 @@ const build = Effect.gen(function* () {
         }
       }).pipe(
         Effect.mapError((error) =>
-          error instanceof SealantPlatformError
+          error._tag === "SealantPlatformError" || isEngineRefusal(error)
             ? error
-            : new SealantPlatformError({
-                code: "conversation_not_handed_over",
-                status: null,
-                message: `The conversation could not be handed over: ${error.message}`,
-                cause: error,
-              }),
+            : handOverFailed(
+                "failed",
+                `The conversation could not be handed over: ${error.message}`,
+                error,
+              ),
         ),
         Effect.ensuring(
           Effect.suspend(() => {
@@ -3925,11 +3905,9 @@ const build = Effect.gen(function* () {
     if ((requested.prompt?.trim() ?? "") !== "") yield* refuseSteeringAt(session, author);
     const rows = yield* processes.listForSession(sessionId);
     if (rows.some(isLiveAgentProcess)) {
-      return yield* new SealantPlatformError({
-        code: SESSION_ACTIVE,
-        status: null,
+      return yield* new SessionBusyError({
+        reason: "agent-live",
         message: "The session already has a live agent process.",
-        cause: null,
       });
     }
     // A conversation from here on (SLNT-1235): a page that opens it while it starts reads so.
@@ -4130,12 +4108,7 @@ const build = Effect.gen(function* () {
       const retired = yield* retirementRefusalFor(SealantWorkspaceId.make(workspace.id), sender);
       if (retired !== null) {
         yield* settleUnlessHandedOver(retired);
-        return yield* new SealantPlatformError({
-          code: "workspace_retiring",
-          status: 409,
-          message: retired,
-          cause: null,
-        });
+        return yield* new WorkspaceRetiringError({ message: retired });
       }
       const personStart = yield* startAsPerson(
         session,
@@ -4155,9 +4128,11 @@ const build = Effect.gen(function* () {
           settleUnlessHandedOver(
             // A start refused before anything ran (a login not connected, a launch Mend
             // cannot name) is no failed resume: the session never ran here.
-            error.code === "person_login_refused" || error.code === "harness_layout_refused"
+            error._tag === "LaunchRefusedError" &&
+              (error.reason === "person-login" || error.reason === "harness-layout")
               ? `launch refused · ${error.message}`
-              : error.code === "PI_PROFILE_NOT_DELIVERED"
+              : error._tag === "LaunchStepFailedError" &&
+                  error.reason === "pi-profile-not-delivered"
                 ? `launch failed: ${error.message}`
                 : `resume failed: ${error.message}`,
           ).pipe(Effect.ignore),
@@ -4390,7 +4365,7 @@ const build = Effect.gen(function* () {
             }).pipe(
               Effect.tapError((error) =>
                 settleUnlessHandedOver(
-                  error.code === "person_login_refused"
+                  error instanceof LaunchRefusedError && error.reason === "person-login"
                     ? `launch refused · ${error.message}`
                     : `resume failed: ${error.message}`,
                 ).pipe(Effect.ignore),
@@ -4722,9 +4697,8 @@ const build = Effect.gen(function* () {
             .pipe(
               Effect.mapError(
                 (error) =>
-                  new SealantPlatformError({
-                    code: "agent_protocol_not_live",
-                    status: null,
+                  new ProtocolProcessError({
+                    reason: "not-live",
                     message:
                       error._tag === "HistoryAdmissionRefusedError"
                         ? error.message
@@ -4758,11 +4732,9 @@ const build = Effect.gen(function* () {
     }
     // A `mend run` command has no agent to come back: it resumes as a shell or another harness.
     if ((harness ?? session.harness) === session.harness && !resumesOwnHarness(session.harness)) {
-      return yield* new SealantPlatformError({
-        code: "unknown_harness",
-        status: null,
+      return yield* new HarnessUnsupportedError({
+        harness: session.harness,
         message: noResumeLine(session.harness),
-        cause: null,
       });
     }
     // A settled session resumes with no run of it open: one left `running` when it settled
@@ -4775,42 +4747,33 @@ const build = Effect.gen(function* () {
       // whose first plan claims epoch + 1 (ADR-0002 "Replacement and pickup").
       const pickup = capture === null ? "live-lease" : yield* confirmDeadExecutor(session);
       if (pickup === "live-lease") {
-        return yield* new SealantPlatformError({
-          code: SESSION_ACTIVE,
-          status: null,
+        return yield* new SessionBusyError({
+          reason: "agent-live",
           message: "The session is already live — attach to it instead of resuming.",
-          cause: null,
         });
       }
       // Only a positively dead executor is picked up: one that still answers holds what it
       // has not shipped, and one the platform did not answer for may too. Nothing is stopped.
       if (pickup === "answering") {
-        return yield* new SealantPlatformError({
-          code: "executor_paused",
-          status: 409,
+        return yield* new SessionBusyError({
+          reason: "executor-paused",
           message:
             "executor paused · lease expired · it still answers · nothing stopped · it resumes once its heartbeat lands",
-          cause: null,
         });
       }
       if (pickup === "unknown") {
-        return yield* new SealantPlatformError({
-          code: "executor_unknown",
-          status: 409,
+        return yield* new SessionBusyError({
+          reason: "executor-unknown",
           message:
             "lease expired · the platform did not answer for the executor · nothing stopped · try again",
-          cause: null,
         });
       }
       // Ended on its runtime and kept by the platform: its disk may hold work only it has,
       // and the platform may boot it again to save it. Nothing new starts over it.
       if (pickup === "kept") {
-        return yield* new SealantPlatformError({
-          code: "capture_not_saved",
-          status: 409,
+        return yield* new CapturesNotSavedError({
           message:
             "not saved · executor kept for recovery · nothing started · resume again once it saves, or discard unsaved and stop",
-          cause: null,
         });
       }
     }
@@ -4828,9 +4791,8 @@ const build = Effect.gen(function* () {
       ).pipe(
         Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
           Effect.fail(
-            new SealantPlatformError({
-              code: "unknown_protocol_harness",
-              status: null,
+            new HarnessUnsupportedError({
+              harness: error.harness,
               message: error.message,
               cause: error,
             }),
@@ -4863,11 +4825,9 @@ const build = Effect.gen(function* () {
         : launchInternal(sessionId, agentLaunch(["bash"], { state: located }));
     }
     if (!PROMPTABLE_HARNESSES.has(target)) {
-      return yield* new SealantPlatformError({
-        code: "unknown_harness",
-        status: null,
+      return yield* new HarnessUnsupportedError({
+        harness: target,
         message: `Unknown harness "${target}" — resumable harnesses: ${[...PROMPTABLE_HARNESSES].join(", ")}, shell.`,
-        cause: null,
       });
     }
 
@@ -5448,12 +5408,7 @@ const build = Effect.gen(function* () {
         continue;
       }
       if (switched.kind === "held") {
-        return yield* new SealantPlatformError({
-          code: SESSION_STARTING,
-          status: 409,
-          message: LAUNCH_UNDER_WAY_WORDS,
-          cause: null,
-        });
+        return yield* launchUnderWayError();
       }
       return switched.value;
     }
@@ -5503,11 +5458,9 @@ const build = Effect.gen(function* () {
       "mode switch harvest",
     );
     if (!captureReady) {
-      return yield* new SealantPlatformError({
-        code: "mode_switch_capture_flush_incomplete",
-        status: null,
+      return yield* new ModeSwitchFailedError({
+        reason: "capture-incomplete",
         message: "The final agent state was not captured; the mode switch was stopped.",
-        cause: null,
       });
     }
     yield* tryHarvest(agent);
@@ -5577,15 +5530,13 @@ const build = Effect.gen(function* () {
     }
     const reattached = yield* reattachConversation(conversation).pipe(Effect.exit);
     if (Exit.isFailure(reattached)) yield* notStopped(conversation);
-    return yield* new SealantPlatformError({
-      code: "conversation_not_stopped",
-      status: null,
+    return yield* new ModeSwitchFailedError({
+      reason: "conversation-not-stopped",
       message: Exit.isFailure(reattached)
         ? "The conversation's process could not be stopped, so no terminal was opened · stop the session and resume it"
         : conversation.runsAs === null
           ? "The conversation's process could not be stopped, so no terminal was opened · its open turns were cancelled · the conversation goes on"
           : "The conversation's process could not be stopped, so no terminal was opened · the conversation goes on",
-      cause: null,
     });
   });
 
@@ -5603,11 +5554,9 @@ const build = Effect.gen(function* () {
       "mode switch harvest",
     );
     if (!captureReady) {
-      return yield* new SealantPlatformError({
-        code: "mode_switch_capture_flush_incomplete",
-        status: null,
+      return yield* new ModeSwitchFailedError({
+        reason: "capture-incomplete",
         message: "the conversation's last state was not captured",
-        cause: null,
       });
     }
     yield* harvestOrFail(conversation, providerSessionId);
@@ -5618,11 +5567,9 @@ const build = Effect.gen(function* () {
       manifest.harness !== (conversation.harness ?? session.harness) ||
       manifest.providerSessionId !== providerSessionId
     ) {
-      return yield* new SealantPlatformError({
-        code: "mode_switch_state_changed",
-        status: null,
+      return yield* new ModeSwitchFailedError({
+        reason: "state-changed",
         message: `the saved conversation is ${manifest.providerSessionId ?? "none"}, not ${providerSessionId}`,
-        cause: null,
       });
     }
     yield* refuseIfStoppedDuringLaunch(session.id);
@@ -5658,9 +5605,8 @@ const build = Effect.gen(function* () {
         });
       }).pipe(Effect.exit);
       if (Exit.isSuccess(restarted)) {
-        return yield* new SealantPlatformError({
-          code: "mode_switch_terminal_not_opened",
-          status: null,
+        return yield* new ModeSwitchFailedError({
+          reason: "terminal-not-opened",
           message: `The terminal did not open (${words}) · the conversation goes on`,
           cause: Cause.squash(cause),
         });
@@ -5675,9 +5621,8 @@ const build = Effect.gen(function* () {
       yield* Effect.logWarning(
         "session engine: the conversation could not be started again after a mode switch",
       ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(restarted.cause) }));
-      return yield* new SealantPlatformError({
-        code: "mode_switch_terminal_not_opened",
-        status: null,
+      return yield* new ModeSwitchFailedError({
+        reason: "terminal-not-opened",
         message: `The terminal did not open (${words}), and the conversation could not be started again (${again}) · resume the session to continue`,
         cause: Cause.squash(cause),
       });
@@ -5731,11 +5676,9 @@ const build = Effect.gen(function* () {
     }).pipe(
       Effect.catchTag("HarnessStateNotFoundError", () =>
         Effect.fail(
-          new SealantPlatformError({
-            code: "mode_switch_state_missing",
-            status: null,
+          new ModeSwitchFailedError({
+            reason: "nothing-saved",
             message: "No saved harness state to reopen as a terminal — resume the session instead.",
-            cause: null,
           }),
         ),
       ),
@@ -6447,7 +6390,7 @@ const build = Effect.gen(function* () {
   const gatedLaunch =
     <A2, E2, R2>(sessionId: SessionId, refused: Effect.Effect<A2, E2, R2>) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) => {
-      const attempt: Effect.Effect<A | A2, E | E2 | SealantPlatformError, R | R2> = Effect.suspend(
+      const attempt: Effect.Effect<A | A2, E | E2 | LaunchCancelledError, R | R2> = Effect.suspend(
         () => {
           if (!launchGate.underWay(sessionId)) {
             return launchGate.runOr(
@@ -6473,17 +6416,7 @@ const build = Effect.gen(function* () {
     };
 
   const oneLaunch = (sessionId: SessionId) =>
-    gatedLaunch(
-      sessionId,
-      Effect.fail(
-        new SealantPlatformError({
-          code: SESSION_STARTING,
-          status: 409,
-          message: LAUNCH_UNDER_WAY_WORDS,
-          cause: null,
-        }),
-      ),
-    );
+    gatedLaunch(sessionId, Effect.fail(launchUnderWayError()));
 
   /**
    * An agent Mend recovers on its own after a restart (SLNT-167). It waits for a launch under

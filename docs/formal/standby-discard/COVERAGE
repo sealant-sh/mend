@@ -275,7 +275,16 @@
 # drain by id; discardStandbyNeverClaimed and settleSession change only their parameter types. No
 # hot-pool, claim, retire, drain, discard or session-process call is added, removed or reordered, so
 # no action changes. Full tlx run at 3c7bad7693: every row as expected.
-sync 3c7bad76937eccfec0a1d8892e08a5aec6382ab7
+# 6a20859b16 (typed engine refusals, refactor/typed-engine-refusals-and-protocol-loops) changes
+# only what the engine fails with: launches.ts, capture.ts, drains.ts and recovery.ts raise
+# SessionBusyError, CapturesNotSavedError, WorkspaceRetiringError, LaunchCancelledError and
+# StopNotObservedError where they raised string-coded SealantPlatformErrors, launch-gate.ts's refusal
+# is launchUnderWayError(), and an executor create still counts Mend's words for a refused create as
+# a refusal (`createRefused`). The "retire" hits are the decision-14 refusal and the pre-release
+# retire check, not HotWorkspacesRepo.retire. No hot-pool, claim, retire, drain, discard or
+# session-process call is added, removed or reordered, so no action changes. Full tlx run at
+# 6a20859b16: every row as expected.
+sync 6a20859b1682878b6b1b494fd2d8e331ba3e255f
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

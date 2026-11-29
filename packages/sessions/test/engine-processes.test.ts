@@ -454,8 +454,8 @@ describe("SessionEngine", () => {
               .launchFollowUp(session.id, "Carol's words.", "follow-up:teammate", "user-2")
               .pipe(Effect.flip);
             expect(teammate).toMatchObject({
-              _tag: "SealantPlatformError",
-              code: "terminal_owner_only",
+              _tag: "LaunchRefusedError",
+              reason: "terminal-owner-only",
             });
             const failure = yield* engine
               .launchFollowUp(
@@ -889,10 +889,7 @@ describe("SessionEngine", () => {
           const failure = yield* engine
             .launchFollowUp(session.id, "Address the comments.", "follow-up:while-live", null)
             .pipe(Effect.flip);
-          expect(failure).toBeInstanceOf(SealantPlatformError);
-          expect(failure instanceof SealantPlatformError ? failure.code : null).toBe(
-            "session_active",
-          );
+          expect(failure).toMatchObject({ _tag: "SessionBusyError", reason: "agent-live" });
           expect(
             [...world.processes.values()].filter((process) => process.kind === "agent-pty"),
           ).toHaveLength(1);

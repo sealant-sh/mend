@@ -520,9 +520,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               expect(relaunching.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust(Duration.millis(1));
               const relaunch = yield* Fiber.join(relaunching);
-              expect(relaunch._tag === "SealantPlatformError" && relaunch.code).toBe(
-                "capture_not_saved",
-              );
+              expect(relaunch).toMatchObject({ _tag: "CapturesNotSavedError" });
               expect(created).toHaveLength(1);
               expect(events).not.toContain("workspace-1");
               // The owner's discard is the one way the workspace goes with captures pending.
@@ -973,11 +971,11 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
           expect(world.sessions.get(session.id)?.status).toBe("running");
           expect(world.sessions.get(session.id)?.settledAt).toBeNull();
           const unknown = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
-          expect(unknown._tag === "SealantPlatformError" && unknown.code).toBe("executor_unknown");
+          expect(unknown).toMatchObject({ _tag: "SessionBusyError", reason: "executor-unknown" });
           // Expired lease, the executor answers: paused, never killed.
           unreachable = false;
           const paused = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
-          expect(paused._tag === "SealantPlatformError" && paused.code).toBe("executor_paused");
+          expect(paused).toMatchObject({ _tag: "SessionBusyError", reason: "executor-paused" });
           expect(created).toHaveLength(1);
           expect(events).toEqual([]);
           // The platform says it is gone (404): that, and only that, is a pickup.
@@ -1376,12 +1374,11 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               expect(launching.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust(Duration.millis(1));
               const refused = yield* Fiber.join(launching);
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "worktree_leased",
-              );
-              expect(refused._tag === "SealantPlatformError" && refused.message).toContain(
-                "saving before it ends",
-              );
+              expect(refused).toMatchObject({
+                _tag: "SessionBusyError",
+                reason: "worktree-leased",
+              });
+              expect(refused.message).toContain("saving before it ends");
               // Refused only once the wait's bound (300 ms here, 30 min live) has passed.
               expect(world.sessions.get(second.id)?.status).toBe("failed");
               // Nothing was started in the ending executor, and no second executor was made.
@@ -1679,9 +1676,10 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               expect(launching.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust(Duration.millis(1));
               const refused = yield* Fiber.join(launching);
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "worktree_leased",
-              );
+              expect(refused).toMatchObject({
+                _tag: "SessionBusyError",
+                reason: "worktree-leased",
+              });
               expect(created).toHaveLength(1);
               const holds = yield* engine.captureHolds(session.worktreeId);
               expect(holds).toContainEqual({ sessionId: session.id, kind: "lease" });
@@ -1977,9 +1975,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               // The waiting launch reads the stop on its next look (`leaseWaitInterval`, 10 ms).
               yield* TestClock.adjust(Duration.millis(10));
               const refused = yield* Fiber.join(launching).pipe(Effect.flip);
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "launch_cancelled",
-              );
+              expect(refused).toMatchObject({ _tag: "LaunchCancelledError" });
               expect(world.sessions.get(second.id)?.status).toBe("stopped");
               expect(created).toHaveLength(1);
             }),
@@ -2085,10 +2081,8 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               ownerUserId: "user-fixture",
             });
             const refused = yield* engine.launch(second.id, ["claude"]).pipe(Effect.flip);
-            expect(refused._tag === "SealantPlatformError" && refused.code).toBe("worktree_leased");
-            expect(refused._tag === "SealantPlatformError" && refused.message).toContain(
-              "lease lapsed",
-            );
+            expect(refused).toMatchObject({ _tag: "SessionBusyError", reason: "worktree-leased" });
+            expect(refused.message).toContain("lease lapsed");
             expect(created).toHaveLength(1);
             expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             // The platform says the first executor is gone: its lease is released and the next
@@ -3741,9 +3735,10 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               expect(refusing.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust(Duration.millis(1));
               const refused = yield* Fiber.join(refusing);
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "workspace_not_ended",
-              );
+              expect(refused).toMatchObject({
+                _tag: "StopNotObservedError",
+                reason: "workspace-not-ended",
+              });
               expect(stops).toEqual(["discard"]);
               expect(world.sessions.get(session.id)?.captureDrain).toBe("stop");
               platformKeeps = false;

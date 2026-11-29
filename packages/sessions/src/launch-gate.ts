@@ -1,7 +1,7 @@
 import type { SessionId } from "@mend/domain";
-import { SealantPlatformError } from "@mend/sealant";
 import { Effect } from "effect";
 
+import { launchUnderWayError, type SessionBusyError } from "./engine/refusals.ts";
 import type {
   SessionGate,
   SessionLiveState,
@@ -9,14 +9,7 @@ import type {
 } from "./engine/session-scope-registry.ts";
 import { launchUnderWay } from "./engine/session-scope-registry.ts";
 
-/** The code of a launch refused because another launch of the session is still under way. */
-export const SESSION_STARTING = "session_starting";
-
-/** The code of a launch or follow-up refused because the session's agent is already live. */
-export const SESSION_ACTIVE = "session_active";
-
-export const LAUNCH_UNDER_WAY_WORDS =
-  "starting · a launch of this session is already under way · nothing new started";
+export { LAUNCH_UNDER_WAY_WORDS } from "./engine/refusals.ts";
 
 /** Whether a launch waiting for the current holder may retry admission. */
 export type LaunchRelease = "released" | "cancelled" | "superseded";
@@ -34,7 +27,7 @@ export type LaunchRelease = "released" | "cancelled" | "superseded";
 export interface LaunchGate {
   readonly run: (
     sessionId: SessionId,
-  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SealantPlatformError, R>;
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SessionBusyError, R>;
   /**
    * `run`, answering a refusal with `refused` (a public launch says why in its own terms; a hold
    * answers the session as it stands). Work between launches (`runBetween`) is waited for, not
@@ -232,18 +225,7 @@ export const makeLaunchGate = (registry: SessionScopeRegistryShape): LaunchGate 
     );
 
   return {
-    run: (sessionId) =>
-      runOr(
-        sessionId,
-        Effect.fail(
-          new SealantPlatformError({
-            code: SESSION_STARTING,
-            status: 409,
-            message: LAUNCH_UNDER_WAY_WORDS,
-            cause: null,
-          }),
-        ),
-      ),
+    run: (sessionId) => runOr(sessionId, Effect.fail(launchUnderWayError())),
     runOr,
     runWhenFree: (sessionId) => whenFree(sessionId, "launch"),
     runBetween: (sessionId) => whenFree(sessionId, "between"),

@@ -113,7 +113,7 @@ it("refuses a concurrent screen wake with session_starting", async () => {
         );
         yield* Deferred.await(opening);
         const refused = yield* Effect.flip(engine.wakeWorkspace(session.id, { reason: "screen" }));
-        expect(refused).toMatchObject({ code: "session_starting" });
+        expect(refused).toMatchObject({ _tag: "SessionBusyError", reason: "launch-under-way" });
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(first);
       }),

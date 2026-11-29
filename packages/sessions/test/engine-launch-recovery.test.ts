@@ -694,7 +694,10 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             const afterExpiry = Date.now() + 1_000_000;
             memory.clock.now = () => afterExpiry;
             const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-            expect("code" in refused ? refused.code : null).toBe("executor_create_unresolved");
+            expect(refused).toMatchObject({
+              _tag: "SessionBusyError",
+              reason: "executor-create-unresolved",
+            });
             expect(keys).toEqual([originalKey]);
             expect(world.executorCreates.get(session.id)).toBe(originalKey);
             expect(memory.leases.get(session.worktreeId)?.epoch).toBe(originalEpoch);
@@ -731,7 +734,7 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             lose = false;
             found = true;
             const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-            expect("code" in refused ? refused.code : null).toBe("capture_not_saved");
+            expect(refused).toMatchObject({ _tag: "CapturesNotSavedError" });
             // The executor the key made is the session's, under that key as its launch.
             expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBe("workspace-1");
             expect(world.executorLaunches.get(session.id)?.launchId).toBe(originalKey);

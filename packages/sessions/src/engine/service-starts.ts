@@ -76,12 +76,7 @@ import {
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
-import {
-  forkSealantBackground,
-  SealantPlatformError,
-  withSealantRequestPriority,
-  SealantClient,
-} from "@mend/sealant";
+import { forkSealantBackground, withSealantRequestPriority, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -142,6 +137,7 @@ import {
 import { type AcceptedStart, Executors } from "./executors.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import { WorkspaceRetiringError, StopNotObservedError } from "./refusals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 import {
@@ -596,12 +592,7 @@ const build = Effect.gen(function* () {
     // marked to retire (decision 14).
     const retired = yield* retirementRefusalFor(workspaceId, runsAs);
     if (retired !== null) {
-      return yield* new SealantPlatformError({
-        code: "workspace_retiring",
-        status: 409,
-        message: retired,
-        cause: null,
-      });
+      return yield* new WorkspaceRetiringError({ message: retired });
     }
     const { launch } = start;
     const label = start.name ?? launch.argv[0] ?? "service";
@@ -1266,11 +1257,9 @@ const build = Effect.gen(function* () {
     if (previous.exitedAt === null && previous.sealantSessionId !== null) {
       if (!(yield* closeProcessPty(previous.sealantWorkspaceId, previous.sealantSessionId))) {
         yield* notStopped(previous);
-        return yield* new SealantPlatformError({
-          code: "pty_close_failed",
-          status: null,
+        return yield* new StopNotObservedError({
+          reason: "service-attempt-running",
           message: "the Service's running attempt could not be stopped · nothing restarted",
-          cause: null,
         });
       }
       yield* markProcessExited(previous.id, "stopped", null);

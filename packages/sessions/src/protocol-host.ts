@@ -101,8 +101,8 @@ import {
 import * as Context from "effect/Context";
 import * as Semaphore from "effect/Semaphore";
 
-import { HAND_OVER_NOT_NOW } from "./conversation-steps.ts";
 import type { ConversationLiveEvent } from "./engine/conversation-feed.ts";
+import { type EngineRefusal, isHandOverNotNow, ProtocolProcessError } from "./engine/refusals.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { captureMcpApp } from "./mcp-app-capture.ts";
 import { McpAppConnections } from "./mcp-app-connections.ts";
@@ -162,7 +162,7 @@ export interface ProtocolHostHooks {
     sender: string,
     turn: AgentTurn,
     check: HandOverCheck,
-  ) => Effect.Effect<void, SealantPlatformError>;
+  ) => Effect.Effect<void, SealantPlatformError | EngineRefusal>;
 }
 
 export type SharedControlDecision =
@@ -202,18 +202,16 @@ export interface ProtocolSharedControl {
     /** The turn that waits: failed with the words when the hand-over cannot finish. */
     turnId: AgentTurnId,
     check: HandOverCheck,
-  ) => Effect.Effect<void, SealantPlatformError>;
+  ) => Effect.Effect<void, SealantPlatformError | EngineRefusal>;
 }
 
 /** What the engine asks of the host at the stop itself (review 2 of mend#572, P2-2). */
-export { HAND_OVER_NOT_NOW };
-
 export interface HandOverCheck {
   /**
    * Asked after every preparation (the sender's login, the workspace, their user, the take) and
    * right before the stop: the turn still waits for this sender and the process is still
    * quiescent. False: nothing is stopped or written, the take is given back, and the hand-over
-   * fails with `HAND_OVER_NOT_NOW`, which the host reads as "keep waiting".
+   * fails with `HandOverFailedError` (`not-now`), which the host reads as "keep waiting".
    */
   readonly stillQuiescent: Effect.Effect<boolean>;
   /** Session crons the wait stopped waiting for at its bound: they end with the process. */
@@ -525,12 +523,12 @@ export class ProtocolHost extends Context.Service<
   {
     readonly prepareHistoryReplacement?: (
       input: AttachProtocolProcessInput,
-    ) => Effect.Effect<string, SealantPlatformError>;
+    ) => Effect.Effect<string, SealantPlatformError | ProtocolProcessError>;
     /** Stop and observe every candidate writer before files can change. */
     readonly stopHistoryReplacement?: (
       processId: SessionProcessId,
-      stop: Effect.Effect<boolean, SealantPlatformError>,
-    ) => Effect.Effect<void, SealantPlatformError | RollbackRefusedError>;
+      stop: Effect.Effect<boolean, SealantPlatformError | RollbackRefusedError>,
+    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError | RollbackRefusedError>;
     /** Only a stopped, verified candidate can publish the atomic history commit. */
     readonly publishHistoryReplacement?: (
       processId: SessionProcessId,
@@ -539,11 +537,11 @@ export class ProtocolHost extends Context.Service<
     ) => Effect.Effect<RollbackOperation, RollbackRefusedError>;
     readonly attach: (
       input: AttachProtocolProcessInput,
-    ) => Effect.Effect<void, SealantPlatformError>;
+    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
     /** Boot-time re-attachment to a surviving pipe; a no-op when the process is already hosted. */
     readonly rehydrate: (
       input: RehydrateProtocolProcessInput,
-    ) => Effect.Effect<void, SealantPlatformError>;
+    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
     readonly submitTurn: (
       sessionId: SessionId,
       input: string,
@@ -628,13 +626,17 @@ const adapterFor = (harness: string | null): AgentAdapter => {
 const isInputRefusal = (cause: unknown): cause is SessionEndedError =>
   cause instanceof SessionEndedError;
 
-const toPlatformError = (operation: string, cause: unknown): SealantPlatformError =>
-  new SealantPlatformError({
-    code: "agent_protocol_failed",
-    status: null,
+const protocolFailed = (operation: string, cause: unknown): ProtocolProcessError =>
+  new ProtocolProcessError({
+    reason: "failed",
     message: `Agent protocol ${operation} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
     cause,
   });
+
+/** What one pass of a repeated step found: done, or worth another pass. */
+const SETTLED = "settled" as const;
+const AGAIN = "again" as const;
+const isSettled = (step: typeof SETTLED | typeof AGAIN): boolean => step === SETTLED;
 
 /**
  * Runs `attempt` again, a second apart, until it succeeds or the host stops it. For reads and
@@ -645,17 +647,21 @@ const retried = <A>(
   warning: string,
   about: Readonly<Record<string, string>>,
 ): Effect.Effect<A> =>
-  Effect.gen(function* () {
-    for (;;) {
-      const done = yield* Effect.exit(attempt);
-      if (Exit.isSuccess(done)) return done.value;
-      if (Cause.hasInterruptsOnly(done.cause)) return yield* Effect.failCause(done.cause);
-      yield* Effect.logWarning(warning).pipe(
-        Effect.annotateLogs({ ...about, failure: failureName(done.cause) }),
-      );
-      yield* Effect.sleep("1 second");
-    }
-  });
+  attempt.pipe(
+    Effect.sandbox,
+    Effect.tapError((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Effect.logWarning(warning).pipe(
+            Effect.annotateLogs({ ...about, failure: failureName(cause) }),
+          ),
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced("1 second"),
+      while: (cause) => !Cause.hasInterruptsOnly(cause),
+    }),
+    Effect.catch(Effect.failCause),
+  );
 
 /** `retried`, given up once `live` says the process it is for is gone. */
 const untilItLands = (
@@ -824,36 +830,35 @@ export const ProtocolHostLive: Layer.Layer<
      */
     const settleCompletion = (entry: HostedProcess, ended: TurnCompleted): Effect.Effect<void> =>
       Effect.gen(function* () {
-        for (;;) {
-          const send = sendWatch(entry);
-          if (send !== null && send.started === ended.providerTurnId) {
-            send.held.push(ended);
-            return;
-          }
-          if ((yield* applyCompletion(entry, ended)) !== null) return;
-          const parked = entry.parked;
-          if (parked !== null && parked.providerTurnId === ended.providerTurnId) {
-            entry.parked = null;
-            const opening = yield* conversations.openHarnessTurn(
-              entry.process.sessionId,
-              entry.process.id,
-              parked.providerTurnId,
-              parked.reason,
-              parked.payer,
-              { status: ended.status, usage: ended.usage, error: ended.error },
-            );
-            if (opening._tag === "Recorded")
-              yield* reportEnded(entry, opening.turn, ended.nativeHistory);
-            return;
-          }
-          if (send === null) return;
-          if (sendWatch(entry) === send) {
-            send.held.push(ended);
-            return;
-          }
-          // The send was answered meanwhile, and bound before it stopped holding ends: once more.
+        const send = sendWatch(entry);
+        if (send !== null && send.started === ended.providerTurnId) {
+          send.held.push(ended);
+          return SETTLED;
         }
-      });
+        if ((yield* applyCompletion(entry, ended)) !== null) return SETTLED;
+        const parked = entry.parked;
+        if (parked !== null && parked.providerTurnId === ended.providerTurnId) {
+          entry.parked = null;
+          const opening = yield* conversations.openHarnessTurn(
+            entry.process.sessionId,
+            entry.process.id,
+            parked.providerTurnId,
+            parked.reason,
+            parked.payer,
+            { status: ended.status, usage: ended.usage, error: ended.error },
+          );
+          if (opening._tag === "Recorded")
+            yield* reportEnded(entry, opening.turn, ended.nativeHistory);
+          return SETTLED;
+        }
+        if (send === null) return SETTLED;
+        if (sendWatch(entry) === send) {
+          send.held.push(ended);
+          return SETTLED;
+        }
+        // The send was answered meanwhile, and bound before it stopped holding ends: once more.
+        return AGAIN;
+      }).pipe(Effect.repeat({ until: isSettled }), Effect.asVoid);
 
     /**
      * Records the turn the harness took for this send, again until it lands. A claim another
@@ -1128,18 +1133,16 @@ export const ProtocolHostLive: Layer.Layer<
           // Drain until one turn is accepted or the queue is empty. A rejected turn (bad model,
           // transient send failure) must not strand the turns queued behind it: nothing else
           // re-enters dispatch until the NEXT accepted turn completes.
-          for (;;) {
+          yield* Effect.suspend(() =>
             // A hand-over holds the queue: the waiting turn keeps its place, and so do the turns
             // behind it (decision 6).
-            if (
-              hosted.get(entry.process.id) !== entry ||
-              entry.stopping ||
-              entry.steerHolds > 0 ||
-              entry.handingOverTo !== null
-            )
-              return;
-            if ((yield* dispatchOne(entry)) === "done") return;
-          }
+            hosted.get(entry.process.id) !== entry ||
+            entry.stopping ||
+            entry.steerHolds > 0 ||
+            entry.handingOverTo !== null
+              ? Effect.succeed("done" as const)
+              : dispatchOne(entry),
+          ).pipe(Effect.repeat({ until: (dispatched) => dispatched === "done" }));
         }),
       );
 
@@ -1170,7 +1173,8 @@ export const ProtocolHostLive: Layer.Layer<
         const firstSeen = new Map<string, number>();
         /** When this wait first saw the agent not say what it runs. */
         let unreportedSince: number | null = null;
-        for (;;) {
+        /** One look at the process: what the wait decided, or null to look again after a pause. */
+        const look: Effect.Effect<WaitOutcome | null> = Effect.gen(function* () {
           if (hosted.get(entry.process.id) !== entry) {
             return forHandOver ? WAIT_ABANDONED : { outcome: "quiescent" as const, endedCrons: 0 };
           }
@@ -1181,7 +1185,7 @@ export const ProtocolHostLive: Layer.Layer<
           if (looked._tag === "Failure") {
             decided = false;
             yield* Effect.sleep(WAIT_POLL);
-            continue;
+            return null;
           }
           const now = yield* Clock.currentTimeMillis;
           // Never a stop on a guess: what the agent would not say is waited for, and then the
@@ -1213,7 +1217,7 @@ export const ProtocolHostLive: Layer.Layer<
             }
             decided = true;
             yield* Effect.sleep("50 millis");
-            continue;
+            return null;
           }
           decided = false;
           yield* waiting(quiescence);
@@ -1222,7 +1226,11 @@ export const ProtocolHostLive: Layer.Layer<
               ? `${Math.max(quiescence.settleMs, 50)} millis`
               : WAIT_POLL,
           );
-        }
+          return null;
+        });
+        return yield* look.pipe(
+          Effect.repeat({ until: (outcome): outcome is WaitOutcome => outcome !== null }),
+        );
       });
 
     /**
@@ -1281,7 +1289,7 @@ export const ProtocolHostLive: Layer.Layer<
           Effect.gen(function* () {
             // Waits, then hands over; a hand-over that finds at the stop that the turn no longer
             // waits, or that the process is busy again, gives everything back and waits again.
-            for (;;) {
+            const attempt = Effect.gen(function* () {
               const waited = yield* waitQuiescent(
                 entry,
                 (quiescence) =>
@@ -1304,10 +1312,15 @@ export const ProtocolHostLive: Layer.Layer<
                 stillWanted,
                 true,
               );
-              if (waited.outcome === "cannot-tell")
-                return yield* failWaiting(UNREPORTED_WORK_REFUSAL);
+              if (waited.outcome === "cannot-tell") {
+                yield* failWaiting(UNREPORTED_WORK_REFUSAL);
+                return SETTLED;
+              }
               // Once more right before anything is prepared.
-              if (waited.outcome === "abandoned" || !(yield* stillWanted)) return yield* abandon;
+              if (waited.outcome === "abandoned" || !(yield* stillWanted)) {
+                yield* abandon;
+                return SETTLED;
+              }
               yield* steering.waiting(null);
               /**
                * At the stop, after every preparation (review 2 of mend#572, P2-2): the turn still
@@ -1339,27 +1352,29 @@ export const ProtocolHostLive: Layer.Layer<
               if (handingOver.get(entry.process.sessionId) === entry.process.id) {
                 handingOver.delete(entry.process.sessionId);
               }
-              if (handed._tag === "Success") return;
-              if (
-                handed.failure.code === HAND_OVER_NOT_NOW &&
-                hosted.get(entry.process.id) === entry
-              ) {
+              if (handed._tag === "Success") return SETTLED;
+              if (isHandOverNotNow(handed.failure) && hosted.get(entry.process.id) === entry) {
                 entry.stopping = false;
                 handingOver.set(entry.process.sessionId, entry.process.id);
                 // A launch can hold the session's gate for a while: look again at the waiting
                 // pace, not at the quiescence settle's.
                 yield* Effect.sleep(WAIT_POLL);
-                continue;
+                return AGAIN;
               }
-              if (handed.failure.code === HAND_OVER_NOT_NOW) return yield* abandon;
+              if (isHandOverNotNow(handed.failure)) {
+                yield* abandon;
+                return SETTLED;
+              }
               yield* Effect.logWarning("protocol host: the conversation was not handed over").pipe(
                 Effect.annotateLogs({
                   processId: entry.process.id,
                   message: handed.failure.message,
                 }),
               );
-              return yield* failWaiting(handed.failure.message);
-            }
+              yield* failWaiting(handed.failure.message);
+              return SETTLED;
+            });
+            yield* attempt.pipe(Effect.repeat({ until: isSettled }));
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logError("protocol host: a hand-over ended unexpectedly").pipe(
@@ -1667,7 +1682,7 @@ export const ProtocolHostLive: Layer.Layer<
         ),
         Scope.provide(processScope),
         Effect.onError(() => release),
-        Effect.mapError((cause) => toPlatformError("attach", cause)),
+        Effect.mapError((cause) => protocolFailed("attach", cause)),
       );
       let currentOutputSequence = 0n;
       let projectedOutputSequence: bigint | null = null;
@@ -1806,19 +1821,18 @@ export const ProtocolHostLive: Layer.Layer<
        */
       const drainItems = (all: boolean): Effect.Effect<void> =>
         Effect.gen(function* () {
-          for (;;) {
-            const next = pendingItems.values().next().value;
-            if (next === undefined || activeEntry === null || (!all && !urgentPending())) {
-              // Clear this before releasing the permit. An enqueue after this check starts
-              // another writer rather than leaving its snapshot without a wake.
-              writingItems = false;
-              if (next !== undefined && activeEntry !== null) yield* delayWrite;
-              return;
-            }
-            pendingItems.delete(next.event.item.providerItemId);
-            yield* saveItem(activeEntry, next);
+          const next = pendingItems.values().next().value;
+          if (next === undefined || activeEntry === null || (!all && !urgentPending())) {
+            // Clear this before releasing the permit. An enqueue after this check starts
+            // another writer rather than leaving its snapshot without a wake.
+            writingItems = false;
+            if (next !== undefined && activeEntry !== null) yield* delayWrite;
+            return SETTLED;
           }
-        });
+          pendingItems.delete(next.event.item.providerItemId);
+          yield* saveItem(activeEntry, next);
+          return AGAIN;
+        }).pipe(Effect.repeat({ until: isSettled }), Effect.asVoid);
       const flushItems = itemPermit.withPermits(1)(drainItems(true));
       /** One write of everything waiting, `STREAMED_ITEM_WRITE_DELAY` from now, unless one is due. */
       const delayWrite: Effect.Effect<void> = Effect.suspend(() => {
@@ -1967,7 +1981,7 @@ export const ProtocolHostLive: Layer.Layer<
           Effect.provideService(Scope.Scope, scope),
           withSealantRequestPriority(progressPriority),
           Effect.onError(() => Effect.sync(() => abort.abort()).pipe(Effect.andThen(release))),
-          Effect.mapError((cause) => toPlatformError("start", cause)),
+          Effect.mapError((cause) => protocolFailed("start", cause)),
         );
       const gate = yield* Deferred.make<void>();
       const steerGate = rehydrateInput === null ? null : yield* Deferred.make<void>();
@@ -2479,20 +2493,20 @@ export const ProtocolHostLive: Layer.Layer<
             (input.runsAs ?? input.process.runsAs ?? input.launchedWithLoginOf) !==
               input.historyCandidate.actorId
           )
-            return yield* toPlatformError(
+            return yield* protocolFailed(
               "history-bootstrap",
               new Error("The native candidate must run on the operation actor's own login."),
             );
           yield* attachInternal(input, null);
           const entry = hosted.get(input.process.id);
           if (entry?.nativeIdentity == null)
-            return yield* toPlatformError(
+            return yield* protocolFailed(
               "history-bootstrap",
               new Error("The native candidate has no verified identity."),
             );
           if (entry.nativeIdentity === input.historyCandidate.sourceProviderSessionId) {
             yield* detach(input.process.id);
-            return yield* toPlatformError(
+            return yield* protocolFailed(
               "history-bootstrap",
               new Error("The native replacement must have a distinct identity from its source."),
             );

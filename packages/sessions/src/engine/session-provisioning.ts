@@ -809,7 +809,7 @@ const build = Effect.gen(function* () {
         sealantSessionId: null,
       }).pipe(
         Effect.as(true),
-        Effect.catchTag("SealantPlatformError", (error) =>
+        Effect.catchTag("SessionBusyError", (error) =>
           Effect.logWarning("session engine: attached run not recorded").pipe(
             Effect.annotateLogs({ sessionId, sealantRunId, message: error.message }),
             Effect.as(false),

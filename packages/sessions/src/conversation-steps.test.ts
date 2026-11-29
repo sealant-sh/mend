@@ -187,7 +187,7 @@ describe("the hand-over (docs/adr/0016, decision 6)", () => {
     const result = await Effect.runPromise(handOverTo(world, bob).pipe(Effect.result));
     expect(result._tag).toBe("Failure");
     if (result._tag === "Failure") {
-      expect(result.failure.code).toBe("person_login_refused");
+      expect(result.failure).toMatchObject({ _tag: "LaunchRefusedError", reason: "person-login" });
       expect(result.failure.message).toBe(
         "Connect Claude to start a session here. Connect it in Settings → Connected accounts, or run mend connect claude.",
       );
