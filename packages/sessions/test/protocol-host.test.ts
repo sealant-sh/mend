@@ -157,6 +157,7 @@ const makeConversationWorld = () => {
     beforeFail: Effect.Effect<void>;
     afterUnconfirmed: Effect.Effect<void>;
     beforeCancel: Effect.Effect<void>;
+    beforeCancelForProcess: Effect.Effect<void>;
     beforeWithdraw: Effect.Effect<void>;
     beforeTakeWaiting: Effect.Effect<void>;
   } = {
@@ -179,6 +180,7 @@ const makeConversationWorld = () => {
     beforeFail: Effect.void,
     afterUnconfirmed: Effect.void,
     beforeCancel: Effect.void,
+    beforeCancelForProcess: Effect.void,
     beforeWithdraw: Effect.void,
     beforeTakeWaiting: Effect.void,
   };
@@ -400,14 +402,18 @@ const makeConversationWorld = () => {
         ),
       ),
     cancelOpenForProcess: (onProcess) =>
-      Effect.sync(() => {
-        for (const turn of turns.values())
-          if (
-            turn.processId === onProcess &&
-            (turn.status === "queued" || turn.status === "running")
-          )
-            update(turn.id, { status: "cancelled", endedAt: now() });
-      }),
+      Effect.suspend(() => admission.beforeCancelForProcess).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            for (const turn of turns.values())
+              if (
+                turn.processId === onProcess &&
+                (turn.status === "queued" || turn.status === "running")
+              )
+                update(turn.id, { status: "cancelled", endedAt: now() });
+          }),
+        ),
+      ),
     protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
     backfillConversation: () => Effect.succeed(0),
     startTerminalTurn: () => Effect.succeed(null),
@@ -2129,6 +2135,41 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       });
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
+
+  it.effect(
+    "ends a running turn whose output ended while storage was away, once it is back",
+    () => {
+      // A Postgres restart takes sealant's reads with it, so the agent's output ends, and the
+      // sweep that ends its turns failed too: nobody owned them after, and they read "running" for
+      // good. The sweep now lands once storage answers again.
+      const world = makeConversationWorld();
+      const peer = makePipe(["turn-a"]);
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* attachCodex(host, peer.pipe);
+        yield* submit(host, "first");
+        expect(turnWith(world, "first")).toMatchObject({ status: "running" });
+        const failed = yield* Deferred.make<void>();
+        let sweeps = 0;
+        world.admission.beforeCancelForProcess = Effect.suspend(() => {
+          sweeps += 1;
+          return sweeps === 1
+            ? Deferred.succeed(failed, undefined).pipe(
+                Effect.andThen(Effect.die(new Error("connect ECONNREFUSED"))),
+              )
+            : Effect.void;
+        });
+        peer.end();
+        yield* Deferred.await(failed);
+        expect(turnWith(world, "first")).toMatchObject({ status: "running" });
+        for (let tries = 0; tries < 5 && turnWith(world, "first")?.status === "running"; tries += 1)
+          yield* TestClock.adjust("1 second");
+        expect(turnWith(world, "first")).toMatchObject({ status: "cancelled" });
+        expect(sweeps).toBe(2);
+        expect(yield* host.has(processId)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
 
   it.effect("cancels a claimed turn without sending it when Codex's output already ended", () => {
     const world = makeConversationWorld();

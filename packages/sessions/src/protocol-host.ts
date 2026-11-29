@@ -1475,18 +1475,26 @@ export const ProtocolHostLive: Layer.Layer<
           // when it attaches, and a sweep here would cancel them first (2026-10-09, e4028ea7).
           if (entry.stopping || hosted.get(entry.process.id) !== entry) return;
           hosted.delete(entry.process.id);
+          yield* Effect.logError(event.message).pipe(
+            Effect.annotateLogs({ processId: entry.process.id, harness: entry.process.harness }),
+          );
           // Close the adapter first: it answers held provider requests and stops the output
           // fiber, so no request.opened can land after the cancel sweep below.
           yield* entry.adapter.close().pipe(Effect.ignore);
-          yield* conversations.cancelOpenForProcess(entry.process.id);
+          // Nobody else will end these turns: the process is no longer hosted. An output that
+          // ended because storage went away (a Postgres restart takes sealant's reads with it)
+          // finds storage away here too, so the sweep lands once it is back, never reads
+          // "running" for good.
+          yield* retried(
+            conversations.cancelOpenForProcess(entry.process.id),
+            "protocol host: an ended process's turns were not cancelled · retrying",
+            { processId: entry.process.id },
+          );
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
           yield* Effect.tryPromise({
             try: () => entry.pipe.close(),
             catch: () => new Error("protocol pipe close failed"),
           }).pipe(Effect.ignore);
-          yield* Effect.logError(event.message).pipe(
-            Effect.annotateLogs({ processId: entry.process.id, harness: entry.process.harness }),
-          );
       }
     });
 
