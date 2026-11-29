@@ -163,7 +163,6 @@ describe("typed HTTP error contracts", () => {
 
   it("preserves conversation not-found and conflict statuses", () => {
     const statuses = new Map<string, ReadonlySet<number>>();
-    const declared = new Map<string, ReadonlySet<number>>();
     HttpApi.reflect(MendApi, {
       onGroup: () => {},
       onEndpoint: ({ endpoint, errors }) => {
