@@ -135,6 +135,7 @@ import {
   PreReleaseMigrationError,
   WorkspaceReplaceRefusedError,
 } from "./errors.ts";
+import { type EngineRefusal } from "./refusals.ts";
 
 export interface ProvisionInput {
   readonly projectId: ProjectId;
@@ -415,6 +416,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -436,6 +438,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -461,6 +464,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -480,6 +484,7 @@ export class SessionEngine extends Context.Service<
       | ProjectNotFoundError
       | WorkspaceFileError
       | SealantPlatformError
+      | EngineRefusal
     >;
     /** Put a pasted image in the harness home, through the live executor in capture mode. */
     readonly storePastedImage: (
@@ -497,6 +502,7 @@ export class SessionEngine extends Context.Service<
       | ProjectNotFoundError
       | PastedImageError
       | SealantPlatformError
+      | EngineRefusal
     >;
     /** The repositories the session holds beside its own worktree (docs/adr/0011). */
     readonly listRepositories: (
@@ -627,6 +633,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -719,7 +726,11 @@ export class SessionEngine extends Context.Service<
       openedBy?: string,
     ) => Effect.Effect<
       SessionProcess,
-      SessionNotFoundError | SessionNotLiveError | LegacyBenchReadOnlyError | SealantPlatformError
+      | SessionNotFoundError
+      | SessionNotLiveError
+      | LegacyBenchReadOnlyError
+      | SealantPlatformError
+      | EngineRefusal
     >;
     /** Stop one supporting shell process group. Repeating a completed stop is idempotent. */
     readonly stopShell: (
@@ -736,6 +747,7 @@ export class SessionEngine extends Context.Service<
       | SessionNotFoundError
       | SessionNotLiveError
       | SealantPlatformError
+      | EngineRefusal
       | ScreenDisplaysFullError
       | ScreenNeedsPersonError
     >;
@@ -752,6 +764,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -804,6 +817,7 @@ export class SessionEngine extends Context.Service<
       | SessionNotLiveError
       | LegacyBenchReadOnlyError
       | SealantPlatformError
+      | EngineRefusal
       | ServiceBindError
     >;
     /**
@@ -832,6 +846,7 @@ export class SessionEngine extends Context.Service<
       | SessionNotLiveError
       | LegacyBenchReadOnlyError
       | SealantPlatformError
+      | EngineRefusal
       | ServiceBindError
       | ServiceStartError
     >;
@@ -845,7 +860,11 @@ export class SessionEngine extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<
       ReadonlyArray<ServiceRecipe>,
-      SessionNotFoundError | ProjectNotFoundError | RecipeFileError | SealantPlatformError
+      | SessionNotFoundError
+      | ProjectNotFoundError
+      | RecipeFileError
+      | SealantPlatformError
+      | EngineRefusal
     >;
     /**
      * The same file read whole (ADR 0017, delivery 9): the recipes that list, each refused one
@@ -855,7 +874,11 @@ export class SessionEngine extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<
       ServiceDeclarations,
-      SessionNotFoundError | ProjectNotFoundError | RecipeFileError | SealantPlatformError
+      | SessionNotFoundError
+      | ProjectNotFoundError
+      | RecipeFileError
+      | SealantPlatformError
+      | EngineRefusal
     >;
     /**
      * Resolve and launch a declared recipe on the server so its provenance cannot be forged,
@@ -880,6 +903,7 @@ export class SessionEngine extends Context.Service<
       | SessionNotLiveError
       | LegacyBenchReadOnlyError
       | SealantPlatformError
+      | EngineRefusal
       | ServiceBindError
       | ServiceStartError
       | ServiceStartUnderWayError
@@ -901,7 +925,11 @@ export class SessionEngine extends Context.Service<
       cause: ServiceStartCause,
     ) => Effect.Effect<
       ServiceView,
-      ServiceNotFoundError | SealantPlatformError | ServiceStartError | ServiceBindError
+      | ServiceNotFoundError
+      | SealantPlatformError
+      | EngineRefusal
+      | ServiceStartError
+      | ServiceBindError
     >;
     /** Stop only the still-selected idle attempt, preserving person controls and active work. */
     readonly stopIdlePreview: (
@@ -970,7 +998,7 @@ export class SessionEngine extends Context.Service<
       hold: PreviewPreparationHold,
     ) => Effect.Effect<
       PreviewPrepared,
-      SessionNotFoundError | ProjectNotFoundError | SealantPlatformError
+      SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | EngineRefusal
     >;
     /**
      * Rejoin a session as a continuous piece of work — harness- and
@@ -992,6 +1020,7 @@ export class SessionEngine extends Context.Service<
       | ProjectNotFoundError
       | SessionResumeRefusedError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -1014,6 +1043,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -1030,6 +1060,7 @@ export class SessionEngine extends Context.Service<
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
       | SealantPlatformError
+      | EngineRefusal
       | HarnessStateError
       | SessionLaunchSetupError
       | DotfilesResolveError
@@ -1060,7 +1091,7 @@ export class SessionEngine extends Context.Service<
       discardedBy?: string | null,
     ) => Effect.Effect<
       CaptureDiscardResult,
-      SessionNotFoundError | NothingUnsavedError | SealantPlatformError
+      SessionNotFoundError | NothingUnsavedError | SealantPlatformError | EngineRefusal
     >;
     /**
      * Capture mode: read the session's running executor's capture status (nothing flushed) and

@@ -52,6 +52,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { CONVERSATION_HOMES } from "./conversation-home.ts";
+import { LaunchRefusedError, LaunchStepFailedError } from "./engine/refusals.ts";
 import {
   type LayoutCapability,
   type PrepareFinding,
@@ -205,7 +206,7 @@ export const SHARED_AS_BEFORE: LaunchLayout = {
 
 /** A launch refused before create, with the line the session settles on (decision 14). */
 export const layoutRefused = (message: string) =>
-  new SealantPlatformError({ code: "harness_layout_refused", status: 409, message, cause: null });
+  new LaunchRefusedError({ reason: "harness-layout", message: message });
 
 /** What prepare found, once the executor exists. */
 export type PrepareOutcome =
@@ -338,9 +339,12 @@ export const loginLeftOutWords = (skip: LoginSkip, codex?: PlacedLogin): string 
     : `${what} · ${CHATGPT_SKIP_WORDS[skip.reason]}`;
 };
 
+const isLoginNotWritten = (error: unknown): error is LaunchStepFailedError =>
+  error instanceof LaunchStepFailedError && error.reason === "login-not-written";
+
 /** A process refused because its person's needed login is missing (`loginRefusal`). */
 export const loginRefused = (message: string) =>
-  new SealantPlatformError({ code: "person_login_refused", status: 409, message, cause: null });
+  new LaunchRefusedError({ reason: "person-login", message: message });
 
 const loginProviderOf = (word: string | undefined): LoginProvider | null => {
   switch (word) {
@@ -451,7 +455,7 @@ export const nextCreateAttempts = (
 export const createLoginRefusal = (
   error: SealantPlatformError,
   harness: string,
-): SealantPlatformError | null => {
+): LaunchRefusedError | null => {
   const required = loginNeedOf(harness).required;
   const refused = refusedAccountOf(error);
   if (refused !== null) {
@@ -518,7 +522,7 @@ export const isClaudeKeyRefusal = (refused: {
 export const sharedHomeKeyRefusal = (
   error: SealantPlatformError,
   harness: string,
-): SealantPlatformError | null => {
+): LaunchRefusedError | null => {
   const refused = refusedAccountOf(error);
   return refused !== null &&
     isClaudeKeyRefusal(refused) &&
@@ -571,7 +575,7 @@ export interface HarnessLayoutSteps {
      * a fresh worktree person and the platform cannot apply dotfiles as a person yet.
      */
     readonly launcherHasDotfiles?: Effect.Effect<boolean>;
-  }) => Effect.Effect<LaunchLayout, SealantPlatformError>;
+  }) => Effect.Effect<LaunchLayout, SealantPlatformError | LaunchRefusedError>;
   /**
    * Whether any executor of the worktree can run the person layout: `MEND_HARNESS_LAYOUT=person` (the default), or the worktree
    * already person. One row read; with neither, a process start asks nothing else here.
@@ -694,7 +698,10 @@ export interface HarnessLayoutSteps {
      * in the executor; nothing waits on it.
      */
     readonly onSshReset?: (resolved: boolean) => Effect.Effect<void>;
-  }) => Effect.Effect<PrepareOutcome, SealantPlatformError>;
+  }) => Effect.Effect<
+    PrepareOutcome,
+    SealantPlatformError | LaunchRefusedError | LaunchStepFailedError
+  >;
   /**
    * A person launch's create, refused for its owner map (decision 13's words): sealant's
    * `owner-map-unsupported` (the image's sealantd does not restore files per person) or
@@ -707,7 +714,7 @@ export interface HarnessLayoutSteps {
     readonly layout: LaunchLayout;
     readonly launchId: string | undefined;
     readonly error: SealantPlatformError;
-  }) => Effect.Effect<SealantPlatformError | null>;
+  }) => Effect.Effect<LaunchRefusedError | null>;
   /** The layout of the executor a launch made: its record, or `shared` without one. */
   readonly layoutOfLaunch: (launchId: string | null) => Effect.Effect<HarnessLayout>;
   /**
@@ -756,7 +763,7 @@ export interface HarnessLayoutSteps {
       /** What each login in the person's home spends, as sealant last answered (docs/adr/0018). */
       readonly logins: PlacedLogins;
     } | null,
-    SealantPlatformError
+    SealantPlatformError | LaunchRefusedError | LaunchStepFailedError
   >;
   /**
    * The user a one-off write of a person's (a pasted image) runs as in a person-layout executor,
@@ -784,7 +791,7 @@ export interface HarnessLayoutSteps {
       readonly user: ProcessUser;
       readonly tokenFile: string;
     } | null,
-    SealantPlatformError,
+    SealantPlatformError | LaunchRefusedError | LaunchStepFailedError,
     Scope.Scope
   >;
   /**
@@ -1774,12 +1781,7 @@ export const makeHarnessLayoutSteps = (deps: {
         ...(unchecked ? { replacing: "unconfirmed" as const } : {}),
       });
       const refused = (message: string) =>
-        new SealantPlatformError({
-          code: "harness_layout_refused",
-          status: 409,
-          message,
-          cause: input.error,
-        });
+        new LaunchRefusedError({ reason: "harness-layout", message: message, cause: input.error });
       if (layout.onMissing === "refuse") {
         return refused(
           unchecked
@@ -1913,19 +1915,16 @@ export const makeHarnessLayoutSteps = (deps: {
       if (refusedWhole !== null) {
         return yield* loginRefused(loginRefusal(refusedWhole.provider, refusedWhole.reason));
       }
-      return yield* new SealantPlatformError({
-        code: "person_login_not_written",
-        status: error.status,
+      return yield* new LaunchStepFailedError({
+        reason: "login-not-written",
         message: `${identity.name}'s logins could not be written into this workspace: ${error.message}`,
         cause: error,
       });
     }
     keepHeldFor(input.workspace.id, input.launchId, identity);
-    return yield* new SealantPlatformError({
-      code: "person_login_not_written",
-      status: null,
+    return yield* new LaunchStepFailedError({
+      reason: "login-not-written",
       message: `${identity.name}'s logins could not be written into this workspace: sealant kept refusing`,
-      cause: null,
     });
   });
 
@@ -1978,11 +1977,9 @@ export const makeHarnessLayoutSteps = (deps: {
       ]),
     );
     if (result.exitCode !== 0) {
-      return yield* new SealantPlatformError({
-        code: "person_user_not_made",
-        status: null,
+      return yield* new LaunchStepFailedError({
+        reason: "user-not-made",
         message: `${identity.name} could not be made in this workspace: ${result.stderr.trim()}`,
-        cause: null,
       });
     }
     return { identity, user, tokenFile };
@@ -2065,11 +2062,9 @@ export const makeHarnessLayoutSteps = (deps: {
             Effect.gen(function* () {
               const result = yield* sealant.exec(input.workspace.id, ["sh", "-c", script]);
               if (result.exitCode !== 0) {
-                return yield* new SealantPlatformError({
-                  code: "person_user_not_made",
-                  status: null,
+                return yield* new LaunchStepFailedError({
+                  reason: "user-not-made",
                   message: `${identity.name} could not be made in this workspace: ${result.stderr.trim()}`,
-                  cause: null,
                 });
               }
             });
@@ -2106,17 +2101,16 @@ export const makeHarnessLayoutSteps = (deps: {
           const writeThem = needsLogins
             ? write.pipe(
                 Effect.catch((error) =>
-                  error.code !== "person_login_not_written"
+                  !isLoginNotWritten(error)
                     ? Effect.fail(error)
                     : homeExec(
                         personHomeEnsureScript(identity, { harnessHome: deps.harnessHome }),
                       ).pipe(
                         Effect.andThen(write),
                         Effect.mapError((again) =>
-                          again.code === "person_login_not_written"
-                            ? new SealantPlatformError({
-                                code: again.code,
-                                status: again.status,
+                          isLoginNotWritten(again)
+                            ? new LaunchStepFailedError({
+                                reason: "login-not-written",
                                 message: `${again.message} Asked twice; nothing was started for ${identity.name}.`,
                                 cause: again,
                               })

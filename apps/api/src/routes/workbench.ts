@@ -255,6 +255,7 @@ import { ProjectAccess, signInOf } from "../access.ts";
 import { importAdoptedProjectSkills } from "../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../adoptions.ts";
 import { Budgets } from "../budgets.ts";
+import { engineFailureAsStoreFailure, isEngineFailure } from "../engine-failure.ts";
 import { GithubIdentity, HOST_GH_RESERVED } from "../github-identity.ts";
 import { LIVE_STATES } from "../live-states.ts";
 import { listProjectBranches } from "../project-branch-reads.ts";
@@ -541,21 +542,7 @@ const resumeAgent = (sessionId: SessionId, harness: string | null, fresh: boolea
       Effect.catchTag("SessionNotLiveError", () =>
         Effect.fail(new StoreFailure({ message: "The retained workspace is not reachable." })),
       ),
-      Effect.catchTag("SealantPlatformError", (error) =>
-        Effect.fail(new StoreFailure({ message: error.message })),
-      ),
-      Effect.catchTags({
-        HarnessStateNotFoundError: (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        HarnessStateIOError: (error) => Effect.fail(new StoreFailure({ message: error.message })),
-        HarnessStateInvalidError: (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        HarnessStateCommandError: (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        SessionLaunchSetupError: (error) =>
-          Effect.fail(new StoreFailure({ message: error.message })),
-        DotfilesResolveError: (error) => Effect.fail(new StoreFailure({ message: error.message })),
-      }),
+      engineFailureAsStoreFailure,
     );
   });
 
@@ -3455,6 +3442,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             ? resumingInto(session.id, store, (error) => error._tag === "SessionNotLiveError")
             : store
         ).pipe(
+          engineFailureAsStoreFailure,
           Effect.catchTags({
             PastedImageError: (error) =>
               Effect.fail(
@@ -3465,8 +3453,6 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             SessionNotLiveError: () => Effect.fail(new SessionNotLive({ id: session.id })),
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: session.id })),
             ProjectNotFoundError: () => Effect.fail(new NotFound({ id: session.projectId })),
-            SealantPlatformError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
           }),
         );
         return new PastedImage({
@@ -3708,9 +3694,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           Effect.catchTag("SessionNotLiveError", () =>
             Effect.fail(new SessionNotLive({ id: params.id })),
           ),
-          Effect.catchTag("SealantPlatformError", (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          ),
+          engineFailureAsStoreFailure,
         );
         yield* recordControl(params.id, "shell-open", shell.id);
         return shell;
@@ -3768,12 +3752,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             Effect.catchTag("SessionNotLiveError", () =>
               Effect.fail(new SessionNotLive({ id: params.id })),
             ),
-            Effect.catchTags({
-              SealantPlatformError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              ServiceBindError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-            }),
+            engineFailureAsStoreFailure,
           );
       }),
     )
@@ -3807,11 +3786,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             Effect.catchTag("SessionNotLiveError", () =>
               Effect.fail(new SessionNotLive({ id: params.id })),
             ),
+            engineFailureAsStoreFailure,
             Effect.catchTags({
-              SealantPlatformError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              ServiceBindError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
               ServiceStartError: (error) =>
                 Effect.fail(new StoreFailure({ message: error.message })),
             }),
@@ -3843,11 +3819,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             Effect.catchTag("SessionNotLiveError", () =>
               Effect.fail(new SessionNotLive({ id: params.id })),
             ),
+            engineFailureAsStoreFailure,
             Effect.catchTags({
-              SealantPlatformError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              ServiceBindError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
               ServiceStartError: (error) =>
                 Effect.fail(
                   error.setupFailed === undefined
@@ -3867,12 +3840,10 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // beside the worktree when co-located, else from the session's live workspace.
         const engine = yield* SessionEngine;
         return yield* engine.listServiceRecipes(session.id).pipe(
+          engineFailureAsStoreFailure,
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
             ProjectNotFoundError: () => Effect.fail(new NotFound({ id: session.projectId })),
-            RecipeFileError: (error) => Effect.fail(new StoreFailure({ message: error.message })),
-            SealantPlatformError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
           }),
         );
       }),
@@ -3895,12 +3866,10 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
         return yield* (yield* SessionEngine).serviceDeclarations(session.id).pipe(
+          engineFailureAsStoreFailure,
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
             ProjectNotFoundError: () => Effect.fail(new NotFound({ id: session.projectId })),
-            RecipeFileError: (error) => Effect.fail(new StoreFailure({ message: error.message })),
-            SealantPlatformError: (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
           }),
         );
       }),
@@ -4014,12 +3983,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             Effect.catchTag("ServiceNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
             ),
+            engineFailureAsStoreFailure,
             Effect.catchTags({
-              SealantPlatformError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
               ServiceStartError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              ServiceBindError: (error) =>
                 Effect.fail(new StoreFailure({ message: error.message })),
             }),
           );
@@ -4142,7 +4108,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
                 }),
               ),
             ),
-            Effect.catchTag("SealantPlatformError", (error) =>
+            Effect.catchIf(isEngineFailure, (error) =>
               Effect.fail(
                 new StoreFailure({ message: `the workspace was not stopped: ${error.message}` }),
               ),
@@ -4623,23 +4589,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
                 new StoreFailure({ message: "The retained workspace is not reachable." }),
               ),
             ),
-            Effect.catchTag("SealantPlatformError", (error) =>
-              Effect.fail(new StoreFailure({ message: error.message })),
-            ),
-            Effect.catchTags({
-              HarnessStateNotFoundError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              HarnessStateIOError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              HarnessStateInvalidError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              HarnessStateCommandError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              SessionLaunchSetupError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-              DotfilesResolveError: (error) =>
-                Effect.fail(new StoreFailure({ message: error.message })),
-            }),
+            engineFailureAsStoreFailure,
           );
       }),
     )

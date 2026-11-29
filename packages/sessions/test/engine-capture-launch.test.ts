@@ -1966,10 +1966,10 @@ describe("SessionEngine capture mode", () => {
 
           const error = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
 
-          expect(error._tag).toBe("SealantPlatformError");
-          expect(error._tag === "SealantPlatformError" && error.code).toBe(
-            "harness_home_relocation_failed",
-          );
+          expect(error).toMatchObject({
+            _tag: "LaunchStepFailedError",
+            reason: "harness-home-not-placed",
+          });
           expect(created).toHaveLength(1);
           expect(spawned).toEqual([]);
           expect(memory.chains.get(session.worktreeId)?.headCapture).toBe(immutableHead);
@@ -2076,10 +2076,10 @@ describe("SessionEngine capture mode", () => {
 
               const error = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
 
-              expect(error._tag).toBe("SealantPlatformError");
-              expect(error._tag === "SealantPlatformError" && error.code).toBe(
-                "harness_home_relocation_failed",
-              );
+              expect(error).toMatchObject({
+                _tag: "LaunchStepFailedError",
+                reason: "harness-home-not-placed",
+              });
               expect(created).toHaveLength(1);
               expect(spawned).toHaveLength(2);
               expect(

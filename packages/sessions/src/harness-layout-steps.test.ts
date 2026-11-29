@@ -2118,7 +2118,10 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         continue;
       }
       if (result.outcome._tag !== "Failure") return expect.fail("the start was not refused");
-      expect(result.outcome.failure.code).toBe("person_login_not_written");
+      expect(result.outcome.failure).toMatchObject({
+        _tag: "LaunchStepFailedError",
+        reason: "login-not-written",
+      });
       expect(result.outcome.failure.message).toContain(
         `${result.maria.name}'s logins could not be written into this workspace`,
       );
@@ -3392,7 +3395,10 @@ describe("a start while its executor's prepare runs (SLNT-1038)", () => {
       const result = yield* Fiber.join(starting);
       expect(result._tag).toBe("Failure");
       if (result._tag === "Failure") {
-        expect(result.failure.code).toBe("harness_layout_refused");
+        expect(result.failure).toMatchObject({
+          _tag: "LaunchRefusedError",
+          reason: "harness-layout",
+        });
         expect(result.failure.message).toBe(refusal.message);
       }
       expect(userExecs(world.execs)).toEqual([]);

@@ -84,7 +84,6 @@ import type { PersonLayoutPlatform } from "@mend/sealant";
 import {
   asSealantUser,
   forkSealantBackground,
-  SealantPlatformError,
   withSealantRequestPriority,
   SealantClient,
 } from "@mend/sealant";
@@ -139,7 +138,6 @@ import {
   hasLiveConversation,
 } from "../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
-import { SESSION_STARTING } from "../launch-gate.ts";
 import {
   type CapturedTranscript,
   type ConversationPlace,
@@ -153,6 +151,7 @@ import {
   retirementStopsOf,
   retireCheckScript,
   parseRetireCheck,
+  retireNotChecked,
   refusesManualReplacement,
   stopsWithin,
   notReplacedWords,
@@ -203,6 +202,7 @@ import {
 } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { platformShape, WorkspaceProvisioning } from "./provisioning.ts";
+import { isLaunchUnderWay, StopNotObservedError } from "./refusals.ts";
 import { ServiceStarts } from "./service-starts.ts";
 import { type CaptureDiscardResult, type CaptureHold } from "./service.ts";
 import { ServicesAndPreviews } from "./services-and-previews.ts";
@@ -1007,11 +1007,9 @@ const build = Effect.gen(function* () {
       const lookup = yield* lookupWorkspace(workspaceId);
       if (lookup.kind === "unknown") {
         // Nothing is known gone and nothing was stopped: the lease stays with the executor.
-        return yield* new SealantPlatformError({
-          code: "workspace_unknown",
-          status: null,
+        return yield* new StopNotObservedError({
+          reason: "workspace-unanswered",
           message: `the platform did not answer for the workspace · nothing stopped · ${lookup.error}`,
-          cause: null,
         });
       }
       // The discard asks the platform for a stop that does not drain (an audited force stop
@@ -1029,12 +1027,10 @@ const build = Effect.gen(function* () {
         yield* Effect.logWarning(
           "session engine: discard asked · the platform has not ended the workspace · nothing discarded yet",
         ).pipe(Effect.annotateLogs(annotations));
-        return yield* new SealantPlatformError({
-          code: "workspace_not_ended",
-          status: 409,
+        return yield* new StopNotObservedError({
+          reason: "workspace-not-ended",
           message:
             "discard asked · the platform has not ended the workspace · nothing discarded yet · the lease stays with it",
-          cause: null,
         });
       }
       if (savedFirst) {
@@ -1284,7 +1280,7 @@ const build = Effect.gen(function* () {
   const pickUpReplaced = (session: Session, failed: string) =>
     oneLaunch(session.id)(resumeSession(session.id, null)).pipe(
       Effect.catch((error) =>
-        error instanceof SealantPlatformError && error.code === SESSION_STARTING
+        isLaunchUnderWay(error)
           ? Effect.gen(function* () {
               if (stoppedDuringReplacement.has(session.id)) return;
               yield* updatePlan(session.id, (stored) => owingPickup(stored, session.harness));
@@ -2308,25 +2304,15 @@ const build = Effect.gen(function* () {
     const found = yield* sealant
       .exec(workspaceId, ["sh", "-c", retireCheckScript({ known, docker })])
       .pipe(
+        Effect.map((result) => parseRetireCheck(result.stdout)),
+        Effect.catch((error) => Effect.succeed(retireNotChecked(error.message))),
         Effect.timeoutOrElse({
           duration: RETIRE_CHECK_TIMEOUT,
           orElse: () =>
-            Effect.fail(
-              new SealantPlatformError({
-                code: "retire_check_timeout",
-                status: null,
-                message: `it did not answer in ${Duration.format(RETIRE_CHECK_TIMEOUT)}`,
-                cause: null,
-              }),
+            Effect.succeed(
+              retireNotChecked(`it did not answer in ${Duration.format(RETIRE_CHECK_TIMEOUT)}`),
             ),
         }),
-        Effect.map((result) => parseRetireCheck(result.stdout)),
-        Effect.catch((error) =>
-          Effect.succeed({
-            checked: false,
-            stops: [uncheckedStop(`what runs in it could not be checked (${error.message})`)],
-          }),
-        ),
       );
     const stops = [
       ...recorded,

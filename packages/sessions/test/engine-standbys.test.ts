@@ -1522,9 +1522,7 @@ describe("SessionEngine capture mode", () => {
             start: { kind: "base", base: null },
           });
           const failure = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-          expect(failure._tag === "SealantPlatformError" ? failure.code : failure._tag).toBe(
-            "NO_PRINCIPAL",
-          );
+          expect(failure).toMatchObject({ _tag: "LaunchRefusedError", reason: "no-one-to-run-as" });
           expect(created).toHaveLength(0);
           expect(world.sessions.get(session.id)?.status).toBe("failed");
         }),
@@ -1836,8 +1834,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               const engine = yield* SessionEngine;
               const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-              expect(refused._tag).toBe("SealantPlatformError");
-              expect("code" in refused ? refused.code : null).toBe("capture_not_saved");
+              expect(refused).toMatchObject({ _tag: "CapturesNotSavedError" });
               // No second executor: nothing was created for the worktree, the epoch is the claim's.
               expect(
                 scenario.created.some(

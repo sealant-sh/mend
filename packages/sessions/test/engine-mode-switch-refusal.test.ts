@@ -16,6 +16,7 @@ import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { ModeSwitchFailedError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   completedTurnOf,
@@ -226,7 +227,13 @@ const firstTurnCompleted = (
 };
 
 const codeOf = (error: unknown) =>
-  error instanceof SealantPlatformError ? error.code : error instanceof Error ? error.name : null;
+  error instanceof ModeSwitchFailedError
+    ? `ModeSwitchFailedError:${error.reason}`
+    : error instanceof SealantPlatformError
+      ? error.code
+      : error instanceof Error
+        ? error.name
+        : null;
 
 const liveOf = (world: World, sessionId: string, kind: SessionProcess["kind"]) =>
   [...world.processes.values()].filter(
@@ -275,10 +282,7 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
         protocolHostLayer: detachingProtocolHostLayer(attached, submitted),
       },
     );
-    expect(refusal).toBeInstanceOf(SealantPlatformError);
-    expect(refusal instanceof SealantPlatformError ? refusal.code : null).toBe(
-      "mode_switch_state_missing",
-    );
+    expect(refusal).toMatchObject({ _tag: "ModeSwitchFailedError", reason: "nothing-saved" });
     expect.soft(after?.status).toBe("running");
     expect.soft(conversation?.exitedAt).toBeNull();
     expect.soft(laterTurn).toBe("delivered");
@@ -329,8 +333,8 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
           }),
         captured ? { ...run.layers, captured: makeMemoryCaptureStore() } : run.layers,
       );
-      expect(codeOf(refusal)).toBe("mode_switch_state_missing");
-      expect(refusal instanceof SealantPlatformError ? refusal.message : null).toBe(
+      expect(codeOf(refusal)).toBe("ModeSwitchFailedError:nothing-saved");
+      expect(refusal instanceof Error ? refusal.message : null).toBe(
         "Nothing to continue in a terminal yet · wait for the first reply, then try again",
       );
       expect.soft(run.detached, "nothing let the conversation go").toEqual([]);
@@ -369,7 +373,7 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("mode_switch_state_missing");
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:nothing-saved");
     expect.soft(run.closes).toEqual([]);
     expect.soft(conversationEnded).toBeNull();
     expect.soft(status).toBe("running");
@@ -413,10 +417,8 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("mode_switch_terminal_not_opened");
-    expect(refusal instanceof SealantPlatformError ? refusal.message : "").toContain(
-      "the conversation goes on",
-    );
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:terminal-not-opened");
+    expect(refusal instanceof Error ? refusal.message : "").toContain("the conversation goes on");
     expect.soft(original?.exitedAt, "the checked conversation stopped").not.toBeNull();
     expect.soft(conversations, "one conversation runs again").toHaveLength(1);
     expect.soft(conversations[0]?.providerSessionId).toBe(PROVIDER);
@@ -455,8 +457,8 @@ describe("a mode switch to the terminal whose conversation the platform does not
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("conversation_not_stopped");
-    expect(refusal instanceof SealantPlatformError ? refusal.message : "").toContain(
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:conversation-not-stopped");
+    expect(refusal instanceof Error ? refusal.message : "").toContain(
       "its open turns were cancelled · the conversation goes on",
     );
     expect.soft(row?.exitedAt).toBeNull();
@@ -725,7 +727,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
       );
       const argv = run.spawned.at(-1) ?? [];
       if (terminalFails) {
-        expect(outcome).toBe("mode_switch_terminal_not_opened");
+        expect(outcome).toBe("ModeSwitchFailedError:terminal-not-opened");
         expect.soft(conversations).toHaveLength(1);
         expect.soft(conversations[0]?.providerSessionId ?? null).not.toBe(NEWER);
         expect.soft(argv.join(" ")).toContain(PROVIDER);
@@ -766,10 +768,8 @@ describe("a mode switch to the terminal continues the conversation it checked (S
           }),
         run.layers,
       );
-      expect(codeOf(refusal)).toBe("mode_switch_state_unreadable");
-      expect(refusal instanceof SealantPlatformError ? refusal.message : "").toContain(
-        "nothing was stopped",
-      );
+      expect(codeOf(refusal)).toBe("ModeSwitchFailedError:state-unreadable");
+      expect(refusal instanceof Error ? refusal.message : "").toContain("nothing was stopped");
       expect.soft(run.detached).toEqual([]);
       expect.soft(run.closes).toEqual([]);
       expect.soft(after).toEqual(before);
@@ -814,7 +814,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("mode_switch_state_missing");
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:nothing-saved");
     expect.soft(run.closes).toEqual([]);
     expect(ended).toBeNull();
   }, 30_000);
@@ -851,7 +851,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("mode_switch_terminal_not_opened");
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:terminal-not-opened");
     expect.soft(conversations).toHaveLength(1);
     expect.soft(conversations[0]?.providerSessionId).toBe(PROVIDER);
     expect(laterTurn).toBe("delivered");
@@ -956,7 +956,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
         }),
       run.layers,
     );
-    expect(codeOf(refusal)).toBe("mode_switch_state_missing");
+    expect(codeOf(refusal)).toBe("ModeSwitchFailedError:nothing-saved");
     expect.soft(ended ?? null, "the run's end recorded").not.toBeNull();
     expect(status).not.toBe("running");
   }, 30_000);

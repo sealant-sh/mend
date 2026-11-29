@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { AgentMemoryRepo, piProfileDigest, agentMemoryDigest } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { PiProfile, Project, SessionProcess } from "@mend/domain/workbench";
-import { SealantPlatformError } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { harnessHomePathOf, processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -262,8 +261,10 @@ describe("SessionEngine", () => {
           plantForeignPiProfile(home);
           fs.writeFileSync(path.join(home, ".mend"), "not a directory");
           const failure = yield* engine.launch(session.id, ["pi"]).pipe(Effect.flip);
-          const platformFailure = failure instanceof SealantPlatformError ? failure : null;
-          expect(platformFailure?.code).toBe("PI_PROFILE_NOT_DELIVERED");
+          expect(failure).toMatchObject({
+            _tag: "LaunchStepFailedError",
+            reason: "pi-profile-not-delivered",
+          });
           expect(world.sessions.get(session.id)?.status).toBe("failed");
         }),
       { sealantLayer: sealantLaunchLayer(created), piProfilesLayer },
@@ -367,8 +368,10 @@ describe("SessionEngine", () => {
           plantForeignPiProfile(stuckHome);
           fs.writeFileSync(path.join(stuckHome, ".mend"), "not a directory");
           const failure = yield* engine.launch(stuck.id, ["pi"]).pipe(Effect.flip);
-          const platformFailure = failure instanceof SealantPlatformError ? failure : null;
-          expect(platformFailure?.code).toBe("PI_PROFILE_NOT_DELIVERED");
+          expect(failure).toMatchObject({
+            _tag: "LaunchStepFailedError",
+            reason: "pi-profile-not-delivered",
+          });
           expect(world.sessions.get(stuck.id)?.status).toBe("failed");
           expect(fs.existsSync(path.join(stuckHome, ".pi/agent/mend/profile"))).toBe(true);
         }),

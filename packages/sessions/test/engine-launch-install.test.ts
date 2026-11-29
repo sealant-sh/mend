@@ -618,7 +618,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
 
           for (const harness of [null, "run"]) {
             const refused = yield* engine.resumeSession(session.id, harness).pipe(Effect.flip);
-            expect(refused).toBeInstanceOf(SealantPlatformError);
+            expect(refused).toMatchObject({ _tag: "HarnessUnsupportedError", harness: "run" });
             expect(refused.message).toBe(noResumeLine("run"));
           }
           expect(created).toHaveLength(launches);

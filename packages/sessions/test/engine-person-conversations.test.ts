@@ -52,7 +52,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Schema } from "effect";
 import { describe, expect } from "vitest";
 
 import { CLAUDE_AGENT_HOOKS, claudeSettingsOf } from "../src/claude-settings.ts";
-import { HAND_OVER_NOT_NOW } from "../src/conversation-steps.ts";
+import { type EngineRefusal } from "../src/engine/refusals.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import {
@@ -96,6 +96,12 @@ import {
   personPlatform,
 } from "./engine/person-fixture.ts";
 import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
+
+/** Why a hand-over did not go: the platform's code, or the engine's refusal and its reason. */
+const whyOf = (error: SealantPlatformError | EngineRefusal): string =>
+  error._tag === "SealantPlatformError"
+    ? error.code
+    : `${error._tag}${"reason" in error ? `:${error.reason}` : ""}`;
 
 describe("readers per person (docs/adr/0016, Delivery 16)", () => {
   it.effect.each([
@@ -1011,9 +1017,10 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       },
     );
     if (sessionId === null) throw new Error("no session");
-    expect(refusal instanceof SealantPlatformError ? refusal.code : refusal).toBe(
-      "conversation_not_stopped",
-    );
+    expect(refusal).toMatchObject({
+      _tag: "ModeSwitchFailedError",
+      reason: "conversation-not-stopped",
+    });
     const holder = state.conversationHolders.get(sessionId);
     expect.soft(holder?.launchId ?? null).not.toBeNull();
     expect(holder?.processId ?? null).toBe(aliceId);
@@ -1920,7 +1927,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               const back = yield* steering
                 .handOver("user-fixture", AgentTurnId.make("turn-alice"), atTheStop())
                 .pipe(Effect.result);
-              seen.back = back._tag === "Failure" ? back.failure.code : "handed over";
+              seen.back = back._tag === "Failure" ? whyOf(back.failure) : "handed over";
               seen.stopped = gap.stops.length - stopsBefore;
               seen.mariaLive =
                 (gap.world.processes.get(maria.process.id)?.exitedAt ?? null) === null;
@@ -1928,7 +1935,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               yield* Fiber.await(restarting);
             }),
         });
-        expect(seen).toEqual({ back: HAND_OVER_NOT_NOW, mariaLive: true, stopped: 0 });
+        expect(seen).toEqual({ back: "HandOverFailedError:not-now", mariaLive: true, stopped: 0 });
       }),
     30_000,
   );
@@ -2058,7 +2065,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               .handOver(MARIA, AgentTurnId.make("turn-maria"), atTheStop(options.stillQuiescent))
               .pipe(Effect.result);
             if (handed._tag === "Failure") {
-              result.outcome = { code: handed.failure.code, message: handed.failure.message };
+              result.outcome = { code: whyOf(handed.failure), message: handed.failure.message };
             }
             if (options.again === true) {
               result.stopsBeforeSecond = stops.length;
@@ -2067,7 +2074,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
                 .handOver(MARIA, AgentTurnId.make("turn-maria-2"), atTheStop())
                 .pipe(Effect.result);
               if (again._tag === "Failure") {
-                result.second = { code: again.failure.code, message: again.failure.message };
+                result.second = { code: whyOf(again.failure), message: again.failure.message };
               }
             }
             if (options.thenIdle === true) {
@@ -2258,7 +2265,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         });
         const home = `/run/mend/conv/${String(run.sessionId)}`;
         expect(withdrawn).toBe(true);
-        expect(run.outcome?.code).toBe("hand_over_not_now");
+        expect(run.outcome?.code).toBe("HandOverFailedError:not-now");
         expect(run.stops).toEqual([]);
         expect(run.attached).toHaveLength(1);
         expect(run.calls).not.toContain(`post:${MARIA}:${home}`);
@@ -2310,7 +2317,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           logins: (accountId) => ({ _tag: accountId === MARIA ? "invalid" : "active" }),
         });
         expect(run.outcome).toEqual({
-          code: "person_login_refused",
+          code: "LaunchRefusedError:person-login",
           message:
             "Your Claude login needs reconnecting. Reconnect Claude to steer this session. Connect it in Settings → Connected accounts, or run mend connect claude.",
         });

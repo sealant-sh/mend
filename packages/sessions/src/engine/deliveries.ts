@@ -82,7 +82,6 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
-  SealantPlatformError,
   SealantClient,
   PersonLayoutPlatform,
   type WorkspaceRef,
@@ -1306,14 +1305,9 @@ const build = Effect.gen(function* () {
                         process.id,
                         stopWriters([process]).pipe(
                           Effect.as(true),
-                          Effect.mapError(
-                            (error) =>
-                              new SealantPlatformError({
-                                code: error.code,
-                                status: 409,
-                                message: error.message,
-                                cause: null,
-                              }),
+                          // Said as this preparation's own refusal, as every failure below is.
+                          Effect.mapError((error) =>
+                            rollbackRefused("native_preparation_failed", error.message),
                           ),
                         ),
                       );

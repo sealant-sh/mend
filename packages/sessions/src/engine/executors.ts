@@ -236,6 +236,7 @@ import { CHECKPOINT_FLUSH_TIMEOUT, type SourcedObservation, CaptureEvidence } fr
 import { CapturesBehindError, PreReleaseMigrationError } from "./errors.ts";
 import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionPrincipals } from "./principals.ts";
+import { SessionBusyError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
@@ -289,11 +290,9 @@ const settledOutcomeOfStatus = (status: SessionStatus): SessionOutcome | null =>
 
 /** A run insert refused over a run of the session that is still live (`createSessionRun`). */
 const runActiveRefusal = (activeRun: SessionRun) =>
-  new SealantPlatformError({
-    code: "run_active",
-    status: 409,
+  new SessionBusyError({
+    reason: "run-open",
     message: `a run of this session is still open · ${activeRun.sealantRunId} · nothing started`,
-    cause: null,
   });
 
 /** How many looks an agent's end gets at an executor that stops answering before it is judged. */
@@ -3265,12 +3264,10 @@ const build = Effect.gen(function* () {
       agentProcess.id,
     );
     if (!bound) {
-      return yield* new SealantPlatformError({
-        code: "conversation_fenced",
-        status: 409,
+      return yield* new SessionBusyError({
+        reason: "conversation-taken",
         message:
           "Another start took this conversation while this one was starting, so this one was stopped.",
-        cause: null,
       });
     }
     conversationSteps.started(

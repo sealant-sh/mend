@@ -72,12 +72,7 @@ import {
   type LaunchStart,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import {
-  SealantPlatformError,
-  SealantClient,
-  PersonLayoutPlatform,
-  type WorkspaceRef,
-} from "@mend/sealant";
+import { SealantClient, PersonLayoutPlatform, type WorkspaceRef } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -116,21 +111,19 @@ import { SteererLogin } from "./errors.ts";
 import { type TurnEnd, Executors } from "./executors.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { type TakenAhead, WorkspaceProvisioning } from "./provisioning.ts";
+import { SessionBusyError, LaunchRefusedError, ModeSwitchFailedError } from "./refusals.ts";
 import { type StopSessionReach } from "./service.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 
 const nothingToContinue = () =>
-  new SealantPlatformError({
-    code: "mode_switch_state_missing",
-    status: null,
+  new ModeSwitchFailedError({
+    reason: "nothing-saved",
     message: "Nothing to continue in a terminal yet · wait for the first reply, then try again",
-    cause: null,
   });
 
 const savedStateUnreadable = (error: HarnessStateIOError) =>
-  new SealantPlatformError({
-    code: "mode_switch_state_unreadable",
-    status: null,
+  new ModeSwitchFailedError({
+    reason: "state-unreadable",
     message: `Mend could not read the conversation's saved state (${error.message.replace(/\.+$/, "")}) · nothing was stopped · try again`,
     cause: error,
   });
@@ -764,14 +757,7 @@ const build = Effect.gen(function* () {
           Effect.flatMap((refused) =>
             refused === null
               ? Effect.void
-              : Effect.fail(
-                  new SealantPlatformError({
-                    code: "person_login_refused",
-                    status: 409,
-                    message: refused,
-                    cause: null,
-                  }),
-                ),
+              : Effect.fail(new LaunchRefusedError({ reason: "person-login", message: refused })),
           ),
         );
 
@@ -1000,23 +986,19 @@ const build = Effect.gen(function* () {
     if (pattern === null) return yield* nothingToContinue();
     if (capture !== null) {
       if (yield* workspaceFinalFlushed(session.worktreeId, conversation.sealantWorkspaceId)) {
-        return yield* new SealantPlatformError({
-          code: "mode_switch_capture_unavailable",
-          status: null,
+        return yield* new ModeSwitchFailedError({
+          reason: "capture-unavailable",
           message:
             "The executor is saving its last state and starts nothing more · nothing was stopped",
-          cause: null,
         });
       }
       if (
         !(yield* flushBeforeHarvest(session, conversation.sealantWorkspaceId, "mode switch check"))
       ) {
-        return yield* new SealantPlatformError({
-          code: "mode_switch_capture_flush_incomplete",
-          status: null,
+        return yield* new ModeSwitchFailedError({
+          reason: "capture-incomplete",
           message:
             "The conversation's latest state was not captured · nothing was stopped · try again",
-          cause: null,
         });
       }
     }
@@ -1126,15 +1108,17 @@ const build = Effect.gen(function* () {
             Effect.catch((error) =>
               Effect.gen(function* () {
                 const waiting = conversationWaits.get(session.id) ?? null;
-                if (error.code !== "conversation_held" || waiting === null) {
+                if (
+                  !(error instanceof SessionBusyError && error.reason === "conversation-held") ||
+                  waiting === null
+                ) {
                   return yield* Effect.fail(error);
                 }
                 const nameOf = yield* namesFor(session.id).pipe(
                   Effect.orElseSucceed(() => (id: string) => id),
                 );
-                return yield* new SealantPlatformError({
-                  code: "conversation_held",
-                  status: 409,
+                return yield* new SessionBusyError({
+                  reason: "conversation-held",
                   message: `${nameOf(waiting.sender)}'s waiting turn took the conversation first, so it was not taken over. Try again once that turn has run.`,
                   cause: error,
                 });

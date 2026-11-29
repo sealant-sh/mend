@@ -1436,7 +1436,12 @@ export const rollbackCases = (
                     const denied = yield* engine
                       .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.result);
-                    expect(denied).toMatchObject({ failure: { code: "conversation_missing" } });
+                    expect(denied).toMatchObject({
+                      // Missing at the launch (`LaunchStepFailedError`) or at a hand-over's staging.
+                      failure: {
+                        reason: expect.stringMatching(/^conversation-(not-placed|missing)$/),
+                      },
+                    });
                     expect(opened).toBe(openedBeforeMissing);
                   }
                 }),

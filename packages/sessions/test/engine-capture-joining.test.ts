@@ -201,11 +201,10 @@ describe("SessionEngine capture mode", () => {
                     "the platform did not find its workspace (404)",
                   ),
               );
-              expect(refused._tag).toBe("SealantPlatformError");
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "worktree_leased",
-              );
-              expect(refused._tag === "SealantPlatformError" && refused.status).toBe(409);
+              expect(refused).toMatchObject({
+                _tag: "SessionBusyError",
+                reason: "worktree-leased",
+              });
               expect(world.sessions.get(third.id)?.status).toBe("failed");
               expect(created).toHaveLength(1);
             }),
@@ -1004,9 +1003,10 @@ describe("SessionEngine capture mode", () => {
                 // on Anna's memory, and the failed launch hands nothing to Maria.
                 const failed = yield* startMaria;
                 const refused = yield* engine.launch(failed.id, ["claude"]).pipe(Effect.flip);
-                expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                  "AGENT_MEMORY_NOT_HANDED_OVER",
-                );
+                expect(refused).toMatchObject({
+                  _tag: "LaunchStepFailedError",
+                  reason: "agent-memory-not-handed-over",
+                });
                 expect(world.sessions.get(failed.id)?.status).toBe("failed");
                 handoverFails = false;
               }

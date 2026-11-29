@@ -111,16 +111,15 @@ import { makeScreenPasswords } from "../screen/passwords.ts";
 import { SessionRepository } from "../session-repository.ts";
 import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionPrincipals } from "./principals.ts";
+import { LaunchCancelledError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";
 import { stopUnderWay as stopUnderWayIn, SessionScopeRegistry } from "./session-scope-registry.ts";
 import { DEPENDENCY_INSTALL_SKIPPED_PREFIX, SessionWords } from "./session-words.ts";
 
 export const launchCancelled = () =>
-  new SealantPlatformError({
-    code: "launch_cancelled",
-    status: 409,
+  new LaunchCancelledError({
+    reason: "starting",
     message: "stopped while starting · the agent was not started",
-    cause: null,
   });
 
 /**
@@ -2368,12 +2367,10 @@ const build = Effect.gen(function* () {
       while (true) {
         const holder = yield* leaseHolderWorkspace(session, ownLaunch);
         if (sessionScopes.peek(session.id).worktreeWait === "stopped") {
-          return yield* new SealantPlatformError({
-            code: "launch_cancelled",
-            status: 409,
+          return yield* new LaunchCancelledError({
+            reason: "worktree-wait",
             message:
               "stopped while waiting for the previous session in this worktree · nothing launched",
-            cause: null,
           });
         }
         // The holder's launch is still handing its home over: a join would start on the

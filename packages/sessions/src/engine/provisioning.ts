@@ -405,6 +405,12 @@ import { SessionLaunchSetupError, RepositoryAddError, SessionNotLiveError } from
 import { personExecPrefix, type PersonExec, neverShared, Executors } from "./executors.ts";
 import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionPrincipals } from "./principals.ts";
+import {
+  type EngineRefusal,
+  LaunchRefusedError,
+  LaunchStepFailedError,
+  SessionBusyError,
+} from "./refusals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import {
   SECRET_FILES_SUMMARY_PREFIX,
@@ -432,11 +438,9 @@ const mcpUrlOfSealed = (url: string) =>
 
 /** Why a launch stops before the harness home relocation (`evictReservedSecretFiles`). */
 const secretFilesNotSetAside = (why: string) =>
-  new SealantPlatformError({
-    code: "secret_files_not_set_aside",
-    status: null,
+  new LaunchStepFailedError({
+    reason: "secret-files-not-set-aside",
     message: `a secret file under a directory sessions now save could not be taken out of it (${why}); the harness home was not moved, so nothing of it is saved`,
-    cause: null,
   });
 
 /** Credentials ride connected accounts (references only); harness picks image behavior. */
@@ -554,7 +558,7 @@ export const platformShape = (
 };
 
 const nativeBootstrapRefused = (message: string) =>
-  new SealantPlatformError({ code: "native_fork_refused", status: 409, message, cause: null });
+  new LaunchRefusedError({ reason: "native-fork", message: message });
 
 /**
  * Permission prompts are the harness re-asking a question Mend already
@@ -679,16 +683,18 @@ const logAgentMemoryDelivered = (
  * stops rather than run pi on another person's profile, or on the owner's half delivered.
  */
 const piProfileNotDelivered = (message: string) =>
-  new SealantPlatformError({
-    code: "PI_PROFILE_NOT_DELIVERED",
-    status: null,
+  new LaunchStepFailedError({
+    reason: "pi-profile-not-delivered",
     message: `the pi profile could not be set up for this session: ${message}`,
-    cause: null,
   });
 
 /** A hand-over that could not finish: the launch fails rather than start on another's memory. */
 const notHandedOver = (message: string, cause: unknown) =>
-  new SealantPlatformError({ code: "AGENT_MEMORY_NOT_HANDED_OVER", status: null, message, cause });
+  new LaunchStepFailedError({
+    reason: "agent-memory-not-handed-over",
+    message: message,
+    cause: cause,
+  });
 
 /** A pi profile directory kept aside, or one that could not be cleared, is said once. */
 const logPiProfileVacated = (sessionId: SessionId, outcomes: ReadonlyArray<SkillsVacateOutcome>) =>
@@ -2067,13 +2073,14 @@ const build = Effect.gen(function* () {
       // words of the one table (SLNT-793): what happened, who can fix it, what to do. Boat's own
       // code and request id go to the log, never to the session.
       Effect.tapError((error) =>
-        error.boat === undefined
+        !(error instanceof SealantPlatformError) || error.boat === undefined
           ? Effect.void
           : Effect.logWarning(
               `session engine: ${boatFailureLogLine(error.boat)} · session ${sessionId} · ${boatAccountId === null ? "server's Boat key" : `${boatKey?.decidedBy === "person" ? "its owner's own" : "organization's"} Boat key, Sealant account ${boatAccountId}`}`,
             ),
       ),
       Effect.mapError((error) => {
+        if (!(error instanceof SealantPlatformError)) return error;
         const problem = input.runtime === "boat" ? boatProblemOf(error) : null;
         if (problem !== null) {
           return new SealantPlatformError({
@@ -2115,7 +2122,7 @@ const build = Effect.gen(function* () {
       // A person launch refused for its owner map (sealant#333): Mend's words, the image's
       // answer recorded, the worktree as the ADR says (docs/adr/0016, decisions 13 and 14).
       Effect.catch((error) =>
-        launchLayout.layout === "person"
+        launchLayout.layout === "person" && error instanceof SealantPlatformError
           ? layoutSteps
               .refusedOwnerMap({ layout: launchLayout, launchId: input.launchId, error })
               .pipe(Effect.flatMap((mapped) => Effect.fail(mapped ?? error)))
@@ -2647,11 +2654,9 @@ const build = Effect.gen(function* () {
       }),
     ]);
     if (result.exitCode === 0) return;
-    return yield* new SealantPlatformError({
-      code: "harness_home_relocation_failed",
-      status: null,
+    return yield* new LaunchStepFailedError({
+      reason: "harness-home-not-placed",
       message: `Could not place ${session.harness} state in the durable harness root: ${result.stderr}`,
-      cause: null,
     });
   });
 
@@ -4087,19 +4092,16 @@ const build = Effect.gen(function* () {
       input.resumeId !== null &&
       (yield* opencodeFromSharedHome(session, workspace.id, input.resumeId))
     ) {
-      return yield* new SealantPlatformError({
-        code: "opencode_pre_release",
-        status: 409,
+      return yield* new LaunchRefusedError({
+        reason: "opencode-pre-release",
         message: OPENCODE_PRE_RELEASE_REFUSAL,
-        cause: null,
       });
     }
     const project = yield* projects.byId(session.projectId).pipe(
       Effect.mapError(
         (error) =>
-          new SealantPlatformError({
-            code: "project_not_found",
-            status: 404,
+          new LaunchStepFailedError({
+            reason: "project-unread",
             message: error.message,
             cause: error,
           }),
@@ -4238,11 +4240,9 @@ const build = Effect.gen(function* () {
                   Effect.flatMap((scrub) =>
                     scrub.outcome === "failed"
                       ? Effect.fail(
-                          new SealantPlatformError({
-                            code: "opencode_login_not_removed",
-                            status: null,
+                          new LaunchStepFailedError({
+                            reason: "opencode-login-not-removed",
                             message: `opencode's data still holds an in-app login Mend could not remove (${scrub.reason ?? "unknown"}), so opencode was not started; start it again`,
-                            cause: null,
                           }),
                         )
                       : Effect.void,
@@ -4843,7 +4843,7 @@ const build = Effect.gen(function* () {
       /** What the person's deliveries left for the start (Delivery 15); null: none ran. */
       readonly delivered: PersonDelivered | null;
     } | null,
-    SealantPlatformError
+    SealantPlatformError | EngineRefusal
   > =>
     Effect.gen(function* () {
       if (capture === null || session.ownerUserId === null) return null;
@@ -5174,11 +5174,9 @@ const build = Effect.gen(function* () {
           ).pipe(
             Effect.mapError(
               (error) =>
-                new SealantPlatformError({
-                  code: "conversation_missing",
-                  status: 409,
+                new LaunchStepFailedError({
+                  reason: "conversation-not-placed",
                   message: error.message,
-                  cause: null,
                 }),
             ),
           );
@@ -5461,14 +5459,12 @@ const build = Effect.gen(function* () {
   ) {
     const take = yield* harnessLayouts.takeConversation(sessionId, launchId, replacedProcess);
     if (take.taken) return take.fence;
-    return yield* new SealantPlatformError({
-      code: "conversation_held",
-      status: 409,
+    return yield* new SessionBusyError({
+      reason: "conversation-held",
       message:
         take.processId === null
           ? "Another start of this conversation is under way, so a second one was not started."
           : "This conversation's agent is still running, and Mend has not seen it end, so a second one was not started.",
-      cause: null,
     });
   });
 
@@ -5495,7 +5491,7 @@ const build = Effect.gen(function* () {
     readonly personEnv: Readonly<Record<string, string>>;
     readonly providerSessionId: string | null;
     readonly model: string | null;
-    readonly stop: Effect.Effect<void, SealantPlatformError> | null;
+    readonly stop: Effect.Effect<void, SealantPlatformError | EngineRefusal> | null;
     /** The process `stop` ends, which the take is made from; null when none runs. */
     readonly replacing?: string | null;
     /** A hand-over's check at the stop (`HandOverCheck.stillQuiescent`). */

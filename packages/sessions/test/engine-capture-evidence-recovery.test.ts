@@ -799,9 +799,10 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
               expect(refusing.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust(1);
               const refused = yield* Fiber.join(refusing);
-              expect(refused._tag === "SealantPlatformError" && refused.code).toBe(
-                "workspace_not_ended",
-              );
+              expect(refused).toMatchObject({
+                _tag: "StopNotObservedError",
+                reason: "workspace-not-ended",
+              });
               const discardedLines = () =>
                 logs.filter((line) => line.includes("unsaved captures discarded by the owner"));
               expect(discardedLines()).toEqual([]);
@@ -1387,7 +1388,10 @@ it("a launch on a host that refuses user namespaces fails before any workspace i
       Effect.gen(function* () {
         const { engine, session } = yield* launchOnce(world, tmp);
         const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-        expect(refused).toBeInstanceOf(SealantPlatformError);
+        expect(refused).toMatchObject({
+          _tag: "LaunchRefusedError",
+          reason: "host-user-namespaces",
+        });
         expect(refused.message).toBe(hostUserNamespacesRefusal(setting));
         expect(created).toHaveLength(0);
         const failed = world.sessions.get(session.id);

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import { ProjectId, type SessionId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
-import { type PersonSessionOptions, SealantPlatformError } from "@mend/sealant";
+import { type PersonSessionOptions } from "@mend/sealant";
 import { ProtocolHost, SessionEngine } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -193,10 +193,8 @@ describe("an imported conversation at its session's first launch", () => {
           seedImport(world.memory, session.id, project.id);
 
           const refused = yield* engine.launch(session.id, ["claude"]).pipe(Effect.flip);
-          expect(refused).toBeInstanceOf(SealantPlatformError);
-          expect(refused instanceof SealantPlatformError ? refused.message : "").toMatch(
-            /Send a message to this imported conversation/,
-          );
+          expect(refused).toMatchObject({ _tag: "LaunchRefusedError", reason: "native-fork" });
+          expect(refused.message).toMatch(/Send a message to this imported conversation/);
           expect(writtenFiles(world.execCalls).has(DELIVERED)).toBe(false);
           expect(world.memory.rows.get(session.id)?.row.deliveredAt).toBeNull();
         }),

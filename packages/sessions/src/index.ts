@@ -25,6 +25,21 @@ export {
   WorktreeBaseConflictError,
 } from "./engine/errors.ts";
 export {
+  CapturesNotSavedError,
+  type EngineRefusal,
+  HandOverFailedError,
+  HarnessUnsupportedError,
+  isEngineRefusal,
+  LaunchCancelledError,
+  LaunchRefusedError,
+  LaunchStepFailedError,
+  ModeSwitchFailedError,
+  ProtocolProcessError,
+  SessionBusyError,
+  StopNotObservedError,
+  WorkspaceRetiringError,
+} from "./engine/refusals.ts";
+export {
   SessionEngine,
   WORKSPACE_MEND_TOML,
   type BoatAccountStandbys,

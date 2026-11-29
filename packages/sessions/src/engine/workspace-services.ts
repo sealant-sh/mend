@@ -154,6 +154,7 @@ import { LegacyBenchReadOnlyError, ServiceStartError, SessionNotLiveError } from
 import { type AcceptedStart, Executors } from "./executors.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import { type EngineRefusal } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 
@@ -188,6 +189,7 @@ export type PlanFailure =
   | SessionNotLiveError
   | LegacyBenchReadOnlyError
   | SealantPlatformError
+  | EngineRefusal
   | ServiceBindError
   | ServiceStartError;
 

@@ -2630,7 +2630,10 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
               }
               expect(clock.currentTimeMillisUnsafe() - began).toBeGreaterThanOrEqual(300);
               const refused = yield* Fiber.join(launching);
-              expect(refused._tag).toBe("SealantPlatformError");
+              expect(refused).toMatchObject({
+                _tag: "SessionBusyError",
+                reason: "worktree-leased",
+              });
               expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
               yield* engine.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(100));

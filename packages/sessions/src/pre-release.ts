@@ -373,6 +373,12 @@ export const uncheckedStop = (why: string): RetirementStopRecord => ({
   label: why,
 });
 
+/** A retire check that did not run to its end (`parseRetireCheck`), and why. */
+export const retireNotChecked = (why: string): ReturnType<typeof parseRetireCheck> => ({
+  checked: false,
+  stops: [uncheckedStop(`what runs in it could not be checked (${why})`)],
+});
+
 /**
  * One token for what a viewer was shown: the stops, in order, and when they were checked. The
  * owner's "Replace this workspace now" names it, and Mend ends nothing that was not listed.

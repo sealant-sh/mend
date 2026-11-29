@@ -74,7 +74,7 @@ import {
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, SealantPlatformError } from "@mend/sealant";
+import { asSealantUser } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -94,7 +94,6 @@ import { HarnessLayoutConfig } from "../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
 import { type LaunchSlot } from "../launch-admission.ts";
-import { SESSION_ACTIVE } from "../launch-gate.ts";
 import { chooseMessageDelivery } from "../message-delivery.ts";
 import {
   storePastedImage as storePastedImageOnHost,
@@ -130,6 +129,13 @@ import {
 } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import {
+  SessionBusyError,
+  WorkspaceRetiringError,
+  LaunchRefusedError,
+  ProtocolProcessError,
+  HarnessUnsupportedError,
+} from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { isLegacyBench, WorkspaceServices } from "./workspace-services.ts";
 
@@ -682,12 +688,7 @@ const build = Effect.gen(function* () {
     // is being replaced (decision 14).
     const retired = yield* retirementRefusalFor(session.sealantWorkspaceId, author);
     if (retired !== null) {
-      return yield* new SealantPlatformError({
-        code: "workspace_retiring",
-        status: 409,
-        message: retired,
-        cause: null,
-      });
+      return yield* new WorkspaceRetiringError({ message: retired });
     }
     if (yield* agentIsLive(session)) {
       const liveProtocol = (yield* processes.listForSession(sessionId)).find(
@@ -697,9 +698,8 @@ const build = Effect.gen(function* () {
         yield* protocolHost.submitTurn(sessionId, instruction, author, launchCorrelationId).pipe(
           Effect.mapError(
             (error) =>
-              new SealantPlatformError({
-                code: "agent_protocol_not_live",
-                status: null,
+              new ProtocolProcessError({
+                reason: "not-live",
                 message: "The protocol process stopped before the follow-up was queued.",
                 cause: error,
               }),
@@ -707,11 +707,9 @@ const build = Effect.gen(function* () {
         );
         return yield* sessions.byId(sessionId);
       }
-      return yield* new SealantPlatformError({
-        code: SESSION_ACTIVE,
-        status: null,
+      return yield* new SessionBusyError({
+        reason: "agent-live",
         message: "The session became active before this follow-up could be delivered.",
-        cause: null,
       });
     }
     const rows = yield* processes.listForSession(sessionId);
@@ -726,9 +724,8 @@ const build = Effect.gen(function* () {
       ).pipe(
         Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
           Effect.fail(
-            new SealantPlatformError({
-              code: "unknown_protocol_harness",
-              status: null,
+            new HarnessUnsupportedError({
+              harness: error.harness,
               message: error.message,
               cause: error,
             }),
@@ -739,12 +736,10 @@ const build = Effect.gen(function* () {
     // A terminal started with someone's words is them typing there, on whatever login the
     // workspace holds: only the owner's follow-up starts one (docs/adr/0013).
     if (author !== null && author !== session.ownerUserId) {
-      return yield* new SealantPlatformError({
-        code: "terminal_owner_only",
-        status: 403,
+      return yield* new LaunchRefusedError({
+        reason: "terminal-owner-only",
         message:
           "only the session owner starts its agent in a terminal, even while control is shared; the owner can continue it as a conversation",
-        cause: null,
       });
     }
     const argv = promptArgv(nextTerminalLaunch(rows, session.harness), instruction, {
@@ -752,11 +747,9 @@ const build = Effect.gen(function* () {
       effort: session.effort,
     });
     if (argv === null) {
-      return yield* new SealantPlatformError({
-        code: "unknown_harness",
-        status: null,
+      return yield* new HarnessUnsupportedError({
+        harness: session.harness,
         message: `Harness "${session.harness}" has no known follow-up command.`,
-        cause: null,
       });
     }
     const retainCurrentWorkspace = yield* retainedWorkspaceAvailable(session);

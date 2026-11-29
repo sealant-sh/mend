@@ -21,8 +21,8 @@ import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { SessionNotLiveError } from "./engine/errors.ts";
+import { isAgentLive } from "./engine/refusals.ts";
 import { SessionEngine } from "./engine/service.ts";
-import { SESSION_ACTIVE } from "./launch-gate.ts";
 
 export interface DeliverFollowUpInput {
   readonly sessionId: SessionId;
@@ -104,9 +104,6 @@ const errorMessage = (error: unknown): string => {
   }
   return String(error);
 };
-
-const sessionBecameActive = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && "code" in error && error.code === SESSION_ACTIVE;
 
 type DeliveryDecision =
   | { readonly kind: "return"; readonly followUp: FollowUp }
@@ -205,7 +202,7 @@ export const FollowUpDeliveryLive: Layer.Layer<
             | { readonly status: "pending" }
             | { readonly status: "delivery_failed"; readonly message: string };
           if (Result.isFailure(launchResult)) {
-            outcome = sessionBecameActive(launchResult.failure)
+            outcome = isAgentLive(launchResult.failure)
               ? { status: "pending" }
               : {
                   status: "delivery_failed",

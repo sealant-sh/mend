@@ -501,10 +501,7 @@ describe("SessionEngine", () => {
           const duplicate = yield* engine
             .launchProtocol(session.id, { mode: "protocol", permissionMode: "bypass" }, null)
             .pipe(Effect.flip);
-          expect(duplicate).toBeInstanceOf(SealantPlatformError);
-          expect(duplicate instanceof SealantPlatformError ? duplicate.code : null).toBe(
-            "session_active",
-          );
+          expect(duplicate).toMatchObject({ _tag: "SessionBusyError", reason: "agent-live" });
           expect(attached).toHaveLength(1);
 
           yield* engine.stop(session.id);
