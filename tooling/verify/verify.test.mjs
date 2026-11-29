@@ -260,7 +260,7 @@ test("statuses roll up worst first and map to the shared exit codes", () => {
 
 test("plan, status and an unbuilt verb each produce a valid result tied to the commit", async (t) => {
   const { root, commit, git } = fixture(t);
-  commit("packages/sessions/src/engine.ts");
+  commit("packages/sessions/src/engine/hot-pool.ts");
   const sha = git("rev-parse", "HEAD");
   for (const verb of ["plan", "status", "db"]) {
     const result = await runVerb(root, verb, options());

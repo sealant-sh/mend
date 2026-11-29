@@ -1,5 +1,50 @@
 export * from "./dotfiles.ts";
-export * from "./engine.ts";
+export {
+  CapturesBehindError,
+  HarnessLayoutNotAppliedError,
+  HoldUnsupportedError,
+  LegacyBenchReadOnlyError,
+  ModeSwitchUnsupportedError,
+  NothingUnsavedError,
+  PreReleaseMigrationError,
+  PreviewStartDeclined,
+  PreviewStartRefused,
+  ReplacementNotSavedError,
+  RepositoryAddError,
+  ServiceNotFoundError,
+  ServiceStartError,
+  ServiceStartUnderWayError,
+  SessionLaunchSetupError,
+  SessionNotLiveError,
+  SessionResumeRefusedError,
+  SessionTurnRefusedError,
+  ShellLabelError,
+  ShellProcessNotFoundError,
+  SteererLogin,
+  WorkspaceReplaceRefusedError,
+  WorktreeBaseConflictError,
+} from "./engine/errors.ts";
+export {
+  SessionEngine,
+  WORKSPACE_MEND_TOML,
+  type BoatAccountStandbys,
+  type CaptureDiscardResult,
+  type CaptureFlushObservation,
+  type CaptureHold,
+  type ProvisionInput,
+  type StandbyDrain,
+  type StopSessionReach,
+} from "./engine/service.ts";
+export { SessionEngineLive } from "./engine.ts";
+export {
+  SessionScopeRegistry,
+  type SessionLiveState,
+  type SessionScope,
+} from "./engine/session-scope-registry.ts";
+export { launchPhaseWords } from "./engine/session-words.ts";
+export { personExecPrefix } from "./engine/executors.ts";
+export { linkedProjectMountPath } from "./engine/provisioning.ts";
+export { EXECUTOR_RETIRED, STOPPED_LOST_SIGHT, STOPPED_NOT_MEMBER } from "./engine/recovery.ts";
 export * from "./local-worktrees.ts";
 export { ScreenNeedsPersonError } from "./screen-process.ts";
 export * from "./launch-admission.ts";

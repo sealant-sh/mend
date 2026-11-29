@@ -1,5 +1,13 @@
+import type { SessionId } from "@mend/domain";
 import { SealantPlatformError } from "@mend/sealant";
-import { Deferred, Effect } from "effect";
+import { Effect } from "effect";
+
+import type {
+  SessionGate,
+  SessionLiveState,
+  SessionScopeRegistryShape,
+} from "./engine/session-scope-registry.ts";
+import { launchUnderWay } from "./engine/session-scope-registry.ts";
 
 /** The code of a launch refused because another launch of the session is still under way. */
 export const SESSION_STARTING = "session_starting";
@@ -19,10 +27,13 @@ export type LaunchRelease = "released" | "cancelled" | "superseded";
  * Resume) found nothing live, drained the first one's new executor and created another, three
  * times over, while the first carried on setting up a machine that was gone. The gate refuses
  * the second; the first carries on, and the gate opens again however it ends.
+ *
+ * The gate is the `gate` of the session's live state (`SessionScopeRegistry`), and a hold keeps
+ * the session's scope open, so the state lives exactly as long as someone holds or waits for it.
  */
 export interface LaunchGate {
   readonly run: (
-    sessionId: string,
+    sessionId: SessionId,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SealantPlatformError, R>;
   /**
    * `run`, answering a refusal with `refused` (a public launch says why in its own terms; a hold
@@ -30,7 +41,7 @@ export interface LaunchGate {
    * refused.
    */
   readonly runOr: <A2, E2, R2>(
-    sessionId: string,
+    sessionId: SessionId,
     refused: Effect.Effect<A2, E2, R2>,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A | A2, E | E2, R | R2>;
   /**
@@ -39,7 +50,7 @@ export interface LaunchGate {
    * reads what it recovers again once it holds the gate.
    */
   readonly runWhenFree: (
-    sessionId: string,
+    sessionId: SessionId,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /**
    * Work between the session's launches, not a launch (a display going back, ADR 0020): it waits
@@ -47,90 +58,179 @@ export interface LaunchGate {
    * instead of being refused. `underWay` stays false: nothing of the session is starting.
    */
   readonly runBetween: (
-    sessionId: string,
+    sessionId: SessionId,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** `runBetween` while nothing holds the gate; `busy` at once otherwise. */
   readonly runBetweenOr: <A2, E2, R2>(
-    sessionId: string,
+    sessionId: SessionId,
     busy: Effect.Effect<A2, E2, R2>,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A | A2, E | E2, R | R2>;
   /**
    * Wait only for the current holder. One waiter retries admission after its release; the
    * others are superseded, even if that retry finishes before they wake.
    */
-  readonly awaitCurrent: (sessionId: string) => Effect.Effect<LaunchRelease>;
+  readonly awaitCurrent: (sessionId: SessionId) => Effect.Effect<LaunchRelease>;
   /** A person's new Stop cancels launches waiting for the old holder's teardown. */
-  readonly cancelWaiting: (sessionId: string) => void;
+  readonly cancelWaiting: (sessionId: SessionId) => Effect.Effect<void>;
   /** A new launch waits for the current holder, even if that holder was stopped. */
-  readonly waitingForRelease: (sessionId: string) => boolean;
+  readonly waitingForRelease: (sessionId: SessionId) => boolean;
   /**
    * A launch of the session is under way, or waits for work between launches to end; that work
    * alone is not one.
    */
-  readonly underWay: (sessionId: string) => boolean;
+  readonly underWay: (sessionId: SessionId) => boolean;
 }
 
-export const makeLaunchGate = (): LaunchGate => {
-  /** Each holder's release, awaited by whoever waits for the gate, and whether it is a launch. */
-  const held = new Map<
-    string,
-    {
-      readonly released: Deferred.Deferred<void>;
-      readonly launch: boolean;
-      readonly waiters: Set<Deferred.Deferred<void>>;
-      admittedWaiter: boolean;
-    }
-  >();
-  const hold = <A, E, R>(sessionId: string, launch: boolean, effect: Effect.Effect<A, E, R>) => {
-    const released = Deferred.makeUnsafe<void>();
-    held.set(sessionId, { released, launch, waiters: new Set(), admittedWaiter: false });
-    return effect.pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          held.delete(sessionId);
-          Deferred.doneUnsafe(released, Effect.void);
-        }),
-      ),
-    );
-  };
-  /** Launches waiting for work between launches to end: under way already, so a Stop finds them. */
-  const waiting = new Map<string, number>();
-  const waitFor = (sessionId: string, released: Deferred.Deferred<void>) =>
-    Effect.suspend(() => {
-      waiting.set(sessionId, (waiting.get(sessionId) ?? 0) + 1);
-      return Deferred.await(released).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            const left = (waiting.get(sessionId) ?? 1) - 1;
-            if (left <= 0) waiting.delete(sessionId);
-            else waiting.set(sessionId, left);
-          }),
+type Held = Extract<SessionGate, { readonly _tag: "Held" }>;
+type Holder = Held["holder"];
+
+/** The hold taken, or the one in the way. */
+type Taking =
+  | { readonly taken: true; readonly turn: number }
+  | { readonly taken: false; readonly by: Held };
+
+const take =
+  (holder: Holder) =>
+  (state: SessionLiveState): readonly [Taking, SessionLiveState] =>
+    state.gate._tag === "Held"
+      ? [{ taken: false, by: state.gate }, state]
+      : [
+          { taken: true, turn: state.turns },
+          {
+            ...state,
+            gate: { _tag: "Held", holder, turn: state.turns, waiters: 0, cancels: 0 },
+            turns: state.turns + 1,
+          },
+        ];
+
+const give =
+  (turn: number) =>
+  (state: SessionLiveState): SessionLiveState =>
+    state.gate._tag === "Held" && state.gate.turn === turn
+      ? { ...state, gate: { _tag: "Free" } }
+      : state;
+
+/** The hold `by` has ended: the gate is free, or held by a later turn. */
+const endedHold = (by: Held) => (state: SessionLiveState) =>
+  state.gate._tag === "Free" || state.gate.turn !== by.turn;
+
+/** Registers a waiter on the current hold, or answers that nothing holds the gate. */
+const register = (state: SessionLiveState): readonly [Held | null, SessionLiveState] =>
+  state.gate._tag === "Free"
+    ? [null, state]
+    : [state.gate, { ...state, gate: { ...state.gate, waiters: state.gate.waiters + 1 } }];
+
+const unregister =
+  (by: Held) =>
+  (state: SessionLiveState): SessionLiveState =>
+    state.gate._tag === "Held" && state.gate.turn === by.turn && state.gate.cancels === by.cancels
+      ? { ...state, gate: { ...state.gate, waiters: Math.max(0, state.gate.waiters - 1) } }
+      : state;
+
+/** The first waiter on a hold to see its release retries admission; the rest give way. */
+const admit =
+  (by: Held) =>
+  (state: SessionLiveState): readonly [LaunchRelease, SessionLiveState] =>
+    state.admittedTurn >= by.turn
+      ? ["superseded", state]
+      : ["released", { ...state, admittedTurn: by.turn }];
+
+export const makeLaunchGate = (registry: SessionScopeRegistryShape): LaunchGate => {
+  /**
+   * Takes the gate as `holder` and runs `effect` under it, or answers `busy` with the hold in the
+   * way. The gate is given back however `effect` ends, and taking it cannot be interrupted
+   * between the take and the release being installed.
+   */
+  const holding =
+    (sessionId: SessionId, holder: Holder) =>
+    <A, E, R, A2, E2, R2>(
+      effect: Effect.Effect<A, E, R>,
+      busy: (by: Held) => Effect.Effect<A2, E2, R2>,
+    ): Effect.Effect<A | A2, E | E2, R | R2> =>
+      registry.hold(sessionId)(
+        Effect.uninterruptibleMask((restore) =>
+          Effect.flatMap(
+            registry.modify(sessionId, take(holder)),
+            (taking): Effect.Effect<A | A2, E | E2, R | R2> =>
+              taking.taken
+                ? restore(effect).pipe(
+                    Effect.ensuring(registry.update(sessionId, give(taking.turn))),
+                  )
+                : restore(busy(taking.by)),
+          ),
         ),
       );
-    });
+
+  const awaitRelease = (sessionId: SessionId, by: Held) =>
+    Effect.asVoid(registry.awaitState(sessionId, endedHold(by)));
+
+  /** Counted as queued while it waits, so a Stop sent meanwhile finds the launch. */
+  const queueBehind = (sessionId: SessionId, by: Held) =>
+    Effect.acquireUseRelease(
+      registry.update(sessionId, (state) => ({ ...state, queued: state.queued + 1 })),
+      () => awaitRelease(sessionId, by),
+      () =>
+        registry.update(sessionId, (state) => ({
+          ...state,
+          queued: Math.max(0, state.queued - 1),
+        })),
+    );
+
   const runOr =
-    <A2, E2, R2>(sessionId: string, refused: Effect.Effect<A2, E2, R2>) =>
-    <A, E, R>(effect: Effect.Effect<A, E, R>) => {
-      const attempt: Effect.Effect<A | A2, E | E2, R | R2> = Effect.suspend(() => {
-        const current = held.get(sessionId);
-        if (current === undefined) return hold(sessionId, true, effect);
-        return current.launch
-          ? refused
-          : waitFor(sessionId, current.released).pipe(Effect.andThen(attempt));
-      });
+    <A2, E2, R2>(sessionId: SessionId, refused: Effect.Effect<A2, E2, R2>) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | A2, E | E2, R | R2> => {
+      const attempt: Effect.Effect<A | A2, E | E2, R | R2> = holding(sessionId, "launch")(
+        effect,
+        (by) =>
+          by.holder === "launch"
+            ? refused
+            : Effect.andThen(
+                queueBehind(sessionId, by),
+                Effect.suspend(() => attempt),
+              ),
+      );
       return attempt;
     };
+
   const whenFree =
-    (sessionId: string, launch: boolean) =>
+    (sessionId: SessionId, holder: Holder) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
-      const attempt: Effect.Effect<A, E, R> = Effect.suspend(() => {
-        const current = held.get(sessionId);
-        return current === undefined
-          ? hold(sessionId, launch, effect)
-          : Deferred.await(current.released).pipe(Effect.andThen(attempt));
-      });
+      const attempt: Effect.Effect<A, E, R> = holding(sessionId, holder)(effect, (by) =>
+        Effect.andThen(
+          awaitRelease(sessionId, by),
+          Effect.suspend(() => attempt),
+        ),
+      );
       return attempt;
     };
+
+  const awaitCurrent = (sessionId: SessionId): Effect.Effect<LaunchRelease> =>
+    registry.hold(sessionId)(
+      Effect.uninterruptibleMask((restore) =>
+        Effect.flatMap(
+          registry.modify(sessionId, register),
+          (by): Effect.Effect<LaunchRelease> =>
+            by === null
+              ? Effect.succeed("released")
+              : restore(
+                  registry.awaitState(
+                    sessionId,
+                    (state) =>
+                      endedHold(by)(state) ||
+                      (state.gate._tag === "Held" && state.gate.cancels !== by.cancels),
+                  ),
+                ).pipe(
+                  Effect.ensuring(registry.update(sessionId, unregister(by))),
+                  Effect.flatMap((state) =>
+                    endedHold(by)(state)
+                      ? registry.modify(sessionId, admit(by))
+                      : Effect.succeed<LaunchRelease>("cancelled"),
+                  ),
+                ),
+        ),
+      ),
+    );
+
   return {
     run: (sessionId) =>
       runOr(
@@ -145,42 +245,23 @@ export const makeLaunchGate = (): LaunchGate => {
         ),
       ),
     runOr,
-    runWhenFree: (sessionId) => whenFree(sessionId, true),
-    runBetween: (sessionId) => whenFree(sessionId, false),
+    runWhenFree: (sessionId) => whenFree(sessionId, "launch"),
+    runBetween: (sessionId) => whenFree(sessionId, "between"),
     runBetweenOr:
-      <A2, E2, R2>(sessionId: string, busy: Effect.Effect<A2, E2, R2>) =>
+      <A2, E2, R2>(sessionId: SessionId, busy: Effect.Effect<A2, E2, R2>) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.suspend(
-          (): Effect.Effect<A | A2, E | E2, R | R2> =>
-            held.has(sessionId) ? busy : hold(sessionId, false, effect),
-        ),
-    awaitCurrent: (sessionId) =>
-      Effect.suspend((): Effect.Effect<LaunchRelease> => {
-        const current = held.get(sessionId);
-        if (current === undefined) return Effect.succeed("released");
-        const cancelled = Deferred.makeUnsafe<void>();
-        current.waiters.add(cancelled);
-        const release: Effect.Effect<LaunchRelease> = Deferred.await(current.released).pipe(
-          Effect.map(() => {
-            if (current.admittedWaiter) return "superseded";
-            current.admittedWaiter = true;
-            return "released";
-          }),
-        );
-        const cancellation: Effect.Effect<LaunchRelease> = Deferred.await(cancelled).pipe(
-          Effect.as("cancelled"),
-        );
-        return Effect.race(release, cancellation).pipe(
-          Effect.ensuring(Effect.sync(() => current.waiters.delete(cancelled))),
-        );
-      }),
-    cancelWaiting: (sessionId) => {
-      const current = held.get(sessionId);
-      if (current === undefined) return;
-      for (const waiter of current.waiters) Deferred.doneUnsafe(waiter, Effect.void);
-      current.waiters.clear();
+        holding(sessionId, "between")(effect, () => busy),
+    awaitCurrent,
+    cancelWaiting: (sessionId) =>
+      registry.update(sessionId, (state) =>
+        state.gate._tag === "Held" && state.gate.waiters > 0
+          ? { ...state, gate: { ...state.gate, waiters: 0, cancels: state.gate.cancels + 1 } }
+          : state,
+      ),
+    waitingForRelease: (sessionId) => {
+      const { gate } = registry.peek(sessionId);
+      return gate._tag === "Held" && gate.waiters > 0;
     },
-    waitingForRelease: (sessionId) => (held.get(sessionId)?.waiters.size ?? 0) > 0,
-    underWay: (sessionId) => held.get(sessionId)?.launch === true || waiting.has(sessionId),
+    underWay: (sessionId) => launchUnderWay(registry.peek(sessionId)),
   };
 };

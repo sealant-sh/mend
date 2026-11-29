@@ -8,7 +8,7 @@ import type { ProjectId } from "@mend/domain";
 import type { Worktree } from "@mend/domain/workbench";
 import { Context, Effect, Layer, Semaphore } from "effect";
 
-import { SessionEngine } from "./engine.ts";
+import { SessionEngine } from "./engine/service.ts";
 
 /** Failures of the engine's checkout, checkpoint, and change creation. */
 export type LocalWorktreeStartError = Effect.Error<

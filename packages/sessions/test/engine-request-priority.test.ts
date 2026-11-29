@@ -13,7 +13,7 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
 
-import { SessionEngine } from "../src/engine.ts";
+import { SessionEngine } from "../src/engine/service.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { lifecycleLayer, seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {

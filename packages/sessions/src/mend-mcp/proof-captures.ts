@@ -24,7 +24,7 @@ import { BlobStore } from "@mend/store";
 import { Context, DateTime, Effect, Fiber, Layer, Semaphore } from "effect";
 import { McpSchema } from "effect/ai";
 
-import { SessionEngine } from "../engine.ts";
+import { SessionEngine } from "../engine/service.ts";
 import { screenFrameBlobKey } from "../screen/frames.ts";
 import {
   ScreenRecorder,
