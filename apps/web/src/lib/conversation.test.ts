@@ -290,7 +290,14 @@ describe("a conversation followed live, from its stream", () => {
     expect(calls).toEqual([]);
   });
 
-  it("reads on from the feed for a turn that moved, an item of a turn it does not hold, and a resync", async () => {
+  it("reads nothing for the resync a stream opens with: the pages beside it are current", async () => {
+    const { patcher } = await held();
+    patcher.streamed("s", decode({ type: "resync", reason: "subscribed" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toEqual([]);
+  });
+
+  it("reads on from the feed for a turn that moved, an item of a turn it does not hold, and events it missed", async () => {
     const { patcher } = await held();
     const reads = async (event: unknown) => {
       calls = [];
@@ -300,7 +307,8 @@ describe("a conversation followed live, from its stream", () => {
       return calls.map((call) => call.path).toSorted();
     };
     const window = ["sessions.historyRequests", "sessions.historyTurns", "sessions.items"];
-    expect(await reads({ type: "resync", reason: "subscribed" })).toEqual(window);
+    expect(await reads({ type: "resync", reason: "expired" })).toEqual(window);
+    expect(await reads({ type: "resync", reason: "lagged" })).toEqual(window);
     expect(
       await reads({ type: "turn.completed", processId: "proc-1", providerTurnId: "t" }),
     ).toEqual(window);

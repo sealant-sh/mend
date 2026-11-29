@@ -2942,8 +2942,8 @@ export const makePersonHub = (input: {
 
     /**
      * One event of a watched thread's conversation stream: words and stored items go straight into
-     * the watch and the thread is published; a turn or a request that moved, or a `resync`, reads
-     * the conversation as a pointer would.
+     * the watch and the thread is published; a turn or a request that moved, or a `resync` after
+     * missed events, reads the conversation as a pointer would.
      */
     const onConversation = (threadId: string, watch: Watch, event: ConversationEvent) => {
       switch (event.type) {
@@ -2956,6 +2956,12 @@ export const makePersonHub = (input: {
           return locked(Effect.sync(() => takeStreamedDelta(watch, event))).pipe(
             Effect.flatMap((changed) => (changed ? publishStreamed(threadId) : Effect.void)),
           );
+        case "resync":
+          // `subscribed` opens every stream: the watch was read as it started, and the pointers
+          // keep it current. Only a stream that missed events (`expired`, `lagged`) reads again.
+          return event.reason === "subscribed"
+            ? Effect.void
+            : requestRefresh(`conversation:${threadId}`);
         default:
           return requestRefresh(`conversation:${threadId}`);
       }

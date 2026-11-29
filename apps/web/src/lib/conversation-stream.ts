@@ -17,7 +17,8 @@ export const conversationStreamUrl = (sessionId: string): string =>
  * Follows one session's conversation as it happens (`GET /api/sessions/:id/stream`) while its
  * agent runs: the words land in the held pages as they are said, and whole items as they are
  * stored, with no read. A turn or a request that moved reads on from the newest page's feed, and
- * so does a `resync` (the stream opened, or could not carry on from where it was), once. The
+ * so does a `resync` that says events were missed (`expired`, `lagged`), once; the one every
+ * stream opens with (`subscribed`) reads nothing, since the pages beside it are current. The
  * workbench stream's `agent-conversation` pointers still read on beside it, so an item nothing
  * streams (a page, a proof, a server whose agent runs in another process) arrives as before.
  *

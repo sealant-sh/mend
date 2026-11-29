@@ -60,7 +60,7 @@ export const mergeItems = (
 /**
  * One event of the session's conversation stream, into the held conversation: words and items go
  * straight in; a turn or a request that moved, an item of a turn not held yet, and a `resync`
- * read the conversation again (its items from the newest one held).
+ * after missed events read the conversation again (its items from the newest one held).
  */
 export const applyStreamed = (
   client: QueryClient,
@@ -88,6 +88,11 @@ export const applyStreamed = (
       });
       return;
     }
+    case "resync":
+      // `subscribed` opens every stream, beside a conversation the machine's events keep
+      // current; only a stream that missed events (`expired`, `lagged`) reads it again.
+      if (event.reason !== "subscribed") readAgain();
+      return;
     default:
       return readAgain();
   }
@@ -95,8 +100,8 @@ export const applyStreamed = (
 
 /**
  * Follows one session's conversation as it happens (`/sessions/:id/stream`) until the returned
- * stop: the words as they are said, items as they are stored. Its first frame, a `resync`, reads
- * what was said before it opened.
+ * stop: the words as they are said, items as they are stored. It opens beside a conversation
+ * already read, so its opening `resync` (`subscribed`) reads nothing.
  */
 export const followConversation = (
   machine: Machine,

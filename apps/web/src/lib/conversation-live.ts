@@ -262,6 +262,12 @@ export const makeConversationPatcher = (
     return changed;
   };
 
+  /** Reads on from the feed, when the session's pages are held. */
+  const readHeld = (sessionId: string) => {
+    const { queryKey } = conversationQuery(trpc, client, sessionId);
+    if (queryClient.getQueryData(queryKey) !== undefined) void read(sessionId);
+  };
+
   const streamedItem = (sessionId: string, item: AgentItemDto) => {
     const patched = patch(sessionId, (data) => withStreamedItem(data, item));
     // An item of a turn no page holds: its turn is read, with what else it has.
@@ -274,8 +280,8 @@ export const makeConversationPatcher = (
   return {
     /**
      * One event of the session's conversation stream (`GET /api/sessions/:id/stream`): words and
-     * items go straight into the held pages; a turn or a request that moved, or a `resync`, reads
-     * on from the newest page's feed, as an event of the workbench stream does.
+     * items go straight into the held pages; a turn or a request that moved, or a `resync` after
+     * missed events, reads on from the newest page's feed, as an event of the workbench stream does.
      */
     streamed: (sessionId: string, event: ConversationEvent): void => {
       switch (event.type) {
@@ -286,10 +292,13 @@ export const makeConversationPatcher = (
         case "item.completed":
           streamedItem(sessionId, itemView(event.item));
           return;
-        default: {
-          const { queryKey } = conversationQuery(trpc, client, sessionId);
-          if (queryClient.getQueryData(queryKey) !== undefined) void read(sessionId);
-        }
+        case "resync":
+          // `subscribed` opens every stream, beside pages the workbench stream keeps current; only
+          // a stream that missed events (`expired`, `lagged`) reads on from the feed.
+          if (event.reason !== "subscribed") readHeld(sessionId);
+          return;
+        default:
+          readHeld(sessionId);
       }
     },
     /** One event: the session it names, when its pages are held. */

@@ -212,9 +212,12 @@ describe("a conversation followed from its stream on the phone", () => {
     expect(items()?.[0]).toMatchObject({ text: "Hello.", status: "completed" });
   });
 
-  it("reads the conversation again for a turn that moved, a resync, or an item of an unknown turn", () => {
+  it("reads the conversation again for a turn that moved, missed events, or an item of an unknown turn", () => {
     const { client, items } = held();
     const invalidate = vi.spyOn(client, "invalidateQueries");
+    // The resync every stream opens with: the conversation beside it is current.
+    applyStreamed(client, "s1", decode({ type: "resync", reason: "subscribed" }));
+    expect(invalidate).not.toHaveBeenCalled();
     applyStreamed(client, "s1", decode({ type: "resync", reason: "expired" }));
     applyStreamed(
       client,
