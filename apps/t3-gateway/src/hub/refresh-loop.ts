@@ -1,0 +1,241 @@
+import { inOwnTrace } from "@mend/telemetry";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import { MendDeviceRefused } from "../mend-client.ts";
+import type { MendEventPointer } from "../mend-workbench.ts";
+import type { HubBase } from "./context.ts";
+import type { ConversationReads } from "./conversation-reads.ts";
+import type { HubReadError } from "./errors.ts";
+import type { HubState } from "./hub-state.ts";
+import type { KeptQueues } from "./kept-queues.ts";
+import {
+  FULL_READ_RETRY,
+  HEALTHY_STREAM_MS,
+  RECONNECT_MAX_MS,
+  RECONNECT_BASE_MS,
+  DEVICE_CHECK_INTERVAL,
+} from "./limits.ts";
+import type { PublishAll } from "./publish-all.ts";
+import { isRefreshKey, refreshSpanOf, refreshKeyOf } from "./refresh-keys.ts";
+import type { Refresh } from "./refresh.ts";
+
+/**
+ * The refresh loop: the first full read, the workers that run each refresh once however many
+ * pointers ask for it, Mend's SSE stream, the periodic device and steer checks, and the teardown
+ * once every device of the person is refused. Its fibers run in the hub's scope.
+ */
+export const makeRefreshLoop = (
+  h: HubBase & KeptQueues & HubState & PublishAll & ConversationReads & Refresh,
+) =>
+  Effect.gen(function* () {
+    const {
+      cells,
+      hooks,
+      input,
+      asPerson,
+      conversationKeys,
+      hubScope,
+      keys,
+      locked,
+      mend,
+      pendingKeys,
+      providerSignals,
+      publishAll,
+      queues,
+      readNativeHistory,
+      refreshAll,
+      refreshConversation,
+      refreshProject,
+      requestRefresh,
+      tokens,
+    } = h;
+    /** Refreshes asked for before the first full read finished: run once it has. */
+    const deferredKeys = new Set<string>();
+    /** The first full read is done: what arrived during it is read again. */
+    const markLoaded = Effect.suspend(() => {
+      const first = !cells.loaded;
+      cells.loaded = true;
+      const deferred = Array.from(deferredKeys);
+      deferredKeys.clear();
+      return Effect.forEach(deferred, (key) => requestRefresh(key), { discard: true }).pipe(
+        // A queue kept across a restart waited for this read: it moves now.
+        Effect.andThen(first && queues.size > 0 ? locked(publishAll) : Effect.void),
+      );
+    });
+    const loadLock = Semaphore.makeUnsafe(1);
+    /** The first full read, made once by whoever needs it first; a failure is theirs to see. */
+    const ensureLoaded = loadLock.withPermits(1)(
+      Effect.suspend(() =>
+        cells.dead
+          ? Effect.fail(new MendDeviceRefused({ operation: "every paired device" }))
+          : cells.loaded
+            ? Effect.void
+            : refreshAll.pipe(Effect.tap(() => markLoaded)),
+      ),
+    );
+    /**
+     * Every device token of the person, checked against Mend: one it refuses (revoked) ends its
+     * sockets, even while the hub reads with another device's token.
+     */
+    const checkDevices = Effect.suspend(() =>
+      Effect.forEach(
+        tokens.live(),
+        (token) =>
+          mend.checkDevice(token).pipe(
+            Effect.asVoid,
+            Effect.catch((error) =>
+              Effect.logWarning("t3 gateway could not check a device with Mend", {
+                cause: error.message,
+              }),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      ),
+    );
+    /**
+     * One refresh, as a trace of its own (SLNT-1404): the hub runs detached from the request that
+     * opened it (`Projections`), and each of its traces is linked to that request.
+     */
+    const refreshTraced = (key: string): Effect.Effect<void, HubReadError> =>
+      isRefreshKey(key) ? refreshOf(key).pipe(inOwnTrace(refreshSpanOf(key))) : Effect.void;
+    const refreshOf = (key: string): Effect.Effect<void, HubReadError> => {
+      if (key === "all") {
+        return loadLock.withPermits(1)(refreshAll.pipe(Effect.tap(() => markLoaded)));
+      }
+      if (key.startsWith("project:")) return refreshProject(key.slice("project:".length));
+      if (key.startsWith("conversation:")) {
+        return refreshConversation(key.slice("conversation:".length));
+      }
+      if (key === "devices") return checkDevices;
+      return Effect.void;
+    };
+    const refreshWorker = (inbox: Queue.Queue<string>) =>
+      Effect.forever(
+        Queue.take(inbox).pipe(
+          Effect.flatMap((key) =>
+            Effect.suspend(() => {
+              pendingKeys.delete(key);
+              // Before the first full read ends, a pointer may concern what it already read: keep
+              // it for after. Device checks need nothing loaded.
+              if (!cells.loaded && key !== "devices") {
+                deferredKeys.add(key);
+                return Effect.void;
+              }
+              return refreshTraced(key).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("t3 gateway could not refresh from Mend", {
+                    key,
+                    cause: error.message,
+                  }).pipe(
+                    // Mend coming back after a restart answers 502 for a while; the event stream
+                    // may reconnect before the full read succeeds, so that read is tried again.
+                    Effect.andThen(
+                      key === "all"
+                        ? Effect.sleep(FULL_READ_RETRY).pipe(
+                            Effect.andThen(requestRefresh("all")),
+                            Effect.forkScoped,
+                            Effect.asVoid,
+                          )
+                        : Effect.void,
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ).pipe(Effect.forkScoped);
+    const worker = yield* refreshWorker(keys);
+    const conversationWorker = yield* refreshWorker(conversationKeys);
+    const onPointer = (pointer: MendEventPointer) => {
+      if (pointer.type === "user" && pointer.facet === "accounts") {
+        return providerSignals.publish(["accounts"]);
+      }
+      // The stream came back, or Mend dropped pointers: the logins may have moved too.
+      if (pointer.type === "resync") {
+        return requestRefresh("all").pipe(
+          Effect.andThen(providerSignals.publish(["accounts"])),
+          Effect.asVoid,
+        );
+      }
+      const key = refreshKeyOf(pointer);
+      const refresh = key === null ? Effect.void : requestRefresh(key);
+      // Retained native boundaries change no session or process status.
+      if (pointer.type === "session" && pointer.sessionId !== undefined) {
+        const sessionId = pointer.sessionId;
+        return refresh.pipe(
+          Effect.andThen(
+            Effect.suspend(() => readNativeHistory(sessionId, ++cells.readGeneration)).pipe(
+              inOwnTrace("mend.gateway.read_native_history", {
+                attributes: { "mend.session_id": sessionId },
+              }),
+              Effect.forkIn(hubScope),
+              Effect.asVoid,
+            ),
+          ),
+        );
+      }
+      return refresh;
+    };
+    const sse = yield* Effect.gen(function* () {
+      let failures = 0;
+      for (let attempt = 0; ; attempt++) {
+        // The stream reconnects on its own and says `resync`; it ends only when Mend refuses it
+        // or cannot be reached. Subscribed again, what it missed is read again, the logins too.
+        if (attempt > 0) {
+          yield* requestRefresh("all");
+          yield* providerSignals.publish(["accounts"]);
+        }
+        const startedAt = yield* Clock.currentTimeMillis;
+        const outcome = yield* asPerson((token) =>
+          mend.events(token).pipe(Stream.runForEach(onPointer)),
+        ).pipe(Effect.result);
+        if (outcome._tag === "Failure") {
+          yield* Effect.logWarning("t3 gateway lost Mend's event stream", {
+            cause: outcome.failure.message,
+          });
+        }
+        const endedAt = yield* Clock.currentTimeMillis;
+        failures = endedAt - startedAt > HEALTHY_STREAM_MS ? 0 : failures + 1;
+        yield* Effect.sleep(Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** failures));
+      }
+    }).pipe(Effect.forkScoped);
+    const deviceChecks = yield* requestRefresh("devices").pipe(
+      Effect.delay(DEVICE_CHECK_INTERVAL),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+    const steerReads = yield* Effect.sleep("30 seconds").pipe(
+      Effect.andThen(
+        Effect.suspend(() =>
+          Effect.forEach(
+            Array.from(queues),
+            ([sessionId, queue]) =>
+              queue.steers.length > 0 ? requestRefresh(`conversation:${sessionId}`) : Effect.void,
+            { discard: true },
+          ),
+        ),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+    /**
+     * Every device of the person was revoked: Mend keeps the event stream open (it closes it only
+     * when the account goes), so the hub stops it itself, stops reading, and lets go of itself.
+     */
+    const teardown = Effect.gen(function* () {
+      cells.dead = true;
+      yield* Fiber.interruptAll([sse, worker, conversationWorker, deviceChecks, steerReads]);
+      yield* Effect.suspend(() => hooks.onTeardown);
+      yield* input.dispose ?? Effect.void;
+    });
+    yield* tokens.noneLeft.pipe(Effect.andThen(teardown), Effect.forkScoped);
+    return { ensureLoaded, loadLock };
+  });
+
+export type RefreshLoop = Effect.Success<ReturnType<typeof makeRefreshLoop>>;
