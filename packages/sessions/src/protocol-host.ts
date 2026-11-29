@@ -97,6 +97,8 @@ import * as Context from "effect/Context";
 import * as Semaphore from "effect/Semaphore";
 
 import { HAND_OVER_NOT_NOW } from "./conversation-steps.ts";
+import type { ConversationLiveEvent } from "./engine/conversation-feed.ts";
+import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { captureMcpApp } from "./mcp-app-capture.ts";
 import { McpAppConnections } from "./mcp-app-connections.ts";
 import {
@@ -370,7 +372,13 @@ interface HostedProcess {
   readonly dispatchPermit: Semaphore.Semaphore;
   readonly steerPermit: Semaphore.Semaphore;
   readonly abort: AbortController;
+  /** Writes every item snapshot still waiting, streaming ones included. */
   readonly flushItems: Effect.Effect<void>;
+  /**
+   * Tells whoever watches the conversation live (`ConversationFeed`); says nothing while a
+   * rehydrate replays output already told.
+   */
+  readonly live: (event: ConversationLiveEvent) => Effect.Effect<void>;
   /** Non-null while a rehydrate replay is still behind its high water — dispatch waits on it. */
   readonly gate: Deferred.Deferred<void> | null;
   readonly steerGate: Deferred.Deferred<void> | null;
@@ -432,6 +440,40 @@ const launchLogin = (userId: string | null): TurnPayer => ({
  */
 const loginForTurn = (entry: HostedProcess): Effect.Effect<TurnPayer> =>
   Effect.succeed(entry.holds);
+
+/**
+ * How long a streaming item's next store write waits once a delta grew it, so a reply is written a
+ * few times a second instead of once per token. Whoever watches hears each delta at once from the
+ * conversation feed. A new item, a finished one, a request, the turn's end and a detach write at
+ * once, with every snapshot waiting before them.
+ */
+export const STREAMED_ITEM_WRITE_DELAY = Duration.millis(400);
+
+/** How long a closing host waits for each process's waiting snapshots to be written. */
+const SHUTDOWN_ITEM_FLUSH = Duration.seconds(5);
+
+/** Completes once `signal` aborts. */
+const aborted = (signal: AbortSignal): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    if (signal.aborted) return resume(Effect.void);
+    const onAbort = () => resume(Effect.void);
+    signal.addEventListener("abort", onAbort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort));
+  });
+
+/** The live event for a turn's end, by how it ended. */
+const turnEnded = (processId: SessionProcessId, ended: TurnCompleted): ConversationLiveEvent => {
+  const turn = { processId, providerTurnId: ended.providerTurnId };
+  switch (ended.status) {
+    case "completed":
+      return { type: "turn.completed", ...turn };
+    case "failed":
+      return { type: "turn.failed", ...turn, error: ended.error };
+    case "interrupted":
+    case "cancelled":
+      return { type: "turn.cancelled", ...turn };
+  }
+};
 
 /**
  * Process-local ownership of live protocol adapters. Durable turns, items, requests, and replay
@@ -603,9 +645,21 @@ export const ProtocolHostLive: Layer.Layer<
     const processes = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
     const apps = yield* McpAppsRepo;
+    const sessionScopes = yield* SessionScopeRegistry;
     const capturing = new Set<AgentItemId>();
     const scope = yield* Effect.scope;
     const hosted = new Map<SessionProcessId, HostedProcess>();
+    // A closing host writes what its processes streamed last: the snapshots a write delay held
+    // back would otherwise be lost with the process. Added first, so it runs after the readers
+    // stop, and before the database closes, which is in a scope outside this one.
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(
+        [...hosted.values()],
+        (entry) => entry.flushItems.pipe(Effect.timeoutOption(SHUTDOWN_ITEM_FLUSH)),
+        // The database pool's size bounds the writes that can overlap; a handful is plenty.
+        { concurrency: 4, discard: true },
+      ),
+    );
     const stoppedCandidates = new Map<
       SessionProcessId,
       {
@@ -1372,6 +1426,11 @@ export const ProtocolHostLive: Layer.Layer<
             send.payer,
           );
           yield* turnTraces.begin(phase.turn, event.providerTurnId);
+          yield* entry.live({
+            type: "turn.started",
+            processId: entry.process.id,
+            providerTurnId: event.providerTurnId,
+          });
           return;
         }
         case "harness-turn.started": {
@@ -1386,6 +1445,11 @@ export const ProtocolHostLive: Layer.Layer<
           };
           entry.parked = harness;
           yield* openHarness(entry, harness);
+          yield* entry.live({
+            type: "turn.started",
+            processId: entry.process.id,
+            providerTurnId: event.providerTurnId,
+          });
           return;
         }
         case "turn.completed": {
@@ -1403,6 +1467,7 @@ export const ProtocolHostLive: Layer.Layer<
               }),
             ),
           );
+          yield* entry.live(turnEnded(entry.process.id, event));
           yield* forkSealantBackground(dispatchNext(entry), scope);
           return;
         }
@@ -1428,6 +1493,10 @@ export const ProtocolHostLive: Layer.Layer<
             providerOutputSeq: position.outputSequence,
             providerEventIndex: position.eventIndex,
           });
+          yield* entry.live({
+            type: item.status === "in-progress" ? "item.upsert" : "item.completed",
+            item,
+          });
           if (
             entry.adapter.mcpApps !== undefined &&
             item.status === "completed" &&
@@ -1450,18 +1519,25 @@ export const ProtocolHostLive: Layer.Layer<
           // A request that races turn completion must not re-open after cancelOpenForTurn ran;
           // the adapter's own close/cancel path answers the held response.
           if (turn === null || turn.status !== "running") return;
-          yield* conversations.openRequest({
+          const request = yield* conversations.openRequest({
             ...event.request,
             sessionId: entry.process.sessionId,
             processId: entry.process.id,
             turnId: turn.id,
           });
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
+          yield* entry.live({ type: "approval.requested", request });
           return;
         }
         case "request.resolved":
           yield* conversations.resolveProviderRequest(entry.process.id, event.providerRequestId);
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
+          yield* entry.live({
+            type: "approval.resolved",
+            processId: entry.process.id,
+            providerRequestId: event.providerRequestId,
+            disposition: event.disposition === "cancelled" ? "cancelled" : "answered",
+          });
           return;
         case "runtime.warning":
           yield* Effect.logWarning(event.message).pipe(
@@ -1658,36 +1734,55 @@ export const ProtocolHostLive: Layer.Layer<
         readonly event: AgentEvent;
         readonly position: ProviderEventPosition;
       }> = [];
-      // Whole-item snapshots supersede earlier pending snapshots of the same item. Keep
-      // decoding while one store write is out, so a long reply cannot queue hundreds of
-      // obsolete writes ahead of a steer. There is no debounce: the first write starts now.
+      // What this process streams reaches whoever watches the conversation, for as long as it
+      // runs: the feed is held open until the process is aborted (a stop, a detach, its end).
+      const conversation = yield* sessionScopes.holdConversation(
+        input.process.sessionId,
+        `conversation/${input.process.id}`,
+        aborted(abort.signal),
+      );
+      // A rehydrate replays the process's whole output to rebuild its state: none of it is news.
+      const live = (event: ConversationLiveEvent): Effect.Effect<void> =>
+        rehydrateInput !== null && currentOutputSequence < rehydrateInput.highWater
+          ? Effect.void
+          : conversation.publish(event);
+      // Each item's text length as its adapter last reported it: where its next delta goes.
+      const textLengths = new Map<string, number>();
+      // Items whose latest snapshot only added a delta's text: their write may wait.
+      const grown = new Set<string>();
+      // Streaming items this process has queued a snapshot of: the first snapshot writes at once.
+      const queued = new Set<string>();
+
+      // Whole-item snapshots supersede earlier pending snapshots of the same item. Keep decoding
+      // while one store write is out, so a long reply cannot queue hundreds of obsolete writes
+      // ahead of a steer. A snapshot that only grew a streaming item's text waits
+      // `STREAMED_ITEM_WRITE_DELAY` for the snapshots after it (`urgent: false`); any other starts
+      // a write now, which takes every snapshot waiting with it, in the order they came.
       const itemPermit = yield* Semaphore.make(1);
-      const pendingItems = new Map<
-        string,
-        {
-          readonly event: Extract<AgentEvent, { readonly _tag: "item.updated" }>;
-          readonly position: ProviderEventPosition;
-        }
-      >();
+      interface PendingItem {
+        readonly event: Extract<AgentEvent, { readonly _tag: "item.updated" }>;
+        readonly position: ProviderEventPosition;
+        readonly urgent: boolean;
+      }
+      const pendingItems = new Map<string, PendingItem>();
+      const urgentPending = () => {
+        for (const pending of pendingItems.values()) if (pending.urgent) return true;
+        return false;
+      };
       let writingItems = false;
+      let delayedWrite = false;
       /**
        * One item's write, again a second apart until it lands or its process is gone: a write
        * that fails while storage is away (a restart, a failover, a statement timeout) lands once
        * it is back, and the items after it follow. A failed write used to be kept and replayed to
        * every later one, so one blip left the turn reading "running" with nothing new until Stop.
        */
-      const saveItem = (
-        entry: HostedProcess,
-        pending: {
-          readonly event: Extract<AgentEvent, { readonly _tag: "item.updated" }>;
-          readonly position: ProviderEventPosition;
-        },
-      ): Effect.Effect<void> => {
+      const saveItem = (entry: HostedProcess, pending: PendingItem): Effect.Effect<void> => {
         const about = {
           processId: entry.process.id,
           providerItemId: pending.event.item.providerItemId,
         };
-        const live = () => hosted.get(entry.process.id) === entry && !entry.stopping;
+        const stillHosted = () => hosted.get(entry.process.id) === entry && !entry.stopping;
         return projectEvent(entry, pending.event, pending.position).pipe(
           Effect.sandbox,
           Effect.tapError((cause) =>
@@ -1699,7 +1794,7 @@ export const ProtocolHostLive: Layer.Layer<
           ),
           Effect.retry({
             schedule: Schedule.spaced("1 second"),
-            while: (cause) => !Cause.hasInterruptsOnly(cause) && live(),
+            while: (cause) => !Cause.hasInterruptsOnly(cause) && stillHosted(),
           }),
           // Stopped or handed over meanwhile: whoever detached the process settles its turns.
           Effect.catch((cause) =>
@@ -1711,38 +1806,97 @@ export const ProtocolHostLive: Layer.Layer<
           ),
         );
       };
-      const drainItems: Effect.Effect<void> = Effect.gen(function* () {
-        for (;;) {
-          const next = pendingItems.values().next().value;
-          if (next === undefined || activeEntry === null) {
-            // Clear this before releasing the permit. An enqueue after this check starts
-            // another writer rather than leaving its snapshot without a wake.
-            writingItems = false;
-            return;
+      /**
+       * Writes waiting snapshots in order: all of them, or (`all: false`, a writer an urgent
+       * snapshot started) until only snapshots that may wait are left, which the delayed write
+       * takes.
+       */
+      const drainItems = (all: boolean): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          for (;;) {
+            const next = pendingItems.values().next().value;
+            if (next === undefined || activeEntry === null || (!all && !urgentPending())) {
+              // Clear this before releasing the permit. An enqueue after this check starts
+              // another writer rather than leaving its snapshot without a wake.
+              writingItems = false;
+              if (next !== undefined && activeEntry !== null) yield* delayWrite;
+              return;
+            }
+            pendingItems.delete(next.event.item.providerItemId);
+            yield* saveItem(activeEntry, next);
           }
-          pendingItems.delete(next.event.item.providerItemId);
-          yield* saveItem(activeEntry, next);
-        }
+        });
+      const flushItems = itemPermit.withPermits(1)(drainItems(true));
+      /** One write of everything waiting, `STREAMED_ITEM_WRITE_DELAY` from now, unless one is due. */
+      const delayWrite: Effect.Effect<void> = Effect.suspend(() => {
+        if (delayedWrite) return Effect.void;
+        delayedWrite = true;
+        return Effect.sleep(STREAMED_ITEM_WRITE_DELAY).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              delayedWrite = false;
+            }),
+          ),
+          Effect.andThen(flushItems),
+          forkSealantBackground(scope),
+          Effect.asVoid,
+        );
       });
-      const flushItems = itemPermit.withPermits(1)(drainItems);
       const queueItem = (
         event: Extract<AgentEvent, { readonly _tag: "item.updated" }>,
         position: ProviderEventPosition,
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
-          pendingItems.set(event.item.providerItemId, { event, position });
+          const id = event.item.providerItemId;
+          const streaming = event.item.status === "in-progress";
+          const urgent = !streaming || !queued.has(id) || !grown.has(id);
+          grown.delete(id);
+          // Forgotten once it ends: a later snapshot of it (a task reporting on) writes at once.
+          if (streaming) queued.add(id);
+          else queued.delete(id);
+          pendingItems.set(id, { event, position, urgent });
+          if (!urgent) return yield* delayWrite;
           if (writingItems) return;
           writingItems = true;
-          yield* flushItems.pipe(
-            // A writer cut short leaves its snapshots queued: the next item starts another.
-            Effect.onError(() =>
-              Effect.sync(() => {
-                writingItems = false;
-              }),
-            ),
-            forkSealantBackground(scope),
-          );
+          yield* itemPermit
+            .withPermits(1)(drainItems(false))
+            .pipe(
+              // A writer cut short leaves its snapshots queued: the next item starts another.
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  writingItems = false;
+                }),
+              ),
+              forkSealantBackground(scope),
+            );
         });
+      /**
+       * Where the adapter's next delta of this item goes, from the text it reported, and so what
+       * a watcher applies it to (`applyItemDelta`).
+       */
+      const trackText = (event: AgentEvent): void => {
+        if (event._tag === "item.updated") {
+          const id = event.item.providerItemId;
+          if (event.item.status === "in-progress")
+            textLengths.set(id, event.item.text?.length ?? 0);
+          else textLengths.delete(id);
+        }
+      };
+      const delta = (
+        event: Extract<AgentEvent, { readonly _tag: "content.delta" }>,
+      ): Effect.Effect<void> => {
+        const offset = textLengths.get(event.providerItemId) ?? 0;
+        textLengths.set(event.providerItemId, offset + event.delta.length);
+        grown.add(event.providerItemId);
+        return live({
+          type: "item.delta",
+          processId: input.process.id,
+          providerTurnId: event.providerTurnId,
+          providerItemId: event.providerItemId,
+          offset,
+          delta: event.delta,
+        });
+      };
       // Each event is projected untraced: an agent reports many per turn, and a span each would
       // be one per token. The turn's own stages are spans of its trace (turn-trace.ts).
       const onEvent = (event: AgentEvent): Effect.Effect<void> =>
@@ -1753,6 +1907,10 @@ export const ProtocolHostLive: Layer.Layer<
           eventIndex: currentEventIndex,
         } satisfies ProviderEventPosition;
         currentEventIndex += 1;
+        // Deltas are never stored: the whole-item update beside each one is. They go to whoever
+        // watches at once, attached yet or not.
+        if (event._tag === "content.delta") return delta(event);
+        trackText(event);
         // Buffer until the flush below drains the queue: an event landing between
         // `activeEntry = entry` and the drain must not jump ahead of buffered ones.
         if (activeEntry === null || !flushed) {
@@ -1762,12 +1920,10 @@ export const ProtocolHostLive: Layer.Layer<
           return turnTraces
             .output(event.item.providerTurnId)
             .pipe(Effect.andThen(queueItem(event, position)));
-        // Deltas have a whole-item update beside them and are never persisted separately.
-        if (event._tag === "content.delta") return Effect.void;
         const entry = activeEntry;
         // Requests, completions and other lifecycle events cannot overtake their items.
         return itemPermit.withPermits(1)(
-          drainItems.pipe(Effect.andThen(projectEvent(entry, event, position))),
+          drainItems(true).pipe(Effect.andThen(projectEvent(entry, event, position))),
         );
       };
       // Only Claude replays its controls; Codex acknowledges a steer on the wire.
@@ -1833,6 +1989,7 @@ export const ProtocolHostLive: Layer.Layer<
         steerPermit: Semaphore.makeUnsafe(1),
         abort,
         flushItems,
+        live,
         gate,
         steerGate,
         holds: launchLogin(input.runsAs ?? input.launchedWithLoginOf),
@@ -2407,4 +2564,5 @@ export const ProtocolHostLive: Layer.Layer<
     });
     return Context.make(ProtocolHost, host).pipe(Context.add(McpAppConnections, connections));
   }),
-);
+  // The registry is the engine's too: within one graph both provide this const, and share it.
+).pipe(Layer.provide(SessionScopeRegistry.layer));

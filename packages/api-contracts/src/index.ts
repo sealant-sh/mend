@@ -52,3 +52,5 @@ export * from "./project-file-reads.ts";
 export * from "./pull-request-merge.ts";
 export * from "./pull-requests.ts";
 export * from "./mcp-apps.ts";
+export * from "./events.ts";
+export * from "./conversation-events.ts";

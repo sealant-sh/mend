@@ -1690,6 +1690,9 @@ importers:
       '@mend/agent-protocol':
         specifier: workspace:*
         version: link:../agent-protocol
+      '@mend/api-contracts':
+        specifier: workspace:*
+        version: link:../api-contracts
       '@mend/auth':
         specifier: workspace:*
         version: link:../auth

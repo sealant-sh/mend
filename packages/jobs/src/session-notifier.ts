@@ -3,7 +3,7 @@ import {
   type BusSignal,
   EventBus,
   ExecutorRepo,
-  type MendEvent,
+  type MendPointer,
   NotificationSettingsRepo,
   OrganizationsRepo,
   ProjectsRepo,
@@ -470,7 +470,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
     /** What one session's event asks: its phase, its open turns and its held Executor calls. */
     // The phase reads the agent's process row as well as the session's status: an agent that
     // exits while a shell keeps the session `idle` changes only its row.
-    const handle = (event: MendEvent) =>
+    const handle = (event: MendPointer) =>
       event.type === "session" || event.type === "session-process"
         ? observe(event.sessionId).pipe(Effect.andThen(observeExecutor(event.sessionId)))
         : event.type === "agent-conversation"

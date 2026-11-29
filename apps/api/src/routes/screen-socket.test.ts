@@ -407,6 +407,7 @@ const start = async (limits?: Partial<BudgetLimits>, options?: ServerOptions) =>
 
 const event = (shape: Extract<BusSignal, { kind: "event" }>["event"]): BusSignal => ({
   kind: "event",
+  seq: 0,
   event: shape,
   payload: "{}",
 });

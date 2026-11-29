@@ -377,6 +377,7 @@ const serve = (
 
 const accessEvent = (userId: string): BusSignal => ({
   kind: "event",
+  seq: 0,
   event: { type: "user", userId, facet: "access" },
   payload: "{}",
 });
@@ -438,6 +439,7 @@ describe("preview identity: open streams end when access does", () => {
           world.identities.set(PREVIEW, { ...kept, scope: "project", worktreeId: target });
           yield* publish({
             kind: "event",
+            seq: 0,
             event: { type: "project", projectId: PROJECT },
             payload: "{}",
           });
@@ -761,6 +763,7 @@ describe("preview identity: open streams end when access does", () => {
           world.project.visibility = "private";
           yield* publish({
             kind: "event",
+            seq: 0,
             event: { type: "project", projectId: PROJECT },
             payload: "{}",
           });
@@ -795,6 +798,7 @@ describe("preview identity: open streams end when access does", () => {
         world.revoked.add("device:phone");
         yield* publish({
           kind: "event",
+          seq: 0,
           event: { type: "user", userId: "carol", facet: "devices" },
           payload: "{}",
         });
@@ -817,6 +821,7 @@ describe("preview identity: open streams end when access does", () => {
         world.revoked.add("key:ci");
         yield* publish({
           kind: "event",
+          seq: 0,
           event: { type: "user", userId: "carol", facet: "devices" },
           payload: "{}",
         });

@@ -5,7 +5,7 @@ import { Cause, DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
-import { type MendEvent, notifyEvent } from "../events.ts";
+import { type MendPointer, notifyEvent } from "../events.ts";
 import { agentSessions, agentTurns, deviceTokens, projects } from "../schema/workbench.ts";
 import { cancelOpenTurnRows } from "./agent-conversation.ts";
 import { disableOwnerSharedControl } from "./agent-sessions.ts";
@@ -164,10 +164,10 @@ export const MemberRevocationsRepoLive: Layer.Layer<
         .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
 
     const announce = Effect.fnUntraced(function* (removed: MemberRevocation) {
-      const events: ReadonlyArray<MendEvent> = [
+      const events: ReadonlyArray<MendPointer> = [
         { type: "organization", organizationId: removed.organizationId },
         ...removed.unshared.flatMap(
-          (session): ReadonlyArray<MendEvent> => [
+          (session): ReadonlyArray<MendPointer> => [
             {
               type: "session",
               sessionId: session.id,
@@ -182,14 +182,14 @@ export const MemberRevocationsRepoLive: Layer.Layer<
           ],
         ),
         ...removed.released.map(
-          (session): MendEvent => ({
+          (session): MendPointer => ({
             type: "session",
             sessionId: session.id,
             projectId: session.projectId,
           }),
         ),
         ...removed.queuedSessions.map(
-          (session): MendEvent => ({
+          (session): MendPointer => ({
             type: "agent-conversation",
             sessionId: session.id,
             projectId: session.projectId,

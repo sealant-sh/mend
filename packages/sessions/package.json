@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@mend/agent-protocol": "workspace:*",
+    "@mend/api-contracts": "workspace:*",
     "@mend/auth": "workspace:*",
     "@mend/db": "workspace:*",
     "@mend/domain": "workspace:*",

@@ -909,6 +909,7 @@ describe("the preview gateway relays to the app", () => {
           world.lending.refused.add("dave");
           yield* world.publish({
             kind: "event",
+            seq: 0,
             event: { type: "user", userId: "carol", facet: "access" },
             payload: "{}",
           });
@@ -933,6 +934,7 @@ describe("the preview gateway relays to the app", () => {
           world.lending.refused.add("dave");
           yield* world.publish({
             kind: "event",
+            seq: 0,
             event: { type: "organization", organizationId: "org-a" },
             payload: "{}",
           });
@@ -960,6 +962,7 @@ describe("the preview gateway relays to the app", () => {
           world.lending.refused.add("carol");
           yield* world.publish({
             kind: "event",
+            seq: 0,
             event: { type: "project", projectId: "p-shared" },
             payload: "{}",
           });
@@ -994,6 +997,7 @@ describe("the preview gateway relays to the app", () => {
           );
           yield* world.publish({
             kind: "event",
+            seq: 0,
             event: { type: "worktree", worktreeId: "wt-1", projectId: "p-shared" },
             payload: "{}",
           });

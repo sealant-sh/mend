@@ -1,3 +1,4 @@
+import type { ConversationCursor } from "@mend/api-contracts/conversation-events";
 import type { SessionId } from "@mend/domain";
 import {
   Context,
@@ -13,6 +14,12 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
+
+import {
+  type ConversationFeed,
+  type ConversationFrame,
+  makeConversationFeed,
+} from "./conversation-feed.ts";
 
 /**
  * Who holds a session's launch gate in this process (`launch-gate.ts`). A launch verb holds it as
@@ -112,8 +119,8 @@ export const isIdle = (state: SessionLiveState): boolean =>
 
 /**
  * One session's live runtime in this process, closed as a whole: its background fibers are
- * interrupted, its locks dropped and its state forgotten. Further per-session resources (a
- * conversation's delta `PubSub`, say) belong here too, acquired in `lookup` into `scope`.
+ * interrupted, its locks dropped, its state and its conversation feed forgotten. Further
+ * per-session resources belong here too, acquired in `lookup` into `scope`.
  */
 export interface SessionScope {
   readonly sessionId: SessionId;
@@ -123,6 +130,8 @@ export interface SessionScope {
   readonly fibers: FiberMap.FiberMap<string>;
   /** One permit per name, for work on the session that must not overlap itself. */
   readonly permit: (name: string) => Semaphore.Semaphore;
+  /** The conversation as it happens: what a live process streams, for whoever watches. */
+  readonly conversation: ConversationFeed;
 }
 
 export interface SessionScopeRegistryShape {
@@ -184,6 +193,23 @@ export interface SessionScopeRegistryShape {
   readonly evict: (sessionId: SessionId) => Effect.Effect<void>;
   /** How many sessions have a scope open in this process. */
   readonly live: Effect.Effect<number>;
+  /**
+   * The session's conversation feed, kept open as `name`'s background work until `until` ends: a
+   * live process publishes to it for as long as it runs, and whoever watches meanwhile hears it.
+   */
+  readonly holdConversation: (
+    sessionId: SessionId,
+    name: string,
+    until: Effect.Effect<void>,
+  ) => Effect.Effect<ConversationFeed>;
+  /**
+   * The session's conversation after `after`, as `ConversationFeed.subscribe` says, holding the
+   * session while the stream runs.
+   */
+  readonly conversation: (
+    sessionId: SessionId,
+    after: ConversationCursor | null,
+  ) => Stream.Stream<ConversationFrame>;
 }
 
 /**
@@ -229,7 +255,8 @@ export class SessionScopeRegistry extends Context.Service<
               permits.set(name, made);
               return made;
             };
-            return { sessionId, scope, state, fibers, permit } satisfies SessionScope;
+            const conversation = yield* makeConversationFeed;
+            return { sessionId, scope, state, fibers, permit, conversation } satisfies SessionScope;
           }),
         idleTimeToLive: SESSION_SCOPE_IDLE,
       });
@@ -319,6 +346,18 @@ export class SessionScopeRegistry extends Context.Service<
           use(sessionId, (session) => session.permit(name).withPermit(effect)),
         evict,
         live: Effect.sync(() => open.size),
+        holdConversation: (sessionId, name, until) =>
+          use(sessionId, (session) =>
+            FiberMap.run(session.fibers, name, hold(sessionId)(until)).pipe(
+              Effect.as(session.conversation),
+            ),
+          ),
+        conversation: (sessionId, after) =>
+          Stream.unwrap(
+            Effect.flatMap(RcMap.get(scopes, sessionId), (session) =>
+              session.conversation.subscribe(after),
+            ),
+          ),
       });
     },
   );

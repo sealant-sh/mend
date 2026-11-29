@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 
 import { CodexAdapter } from "@mend/agent-protocol";
+import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import {
   AgentConversationRepo,
   McpAppsRepo,
@@ -58,14 +59,17 @@ import {
   Option,
   Redacted,
   References,
+  Result,
   Schema,
   Stream,
 } from "effect";
 import { describe, expect, it as httpIt, vi } from "vitest";
 
+import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
 import {
   ProtocolHost,
   ProtocolHostLive,
+  STREAMED_ITEM_WRITE_DELAY,
   type MessageSendError,
   type TurnSteerError,
 } from "../src/protocol-host.ts";
@@ -3648,6 +3652,69 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
+
+  it.effect(
+    "hands each delta to watchers at once, and writes a streaming reply a few times",
+    () => {
+      const world = makeConversationWorld();
+      world.seed("start");
+      const peer = makeClaudePipe();
+      const parts = Array.from({ length: 50 }, (_, i) => `${i} `);
+      const stored = () =>
+        [...world.items.values()].find((item) => item.kind === "assistant-message")?.text;
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        const scopes = yield* SessionScopeRegistry;
+        const completed = yield* Deferred.make<void>();
+        yield* attachClaude(host, peer, (ended) =>
+          ended.status === "completed"
+            ? Effect.asVoid(Deferred.succeed(completed, undefined))
+            : Effect.void,
+        );
+        const push = (event: unknown) => peer.push({ type: "stream_event", event });
+        const say = (text: string) =>
+          push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+        push({ type: "message_start" });
+        push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+        for (const part of parts.slice(0, 24)) say(part);
+        yield* say(parts[24] ?? "");
+        // The clock has not moved: only the item's first snapshot is written yet.
+        expect(world.itemWrites.length).toBeLessThanOrEqual(1);
+        yield* TestClock.adjust(STREAMED_ITEM_WRITE_DELAY);
+        yield* waitUntil(() => stored() === parts.slice(0, 25).join(""));
+        expect(world.itemWrites).toHaveLength(2);
+
+        for (const part of parts.slice(25)) say(part);
+        yield* push({ type: "content_block_stop", index: 0 });
+        peer.push(finished);
+        // Finishing writes at once, with the clock still where it was.
+        yield* Deferred.await(completed);
+        expect(stored()).toBe(parts.join(""));
+        expect(world.itemWrites.length).toBeLessThanOrEqual(3);
+
+        // Every delta reached the conversation's feed, in order, and they rebuild the text.
+        const epoch = yield* scopes.conversation(sessionId, null).pipe(
+          Stream.runHead,
+          Effect.map((frame) => Option.getOrThrow(frame).cursor.epoch),
+        );
+        const deltas = yield* scopes.conversation(sessionId, { epoch, seq: 0 }).pipe(
+          Stream.filterMap((frame) =>
+            frame.event.type === "item.delta" ? Result.succeed(frame.event) : Result.failVoid,
+          ),
+          Stream.take(parts.length),
+          Stream.runCollect,
+        );
+        expect(deltas.map((event) => event.delta)).toEqual(parts);
+        expect(deltas.reduce<string | null>((text, event) => applyItemDelta(text, event), "")).toBe(
+          parts.join(""),
+        );
+        yield* host.detach(processId);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(hostLayer(world.layer).pipe(Layer.provideMerge(SessionScopeRegistry.layer))),
+      );
+    },
+  );
 
   it.effect("flushes a pending final snapshot when detaching during a long reply", () => {
     const world = makeConversationWorld();

@@ -26,7 +26,7 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MEND_EVENTS_CHANNEL, MendEvent, notifyEvent } from "../src/events.ts";
+import { MEND_EVENTS_CHANNEL, MendPointer, notifyEvent } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -169,7 +169,7 @@ describe.skipIf(postgres.skip)(
             const notices = yield* pg.listen(MEND_EVENTS_CHANNEL);
             const next = Queue.take(notices).pipe(
               Effect.map((notice) =>
-                Schema.decodeUnknownSync(Schema.fromJsonString(MendEvent))(notice.payload),
+                Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
               ),
               Effect.timeoutOption("2 seconds"),
               Effect.map(Option.getOrNull),
@@ -228,7 +228,7 @@ describe.skipIf(postgres.skip)(
           yield* notifyEvent(pg, marker);
           const notice = yield* Queue.take(notices).pipe(Effect.timeout("2 seconds"));
           expect(
-            Schema.decodeUnknownSync(Schema.fromJsonString(MendEvent))(notice.payload),
+            Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
           ).toEqual(marker);
           expect(yield* repo.observations(source)).not.toContainEqual(observation);
         }).pipe(Effect.scoped),

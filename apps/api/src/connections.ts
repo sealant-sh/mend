@@ -19,6 +19,7 @@ export interface ConnectionHolder {
 /** What a long-lived connection is, for its per-account budget (docs/adr/0004, "Budgets"). */
 export type ConnectionKind =
   | "event-stream"
+  | "conversation-stream"
   | "terminal"
   | "tunnel"
   | "key-bridge"
@@ -31,6 +32,8 @@ export type ConnectionKind =
  */
 const STEERS: Readonly<Record<ConnectionKind, boolean>> = {
   "event-stream": true,
+  // Watching a conversation is reading it: anyone who can see the session can.
+  "conversation-stream": false,
   terminal: true,
   tunnel: true,
   "key-bridge": true,

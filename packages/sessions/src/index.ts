@@ -41,6 +41,14 @@ export {
   type SessionLiveState,
   type SessionScope,
 } from "./engine/session-scope-registry.ts";
+export {
+  CONVERSATION_FEED_CAPACITY,
+  CONVERSATION_FEED_REPLAY,
+  type ConversationFeed,
+  type ConversationFrame,
+  type ConversationLiveEvent,
+  makeConversationFeed,
+} from "./engine/conversation-feed.ts";
 export { launchPhaseWords } from "./engine/session-words.ts";
 export { personExecPrefix } from "./engine/executors.ts";
 export { linkedProjectMountPath } from "./engine/provisioning.ts";
