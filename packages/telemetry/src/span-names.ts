@@ -600,17 +600,11 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SealantClient.getSession": ["mend.sealant.read_session", "read sealant session"],
   "SealantClient.sessionStatus": [
     "mend.sealant.read_session_status",
-    "read a sealant session's status by id",
+    "read sealant session status",
   ],
-  "SealantClient.attachSession": [
-    "mend.sealant.attach_session",
-    "attach to a sealant session over its socket",
-  ],
+  "SealantClient.attachSession": ["mend.sealant.attach_session", "attach sealant session socket"],
   "SealantClient.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
-  "SealantClient.execSync": [
-    "mend.sealant.exec_sync",
-    "run one short command in a workspace in one request",
-  ],
+  "SealantClient.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
   "SealantClient.sessionOutput": [
     "mend.sealant.read_session_output",
     "read sealant session output",

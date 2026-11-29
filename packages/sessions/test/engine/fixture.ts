@@ -272,6 +272,7 @@ import { memoryStoreRefs } from ".././capture-world.ts";
 import { adapterLayer, echo, fakeForward, scriptedSealant } from "../forward-fixture.ts";
 import { makeImportedConversationsMemory } from "../imported-conversations-memory.ts";
 import { makeHistoryMemory } from "../session-history-memory.ts";
+import { pipeOf } from "../support/protocol-pipe.ts";
 
 /** What a daemon that reports snapshot health says when every path read (sealantd `Some(0)`). */
 const readEverything: object = { unreadable: 0, carried: 0 };
@@ -885,7 +886,10 @@ export const sealantLaunchLayer = (
           createdAt: "2026-11-29T00:00:00.000Z",
         };
       }),
-    attachSession: () => Effect.die("not in test"),
+    // The fake PTY attached as the platform's socket would carry it: its output from the
+    // sequence asked for, writes sent to it.
+    attachSession: (_workspaceId, id, options) =>
+      pipeOf(ptys.get(id) ?? initialPty).attach(options?.fromSequence ?? 0n),
     closeSession: (_workspaceId, id) => Effect.promise(() => (ptys.get(id) ?? initialPty).close()),
     execSync: () => Effect.die("not in test"),
     recordCommands: () => Effect.die("not in test"),

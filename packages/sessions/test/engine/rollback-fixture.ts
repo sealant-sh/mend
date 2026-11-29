@@ -41,6 +41,7 @@ import { ProtocolHostLive } from "../../src/protocol-host.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
 import { startPickupChannel } from "../pickup-channel.ts";
 import { makePipe } from "../support/codex-peer.ts";
+import { pipeOf } from "../support/protocol-pipe.ts";
 import { headFlush, shipCaptureFiles } from "./capture-fixture.ts";
 import {
   fakeExecRun,
@@ -562,6 +563,18 @@ export const rollbackCases = (
               getSession: (workspace, id) => {
                 const pipe = nativeSessions.get(id);
                 return pipe === undefined ? inner.getSession(workspace, id) : Effect.succeed(pipe);
+              },
+              attachSession: (workspaceId, id, options) => {
+                const pipe = nativeSessions.get(id);
+                return pipe === undefined
+                  ? inner.attachSession(workspaceId, id, options)
+                  : pipeOf(pipe).attach(options?.fromSequence ?? 0n);
+              },
+              closeSession: (workspaceId, id) => {
+                const pipe = nativeSessions.get(id);
+                return pipe === undefined
+                  ? inner.closeSession(workspaceId, id)
+                  : Effect.promise(() => pipe.close());
               },
               exec: (workspace, received, options) => {
                 const command =

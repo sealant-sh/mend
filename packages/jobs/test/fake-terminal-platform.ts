@@ -39,6 +39,17 @@ export const makeFakeTerminalPlatform = () => {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fixture: a partial session with only what the code under test reads
         return session as never;
       }),
+    sessionStatus: (_workspaceId, id) =>
+      Effect.sync(() => {
+        tick();
+        const session = {
+          sessionId: id,
+          status: "running",
+          outputHighWater: String(state.sequence),
+        };
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fixture: a partial session with only what the code under test reads
+        return session as never;
+      }),
     sessionOutput: (sessionId, options) =>
       Effect.try({
         try: () => {
