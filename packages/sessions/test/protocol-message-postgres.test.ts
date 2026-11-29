@@ -21,6 +21,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ProtocolHost, ProtocolHostLive } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
+import { pipeOf } from "./support/protocol-pipe.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_message_host_${process.pid}_${Date.now()}`;
@@ -101,7 +102,7 @@ const attached = (name: string, peer: ReturnType<typeof makePipe>) =>
     if (process === null) return yield* Effect.die("missing process");
     yield* host.attach({
       process,
-      pipe: peer.pipe,
+      pipe: pipeOf(peer.pipe),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       launchedWithLoginOf: "user-1",
@@ -187,7 +188,7 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
         if (process === null) return yield* Effect.die("missing process");
         yield* host.attach({
           process,
-          pipe: peer.pipe,
+          pipe: pipeOf(peer.pipe),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: "user-1",

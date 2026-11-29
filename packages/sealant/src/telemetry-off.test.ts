@@ -15,6 +15,7 @@ import { SealantClient, SealantClientLive, SealantClientsLive } from "./client.t
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 const TRACE_HEADERS = ["traceparent", "tracestate", "baggage", "b3", "sentry-trace"];
 
@@ -173,6 +174,7 @@ describe("a Mend server with telemetry on", () => {
       telemetry,
       SealantClientLive.pipe(
         Layer.provide(SealantClientsLive),
+        Layer.provide(SealantSdkLayer),
         Layer.provide(
           Layer.succeed(SealantEnv, { baseUrl: sealant.baseUrl, serviceKey: Option.none() }),
         ),

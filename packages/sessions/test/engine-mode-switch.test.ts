@@ -67,7 +67,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
     "a %s conversation launched with ask still asks once switched to the terminal",
     async (harness) => {
       const created: CreateOptions[] = [];
-      const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+      const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
       const spawned: Array<ReadonlyArray<string>> = [];
       const turns: Array<AgentTurn> = [];
       const providerSessionId = "8f14e45f-ceea-4e7a-9c2b-1f0a7e3d2c11";
@@ -124,7 +124,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
     "a %s terminal launched with ask still asks once switched to a conversation",
     async (harness) => {
       const created: CreateOptions[] = [];
-      const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+      const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
       const permissionModes: Array<"bypass" | "ask"> = [];
       const conversation = await withEngine(
         (world, tmp) =>
@@ -511,7 +511,7 @@ describe("a mode switch to the terminal takes the permission mode it names (SLNT
     "a claude conversation on %s switched to the terminal with %s runs it",
     async (ran, requested) => {
       const created: CreateOptions[] = [];
-      const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+      const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
       const spawned: Array<ReadonlyArray<string>> = [];
       const turns: Array<AgentTurn> = [];
       await withEngine(

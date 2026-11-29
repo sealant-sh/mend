@@ -327,8 +327,26 @@ export const workspacesPerOwner = (
             () => ptyOwners.get(sessionId),
             () => client.sessionOutput(sessionId, options),
           ),
+        sessionStatus: (workspaceId, sessionId) =>
+          guarded("sessionStatus", ofWorkspace(workspaceId), () =>
+            client.sessionStatus(workspaceId, sessionId),
+          ),
+        attachSession: (workspaceId, sessionId, options) =>
+          Effect.flatMap(SealantPrincipal, (principal) =>
+            judge("attachSession", owners.get(workspaceId), principal)
+              ? client.attachSession(workspaceId, sessionId, options)
+              : Effect.fail(notFound),
+          ),
+        closeSession: (workspaceId, sessionId) =>
+          guarded("closeSession", ofWorkspace(workspaceId), () =>
+            client.closeSession(workspaceId, sessionId),
+          ),
         exec: (workspace, argv, options) =>
           guarded("exec", ofWorkspace(workspace.id), () => client.exec(workspace, argv, options)),
+        execSync: (workspaceId, argv, options) =>
+          guarded("execSync", ofWorkspace(workspaceId), () =>
+            client.execSync(workspaceId, argv, options),
+          ),
         bindWorkspace: (workspace, options) =>
           guarded("bindWorkspace", ofWorkspace(workspace.id), () =>
             client.bindWorkspace(workspace, options),

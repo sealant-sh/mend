@@ -69,6 +69,7 @@ const workspaceRecording = (
     ready: never,
     harness: { run: never, start: never, session: never },
     exec: never,
+    execSync: never,
     bind: never,
     capture: { flush: never, status: never, replan: never },
     sessions: { open: never, get: never, list: never },

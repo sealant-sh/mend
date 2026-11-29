@@ -105,7 +105,7 @@ const engineWith = () => {
   const created: CreateOptions[] = [];
   const spawned: ReadonlyArray<string>[] = [];
   const execCalls: ReadonlyArray<string>[] = [];
-  const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+  const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
   const permissionModes: Array<"bypass" | "ask"> = [];
   // The capture store, which handoffs need: the session's workspace mounts nothing, and every
   // file reaches it through the session's own channel.

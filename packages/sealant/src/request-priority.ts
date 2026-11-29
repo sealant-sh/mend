@@ -1,27 +1,36 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { detachTrace } from "@mend/telemetry";
+import { RequestPriority, type RequestPriorityLevel } from "@sealant/sdk/effect";
 import { Effect, Fiber, Scope } from "effect";
 import { dual } from "effect/Function";
 
 /** The allowance a workflow asks sealant to spend, independent of its resource principal. */
-export type SealantRequestPriority = "normal" | "interactive";
+export type SealantRequestPriority = RequestPriorityLevel;
 
 type PrioritySource = SealantRequestPriority | (() => SealantRequestPriority);
 
+/**
+ * The priority the SDK's Promise facade reads at HTTP dispatch. The facade runs every call on a
+ * runtime of its own, where no fiber reference of the caller's reaches, so the facade's handles
+ * (workspaces, runs, sessions) still need the async context. Calls on `@sealant/sdk/effect` read
+ * the SDK's `RequestPriority` reference instead, which `withSealantRequestPriority` sets as well.
+ * The async context goes with the last facade handle Mend holds.
+ */
 const priority = new AsyncLocalStorage<PrioritySource>();
 
+const resolve = (source: PrioritySource | undefined): SealantRequestPriority =>
+  typeof source === "function" ? source() : (source ?? "normal");
+
 /** Read at HTTP dispatch, including through SDK handles and their separate Promise runtime. */
-export const sealantRequestPriority = (): SealantRequestPriority => {
-  const source = priority.getStore();
-  return typeof source === "function" ? source() : (source ?? "normal");
-};
+export const sealantRequestPriority = (): SealantRequestPriority => resolve(priority.getStore());
 
 /**
  * Scope a workflow and its retries without changing concurrent work. Starting the fiber inside
- * the async context carries priority through the SDK's Promise runtime as well as Effect waits.
- * A provider follows a turn's lifecycle across later stream polls. The caller's services, scope
- * and interruptibility are preserved; interruption waits for the workflow's finalizers.
+ * the async context carries priority through the SDK's Promise runtime; the SDK's
+ * `RequestPriority` reference carries it to its Effect services, read once when the scope opens
+ * (a provider's later answers reach facade calls only). The caller's services, scope and
+ * interruptibility are preserved; interruption waits for the workflow's finalizers.
  */
 export const withSealantRequestPriority =
   (value: PrioritySource) =>
@@ -31,7 +40,16 @@ export const withSealantRequestPriority =
         restore(
           Effect.callback<A, E>((resume) => {
             const fiber = priority.run(value, () =>
-              Effect.runForkWith(context)(restore(self), { uninterruptible: true }),
+              Effect.runForkWith(context)(
+                restore(
+                  Effect.provideServiceEffect(
+                    self,
+                    RequestPriority,
+                    Effect.sync(() => resolve(value)),
+                  ),
+                ),
+                { uninterruptible: true },
+              ),
             );
             fiber.addObserver(resume);
             return Fiber.interrupt(fiber);

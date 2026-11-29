@@ -44,6 +44,7 @@ import {
   type RollbackRuntime,
 } from "../src/session-rollback.ts";
 import { makePipe } from "./support/codex-peer.ts";
+import { pipeOf } from "./support/protocol-pipe.ts";
 import { cleanupRollbackFiles, rollbackFileFixture } from "./support/rollback-files.ts";
 
 // CI jobs 128506466958 and 128521688029 exhausted 5 s of real Git/helper I/O
@@ -310,7 +311,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
                 const native = yield* host
                   .prepareHistoryReplacement({
                     process,
-                    pipe: peer.pipe,
+                    pipe: pipeOf(peer.pipe),
                     cwd: "/workspace/repo",
                     permissionMode: "bypass",
                     launchedWithLoginOf: "asker",

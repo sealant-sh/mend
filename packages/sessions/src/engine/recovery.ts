@@ -163,7 +163,7 @@ import {
   REPLACE_NOT_MARKED,
   REPLACE_NOT_OWNER,
 } from "../pre-release.ts";
-import { ProtocolHost } from "../protocol-host.ts";
+import { ProtocolHost, protocolPipeOf } from "../protocol-host.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
 import { validateServiceBindAddresses, ServiceHost } from "../service-host.ts";
@@ -2800,25 +2800,17 @@ const build = Effect.gen(function* () {
     protocolProcess: SessionProcess,
   ) {
     yield* conversations.recoverSendingSteers(protocolProcess.id);
-    if (protocolProcess.sealantSessionId === null) return;
-    const probed = yield* sealant.getWorkspace(protocolProcess.sealantWorkspaceId).pipe(
-      Effect.flatMap((workspace) =>
-        sealant.getSession(workspace, protocolProcess.sealantSessionId ?? ""),
-      ),
-      Effect.flatMap((pipe) =>
-        Effect.tryPromise({
-          try: async () => ({ pipe, status: await pipe.status() }),
-          catch: (cause) =>
-            new SealantPlatformError({
-              code: "session_status_failed",
-              status: null,
-              message: `protocol pipe status failed: ${String(cause)}`,
-              cause,
-            }),
-        }),
-      ),
-      Effect.option,
-    );
+    const sealantSessionId = protocolProcess.sealantSessionId;
+    if (sealantSessionId === null) return;
+    const probed = yield* sealant
+      .sessionStatus(protocolProcess.sealantWorkspaceId, sealantSessionId)
+      .pipe(
+        Effect.map((status) => ({
+          pipe: protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
+          highWater: BigInt(status.outputHighWater),
+        })),
+        Effect.option,
+      );
     if (probed._tag === "None") {
       // Workspace or pipe beyond reach — the boot watcher records the
       // end (and the sweep releases the lease); nothing to rehydrate.
@@ -2859,9 +2851,9 @@ const build = Effect.gen(function* () {
           // this agent here and leave its shells or Services out of that reconciliation.
           return;
         }
-        const { pipe, status } = probed.value;
+        const { pipe, highWater } = probed.value;
         yield* protocolHost
-          .rehydrate(yield* rehydrateInputOf(protocolProcess, pipe, status.outputHighWater))
+          .rehydrate(yield* rehydrateInputOf(protocolProcess, pipe, highWater))
           .pipe(
             Effect.tapError(() => relaunchProtocolProcess(protocolProcess).pipe(Effect.ignore)),
           );

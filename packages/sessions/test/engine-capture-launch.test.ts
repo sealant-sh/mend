@@ -193,7 +193,7 @@ const verifyDeferredFinalHarvest = (pathKind: "stop" | "mode-switch" | "sweep") 
   Effect.gen(function* () {
     const created: Array<CreateOptions> = [];
     const spawned: ReadonlyArray<string>[] = [];
-    const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+    const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const clock = yield* makeLaunchClock;
     const memory = makeMemoryCaptureStore();
     // What the agent learned, read back from the final capture (docs/adr/0009).

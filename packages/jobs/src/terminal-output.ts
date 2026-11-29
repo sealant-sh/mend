@@ -31,12 +31,9 @@ export const makeTerminalOutput = (sealant: SealantClient["Service"], label: str
 
   /** Past everything the run has recorded: the next output's sequence is at least this. */
   const cursorAfterNow = (terminal: SessionProcess, platformSessionId: string) =>
-    Effect.gen(function* () {
-      const workspace = yield* sealant.getWorkspace(terminal.sealantWorkspaceId);
-      const pty = yield* sealant.getSession(workspace, platformSessionId);
-      const status = yield* Effect.tryPromise(() => pty.status());
-      return status.outputHighWater + 1n;
-    });
+    sealant
+      .sessionStatus(terminal.sealantWorkspaceId, platformSessionId)
+      .pipe(Effect.map((session) => BigInt(session.outputHighWater) + 1n));
 
   /** The terminal's mark after this pass; null when the platform did not answer. */
   const markOf = (session: Session, terminal: SessionProcess, now: Date) =>

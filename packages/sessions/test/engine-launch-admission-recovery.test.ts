@@ -254,15 +254,15 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
             SealantClient,
             Effect.map(SealantClient, (inner) => ({
               ...inner,
-              getSession: (workspace, id) =>
+              sessionStatus: (workspaceId, id) =>
                 Effect.suspend(() => {
                   if (!probing || id !== survivor.sealantSessionId) {
-                    return inner.getSession(workspace, id);
+                    return inner.sessionStatus(workspaceId, id);
                   }
                   probing = false;
                   return Deferred.succeed(probeHeld, undefined).pipe(
                     Effect.andThen(Deferred.await(releaseProbe)),
-                    Effect.andThen(inner.getSession(workspace, id)),
+                    Effect.andThen(inner.sessionStatus(workspaceId, id)),
                   );
                 }),
             })),

@@ -130,7 +130,15 @@
 # still drains all waiting snapshots before it (drainItems(true)), as do detach and
 # detachForHandOver (flushItems), and a closing host flushes too. No action changes. Full tlx
 # run at dbdf02e8f5: every row as expected.
-sync dbdf02e8f5aa2cba2a6797debfd745090d3c545f
+# 0cebc27337 is this branch's head when it moved the line (sealant 0.40.0-next.975 on Sessions.attach).
+# attachInternal attaches to the pipe once, in a scope of the process's own, and its transport
+# writes stdin and reads stdout over that socket; detach, detachForHandOver, the adapter's close
+# and a runtime.error close that scope after the abort they already made. The one-minute retry of
+# budget-refused stdin is gone (no write is an HTTP request now); a write refused because the
+# session ended takes the same definite-refusal branch to failClaimed that the budget refusal took.
+# None changes a turn's status or provider turn id, claim, bind, settle or interrupt, so no action
+# changes. Full tlx run at 0cebc27337: every row as expected.
+sync 0cebc27337c8cd39e9ef11ee0cad6a2884616778
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

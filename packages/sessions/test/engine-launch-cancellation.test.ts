@@ -145,8 +145,10 @@ describe("SessionEngine", () => {
               const entered = yield* Deferred.make<void>();
               const release = yield* Deferred.make<void>();
               const { world, tmp, untilChanged } = yield* signalledFixture("mend-startup-stop-");
-              const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> =
-                [];
+              const attached: Array<{
+                readonly process: SessionProcess;
+                readonly sessionId: string;
+              }> = [];
               const submitted: string[] = [];
               let armed = !retained;
               let rejected = false;
@@ -295,7 +297,10 @@ describe("SessionEngine", () => {
             const clock = yield* Clock.Clock;
             const memory = makeMemoryCaptureStore();
             memory.clock.now = () => clock.currentTimeMillisUnsafe();
-            const attached: Array<{ readonly process: SessionProcess; readonly mode: string }> = [];
+            const attached: Array<{
+              readonly process: SessionProcess;
+              readonly sessionId: string;
+            }> = [];
             const submitted: string[] = [];
             let first = true;
             yield* withPreparedEngineEffect(

@@ -247,7 +247,14 @@
 # scope's RcMap entry while it runs. None reads or writes the session's live state, its gate,
 # its permits, or any standby, claim, drain or discard, so no action changes. Full tlx run at
 # dbdf02e8f5: every row as expected.
-sync dbdf02e8f5aa2cba2a6797debfd745090d3c545f
+# 0cebc27337 is this branch's head when it moved the line (sealant 0.40.0-next.975 on Sessions.attach).
+# Its covered hunks: launchInternalBody's two protocol attaches and resume's reattachConversation
+# and rehydrateProtocolProcess hand the protocol host a pipe built from the process's own
+# workspace and session ids (protocolPipeOf), and read the session's output high water with one
+# `sessionStatus` instead of a workspace read, a session read and its `status()`. Neither reads or
+# writes a standby, claim, drain, discard or the launch gate, so no action changes. Full tlx run at
+# 0cebc27337: every row as expected.
+sync 0cebc27337c8cd39e9ef11ee0cad6a2884616778
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

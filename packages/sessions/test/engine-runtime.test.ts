@@ -15,6 +15,7 @@ import {
   SealantClient,
   SealantClients,
   SealantClientsLive,
+  SealantSdkLayer,
   SealantEnv,
   SealantIdentityStore,
   SealantPlatformError,
@@ -558,6 +559,7 @@ describe("the server's session runtime choice", () => {
         if (address === null || typeof address === "string")
           throw new Error("sealant did not listen");
         const clients = SealantClientsLive.pipe(
+          Layer.provide(SealantSdkLayer),
           Layer.provide(
             Layer.succeed(SealantEnv, {
               baseUrl: `http://127.0.0.1:${address.port}`,

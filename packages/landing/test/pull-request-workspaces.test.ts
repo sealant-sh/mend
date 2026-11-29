@@ -100,6 +100,7 @@ const fakeWorkspace = (id: string): Workspace => ({
     session: async () => new Promise(() => undefined),
   },
   exec: async () => new Promise(() => undefined),
+  execSync: async () => new Promise(() => undefined),
   bind: async () => [],
   capture: {
     flush: async () => new Promise(() => undefined),
