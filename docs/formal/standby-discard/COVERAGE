@@ -293,7 +293,14 @@
 # as lease-lost, so a workspace with no session under its id still uploads nothing. No hot-pool,
 # claim, retire, drain, discard or session-process call is added, removed or reordered, so no
 # action changes. Full tlx run at 444838538871: every row as expected.
-sync 444838538871ba33d2da6beed13d8dda3d434eeb
+# ac62fbd252aa0ad9ec595bce08203e690ae5a20d (refactor/mend-effect-fn-spans-and-final-audit) logs a
+# warning before the same fallback where a probe caught a defect without a word: hot-pool.ts's
+# survivors' probe in reconcileHotPoolOnce (still false), adoptClaimedWorkspace's live read in
+# standbys.ts (still null, so unusable()), capture.ts's workspaceState exec (still unknown) and
+# recovery.ts's leftover check in resume (still void). No hot-pool, claim, retire, drain, discard or
+# session-process call is added, removed or reordered, and no value any action reads changes, so no
+# action changes. Full tlx run at ac62fbd252: every row as expected (`code` 129,386,795 states).
+sync ac62fbd252aa0ad9ec595bce08203e690ae5a20d
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
