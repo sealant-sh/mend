@@ -18,7 +18,7 @@ import { sessionStatePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SessionEngine } from "../src/engine.ts";
+import { SessionEngine } from "../src/engine/service.ts";
 import {
   sealantDeadLayer,
   sessionProcessesLayer,

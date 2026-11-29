@@ -26,11 +26,12 @@ git diff --stat 5e97ae3e2e -- packages/sessions/src/protocol-host.ts packages/db
 git diff 5e97ae3e2e -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
-Then check `packages/sessions/src/engine.ts` by name, since it is not in `COVERAGE`. Look for a
-change to the session Stop's order (`protocolHost.detach`, then
-`conversations.cancelOpenForProcess`) or to a caller of `submitTurn` with a correlation id
-(`launchFollowUp`, the opening prompt), to `launchProtocol`'s opening turn (`queueOpeningTurn`), and
-to the waiting turns' ends (`stop`, `endWaitingOfSettled`, the terminal `launch`).
+Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
+not in `COVERAGE`. Look for a change to the session Stop's order (`protocolHost.detach`, then
+`conversations.cancelOpenForProcess`, in `launches.ts`) or to a caller of `submitTurn` with a
+correlation id (`launchFollowUp` in `conversations.ts`, the opening prompt), to `launchProtocol`'s
+opening turn (`queueOpeningTurn`, `launches.ts`), and to the waiting turns' ends (`stop` and the
+terminal `launch` in `launches.ts`, `endWaitingOfSettled` in `executors.ts`).
 
 Done when you can name, for each hunk inside a function the coverage record lists, the model action
 it changes, or say why it changes none.
@@ -125,7 +126,7 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `Read`                               | the Codex adapter's `handleNotification` (`turn/started`'s `ownTurn`, `turn/completed`) and call answers; the host's `turn.started` bind and `settleCompletion`                                                                                                              |
 | `CAccept`, `CReject`, `COwn`, `CEnd` | Codex app-server: takes, refuses or ignores `turn/start`; starts its own turn; ends a turn, or on `turn/interrupt`                                                                                                                                                           |
 | `SRead`, `SAct`                      | `ProtocolHost.interruptTurn`: `byTurnId`, then `cancelOpenForTurn` (WHERE status = 'queued') or `adapter.interrupt()`                                                                                                                                                        |
-| `StopDetach`, `StopCancel`           | the session Stop in `engine.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                                   |
+| `StopDetach`, `StopCancel`           | the session Stop in `engine/launches.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                          |
 | `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id) and the adapter's `options.rehydrate`                                                                                                                             |
 
 **Sync commit: `5e97ae3e2e`** (2026-11-21, SLNT-1237: the start and its waiting turns; full tlx run

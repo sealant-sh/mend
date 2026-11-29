@@ -36,7 +36,7 @@ import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { SessionNotLiveError } from "../src/engine.ts";
+import { SessionNotLiveError } from "../src/engine/errors.ts";
 import {
   FollowUpDelivery,
   FollowUpDeliveryLive,

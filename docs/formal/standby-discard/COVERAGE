@@ -238,7 +238,14 @@ model check.sh
 
 path packages/db/src/repos/hot-workspaces.ts
 path packages/db/src/repos/session-processes.ts
-path packages/sessions/src/engine.ts
+path packages/sessions/src/engine/capture.ts
+path packages/sessions/src/engine/drains.ts
+path packages/sessions/src/engine/hot-pool.ts
+path packages/sessions/src/engine/launches.ts
+path packages/sessions/src/engine/recovery.ts
+path packages/sessions/src/engine/standbys.ts
+path packages/sessions/src/engine/session-scope-registry.ts
+path packages/sessions/src/launch-gate.ts
 path packages/sessions/src/capture-channel.ts
 
 # How long check.sh may run on CI's four-core runner before formal.mjs stops it and fails

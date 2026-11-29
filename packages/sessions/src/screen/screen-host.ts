@@ -4,7 +4,7 @@ import type { Screen } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { SessionEngine } from "../engine.ts";
+import { SessionEngine } from "../engine/service.ts";
 import type { ScreenPasswords } from "./passwords.ts";
 
 export class ScreenStartError extends Schema.TaggedError<ScreenStartError>()("ScreenStartError", {

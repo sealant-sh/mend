@@ -9,7 +9,7 @@ import {
 import { Cause, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
-import { SessionEngine } from "../engine.ts";
+import { SessionEngine } from "../engine/service.ts";
 
 /**
  * Restarts the Services running in a worktree, so they open again with its resources' current env

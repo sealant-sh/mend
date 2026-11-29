@@ -32,7 +32,7 @@ import { BlobStore, BlobNotFoundError, BlobStoreError, GitError } from "@mend/st
 import { Deferred, Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SessionEngine } from "../engine.ts";
+import { SessionEngine } from "../engine/service.ts";
 import {
   type RecordedVideo,
   RecorderRefusal,

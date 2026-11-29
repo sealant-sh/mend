@@ -56,7 +56,8 @@ import { Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { SessionEngine, SessionTurnRefusedError } from "../src/engine.ts";
+import { SessionTurnRefusedError } from "../src/engine/errors.ts";
+import { SessionEngine } from "../src/engine/service.ts";
 import {
   type AppendResourceTableResult,
   ResourceTableWrites,

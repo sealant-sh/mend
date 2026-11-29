@@ -265,6 +265,7 @@ import {
   sessionPagesLayer,
   SessionEngine,
   SessionEngineLive as SessionEngineBaseLive,
+  SessionScopeRegistry,
   ProjectLocalWorktreesLive,
   SessionChannelNetworkHostLive,
   SessionChannelRegistryLive,
@@ -1256,11 +1257,13 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
 
   /**
    * The session engine and the store serve both the API handlers and the worker; the resource
-   * runtime under it serves the routes too, as one.
+   * runtime under it serves the routes too, as one. So does each session's live scope
+   * (`SessionScopeRegistry`): the engine provides the same layer, so both hold one registry.
    */
   const EngineLayer = SessionEngineLayer.pipe(
     Layer.provideMerge(ResourceStatusReadsLive),
     Layer.provideMerge(ResourceRuntimeLayer),
+    Layer.provideMerge(SessionScopeRegistry.layer),
   );
 
   /**

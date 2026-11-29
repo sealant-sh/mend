@@ -20,7 +20,8 @@ import {
 import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { SessionEngine, SessionNotLiveError } from "./engine.ts";
+import { SessionNotLiveError } from "./engine/errors.ts";
+import { SessionEngine } from "./engine/service.ts";
 import { SESSION_ACTIVE } from "./launch-gate.ts";
 
 export interface DeliverFollowUpInput {

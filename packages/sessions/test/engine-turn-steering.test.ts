@@ -19,7 +19,7 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { SessionEngine } from "../src/engine.ts";
+import { SessionEngine } from "../src/engine/service.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
