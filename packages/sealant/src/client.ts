@@ -1,7 +1,7 @@
 import { RuntimeSupport, type WorkspaceImageOs, WorkspaceRuntimes } from "@mend/domain";
 import { isChosenDefault, loginChoiceOf, unchosenLoginSummary } from "@mend/domain/default-login";
 import type { LoginClass } from "@mend/domain/workbench";
-import { reportStrayCall } from "@mend/telemetry";
+import { reportStrayCall, untraced } from "@mend/telemetry";
 import type {
   WorkspaceBind,
   WorkspaceBindOptions,
@@ -1125,26 +1125,22 @@ const makeUserClient = (
                 : { credentialsHome: launch.credentialsHome }),
               ...(launch.sshAsOwner === true ? { sshAsOwner: true } : {}),
             };
-      if (watch === undefined) {
-        return wrap(() => sealant.workspaces.create(keyed)).pipe(
-          Effect.mapError(imageBuildFailure),
-        );
-      }
-      // The SDK's own `create` is exactly this: the create, then `ready()` on the handle it made
-      // (whose readiness timeout still stops an abandoned launch). Split only so the handle can be
-      // watched while it gets ready.
+      // The SDK's own `create` is `create({ wait: false })` followed by `ready()` on the handle
+      // (whose readiness timeout still stops an abandoned launch). Split here so `POST /v1/workspaces`
+      // carries the launch trace into sealant's build and boot while `ready()`'s `GET /v1/workspaces/:id`
+      // polling stays untraced (SLNT-1438), and so `watch` can observe the handle as it boots.
       return wrap(() => sealant.workspaces.create({ ...keyed, wait: false })).pipe(
-        Effect.flatMap((workspace) =>
-          Effect.gen(function* () {
+        Effect.flatMap((workspace) => {
+          const waitReady = wrap(() => workspace.ready()).pipe(untraced);
+          if (watch === undefined) return waitReady;
+          return Effect.gen(function* () {
             const watcher = yield* Effect.forkChild(
               watch(workspace).pipe(withSealantRequestPriority("normal")),
             );
-            return yield* wrap(() => workspace.ready()).pipe(
-              Effect.mapError(imageBuildFailure),
-              Effect.ensuring(Fiber.interrupt(watcher)),
-            );
-          }),
-        ),
+            return yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
+          });
+        }),
+        Effect.mapError(imageBuildFailure),
       );
     });
 
@@ -1348,16 +1344,19 @@ const makeUserClient = (
       } satisfies WorkspaceExecSyncReading;
     });
 
+    // `workspace.exec` polls `GET /v1/runs/:runId` every 25-500 ms until the command ends:
+    // untraced so setup commands never fill a launch trace with poll spans (SLNT-1438). Every
+    // caller wraps its own work in a named Mend span (`deliver person home files`, etc.).
     const exec = (workspace: Workspace, argv: readonly string[], options?: PersonExecOptions) => {
       return withProcessUser(options, (sdkOptions) =>
-        wrap(() => workspace.exec(argv, sdkOptions)),
+        wrap(() => workspace.exec(argv, sdkOptions)).pipe(untraced),
       ).pipe(Effect.mapError(personProcessRefusal));
     };
     const bindWorkspace = (workspace: Workspace, options: WorkspaceBindOptions) =>
-      wrap(async () => {
-        await workspace.ready();
-        return workspace.bind(options);
-      });
+      wrap(() => workspace.ready()).pipe(
+        untraced,
+        Effect.flatMap(() => wrap(() => workspace.bind(options))),
+      );
 
     const diffCommits = Effect.fnUntraced(function* (
       workspaceId: string,
@@ -1366,12 +1365,14 @@ const makeUserClient = (
     ) {
       const workspace = yield* wrap(() => sealant.workspaces.get(workspaceId));
       const range = `${base}..${head}`;
-      const unified = yield* wrap(() => workspace.exec(["git", "diff", range]));
+      const unified = yield* wrap(() => workspace.exec(["git", "diff", range])).pipe(untraced);
       // `--numstat` gives exact per-file counts (tab-separated: adds, dels, path), in one request;
       // a change too wide for its bound is read whole through the run's record instead.
       const numstatArgv = ["git", "diff", "--numstat", range];
       const short = yield* execSync(workspaceId, numstatArgv);
-      const numstat = short.truncated ? yield* wrap(() => workspace.exec(numstatArgv)) : short;
+      const numstat = short.truncated
+        ? yield* wrap(() => workspace.exec(numstatArgv)).pipe(untraced)
+        : short;
       const files = numstat.stdout
         .split("\n")
         .map((line) => line.trim())

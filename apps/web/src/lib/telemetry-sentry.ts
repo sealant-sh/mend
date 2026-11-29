@@ -398,7 +398,7 @@ const procedureSpans = new WeakMap<Span, ReadonlyArray<Span>>();
  * as a request of its own, and a batch is one.
  */
 const startProcedures = (span: Span): void => {
-  const { attributes } = spanToJSON(span);
+  const { attributes, start_timestamp: start } = spanToJSON(span);
   if (attributes?.["sentry.op"] !== "http.client") return;
   const url = attributes["url.full"];
   const procedures = typeof url === "string" ? proceduresOf(pathOf(url) ?? url) : null;
@@ -409,6 +409,7 @@ const startProcedures = (span: Span): void => {
       startInactiveSpan({
         ...procedureSpan(procedure),
         parentSpan: span,
+        ...(start === undefined ? {} : { startTime: start }),
         attributes: { "rpc.system": "trpc", "rpc.method": procedure },
       }),
     ),
@@ -489,9 +490,15 @@ export const sentryOptions = (
     httpContextIntegration(),
     // Pages and navigations are started below, named for their route, never their address. A
     // page's ~250 assets would each be a span: none says anything a trace of Mend needs.
+    // `enableHTTPTimings` stays off (SLNT-1438): with `urlQueryParams: false`, Sentry's
+    // `addHTTPTimings` waits 300 ms per fetch for a `PerformanceResourceTiming` entry matching a
+    // query-stripped `url.full` (which never matches `/trpc/... ?batch=1`), stalling `spanEnd` so a
+    // navigation cancelling the open page ends the unwrapped `mend.web.*` procedure children with
+    // negative durations (dropped by Sentry) while the fetch span still leaves later.
     browserTracingIntegration({
       instrumentPageLoad: false,
       instrumentNavigation: false,
+      enableHTTPTimings: false,
       ignoreResourceSpans: [
         "resource.script",
         "resource.css",

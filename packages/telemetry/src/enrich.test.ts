@@ -412,16 +412,21 @@ describe("the spans that reach Sentry", () => {
     expect(query?.parentSpanId).toBe(insert?.spanId);
   });
 
-  it("leave out a query that ran under no span, and keep one that did", async () => {
+  it("leave out a query that ran under no span, even through drizzle.operation, and keep one that did", async () => {
     const spans = await exported(
-      Effect.andThen(
+      Effect.all([
         sqlQuery("orphan"),
-        sqlQuery("child").pipe(Effect.withSpan("mend.test.parent")),
-      ),
+        sqlQuery("orphan-drizzle").pipe(Effect.withSpan("drizzle.operation")),
+        sqlQuery("child").pipe(
+          Effect.withSpan("drizzle.operation"),
+          Effect.withSpan("mend.test.parent"),
+        ),
+      ]).pipe(Effect.asVoid),
     );
     expect(
       spans.filter((span) => span.parentSpanId === undefined).map((span) => span.name),
     ).toEqual(["mend.test.parent"]);
+    expect(spans.map((span) => span.name)).not.toContain("drizzle.operation");
     expect(spans).toHaveLength(2);
   });
 

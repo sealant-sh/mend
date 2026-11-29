@@ -8,6 +8,8 @@ import {
   getClient,
   init,
   spanToJSON,
+  startBrowserTracingNavigationSpan,
+  startBrowserTracingPageLoadSpan,
   startInactiveSpan,
   startSpan,
   withActiveSpan,
@@ -350,6 +352,37 @@ describe("each trace covers one thing the page did", () => {
       expect(procedure.end_timestamp).toBe(request?.end_timestamp);
     }
     expect(attribute(procedures[0], "rpc.method")).toMatch(/^(sessions\.inboxRow|changes\.stats)$/);
+  });
+
+  it("keeps a tRPC request's procedure children when a navigation cancels the page right after it finishes (SLNT-1438)", async () => {
+    sent.length = 0;
+    const client = getClient();
+    if (client === undefined) throw new Error("expected Sentry client");
+    startBrowserTracingPageLoadSpan(client, {
+      name: "/settings/profile",
+      attributes: { "sentry.source": "route" },
+    });
+    await (await fetch("/trpc/queuedSessions.list?batch=1", { method: "POST" })).text();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await (await fetch("/trpc/projects.list?batch=1", { method: "POST" })).text();
+    // Immediately navigate before any 300 ms resource-timing timer could fire: cancels the pageload.
+    const navigation = startBrowserTracingNavigationSpan(client, {
+      name: "/projects/$projectId/settings/secrets",
+      attributes: { "sentry.source": "route" },
+    });
+    navigation?.end();
+    await flush(2_000);
+    const spans = sentSpans();
+    const request = spans.find(
+      (span) => attribute(span, "mend.trpc.procedures") === "projects.list",
+    );
+    expect(request).toBeDefined();
+    const children = spans.filter((span) => span.parent_span_id === request?.span_id);
+    expect(children.map((span) => span.name)).toEqual(["list projects"]);
+    const child = children[0];
+    expect(child?.start_timestamp).toBe(request?.start_timestamp);
+    expect(child?.end_timestamp).toBe(request?.end_timestamp);
+    expect((child?.end_timestamp ?? 0) >= (child?.start_timestamp ?? 1)).toBe(true);
   });
 
   it("starts a trace of its own for each request no span holds", async () => {
