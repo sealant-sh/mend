@@ -31,12 +31,7 @@ import {
 } from "@mend/sessions";
 import { harnessHomePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type {
-  CreateOptions,
-  SessionOptions,
-  WorkspacePhase,
-  WorkspaceRuntimeInfo,
-} from "@sealant/sdk";
+import type { CreateOptions, SessionOptions, WorkspacePhase } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
 
@@ -829,13 +824,6 @@ describe("SessionEngine", () => {
         const created: CreateOptions[] = [];
         const answered = yield* Deferred.make<void>();
         let executorUp = false;
-        const executor: WorkspaceRuntimeInfo = {
-          kind: "microvm",
-          resourceId: "microvm-1",
-          reference: "microvm-1",
-          status: "pending",
-          deadline: null,
-        };
         const { world, tmp, untilChanged } = yield* signalledFixture("mend-launch-test-");
         // The watch's pace and the window after which no executor means an image build
         // (`testDrainPolicy`), driven here one look at a time.
@@ -847,19 +835,17 @@ describe("SessionEngine", () => {
             const client = yield* SealantClient;
             return {
               ...client,
+              // sealant reports no phase here; a runtime once the executor is up.
+              launchProgress: () =>
+                Effect.sync(() => ({ phase: null, runtimeReported: executorUp })),
               // The create is accepted, then gets ready only once the test says: the watch runs
-              // beside it with the handle, as `SealantClient.createWorkspace` runs it.
+              // beside it with the workspace's id, as `SealantClient.createWorkspace` runs it.
               createWorkspace: (options, launch, watch) =>
                 client.createWorkspace(options, launch).pipe(
                   Effect.tap((workspace) =>
                     Effect.gen(function* () {
                       if (watch === undefined) return;
-                      const watcher = yield* Effect.forkChild(
-                        watch({
-                          ...workspace,
-                          runtime: async () => (executorUp ? executor : null),
-                        }),
-                      );
+                      const watcher = yield* Effect.forkChild(watch(workspace.id));
                       yield* Deferred.await(answered);
                       yield* Fiber.interrupt(watcher);
                     }),
@@ -935,21 +921,18 @@ describe("SessionEngine", () => {
             const client = yield* SealantClient;
             return {
               ...client,
+              // Each look reads sealant's phase; one with no phase would fall back to the runtime.
+              launchProgress: () =>
+                Effect.sync(() => {
+                  if (phase === null) runtimeReads++;
+                  return { phase, runtimeReported: false };
+                }),
               createWorkspace: (options, launch, watch) =>
                 client.createWorkspace(options, launch).pipe(
                   Effect.tap((workspace) =>
                     Effect.gen(function* () {
                       if (watch === undefined) return;
-                      const watcher = yield* Effect.forkChild(
-                        watch({
-                          ...workspace,
-                          phase: async () => phase,
-                          runtime: async () => {
-                            runtimeReads++;
-                            return null;
-                          },
-                        }),
-                      );
+                      const watcher = yield* Effect.forkChild(watch(workspace.id));
                       yield* Deferred.await(answered);
                       yield* Fiber.interrupt(watcher);
                     }),

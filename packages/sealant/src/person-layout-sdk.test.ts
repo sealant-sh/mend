@@ -12,11 +12,12 @@ import { claudeCode, codex, type CreateOptions, Sealant, SealantError } from "@s
 import { Context, Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { SealantClientsLive } from "./client.ts";
+import { SealantClientLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout-live.ts";
 import { type CaptureOwnerMap, PersonLayoutPlatform } from "./person-layout.ts";
+import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 
 interface Received {
@@ -184,7 +185,12 @@ beforeEach(() => {
 /** The live platform on the live clients, as the server composes them. */
 const live = () =>
   PersonLayoutPlatformLive.pipe(
-    Layer.provide(SealantClientsLive.pipe(Layer.provide(SealantSdkLayer))),
+    Layer.provide(
+      SealantClientLive.pipe(
+        Layer.provideMerge(SealantClientsLive),
+        Layer.provide(SealantSdkLayer),
+      ),
+    ),
     Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
     Layer.provide(
       Layer.succeed(SealantIdentityStore, {
@@ -339,9 +345,9 @@ describe("the person create's owner map, through the real SDK's create builder",
   });
 });
 
-describe("a person's logins, through the real SDK's workspace handle", () => {
+describe("a person's logins, through the real SDK, by the workspace's id", () => {
   it("writes, releases and lists them with payloads the SDK encodes and sealant reads", async () => {
-    const workspace = await sdk().workspaces.get("ws-1");
+    const workspace = { id: "ws-1" };
     received.length = 0;
     const homes = await withPlatform((platform) =>
       Effect.gen(function* () {
@@ -355,9 +361,12 @@ describe("a person's logins, through the real SDK's workspace handle", () => {
         expect(written.skipped).toEqual([]);
         yield* platform.deleteCredentials(workspace, { home: "/home/mxyz2345a" });
         return yield* platform.listCredentials(workspace);
-      }),
+      }).pipe(asSealantUser("ana")),
     );
-    const [put, release, list] = received;
+    // Each verb reads the workspace as its creator first, then asks.
+    const [put, release, list] = received.filter(
+      (request) => !(request.method === "GET" && request.path === "/v1/workspaces/ws-1"),
+    );
     expect(put?.method).toBe("POST");
     expect(put?.body).toEqual({
       ownerUserId: expect.any(String),

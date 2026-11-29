@@ -1,8 +1,12 @@
 import { type SetupClaimRequest, type SetupRunAgain, SetupRunsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import { ServiceStartSetup, type SetupDeclaration, SetupStepFailure } from "@mend/domain/workbench";
-import { type ProcessUser, SealantClient, type SealantPlatformError } from "@mend/sealant";
-import type { Workspace } from "@sealant/sdk";
+import {
+  type ProcessUser,
+  SealantClient,
+  type SealantPlatformError,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import { Deferred, Duration, Effect, Exit, Option, Ref, Schema } from "effect";
 
 import { digestWorktreeFile } from "./recipes.ts";
@@ -34,7 +38,7 @@ export class SetupNotRun extends Schema.TaggedError<SetupNotRun>()("SetupNotRun"
 /** The copy of the worktree Mend reads: beside this process, or only in the session's workspace. */
 export type WorktreeCopy =
   | { readonly _tag: "Host"; readonly path: string }
-  | { readonly _tag: "Workspace"; readonly workspace: Workspace };
+  | { readonly _tag: "Workspace"; readonly workspace: WorkspaceRef };
 
 /** The part of a recipe start's plan setup reads and reports to. */
 export interface SetupPlan {
@@ -56,7 +60,7 @@ export interface SetupRun {
   readonly worktreeId: WorktreeId;
   readonly copy: WorktreeCopy;
   /** Where the steps run: the copy's workspace, or the session's for a co-located worktree. */
-  readonly workspace: Workspace;
+  readonly workspace: WorkspaceRef;
   readonly person: SetupPerson | null;
   readonly runsAs: string | null;
   readonly runAgain: SetupRunAgain;
@@ -84,7 +88,7 @@ const withOutput = (words: string, tail: string | null) =>
 
 /** Where a lapsed claim's processes are, as far as the platform answers. */
 type LapsedWorkspace =
-  | { readonly _tag: "Reached"; readonly workspace: Workspace }
+  | { readonly _tag: "Reached"; readonly workspace: WorkspaceRef }
   | { readonly _tag: "Gone" }
   | { readonly _tag: "Unreached" };
 
@@ -115,12 +119,12 @@ export const makeSetupRunner = Effect.gen(function* () {
   const setupRuns = yield* SetupRunsRepo;
 
   const execAs = (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     person: SetupPerson | null,
     argv: ReadonlyArray<string>,
     cwd?: string,
   ) =>
-    sealant.exec(workspace, argv, {
+    sealant.exec(workspace.id, argv, {
       ...(cwd === undefined ? {} : { cwd }),
       ...(person === null ? {} : { user: person.user }),
     });
@@ -131,8 +135,8 @@ export const makeSetupRunner = Effect.gen(function* () {
     notRun(`setup did not run · ${error.message}`);
 
   /** A run's processes, wherever they are, found by their marker; as root, whoever they run as. */
-  const stopRun = (workspace: Workspace, claimId: string) =>
-    sealant.exec(workspace, setupStopArgv(claimId)).pipe(
+  const stopRun = (workspace: WorkspaceRef, claimId: string) =>
+    sealant.exec(workspace.id, setupStopArgv(claimId)).pipe(
       Effect.map((result) => result.exitCode === 0),
       Effect.orElseSucceed(() => false),
     );
@@ -140,7 +144,7 @@ export const makeSetupRunner = Effect.gen(function* () {
   const fingerprintOf = Effect.fnUntraced(function* (run: SetupRun) {
     const { copy, setup, workspace } = run;
     const image = yield* sealant
-      .bootedImage(workspace)
+      .bootedImage(workspace.id)
       .pipe(Effect.orElseSucceed((): string | null => null));
     if (copy._tag === "Host") {
       const inputs: SetupInputDigest[] = [];
@@ -215,16 +219,19 @@ export const makeSetupRunner = Effect.gen(function* () {
       const where: LapsedWorkspace =
         claim.workspaceId === workspaceId
           ? { _tag: "Reached", workspace: run.workspace }
-          : yield* sealant.getWorkspace(claim.workspaceId).pipe(
-              Effect.map((workspace): LapsedWorkspace => ({ _tag: "Reached", workspace })),
-              Effect.catch((error) =>
-                Effect.succeed<LapsedWorkspace>(
-                  error.status === 404 || error.code === "WorkspaceNotFoundError"
-                    ? { _tag: "Gone" }
-                    : { _tag: "Unreached" },
+          : yield* sealant
+              .workspaceStatus(claim.workspaceId)
+              .pipe(Effect.as<WorkspaceRef>({ id: claim.workspaceId }))
+              .pipe(
+                Effect.map((workspace): LapsedWorkspace => ({ _tag: "Reached", workspace })),
+                Effect.catch((error) =>
+                  Effect.succeed<LapsedWorkspace>(
+                    error.status === 404 || error.code === "WorkspaceNotFoundError"
+                      ? { _tag: "Gone" }
+                      : { _tag: "Unreached" },
+                  ),
                 ),
-              ),
-            );
+              );
       // Taken over only once its processes are known stopped, or gone with their workspace.
       if (
         where._tag === "Gone" ||

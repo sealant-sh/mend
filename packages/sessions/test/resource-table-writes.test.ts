@@ -15,7 +15,7 @@ import { ResourceTableWrites, ResourceTableWritesLive } from "../src/resources/a
 import { ResourceTableReads, ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { WorktreeReads, WORKTREE_STAMP } from "../src/worktree-reads.ts";
-import { execAnswer, fakeWorkspace } from "./fake-workspace.ts";
+import { execAnswer } from "./fake-workspace.ts";
 
 /**
  * A PATH holding only coreutils, as a workspace image does: it has no `cmp`, which once made every
@@ -130,13 +130,10 @@ const withWrites = <A, E>(
 ) => {
   let executions = 0;
   const platform = Layer.mock(SealantClient, {
-    getWorkspace: () =>
+    workspaceStatus: () =>
       Effect.gen(function* () {
         expect(yield* SealantPrincipal).toEqual({ kind: "user", userId: "workspace-owner" });
-        return {
-          ...fakeWorkspace("workspace-append"),
-          status: async () => options.status ?? "ready",
-        };
+        return options.status ?? "ready";
       }),
     exec: (_workspace, argv) =>
       Effect.gen(function* () {

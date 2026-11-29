@@ -6,7 +6,7 @@ import * as net from "node:net";
 import { SealantWorkspaceId } from "@mend/domain";
 import {
   SealantPlatformError,
-  sealantRequestPriority,
+  currentSealantRequestPriority,
   withSealantRequestPriority,
 } from "@mend/sealant";
 import { Effect } from "effect";
@@ -151,8 +151,8 @@ const answerUnread = async (side: FakeWorkspaceSide) => {
 describe("relayForwardSocket", () => {
   it("opens a person's cached preview connection from reserve while maintenance stays refused", async () => {
     const connect = await connectWith(openEcho, () =>
-      Effect.suspend(() =>
-        sealantRequestPriority() === "interactive"
+      Effect.flatMap(currentSealantRequestPriority, (priority) =>
+        priority === "interactive"
           ? Effect.succeed(fakeWorkspace("ws-1"))
           : Effect.fail(
               new SealantPlatformError({

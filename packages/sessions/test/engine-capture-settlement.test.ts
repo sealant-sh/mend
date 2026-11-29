@@ -769,8 +769,9 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
               expect(finals()).toBe(1);
               yield* TestClock.adjust(Duration.millis(1));
               yield* engine.reapCaptureLeases();
-              const looked = looks.items.length;
               yield* kinds.untilChanged(() => finals() > 1, "the retry after the first wait");
+              // Counted from the retry's FINAL: the harvest reads the workspace before it.
+              const looked = looks.items.length;
               // The round's drain looks at the executor after the harvest's FINAL and reuses its
               // answer: the next reap comes only once this round's sweep is under way, never
               // during its harvest (the reaper would fork a second sweep over it).

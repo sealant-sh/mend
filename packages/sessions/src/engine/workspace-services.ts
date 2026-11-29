@@ -85,7 +85,7 @@ import {
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { makeWindowLimiter } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import { SealantPlatformError, forkSealantBackground, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -801,20 +801,7 @@ const build = Effect.gen(function* () {
     ptyId: string,
     goneMeansClosed: boolean,
   ): Effect.Effect<boolean> =>
-    sealant.getWorkspace(workspaceId).pipe(
-      Effect.flatMap((workspace) => sealant.getSession(workspace, ptyId)),
-      Effect.flatMap((pty) =>
-        Effect.tryPromise({
-          try: () => pty.close(),
-          catch: (cause) =>
-            new SealantPlatformError({
-              code: "pty_close_failed",
-              status: workspaceMissing(cause) ? 404 : null,
-              message: cause instanceof Error ? cause.message : String(cause),
-              cause,
-            }),
-        }),
-      ),
+    sealant.closeSession(workspaceId, ptyId).pipe(
       Effect.as(true),
       Effect.catchIf(
         (error) => goneMeansClosed && workspaceMissing(error),
@@ -883,7 +870,11 @@ const build = Effect.gen(function* () {
           }
           yield* layoutSteps.releaseIdle({
             workspaceId: process.sealantWorkspaceId,
-            workspace: owned(process.sessionId)(sealant.getWorkspace(process.sealantWorkspaceId)),
+            workspace: owned(process.sessionId)(
+              sealant
+                .workspaceStatus(process.sealantWorkspaceId)
+                .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
+            ),
             live: peopleLiveIn(process.sealantWorkspaceId),
             launcher: sessions
               .executorSessionOf(process.sealantWorkspaceId)
@@ -917,7 +908,9 @@ const build = Effect.gen(function* () {
           const [identity] = yield* harnessLayouts.identitiesOf([session.ownerUserId]);
           if (identity === undefined) return;
           const workspace = yield* owned(process.sessionId)(
-            sealant.getWorkspace(process.sealantWorkspaceId),
+            sealant
+              .workspaceStatus(process.sealantWorkspaceId)
+              .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
           );
           yield* scrubOpencodeAs(
             session.id,
@@ -959,7 +952,11 @@ const build = Effect.gen(function* () {
       yield* harnessLayouts.releaseConversation(process.sessionId, { processId });
       yield* conversationSteps
         .release({
-          workspace: owned(process.sessionId)(sealant.getWorkspace(process.sealantWorkspaceId)),
+          workspace: owned(process.sessionId)(
+            sealant
+              .workspaceStatus(process.sealantWorkspaceId)
+              .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
+          ),
           workspaceId: process.sealantWorkspaceId,
           sessionId: process.sessionId,
           processId,
@@ -1259,13 +1256,14 @@ const build = Effect.gen(function* () {
     const ptyId = agent.sealantSessionId;
     const restores = yield* restoreNotesOf(turn);
     const typed = yield* Effect.gen(function* () {
-      const workspace = yield* sealant.getWorkspace(agent.sealantWorkspaceId);
-      const pty = yield* sealant.getSession(workspace, ptyId);
-      yield* Effect.tryPromise(() =>
-        pty.send(terminalPaste(messageWithRestoreNotes(turn.input, restores))),
+      const workspaceId = agent.sealantWorkspaceId;
+      yield* sealant.writeSession(
+        workspaceId,
+        ptyId,
+        terminalPaste(messageWithRestoreNotes(turn.input, restores)),
       );
       yield* Effect.sleep(TERMINAL_ENTER_AFTER);
-      yield* Effect.tryPromise(() => pty.send("\r"));
+      yield* sealant.writeSession(workspaceId, ptyId, "\r");
     }).pipe(Effect.exit);
     if (Exit.isFailure(typed)) {
       yield* conversations.requeueTerminalTurn(turn.id);

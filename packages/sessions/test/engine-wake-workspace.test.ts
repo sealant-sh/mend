@@ -37,10 +37,10 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
         expect(world.sessions.get(session.id)?.settledAt).not.toBeNull();
         const stopped = world.sessions.get(session.id)?.sealantWorkspaceId;
         if (stopped == null) return yield* Effect.die("missing workspace");
-        const workspace = yield* SealantClient.use((client) => client.getWorkspace(stopped)).pipe(
+        const statusOf = SealantClient.use((client) => client.workspaceStatus(stopped)).pipe(
           Effect.provide(platform),
         );
-        expect(yield* Effect.promise(() => workspace.status())).toBe("stopped");
+        expect(yield* statusOf).toBe("stopped");
         const woken = yield* engine.wakeWorkspace(session.id, { reason: "screen" });
         const rows = [...world.processes.values()].filter((row) => row.sessionId === session.id);
         const live = rows.filter((row) => row.exitedAt === null);
@@ -69,7 +69,7 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
           }),
         );
         expect(world.sessions.get(session.id)?.settledAt).not.toBeNull();
-        expect(yield* Effect.promise(() => workspace.status())).toBe("stopped");
+        expect(yield* statusOf).toBe("stopped");
         expect([...world.processes.values()].filter((row) => row.exitedAt === null)).toEqual([]);
         expect(world.services.size).toBe(0);
         expect(world.previews.size).toBe(0);

@@ -64,7 +64,12 @@ import {
   SessionHistoryRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { asSealantUser, PersonLayoutPlatform, SealantClient } from "@mend/sealant";
+import {
+  asSealantUser,
+  PersonLayoutPlatform,
+  SealantClient,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -830,9 +835,9 @@ const build = Effect.gen(function* () {
         const launch = yield* sessions.executorLaunchOf(creator.id);
         if (launch === null || launch.workspaceId !== workspaceId) continue;
         if ((yield* layoutSteps.layoutOfLaunch(launch.launchId)) !== "person") continue;
-        const workspace = yield* owned(creator.id)(sealant.getWorkspace(workspaceId)).pipe(
-          Effect.option,
-        );
+        const workspace = yield* owned(creator.id)(
+          sealant.workspaceStatus(workspaceId).pipe(Effect.as<WorkspaceRef>({ id: workspaceId })),
+        ).pipe(Effect.option);
         if (Option.isNone(workspace)) continue;
         const handle = workspace.value;
         yield* layoutSteps.reconcileLogins({

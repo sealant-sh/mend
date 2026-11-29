@@ -1,54 +1,41 @@
 import { it } from "@mend/test-ci/effect-vitest";
-import { Context, Deferred, Effect, Exit, Fiber, Stream } from "effect";
+import { RequestPriority } from "@sealant/sdk/effect";
+import { Context, Deferred, Effect, Fiber, Stream } from "effect";
 import { describe, expect } from "vitest";
 
 import {
+  currentSealantRequestPriority,
+  facadeRequestPriority,
   forkSealantBackground,
-  sealantRequestPriority,
   withInteractiveSealant,
   withSealantRequestPriority,
 } from "./request-priority.ts";
 
+/** The SDK's own reference, as an effect. */
+const sdkPriority = Effect.gen(function* () {
+  return yield* RequestPriority;
+});
+
+/** Reads the priority again after each scheduler yield: what a fiber's later requests go at. */
 const check = (expected: "normal" | "interactive") =>
   Effect.gen(function* () {
     for (let i = 0; i < 64; i++) {
       yield* Effect.yieldNow;
       yield* Effect.promise(() => Promise.resolve());
-      expect(sealantRequestPriority()).toBe(expected);
+      expect(yield* currentSealantRequestPriority).toBe(expected);
     }
   });
 
 describe("Sealant workflow allowance", () => {
   it.effect(
-    "delivers once after a normal-context wake and preserves concurrent background refusals",
+    "is the SDK's own RequestPriority, unset (the operation decides) until a scope sets it",
     () =>
       Effect.gen(function* () {
-        const ready = yield* Deferred.make<void>();
-        const wake = yield* Deferred.make<void>();
-        const received: Array<string> = [];
-        // The facade's cached handle starts a separate Promise/Effect runtime on each use.
-        const handle = {
-          send: (message: string) =>
-            Effect.runPromise(
-              Effect.promise(async () => {
-                await Promise.resolve();
-                if (sealantRequestPriority() !== "interactive") throw new Error("normal exhausted");
-                received.push(message);
-              }),
-            ),
-        };
-        const sending = yield* Effect.gen(function* () {
-          yield* Deferred.succeed(ready, undefined);
-          yield* Deferred.await(wake);
-          yield* Effect.promise(() => handle.send("follow-up"));
-        }).pipe(withInteractiveSealant, Effect.forkChild);
-        yield* Deferred.await(ready);
-        const refused = yield* Effect.tryPromise(() => handle.send("background")).pipe(Effect.exit);
-        expect(Exit.isFailure(refused)).toBe(true);
-        yield* Deferred.succeed(wake, undefined);
-        yield* Fiber.join(sending);
-        expect(received).toEqual(["follow-up"]);
-        expect(sealantRequestPriority()).toBe("normal");
+        expect(yield* RequestPriority).toBeUndefined();
+        expect(yield* currentSealantRequestPriority).toBe("normal");
+        expect(yield* sdkPriority.pipe(withSealantRequestPriority("interactive"))).toBe(
+          "interactive",
+        );
       }),
   );
 
@@ -71,45 +58,66 @@ describe("Sealant workflow allowance", () => {
     }),
   );
 
-  it.effect("a stream started during a send stays normal through later polling and reconnect", () =>
-    Effect.gen(function* () {
-      const opened = yield* Deferred.make<void>();
-      const reconnect = yield* Deferred.make<void>();
-      const readings: Array<string> = [];
-      const background = yield* Effect.gen(function* () {
-        const stream = Stream.fromAsyncIterable(
-          {
-            async *[Symbol.asyncIterator]() {
-              readings.push(sealantRequestPriority());
-              yield "opened";
-              await Effect.runPromise(Deferred.await(reconnect));
-              await Promise.resolve();
-              readings.push(sealantRequestPriority());
-              yield "reconnected";
-            },
-          },
-          (cause) => cause,
+  it.effect(
+    "work forked as background from a person's request stays normal, streams included",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* Deferred.make<void>();
+        const reconnect = yield* Deferred.make<void>();
+        const readings: Array<string> = [];
+        const read = Effect.flatMap(currentSealantRequestPriority, (level) =>
+          Effect.sync(() => readings.push(level)),
         );
-        const fiber = yield* stream.pipe(
-          Stream.tap(() => Deferred.succeed(opened, undefined)),
-          Stream.runCollect,
-          forkSealantBackground(yield* Effect.scope, { startImmediately: true }),
-        );
-        yield* Deferred.await(opened);
-        expect(sealantRequestPriority()).toBe("interactive");
-        return fiber;
-      }).pipe(withInteractiveSealant);
-      yield* Deferred.succeed(reconnect, undefined);
-      expect(yield* Fiber.join(background)).toEqual(["opened", "reconnected"]);
-      expect(readings).toEqual(["normal", "normal"]);
-    }),
+        const background = yield* Effect.gen(function* () {
+          const stream = Stream.concat(
+            Stream.fromEffect(Effect.as(read, "opened")),
+            Stream.fromEffect(
+              Deferred.await(reconnect).pipe(Effect.andThen(read), Effect.as("reconnected")),
+            ),
+          );
+          const fiber = yield* stream.pipe(
+            Stream.tap(() => Deferred.succeed(opened, undefined)),
+            Stream.runCollect,
+            forkSealantBackground(yield* Effect.scope, { startImmediately: true }),
+          );
+          yield* Deferred.await(opened);
+          expect(yield* currentSealantRequestPriority).toBe("interactive");
+          return fiber;
+        }).pipe(withInteractiveSealant);
+        yield* Deferred.succeed(reconnect, undefined);
+        expect(yield* Fiber.join(background)).toEqual(["opened", "reconnected"]);
+        expect(readings).toEqual(["normal", "normal"]);
+      }),
   );
 
   it.effect("explicit maintenance remains normal when it calls a person-facing entrypoint", () =>
     Effect.gen(function* () {
-      const reading = Effect.sync(sealantRequestPriority).pipe(withInteractiveSealant);
+      const reading = currentSealantRequestPriority.pipe(withInteractiveSealant);
       expect(yield* reading).toBe("interactive");
       expect(yield* reading.pipe(withSealantRequestPriority("normal"))).toBe("normal");
+    }),
+  );
+
+  it.effect("a provider is read once for the Effect services and handed whole to a facade", () =>
+    Effect.gen(function* () {
+      let level: "normal" | "interactive" = "interactive";
+      const provider = () => level;
+      const [atOpen, forFacade] = yield* Effect.all([sdkPriority, facadeRequestPriority]).pipe(
+        withSealantRequestPriority(provider),
+      );
+      expect(atOpen).toBe("interactive");
+      // The facade asks the provider at each request: a turn that ended reads normal again.
+      expect(forFacade).toBe(provider);
+      level = "normal";
+      expect(typeof forFacade === "function" ? forFacade() : forFacade).toBe("normal");
+      // A constant set inside it replaces the provider for the facade too.
+      expect(
+        yield* facadeRequestPriority.pipe(
+          withSealantRequestPriority("interactive"),
+          withSealantRequestPriority(provider),
+        ),
+      ).toBe("interactive");
+      expect(yield* facadeRequestPriority).toBeUndefined();
     }),
   );
 

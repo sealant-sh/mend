@@ -15,9 +15,15 @@ import {
   type Session,
   type SessionProcess,
 } from "@mend/domain/workbench";
-import type { PersonSessionOptions, ProcessUser, SealantPlatformError } from "@mend/sealant";
+import type {
+  OpenedSession,
+  PersonSessionOptions,
+  ProcessUser,
+  SealantPlatformError,
+  WorkspaceExecReading,
+  WorkspaceRef,
+} from "@mend/sealant";
 import { untraced } from "@mend/telemetry";
-import type { InteractiveSession, Workspace, WorkspaceExecResult } from "@sealant/sdk";
 import { Effect, Option, Schema, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -40,11 +46,11 @@ export interface ScreenProcessDeps<E> {
   /** The session and its live workspace, refused when nothing new may start there. */
   readonly workspaceOf: (
     sessionId: SessionId,
-  ) => Effect.Effect<{ readonly session: Session; readonly workspace: Workspace }, E>;
+  ) => Effect.Effect<{ readonly session: Session; readonly workspace: WorkspaceRef }, E>;
   /** The session's person in a person-layout executor (ADR 0016); null where there is none. */
   readonly startAs: (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ) => Effect.Effect<
     {
       readonly user: ProcessUser;
@@ -53,15 +59,20 @@ export interface ScreenProcessDeps<E> {
     SealantPlatformError
   >;
   readonly open: (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     argv: ReadonlyArray<string>,
     options?: PersonSessionOptions,
-  ) => Effect.Effect<InteractiveSession, SealantPlatformError>;
+  ) => Effect.Effect<OpenedSession, SealantPlatformError>;
+  /** What an opened session prints, from its first byte, until it ends. */
+  readonly output: (
+    workspaceId: string,
+    sessionId: string,
+  ) => Stream.Stream<{ readonly data: Uint8Array }, SealantPlatformError>;
   /** Runs `argv` in `process`'s workspace as the person it runs as. */
   readonly exec: (
     process: SessionProcess,
     argv: ReadonlyArray<string>,
-  ) => Effect.Effect<WorkspaceExecResult, SealantPlatformError>;
+  ) => Effect.Effect<WorkspaceExecReading, SealantPlatformError>;
   /** Closes a process's terminal; false when the platform would not. */
   readonly close: (workspaceId: SealantWorkspaceId, ptyId: string) => Effect.Effect<boolean>;
   readonly markExited: (process: SessionProcess, how: "exited" | "stopped") => Effect.Effect<void>;
@@ -123,8 +134,8 @@ const lostAnswer = (error: SealantPlatformError) => error.status === null || err
 const STARTED = new Set<Screen["life"]["_tag"]>(["Starting", "Live"]);
 
 /** Whether the rekey's terminal says the script's last line before its output ends. */
-const saidRekeyed = (pty: InteractiveSession) =>
-  Stream.fromAsyncIterable(pty.output(), (cause) => cause).pipe(
+const saidRekeyed = (output: Stream.Stream<{ readonly data: Uint8Array }, SealantPlatformError>) =>
+  output.pipe(
     Stream.map((chunk) => chunk.data),
     Stream.decodeText,
     Stream.splitLines,
@@ -195,8 +206,8 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
       return true;
     });
 
-  const follow = (screen: Screen, row: SessionProcess, pty: InteractiveSession) =>
-    Stream.fromAsyncIterable(pty.output(), (cause) => cause).pipe(
+  const follow = (screen: Screen, row: SessionProcess, pty: OpenedSession) =>
+    deps.output(pty.workspaceId, pty.id).pipe(
       Stream.map((chunk) => chunk.data),
       Stream.decodeText,
       Stream.splitLines,
@@ -326,7 +337,7 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
             env: startAs.env,
           });
           opened.pty = { workspaceId: SealantWorkspaceId.make(workspace.id), id: pty.id };
-          return yield* saidRekeyed(pty);
+          return yield* saidRekeyed(deps.output(workspace.id, pty.id));
         }).pipe(
           // One deadline from preparing the terminal to the script's last line.
           Effect.timeoutOption(SCREEN_LIMITS.rekeyMs),

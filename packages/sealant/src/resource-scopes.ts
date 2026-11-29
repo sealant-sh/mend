@@ -11,7 +11,6 @@ import * as Context from "effect/Context";
 import { toPlatformError } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantPlatformError } from "./errors.ts";
-import { sealantRequestPriority } from "./request-priority.ts";
 
 export type { ScopeArchivedVolume, ScopeExecResult, ScopeInstance, ScopeInstanceSpec };
 
@@ -93,7 +92,6 @@ export const ResourceScopesLive: Layer.Layer<ResourceScopes, never, SealantEnv> 
     const env = yield* SealantEnv;
     const config = {
       baseUrl: env.baseUrl,
-      requestPriority: sealantRequestPriority,
       ...Option.match(env.serviceKey, {
         onNone: () => ({}),
         onSome: (key) => ({ apiKey: Redacted.value(key) }),

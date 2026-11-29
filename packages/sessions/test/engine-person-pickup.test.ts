@@ -1,11 +1,10 @@
 import { SessionId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
-import { SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
-  Workspace,
   WorkspaceCaptureOwnerMap,
   WorkspaceCaptureReplanned,
 } from "@sealant/sdk";
@@ -140,7 +139,7 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
         const clock = yield* makeStandbyClock(pool);
         const answers: Array<string> = [];
         let executor: SessionId | null = null;
-        const replan = (workspace: Workspace) =>
+        const replan = (workspace: WorkspaceRef) =>
           Effect.gen(function* () {
             if (executor === null) throw new Error("no executor to replan");
             const api = servedSocketApis.get(executor)?.capture;

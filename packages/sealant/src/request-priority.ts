@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { detachTrace } from "@mend/telemetry";
 import { RequestPriority, type RequestPriorityLevel } from "@sealant/sdk/effect";
 import { Effect, Fiber, Scope } from "effect";
+import * as Context from "effect/Context";
 import { dual } from "effect/Function";
 
 /** The allowance a workflow asks sealant to spend, independent of its resource principal. */
@@ -11,58 +10,76 @@ export type SealantRequestPriority = RequestPriorityLevel;
 type PrioritySource = SealantRequestPriority | (() => SealantRequestPriority);
 
 /**
- * The priority the SDK's Promise facade reads at HTTP dispatch. The facade runs every call on a
- * runtime of its own, where no fiber reference of the caller's reaches, so the facade's handles
- * (workspaces, runs, sessions) still need the async context. Calls on `@sealant/sdk/effect` read
- * the SDK's `RequestPriority` reference instead, which `withSealantRequestPriority` sets as well.
- * The async context goes with the last facade handle Mend holds.
+ * A priority that is asked again at each request rather than read once: what a long-lived record
+ * stream polls with while the turn it follows starts and ends (`withSealantRequestPriority` with a
+ * function). Only the SDK's Promise facade can ask a provider at dispatch, so only the per-call
+ * facades `SealantClient` builds read this; every call on `@sealant/sdk/effect` reads
+ * `RequestPriority`, which is set from the provider's answer when the scope opens.
  */
-const priority = new AsyncLocalStorage<PrioritySource>();
+export const SealantPriorityProvider: Context.Reference<
+  (() => SealantRequestPriority) | undefined
+> = Context.Reference<(() => SealantRequestPriority) | undefined>(
+  "@mend/sealant/request-priority/SealantPriorityProvider",
+  { defaultValue: () => undefined },
+);
 
-const resolve = (source: PrioritySource | undefined): SealantRequestPriority =>
-  typeof source === "function" ? source() : (source ?? "normal");
-
-/** Read at HTTP dispatch, including through SDK handles and their separate Promise runtime. */
-export const sealantRequestPriority = (): SealantRequestPriority => resolve(priority.getStore());
+/** The priority the current fiber's Sealant calls go at: `normal` when nothing set one. */
+export const currentSealantRequestPriority: Effect.Effect<SealantRequestPriority> = Effect.gen(
+  function* () {
+    return (yield* RequestPriority) ?? "normal";
+  },
+);
 
 /**
- * Scope a workflow and its retries without changing concurrent work. Starting the fiber inside
- * the async context carries priority through the SDK's Promise runtime; the SDK's
- * `RequestPriority` reference carries it to its Effect services, read once when the scope opens
- * (a provider's later answers reach facade calls only). The caller's services, scope and
- * interruptibility are preserved; interruption waits for the workflow's finalizers.
+ * The priority of the fiber running now, read without running an effect: for a plain callback a
+ * fiber calls synchronously (a socket's connect) to keep its caller's priority. Undefined outside
+ * any fiber, or where nothing set one.
+ */
+export const callerSealantRequestPriority = (): SealantRequestPriority | undefined =>
+  Fiber.getCurrent()?.getRef(RequestPriority);
+
+/**
+ * What a per-call facade is configured with (`SealantConfig.requestPriority`): the provider in
+ * context when there is one, else the level in context, else nothing (the operation decides).
+ */
+export const facadeRequestPriority: Effect.Effect<
+  SealantRequestPriority | (() => SealantRequestPriority) | undefined
+> = Effect.gen(function* () {
+  const provider = yield* SealantPriorityProvider;
+  if (provider !== undefined) return provider;
+  return yield* RequestPriority;
+});
+
+/**
+ * Scope a workflow and its retries without changing concurrent work: the SDK's `RequestPriority`
+ * reference for its Effect services, and, for a provider, `SealantPriorityProvider` for the facade
+ * calls that ask it at each request. Both are fiber references, so forked work inherits them and
+ * nothing outside the scope sees them.
  */
 export const withSealantRequestPriority =
   (value: PrioritySource) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.flatMap(Effect.context<R>(), (context) =>
-        restore(
-          Effect.callback<A, E>((resume) => {
-            const fiber = priority.run(value, () =>
-              Effect.runForkWith(context)(
-                restore(
-                  Effect.provideServiceEffect(
-                    self,
-                    RequestPriority,
-                    Effect.sync(() => resolve(value)),
-                  ),
-                ),
-                { uninterruptible: true },
-              ),
-            );
-            fiber.addObserver(resume);
-            return Fiber.interrupt(fiber);
-          }),
-        ),
-      ),
-    );
+    typeof value === "function"
+      ? self.pipe(
+          Effect.provideServiceEffect(
+            RequestPriority,
+            Effect.sync(() => value()),
+          ),
+          Effect.provideService(SealantPriorityProvider, value),
+        )
+      : self.pipe(
+          Effect.provideService(RequestPriority, value),
+          Effect.provideService(SealantPriorityProvider, undefined),
+        );
 
 /** A person-facing entrypoint defaults to interactive; an explicit background scope stays normal. */
 export const withInteractiveSealant = <A, E, R>(
   self: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-  Effect.suspend(() => self.pipe(withSealantRequestPriority(priority.getStore() ?? "interactive")));
+  Effect.gen(function* () {
+    const level = yield* RequestPriority;
+    return yield* level === undefined ? self.pipe(withSealantRequestPriority("interactive")) : self;
+  });
 
 /**
  * Fork maintenance in its owner's scope without inheriting a person's interactive allowance, or

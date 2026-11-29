@@ -29,6 +29,7 @@ import {
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceStopOptions,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import { type CaptureCompletionSeal, HARNESS_HOME_MOUNT_PATH, SessionEngine } from "@mend/sessions";
 import { BlobStoreFsLive, captureKeys, DotfilesStore, decodeManifest } from "@mend/store";
@@ -36,7 +37,6 @@ import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/tes
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
-  Workspace,
   WorkspaceCaptureOwnerMap,
   WorkspaceCaptureReplanned,
 } from "@sealant/sdk";
@@ -653,7 +653,10 @@ describe("SessionEngine capture mode", () => {
               yield* passRetire.release;
               yield* passRetire.done;
               yield* clock.untilStopped(() => core.stops.length >= 2, "the pass's stop");
-              expect(core.stops).toEqual(["drain", "drain"]);
+              // The sweep's stop and the pass's are drains; a reconcile pass that asks sealant
+              // again about the failed row (it reads not ended yet) drains it too, never discards.
+              expect(core.stops.slice(0, 2)).toEqual(["drain", "drain"]);
+              expect(core.stops).not.toContain("discard");
               yield* Fiber.interruptAll([launch, provision, change]);
             }),
         );
@@ -1920,7 +1923,7 @@ describe("SessionEngine capture mode", () => {
         let executor: SessionId | null = null;
         // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
         const flush = () => Effect.succeed(captureAnswer({ epoch: 2 }));
-        const replan = (_workspace: Workspace) =>
+        const replan = (_workspace: WorkspaceRef) =>
           Effect.gen(function* () {
             execsAtReplan.push(execCalls.length);
             if (executor === null) throw new Error("no executor to replan");
@@ -2035,7 +2038,7 @@ describe("SessionEngine capture mode", () => {
           readonly headN: number | null;
         }> = [];
         let executor: SessionId | null = null;
-        const replan = (workspace: Workspace) =>
+        const replan = (workspace: WorkspaceRef) =>
           Effect.gen(function* () {
             if (executor === null) throw new Error("no executor to replan");
             replans.push({ workspaceId: workspace.id, executorId: executor });
@@ -2615,7 +2618,7 @@ const distinctWorkspaces = (
   Layer.effect(
     SealantClient,
     Effect.map(SealantClient, (client) => {
-      const workspaces = new Map<string, Workspace>();
+      const workspaces = new Set<string>();
       const stopped = new Set<string>();
       return {
         ...client,
@@ -2623,24 +2626,19 @@ const distinctWorkspaces = (
           client.createWorkspace(options, launch, watch).pipe(
             Effect.map((workspace) => {
               const id = `workspace-${workspaces.size + 1}`;
-              const created: Workspace = {
-                ...workspace,
-                id,
-                status: async () => (stopped.has(id) || ended(id) ? "stopped" : "ready"),
-              };
-              workspaces.set(id, created);
-              return created;
+              workspaces.add(id);
+              return { ...workspace, id };
             }),
           ),
-        getWorkspace: (id) => {
-          const workspace = workspaces.get(id);
-          return workspace === undefined ? client.getWorkspace(id) : Effect.succeed(workspace);
-        },
-        stopWorkspace: (workspace, options) =>
-          client.stopWorkspace(workspace, options).pipe(
+        workspaceStatus: (id) =>
+          workspaces.has(id)
+            ? Effect.succeed(stopped.has(id) || ended(id) ? "stopped" : "ready")
+            : client.workspaceStatus(id),
+        stopWorkspace: (workspaceId, options) =>
+          client.stopWorkspace(workspaceId, options).pipe(
             Effect.tap((answer) =>
               Effect.sync(() => {
-                if (answer.state !== "kept") stopped.add(workspace.id);
+                if (answer.state !== "kept") stopped.add(workspaceId);
               }),
             ),
           ),
@@ -2681,7 +2679,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
     const state = makeHarnessLayoutsMemoryState();
     const executor: { id: SessionId | null } = { id: null };
     const replan = (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       replanOptions?: { readonly expectedOwnerMap: WorkspaceCaptureOwnerMap | null },
     ) =>
       Effect.gen(function* () {
@@ -2979,7 +2977,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
           Effect.map(PersonLayoutPlatform, (inner) => ({
             ...inner,
             postCredentials: (
-              workspace: Workspace,
+              workspace: WorkspaceRef,
               input: Parameters<typeof inner.postCredentials>[1],
             ) =>
               inner.postCredentials(workspace, input).pipe(

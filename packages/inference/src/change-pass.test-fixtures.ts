@@ -21,9 +21,9 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { Change, ChangeTour, Project, ReviewComment, Session } from "@mend/domain/workbench";
-import { SealantClient, SealantPlatformError } from "@mend/sealant";
+import { type PlatformRun, SealantClient, SealantPlatformError } from "@mend/sealant";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
-import type { Run as SdkRun, RunCommand, TimelineEntry } from "@sealant/sdk";
+import type { RunCommand, TimelineEntry } from "@sealant/sdk";
 import { Effect, Layer, Stream } from "effect";
 
 import {
@@ -174,34 +174,12 @@ export const exitedEvent = (sequence = 3n): TimelineEntry => ({
   data: { exitCode: 0, reason: 1, durationMicros: "1000" },
 });
 
-const unusedSdk = async (): Promise<never> => {
-  throw new Error("unexpected public SDK operation");
-};
-const sdkRun = (id: string): SdkRun => ({
+/** A run as sealant reports it: completed, exit 0. */
+const platformRun = (id: string): PlatformRun => ({
   id,
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: unusedSdk },
-  artifacts: { list: unusedSdk, get: unusedSdk },
-  record: {
-    runId: id,
-    replay: unusedSdk,
-    commands: unusedSdk,
-    transcript: unusedSdk,
-    stream: () => {
-      throw new Error("unexpected SDK stream");
-    },
-    timeline: () => {
-      throw new Error("use SealantClient.recordTimeline");
-    },
-    scrollback: () => {
-      throw new Error("use SealantClient.recordScrollback");
-    },
-    loss: unusedSdk,
-    summary: unusedSdk,
-    fileTreeAt: unusedSdk,
-    processTreeAt: unusedSdk,
-  },
-  wait: unusedSdk,
+  status: "completed",
+  exitCode: 0,
+  errorMessage: null,
 });
 
 /** A provider script exercises the real tool handlers supplied by the service. */
@@ -262,7 +240,7 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
   const comments: PassHarness["comments"] = [];
   const reads: PassHarness["reads"] = [];
   const recordCalls: PassHarness["recordCalls"] = [];
-  const runs = new Map<string, SdkRun>();
+  const runs = new Map<string, PlatformRun>();
   const state: PassHarness["state"] = {
     diff: DIFF,
     files: [{ path: "src/login.ts", additions: 1, deletions: 0 }],
@@ -296,8 +274,9 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
     )
       throw new Error("read crossed the job's project/worktree/base identity");
   };
-  const assertRun = (run: SdkRun) => {
-    if (runs.get(run.id) !== run) throw new Error("record read used a foreign SDK run object");
+  /** A record read names a run the tool read first, by its id. */
+  const assertRun = (runId: string) => {
+    if (!runs.has(runId)) throw new Error("record read named a run it never read");
   };
   const providerLayer: Layer.Layer<InferenceProvider> = Layer.succeed(InferenceProvider, {
     respond: (request) =>
@@ -383,7 +362,7 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
         }),
     }),
     Layer.mock(SealantClient, {
-      getRun: (id) =>
+      readRun: (id) =>
         Effect.suspend(() => {
           if (!fixtures.some((f) => f.session.sealantRunId === id))
             return Effect.die("opened foreign platform run");
@@ -398,15 +377,15 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
               }),
             );
           }
-          const run = runs.get(id) ?? sdkRun(id);
+          const run = runs.get(id) ?? platformRun(id);
           runs.set(id, run);
           return Effect.succeed(run);
         }),
-      recordTimeline: (run, options) =>
+      recordTimeline: (runId, options) =>
         Stream.suspend(() => {
-          assertRun(run);
-          recordCalls.push({ kind: "timeline", runId: run.id, from: options?.from ?? 0n });
-          const events = state.eventsByRun.get(run.id) ?? state.events;
+          assertRun(runId);
+          recordCalls.push({ kind: "timeline", runId, from: options?.from ?? 0n });
+          const events = state.eventsByRun.get(runId) ?? state.events;
           const entries = Stream.fromIterable(
             events.filter((entry) => entry.sequence >= (options?.from ?? 0n)),
           );
@@ -425,16 +404,16 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
               )
             : entries;
         }),
-      recordCommands: (run) =>
+      recordCommands: (runId) =>
         Effect.sync(() => {
-          assertRun(run);
-          recordCalls.push({ kind: "commands", runId: run.id });
+          assertRun(runId);
+          recordCalls.push({ kind: "commands", runId });
           return [...state.commands];
         }),
-      recordScrollback: (run, processId, stream) =>
+      recordScrollback: (runId, processId, stream) =>
         Effect.sync(() => {
-          assertRun(run);
-          recordCalls.push({ kind: "scrollback", runId: run.id, processId, stream });
+          assertRun(runId);
+          recordCalls.push({ kind: "scrollback", runId, processId, stream });
           return stream === "pty" ? state.pty : state.stdout;
         }),
     }),

@@ -80,7 +80,7 @@ import {
   type PreviewStartRefusal,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import {
   SealantPlatformError,
   forkSealantBackground,
@@ -456,7 +456,7 @@ const build = Effect.gen(function* () {
     );
     const resourceEnv = yield* resourceEnvOf(session, workspace, openedBy ?? null, false);
     const shellEnv = { ...resourceEnv, ...startAs?.env };
-    const pty = yield* sealant.openSession(workspace, shellArgv, {
+    const pty = yield* sealant.openSession(workspace.id, shellArgv, {
       ...(startAs === null ? {} : { user: startAs.user }),
       ...(Object.keys(shellEnv).length === 0 ? {} : { env: shellEnv }),
     });
@@ -1035,24 +1035,18 @@ const build = Effect.gen(function* () {
           if (session.sealantWorkspaceId === null)
             return yield* previewRefused("workspace-not-live");
           const workspaceId = session.sealantWorkspaceId;
-          const workspace = yield* sealant.getWorkspace(workspaceId);
+          const status = yield* sealant.workspaceStatus(workspaceId);
           yield* workspaceCaller.mayAct(workspaceId).pipe(
             asSealantUser(starter),
             Effect.mapError(() => previewRefused("starter-no-standing")),
           );
           const retired = yield* retirementRefusalFor(workspaceId, starter);
           if (retired !== null) return yield* previewRefused("workspace-retiring", retired);
-          return yield* Effect.tryPromise({
-            try: async () => {
-              if ((await workspace.status()) !== "stopped") return null;
-              const restarted = await workspace.restart();
-              return await restarted.ready();
-            },
-            catch: () => previewRefused("workspace-not-live"),
-          }).pipe(
-            Effect.flatMap((restarted) =>
-              restarted === null ? previewRefused("workspace-not-live") : Effect.succeed(restarted),
-            ),
+          if (status !== "stopped") return yield* previewRefused("workspace-not-live");
+          const workspace: WorkspaceRef = { id: workspaceId };
+          return yield* sealant.restartWorkspace(workspaceId).pipe(
+            Effect.as(workspace),
+            Effect.mapError(() => previewRefused("workspace-not-live")),
           );
         }),
       ),
@@ -1136,7 +1130,7 @@ const build = Effect.gen(function* () {
     // The attempt's own timeout, as any start of it waits: the browser's hold is the
     // gateway's (`ensurePreviewRunning`), and the start goes on past it.
     const readiness = yield* awaitServicePort(
-      pty,
+      pty.id,
       workspaceId,
       service.workspacePort,
       attempt.id,

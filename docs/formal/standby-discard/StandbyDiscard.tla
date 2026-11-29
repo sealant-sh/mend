@@ -255,9 +255,9 @@ DReread(d) ==
                  dEntry, dWs, dKeep, dAdopted, dMatch>>
   /\ UNCHANGED replans
 
-\* sealant.getWorkspace(id) then sealant.stopWorkspace(workspace,
+\* sealant.workspaceStatus(id) then sealant.stopWorkspace(id,
 \* discard ? { discardUnsaved: true } : undefined). Counted as sent even if
-\* getWorkspace fails first, which only adds behaviours.
+\* the status read fails first, which only adds behaviours.
 DStop(d) ==
   /\ dpc[d] = "stop"
   /\ discardSent' = IF dDiscard[d] THEN discardSent \cup {dEntry[d]} ELSE discardSent

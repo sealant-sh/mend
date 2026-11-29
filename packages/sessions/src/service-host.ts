@@ -551,10 +551,7 @@ export const ServiceHostLive: Layer.Layer<
       ownerUserId: string | null,
     ): Promise<WorkspaceForward | null> =>
       Effect.runPromise(
-        Effect.gen(function* () {
-          const workspace = yield* sealant.getWorkspace(workspaceId);
-          return yield* sealant.forwardUdp(workspace, workspacePort, host);
-        }).pipe(
+        sealant.forwardUdp(workspaceId, workspacePort, host).pipe(
           asSealantUser(ownerUserId),
           Effect.map((forward): WorkspaceForward | null => forward),
           Effect.catch(() => Effect.succeed(null)),

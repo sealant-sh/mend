@@ -1,12 +1,15 @@
-import { type RunChanges, SealantApiError } from "@sealant/sdk";
+import { SealantApiError } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  bootedImageOf,
   captureDrainOf,
   captureStatusOf,
+  executorScopeOf,
   imageBuildFailure,
   launchedRuntimeOf,
+  type PlatformWorkspaceDetails,
   platformErrorCode,
   runtimeDeadlineOf,
   toPlatformError,
@@ -15,7 +18,8 @@ import {
   stopWith,
   type WorkspaceStopOptions,
   workspaceByKeyOf,
-  fenceWorkspaceCreateOf,
+  workspaceCreateFenceOf,
+  workspacePhaseOf,
   workspaceStopAnswerOf,
   workspaceStopStateOf,
 } from "./client.ts";
@@ -88,6 +92,31 @@ describe("workspaceStopStateOf", () => {
   });
 });
 
+/** A read of the workspace as sealant answers `GET /v1/workspaces/:id`, with `fields` over it. */
+const details = (fields: Partial<PlatformWorkspaceDetails> = {}): PlatformWorkspaceDetails => ({
+  workspaceId: "ws-1",
+  name: "mend-test",
+  ownerUserId: "su-1",
+  status: "ready",
+  registryId: "default",
+  repository: "repo.git",
+  tag: "latest",
+  createdAt: "2026-11-29T00:00:00.000Z",
+  updatedAt: "2026-11-29T00:00:00.000Z",
+  ...fields,
+});
+
+/** A runtime record as sealant reports one, with `fields` over it. */
+const runtime = (
+  fields: Partial<NonNullable<PlatformWorkspaceDetails["runtime"]>> = {},
+): NonNullable<PlatformWorkspaceDetails["runtime"]> => ({
+  adapter: "docker",
+  resourceId: "c0ffee",
+  reference: "mend-ws-1",
+  status: "running",
+  ...fields,
+});
+
 describe("captureStatusOf", () => {
   const status = {
     epoch: 3,
@@ -99,50 +128,72 @@ describe("captureStatusOf", () => {
     registered: 2,
     fenced: false,
     paused: false,
+    refused: [],
     lastSnapError: "EIO: tree/db.sqlite",
     snapFailingSinceUnixMs: 1_790_000_000_000,
   };
 
-  it("asks nothing of an SDK without `capture.status()` (0.37.2)", async () => {
-    const answer = await Effect.runPromise(
-      captureStatusOf({ capture: { flush: async () => status } }),
-    );
-    expect(answer).toBeNull();
+  it("reads sealant's capture status as it is, with the fields the SDK does not type yet", async () => {
+    expect(await Effect.runPromise(captureStatusOf(status))).toEqual(status);
   });
 
-  it("reads sealant's `capture.status()` as it is, with the fields the SDK does not type yet", async () => {
-    const answer = await Effect.runPromise(
-      captureStatusOf({ capture: { status: async () => status } }),
-    );
-    expect(answer).toEqual(status);
+  it("reads a control plane's answer without `refused` as refusing nothing, as the SDK does", async () => {
+    const { refused: _refused, ...older } = status;
+    expect(await Effect.runPromise(captureStatusOf(older))).toEqual(status);
   });
 
   it("refuses an answer without what Mend reads", async () => {
-    const error = await Effect.runPromise(
-      Effect.flip(captureStatusOf({ capture: { status: async () => ({ pending: 1 }) } })),
-    );
+    const error = await Effect.runPromise(Effect.flip(captureStatusOf({ pending: 1 })));
     expect(error.code).toBe("capture_status_unreadable");
   });
 });
 
 describe("runtimeDeadlineOf", () => {
-  it("asks nothing of an SDK without `runtimeDeadline()` (0.37.2)", async () => {
-    await expect(
-      Effect.runPromise(runtimeDeadlineOf({ status: async () => "ready" })),
-    ).resolves.toBeNull();
-  });
-
-  it("reads the platform's deadline, and null where the runtime has none", async () => {
+  it("reads the platform's deadline, and null where the runtime has none or there is no runtime", () => {
     const at = "2026-09-28T08:00:00.000Z";
-    await expect(
-      Effect.runPromise(runtimeDeadlineOf({ runtimeDeadline: async () => at })),
-    ).resolves.toEqual(new Date(at));
-    await expect(
-      Effect.runPromise(runtimeDeadlineOf({ runtimeDeadline: async () => null })),
-    ).resolves.toBeNull();
-    await expect(
-      Effect.runPromise(runtimeDeadlineOf({ runtimeDeadline: async () => "not a time" })),
-    ).resolves.toBeNull();
+    expect(runtimeDeadlineOf(details({ runtime: runtime({ deadline: at }) }))).toEqual(
+      new Date(at),
+    );
+    expect(runtimeDeadlineOf(details({ runtime: runtime({ deadline: null }) }))).toBeNull();
+    expect(runtimeDeadlineOf(details({ runtime: runtime({ deadline: "not a time" }) }))).toBeNull();
+    expect(runtimeDeadlineOf(details())).toBeNull();
+  });
+});
+
+describe("bootedImageOf", () => {
+  const image = {
+    reference: "registry/mend:1",
+    digestReference: "registry/mend@sha256:a",
+    digest: "sha256:a",
+  };
+
+  it("names the image by its digest, else its reference, and null when none is published", () => {
+    expect(bootedImageOf(details({ publishedImage: image }))).toBe("sha256:a");
+    expect(bootedImageOf(details({ publishedImage: { ...image, digest: "" } }))).toBe(
+      "registry/mend:1",
+    );
+    expect(bootedImageOf(details())).toBeNull();
+  });
+});
+
+describe("workspacePhaseOf (sealant#342)", () => {
+  it("reads the launch phase with how far its image build got, and null when none is reported", () => {
+    expect(
+      workspacePhaseOf(
+        details({
+          phase: {
+            name: "image-build",
+            since: "2026-11-29T00:00:00.000Z",
+            imageBuild: { step: 3, steps: 12, progressAt: "2026-11-29T00:01:00.000Z" },
+          },
+        }),
+      ),
+    ).toEqual({
+      name: "image-build",
+      since: "2026-11-29T00:00:00.000Z",
+      imageBuild: { step: 3, steps: 12, progressAt: "2026-11-29T00:01:00.000Z" },
+    });
+    expect(workspacePhaseOf(details())).toBeNull();
   });
 });
 
@@ -178,112 +229,78 @@ describe("workspaceStopAnswerOf", () => {
 });
 
 describe("runtimeResourceIdOf", () => {
-  it("names the executor from the handle's launch, else from `runtime()`, and nothing on 0.37.2", async () => {
-    await expect(
-      Effect.runPromise(
-        runtimeResourceIdOf({
-          launch: { replayed: false, runtime: { kind: "docker", resourceId: "c0ffee" } },
-          runtime: async () => ({ kind: "docker", resourceId: "other" }),
-        }),
-      ),
-    ).resolves.toBe("c0ffee");
-    await expect(
-      Effect.runPromise(
-        runtimeResourceIdOf({
-          launch: undefined,
-          runtime: async () => ({ kind: "microvm", resourceId: "vm-1" }),
-        }),
-      ),
-    ).resolves.toBe("vm-1");
-    await expect(
-      Effect.runPromise(runtimeResourceIdOf({ runtime: async () => null })),
-    ).resolves.toBeNull();
-    await expect(Effect.runPromise(runtimeResourceIdOf({}))).resolves.toBeNull();
+  it("names the executor sealant reports, only for the launch asked about, and nothing without one", () => {
+    expect(runtimeResourceIdOf(details({ runtime: runtime() }))).toBe("c0ffee");
+    expect(runtimeResourceIdOf(details({ runtime: runtime({ launchId: "l-1" }) }), "l-1")).toBe(
+      "c0ffee",
+    );
+    // Another launch's runtime is another physical executor.
+    expect(
+      runtimeResourceIdOf(details({ runtime: runtime({ launchId: "l-2" }) }), "l-1"),
+    ).toBeNull();
+    // A record that names no launch is taken as it is.
+    expect(runtimeResourceIdOf(details({ runtime: runtime() }), "l-1")).toBe("c0ffee");
+    expect(runtimeResourceIdOf(details())).toBeNull();
   });
 });
 
-/** sealant's `createState` answering `answer`. */
-const state = (answer: unknown) =>
-  Effect.runPromise(
-    workspaceByKeyOf(
-      { createState: async () => answer, findByIdempotencyKey: async () => null },
-      "k",
-    ),
-  );
-await expect(state({ idempotencyKey: "k", state: "found", workspaceId: "ws-3" })).resolves.toEqual({
-  kind: "found",
-  workspaceId: "ws-3",
+describe("executorScopeOf (SLNT-1332)", () => {
+  it("reads the scope and launch the executor mounts, and whether it is kept for recovery", () => {
+    expect(
+      executorScopeOf(details({ runtime: runtime({ controlScope: "mend-1", launchId: "l-1" }) })),
+    ).toEqual({ controlScope: "mend-1", launchId: "l-1", retained: false });
+    expect(
+      executorScopeOf(
+        details({
+          runtime: runtime({ controlScope: "mend-1", launchId: "l-1", status: "retained" }),
+        }),
+      ),
+    ).toEqual({ controlScope: "mend-1", launchId: "l-1", retained: true });
+    expect(executorScopeOf(details({ runtime: runtime({ controlScope: "mend-1" }) }))).toBeNull();
+    expect(executorScopeOf(details())).toBeNull();
+  });
 });
 
 describe("workspaceByKeyOf", () => {
-  it("finds what a keyed create made, says when it made none, and says 0.37.2 cannot look", async () => {
-    await expect(
-      Effect.runPromise(
-        workspaceByKeyOf({ findByIdempotencyKey: async () => ({ id: "ws-9" }) }, "k"),
-      ),
-    ).resolves.toEqual({ kind: "found", workspaceId: "ws-9" });
-    await expect(
-      Effect.runPromise(workspaceByKeyOf({ findByIdempotencyKey: async () => null }, "k")),
-    ).resolves.toEqual({ kind: "none" });
-    await expect(
-      Effect.runPromise(workspaceByKeyOf({ create: async () => ({}) }, "k")),
-    ).resolves.toEqual({ kind: "unsupported" });
-  });
-
-  it("reads sealant's createState: found, cancelled, pending and none as nothing on record yet, anything else unknown", async () => {
-    await expect(state({ idempotencyKey: "k", state: "cancelled" })).resolves.toEqual({
+  it("reads sealant's create state: found, cancelled, pending and none as nothing on record yet, anything else unknown", () => {
+    expect(workspaceByKeyOf({ idempotencyKey: "k", state: "found", workspaceId: "ws-3" })).toEqual({
+      kind: "found",
+      workspaceId: "ws-3",
+    });
+    expect(workspaceByKeyOf({ idempotencyKey: "k", state: "cancelled" })).toEqual({
       kind: "cancelled",
     });
-    await expect(state({ idempotencyKey: "k", state: "pending" })).resolves.toEqual({
-      kind: "none",
-    });
-    await expect(state({ idempotencyKey: "k", state: "none" })).resolves.toEqual({ kind: "none" });
-    await expect(state({ idempotencyKey: "k", state: "later" })).resolves.toMatchObject({
+    expect(workspaceByKeyOf({ idempotencyKey: "k", state: "pending" })).toEqual({ kind: "none" });
+    expect(workspaceByKeyOf({ idempotencyKey: "k", state: "none" })).toEqual({ kind: "none" });
+    expect(workspaceByKeyOf({ idempotencyKey: "k", state: "later" })).toMatchObject({
       kind: "unknown",
     });
   });
 
-  it("reads an answer it does not recognise as unknown, never as none (review 3 #21)", async () => {
-    for (const answer of [{}, { workspace: "ws-9" }, "ws-9", 42, true]) {
-      const read = await Effect.runPromise(
-        workspaceByKeyOf({ findByIdempotencyKey: async () => answer }, "k"),
-      );
-      expect(read.kind, JSON.stringify(answer)).toBe("unknown");
+  it("reads an answer it does not recognise as unknown, never as none (review 3 #21)", () => {
+    for (const answer of [{}, { workspace: "ws-9" }, "ws-9", 42, true, null]) {
+      expect(workspaceByKeyOf(answer).kind, JSON.stringify(answer)).toBe("unknown");
     }
   });
 });
 
-/** sealant's `cancelCreate` answering `answer`. */
-const fence = (answer: unknown) =>
-  Effect.runPromise(fenceWorkspaceCreateOf({ cancelCreate: async () => answer }, "k"));
-
-describe("fenceWorkspaceCreateOf", () => {
-  it("reads a cancelled key, the workspace a create already made, anything else as unknown, and an SDK that cannot fence", async () => {
-    await expect(fence({ cancelled: true })).resolves.toEqual({ kind: "cancelled" });
-    // sealant's `WorkspaceCreateState` (review 3).
-    await expect(fence({ idempotencyKey: "k", state: "cancelled" })).resolves.toEqual({
-      kind: "cancelled",
-    });
-    await expect(
+describe("workspaceCreateFenceOf", () => {
+  it("reads a cancelled key, the workspace a create already made, and anything else as unknown", () => {
+    const fence = workspaceCreateFenceOf;
+    expect(fence({ cancelled: true })).toEqual({ kind: "cancelled" });
+    expect(fence({ idempotencyKey: "k", state: "cancelled" })).toEqual({ kind: "cancelled" });
+    expect(
       fence({ idempotencyKey: "k", state: "found", workspaceId: "ws-7", launchId: "k" }),
-    ).resolves.toEqual({ kind: "found", workspaceId: "ws-7" });
-    await expect(fence({ idempotencyKey: "k", state: "pending" })).resolves.toEqual({
+    ).toEqual({ kind: "found", workspaceId: "ws-7" });
+    expect(fence({ idempotencyKey: "k", state: "pending" })).toEqual({
       kind: "open",
       state: "pending",
     });
-    await expect(fence({ idempotencyKey: "k", state: "gone-away" })).resolves.toMatchObject({
-      kind: "unknown",
-    });
-    await expect(fence({ workspaceId: "ws-9" })).resolves.toEqual({
-      kind: "found",
-      workspaceId: "ws-9",
-    });
-    await expect(fence({ id: "ws-8" })).resolves.toEqual({ kind: "found", workspaceId: "ws-8" });
-    await expect(fence(null)).resolves.toMatchObject({ kind: "unknown" });
-    await expect(fence({ cancelled: false })).resolves.toMatchObject({ kind: "unknown" });
-    await expect(
-      Effect.runPromise(fenceWorkspaceCreateOf({ findByIdempotencyKey: async () => null }, "k")),
-    ).resolves.toEqual({ kind: "unsupported" });
+    expect(fence({ idempotencyKey: "k", state: "gone-away" })).toMatchObject({ kind: "unknown" });
+    expect(fence({ workspaceId: "ws-9" })).toEqual({ kind: "found", workspaceId: "ws-9" });
+    expect(fence({ id: "ws-8" })).toEqual({ kind: "found", workspaceId: "ws-8" });
+    expect(fence(null)).toMatchObject({ kind: "unknown" });
+    expect(fence({ cancelled: false })).toMatchObject({ kind: "unknown" });
   });
 });
 
@@ -311,57 +328,43 @@ describe("stopWith", () => {
   });
 });
 
-const readLaunched = (workspace: object) => Effect.runPromise(launchedRuntimeOf(workspace));
-
 describe("launchedRuntimeOf (RC 3, 2026-10-11)", () => {
-  it("says never only when sealant reports no runtime, and unknown on an SDK that cannot read it", async () => {
+  it("says never only when sealant reports no runtime", () => {
     // An image build that failed launched no executor.
-    expect(await readLaunched({ launch: undefined, runtime: async () => null })).toBe("never");
-    expect(
-      await readLaunched({ runtime: async () => ({ adapter: "docker", resourceId: "c-1" }) }),
-    ).toBe("launched");
-    // The handle saw one become ready: no read needed.
-    expect(
-      await readLaunched({
-        launch: { runtime: { resourceId: "c-1" } },
-        runtime: async () => {
-          throw new Error("not read");
-        },
-      }),
-    ).toBe("launched");
-    expect(await readLaunched({})).toBe("unknown");
+    expect(launchedRuntimeOf(details())).toBe("never");
+    expect(launchedRuntimeOf(details({ runtime: runtime() }))).toBe("launched");
   });
 });
-
-const readDrain = (workspace: object) => Effect.runPromise(captureDrainOf(workspace));
 
 describe("captureDrainOf (e2e9 F-A)", () => {
-  it("reads a drain sealant ended, one it retains, none, and an SDK without the method", async () => {
+  it("reads a drain sealant ended, one it retains, and none", () => {
     expect(
-      await readDrain({
-        captureDrain: async () => ({ state: "stopped", detail: "exited on its own" }),
-      }),
+      captureDrainOf(details({ captureDrain: { state: "stopped", detail: "exited on its own" } })),
     ).toEqual({ kind: "drain", state: "stopped", retained: false });
     expect(
-      await readDrain({
-        captureDrain: async () => ({
-          state: "kept",
-          retained: { since: "2026-09-28T00:00:00Z", reason: "x", recoverable: true },
+      captureDrainOf(
+        details({
+          captureDrain: {
+            state: "kept",
+            retained: {
+              since: "2026-09-28T00:00:00Z",
+              reason: "x",
+              recoverable: true,
+              recoveryAttempts: 0,
+            },
+          },
         }),
-      }),
+      ),
     ).toEqual({ kind: "drain", state: "kept", retained: true });
-    expect(await readDrain({ captureDrain: async () => null })).toEqual({ kind: "none" });
-    expect(await readDrain({})).toEqual({ kind: "unsupported" });
+    expect(captureDrainOf(details())).toEqual({ kind: "none" });
   });
 });
 
-const readChanges = (changes: RunChanges) => Effect.runPromise(runChangesOf(changes));
-
 describe("runChangesOf (sealant#313)", () => {
-  const files: RunChanges["files"] = [{ path: "src/a.ts", change: "modified" }];
+  const files = [{ path: "src/a.ts", change: "modified" as const }];
 
-  it("carries a reading sealant made, with its diff", async () => {
-    expect(await readChanges({ files, diff: async () => "+a\n", available: true })).toEqual({
+  it("carries a reading sealant made, with its diff", () => {
+    expect(runChangesOf({ files, diff: "+a\n", available: true })).toEqual({
       files,
       diff: "+a\n",
       available: true,
@@ -369,11 +372,11 @@ describe("runChangesOf (sealant#313)", () => {
     });
   });
 
-  it("carries a reading sealant never made, and why", async () => {
+  it("carries a reading sealant never made, and why", () => {
     expect(
-      await readChanges({
+      runChangesOf({
         files: [],
-        diff: async () => "",
+        diff: "",
         available: false,
         unavailableReason: "reading the run's changes failed",
       }),
@@ -385,8 +388,8 @@ describe("runChangesOf (sealant#313)", () => {
     });
   });
 
-  it("reads a missing `available` (a control plane before sealant#313) as read, as the SDK does", async () => {
-    expect(await readChanges({ files, diff: async () => "+a\n" })).toEqual({
+  it("reads a missing `available` (a control plane before sealant#313) as read, as the SDK does", () => {
+    expect(runChangesOf({ files, diff: "+a\n" })).toEqual({
       files,
       diff: "+a\n",
       available: true,

@@ -9,21 +9,26 @@ import type {
   InferenceContinueOptions,
   InferenceRespondOptions,
   InferenceResponse,
-  InteractiveSession,
-  Run,
-  RunChanges,
+  LossReport,
   RunCommand,
   RunFileChange,
   RunOptions,
+  RunStatus,
   TimelineEntry,
-  Workspace,
   WorkspaceCaptureReplanned,
   WorkspaceCaptureStatus,
-  WorkspaceExecResult,
+  WorkspaceCredentialHome,
+  WorkspaceCredentialsPutOptions,
+  WorkspaceCredentialsPutResult,
+  WorkspaceDotfilesApplyOptions,
+  WorkspaceProcessUserCapability,
   WorkspaceForward,
   WorkspaceCaptureOwnerMap,
   WorkspaceImageInspection,
+  WorkspacePhase,
+  WorkspaceStatus,
   SealantFeatures,
+  SessionMode,
 } from "@sealant/sdk";
 import { Sealant, SealantApiError, SealantBoatError, SealantError } from "@sealant/sdk";
 import type {
@@ -41,20 +46,32 @@ import type {
 import {
   ActingOwner,
   type AttachedSession,
+  applyWorkspaceNetworkPolicyOp,
   archiveConnectedAccountOp,
   archiveSshKeyOp,
   bindUserPersonOp,
+  cancelWorkspaceCreateOp,
+  clearWorkspaceSshUserOp,
   createConnectedAccountOp,
   createRunOp,
   createSshKeyOp,
   ensureUserOp,
   expireWorkspaceOp,
+  flushWorkspaceCaptureOp,
+  getRunScrollbackOp,
+  getRunTimelineOp,
   getSessionOutputOp,
   getSetupStateOp,
+  getWorkspaceCaptureStatusOp,
+  getWorkspaceCreateOp,
   inferenceRespondOp,
   listConnectedAccountsOp,
   listSshKeysOp,
   listWorkspacesOp,
+  replanWorkspaceCaptureOp,
+  revokeWorkspaceAccessOp,
+  Runs,
+  type RunsShape,
   SealantApiClient,
   type SessionAttachError,
   type SessionOutputChunk,
@@ -62,21 +79,9 @@ import {
   type SessionsShape,
   setConnectedAccountDefaultOp,
   Workspaces,
+  type WorkspacesShape,
 } from "@sealant/sdk/effect";
-import {
-  Cache,
-  Clock,
-  type Config,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Option,
-  Redacted,
-  Scope,
-  Stream,
-} from "effect";
+import { Clock, type Config, Effect, Fiber, Layer, Option, Redacted, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
 
 import { ConnectedAccount, type ConnectAccountInput } from "./accounts.ts";
@@ -94,9 +99,9 @@ import {
 } from "./person-layout.ts";
 import { SealantPrincipal } from "./principal.ts";
 import {
-  sealantRequestPriority,
-  withSealantRequestPriority,
+  facadeRequestPriority,
   type SealantRequestPriority,
+  withSealantRequestPriority,
 } from "./request-priority.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 
@@ -135,19 +140,6 @@ export interface WorkspacePackageResolution {
   readonly packageName: string | null;
   readonly alternatives: ReadonlyArray<string>;
 }
-
-/**
- * The Sealant platform behind an Effect service contract, on SDK 0.5.0.
- *
- * Two publics surfaces back this layer, deliberately split:
- * - Flat request/response calls (connection check, inference, exec-by-id) run
- *   on the `@sealant/sdk/effect` core — typed contract errors, no Promise hop.
- * - The stateful object model (workspace handles, harness start, record
- *   streams / commands / transcript, `run.wait`) stays on the facade: its
- *   composition logic is not exported through `/effect` yet, and duplicating
- *   it here would be exactly the workaround PLATFORM-FEEDBACK.md forbids
- *   (see the 0.5.0 entry, "composition layer not exported").
- */
 /**
  * Which `capture.flush` an executor is asked for: `suspend` (processes keep running) or `final`
  * (the executor is ending: quiesce, snapshot both classes, ship everything).
@@ -240,7 +232,7 @@ export interface WorkspaceStopAnswer {
   } | null;
 }
 
-/** A workspace whose `stop` may take options: every SDK's, the older ones ignoring them. */
+/** A workspace that takes stop options: every SDK's, the older ones ignoring them. */
 interface StoppableWorkspace {
   readonly stop: (options?: WorkspaceStopOptions) => Promise<unknown>;
 }
@@ -253,14 +245,6 @@ export const stopWith = (
   workspace: StoppableWorkspace,
   options: WorkspaceStopOptions | undefined,
 ) => (options === undefined ? workspace.stop() : workspace.stop(options));
-
-/** A capture surface that can read its status without flushing (sealant's next SDK). */
-interface CaptureStatusReadable {
-  readonly status: () => Promise<unknown>;
-}
-
-const readsCaptureStatus = (capture: object): capture is CaptureStatusReadable =>
-  "status" in capture && typeof capture.status === "function";
 
 const numberIn = (value: object, key: string): boolean =>
   key in value && typeof Reflect.get(value, key) === "number";
@@ -280,79 +264,75 @@ export const isCaptureStatus = (value: unknown): value is WorkspaceCaptureStatus
   typeof value.paused === "boolean";
 
 /**
- * `workspace.capture.status()` when the SDK has it (sealant's next SDK), checked for what Mend reads;
- * null on an SDK without it (0.37.2), where nothing is asked.
+ * A capture status as sealant answered it (`GET …/capture/status`, `POST …/capture/flush`), checked
+ * for what Mend reads. A control plane that predates `refused` sends none: it reads empty, as the
+ * SDK reads it.
  */
-export const captureStatusOf = (workspace: {
-  readonly capture: object;
-}): Effect.Effect<WorkspaceCaptureStatus | null, SealantPlatformError> => {
-  const capture = workspace.capture;
-  if (!readsCaptureStatus(capture)) return Effect.succeed(null);
-  return wrap(() => capture.status()).pipe(
-    Effect.flatMap((answer) =>
-      isCaptureStatus(answer)
-        ? Effect.succeed(answer)
-        : Effect.fail(
-            new SealantPlatformError({
-              code: "capture_status_unreadable",
-              status: null,
-              message: "the capture status answer is not one Mend can read",
-              cause: null,
-            }),
-          ),
-    ),
-  );
+export const captureStatusOf = (
+  answer: unknown,
+): Effect.Effect<WorkspaceCaptureStatus, SealantPlatformError> => {
+  const withRefused =
+    typeof answer === "object" && answer !== null && !("refused" in answer)
+      ? { ...answer, refused: [] }
+      : answer;
+  return isCaptureStatus(withRefused)
+    ? Effect.succeed(withRefused)
+    : Effect.fail(
+        new SealantPlatformError({
+          code: "capture_status_unreadable",
+          status: null,
+          message: "the capture status answer is not one Mend can read",
+          cause: null,
+        }),
+      );
 };
 
-/** A workspace that can say when its runtime ends it (sealant's next SDK). */
-interface RuntimeDeadlineReadable {
-  readonly runtimeDeadline: () => Promise<unknown>;
-}
-
-const readsRuntimeDeadline = (workspace: object): workspace is RuntimeDeadlineReadable =>
-  "runtimeDeadline" in workspace && typeof workspace.runtimeDeadline === "function";
+/** A workspace as sealant reports it now (`Workspaces.get`), in the contract's wire types. */
+export type PlatformWorkspaceDetails = Effect.Success<ReturnType<WorkspacesShape["get"]>>;
 
 /**
- * `workspace.runtimeDeadline()` when the SDK has it: the instant the runtime itself ends the
- * executor (a MicroVM's maximum duration), null where the runtime imposes none or none is
- * launched yet. Null on an SDK without it (0.37.2), where nothing is asked, and for an answer
- * that is not a readable time.
+ * The instant the runtime itself ends the executor (a MicroVM's maximum duration), from a read of
+ * the workspace: null where the runtime imposes none, none is launched yet, or the answer is not a
+ * readable time.
  */
-export const runtimeDeadlineOf = (
-  workspace: object,
-): Effect.Effect<Date | null, SealantPlatformError> => {
-  if (!readsRuntimeDeadline(workspace)) return Effect.succeed(null);
-  return wrap(() => workspace.runtimeDeadline()).pipe(
-    Effect.map((answer) => {
-      if (typeof answer !== "string" || answer === "") return null;
-      const at = new Date(answer);
-      return Number.isNaN(at.getTime()) ? null : at;
-    }),
-  );
+export const runtimeDeadlineOf = (details: PlatformWorkspaceDetails): Date | null => {
+  const answer = details.runtime?.deadline;
+  if (typeof answer !== "string" || answer === "") return null;
+  const at = new Date(answer);
+  return Number.isNaN(at.getTime()) ? null : at;
 };
 
-interface BootedImageReadable {
-  readonly image: () => Promise<{ readonly digest?: unknown; readonly reference?: unknown } | null>;
-}
-
-const readsBootedImage = (workspace: object): workspace is BootedImageReadable =>
-  "image" in workspace && typeof workspace.image === "function";
-
 /**
- * The image the workspace's latest launch booted (`workspace.image()`): its digest, else its
- * reference; null when the platform cannot say.
+ * The image the workspace's latest launch booted: its digest, else its reference; null when the
+ * platform cannot say.
  */
-export const bootedImageOf = (
-  workspace: object,
-): Effect.Effect<string | null, SealantPlatformError> => {
-  if (!readsBootedImage(workspace)) return Effect.succeed(null);
-  return wrap(() => workspace.image()).pipe(
-    Effect.map((image) => {
-      if (image === null) return null;
-      if (typeof image.digest === "string" && image.digest !== "") return image.digest;
-      return typeof image.reference === "string" && image.reference !== "" ? image.reference : null;
-    }),
-  );
+export const bootedImageOf = (details: PlatformWorkspaceDetails): string | null => {
+  const image = details.publishedImage;
+  if (image === undefined) return null;
+  if (image.digest !== "") return image.digest;
+  return image.reference !== "" ? image.reference : null;
+};
+
+/** sealant's launch phase (sealant#342) in the SDK's public shape; null when none is reported. */
+export const workspacePhaseOf = (details: PlatformWorkspaceDetails): WorkspacePhase | null => {
+  const phase = details.phase;
+  if (phase === undefined) return null;
+  const build = phase.imageBuild;
+  return {
+    name: phase.name,
+    ...(phase.since === undefined ? {} : { since: phase.since }),
+    ...(build === undefined
+      ? {}
+      : {
+          imageBuild: {
+            ...(build.step === undefined ? {} : { step: build.step }),
+            ...(build.steps === undefined ? {} : { steps: build.steps }),
+            ...(build.stepName === undefined ? {} : { stepName: build.stepName }),
+            progressAt: build.progressAt,
+            ...(build.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: build.stallTimeoutMs }),
+          },
+        }),
+  };
 };
 
 /**
@@ -367,19 +347,23 @@ export interface RunChangesReading {
   readonly unavailableReason: string | null;
 }
 
+/** sealant's answer for a run's changes (`Runs.changes`), in the contract's wire types. */
+export type PlatformRunChanges = Effect.Success<ReturnType<RunsShape["changes"]>>;
+
 /**
- * Reads a run's changes with `available` and `unavailableReason` kept. A missing `available` (an
- * SDK or control plane from before sealant#313) reads as `true`, as the SDK reads it.
+ * Reads a run's changes with `available` and `unavailableReason` kept. A missing `available` (a
+ * control plane from before sealant#313) reads as `true`, as the SDK reads it.
  */
-export const runChangesOf = (
-  changes: RunChanges,
-): Effect.Effect<RunChangesReading, SealantPlatformError> =>
-  wrap(async () => ({
-    files: changes.files,
-    diff: await changes.diff(),
-    available: changes.available ?? true,
-    unavailableReason: changes.unavailableReason ?? null,
-  }));
+export const runChangesOf = (changes: PlatformRunChanges): RunChangesReading => ({
+  files: changes.files.map((file) => ({
+    path: file.path,
+    change: file.change,
+    ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
+  })),
+  diff: changes.diff,
+  available: changes.available ?? true,
+  unavailableReason: changes.unavailableReason ?? null,
+});
 
 const STOP_STATES: ReadonlyArray<WorkspaceStopState> = ["stopped", "draining", "kept", "requested"];
 
@@ -428,88 +412,40 @@ export const workspaceStopAnswerOf = (answer: unknown): WorkspaceStopAnswer => {
 };
 
 /**
- * What sealant last observed of a capture executor's drain, read without stopping anything (sealant's
- * next SDK: `workspace.captureDrain()`): `unsupported` on an SDK without it (0.37.2), `none` when
- * sealant recorded no drain, else its `state` (`draining` · `kept` · `saved` · `gone` · `stop-failed`
- * · `stopped` · `discarded`) and whether sealant retains the executor for recovery.
+ * What sealant last observed of a capture executor's drain, read without stopping anything:
+ * `none` when sealant recorded no drain, else its `state` (`draining` · `kept` · `saved` · `gone`
+ * · `stop-failed` · `stopped` · `discarded`) and whether sealant retains the executor for
+ * recovery. `unsupported` is kept for callers that handle a control plane that cannot say.
  */
 export type WorkspaceCaptureDrainReading =
   | { readonly kind: "unsupported" }
   | { readonly kind: "none" }
   | { readonly kind: "drain"; readonly state: string; readonly retained: boolean };
 
-/** A workspace that reads its drain without stopping it (sealant's next SDK). */
-interface CaptureDrainReadable {
-  readonly captureDrain: () => Promise<unknown>;
-}
-
-const readsCaptureDrain = (workspace: object): workspace is CaptureDrainReadable =>
-  "captureDrain" in workspace && typeof workspace.captureDrain === "function";
-
-/** `workspace.captureDrain()` as Mend reads it (`WorkspaceCaptureDrainReading`). */
-export const captureDrainOf = (
-  workspace: object,
-): Effect.Effect<WorkspaceCaptureDrainReading, SealantPlatformError> => {
-  if (!readsCaptureDrain(workspace)) return Effect.succeed({ kind: "unsupported" } as const);
-  return wrap(() => workspace.captureDrain()).pipe(
-    Effect.map((answer): WorkspaceCaptureDrainReading => {
-      if (typeof answer !== "object" || answer === null) return { kind: "none" };
-      const retained: unknown = Reflect.get(answer, "retained");
-      return {
-        kind: "drain",
-        state: textIn(answer, "state") ?? "unknown",
-        retained: typeof retained === "object" && retained !== null,
-      };
-    }),
-  );
+/** The drain a read of the workspace carries (`captureDrain`), as Mend reads it. */
+export const captureDrainOf = (details: PlatformWorkspaceDetails): WorkspaceCaptureDrainReading => {
+  const drain = details.captureDrain;
+  if (drain === undefined) return { kind: "none" };
+  return {
+    kind: "drain",
+    state: drain.state,
+    retained: drain.retained !== undefined,
+  };
 };
-
-/** A workspace that reads its executor now (sealant's next SDK: `workspace.runtime()`). */
-interface RuntimeReadable {
-  readonly runtime: () => Promise<unknown>;
-}
-
-const readsRuntime = (workspace: object): workspace is RuntimeReadable =>
-  "runtime" in workspace && typeof workspace.runtime === "function";
-
-/** `resourceId` of a runtime record (`WorkspaceRuntimeInfo`), when it carries one. */
-const resourceIdIn = (runtime: unknown): string | null =>
-  typeof runtime === "object" && runtime !== null ? textIn(runtime, "resourceId") : null;
 
 /**
  * A runtime record's `resourceId`, when it is the executor `launchId` names: a record that names
- * another launch (`runtime.launchId`, sealant's next SDK) is another physical executor, and a record
- * that names none (an SDK or a sealant from before launch identities) is taken as it is.
- */
-const resourceOfLaunch = (runtime: unknown, launchId: string | undefined): string | null => {
-  const resourceId = resourceIdIn(runtime);
-  if (resourceId === null || launchId === undefined) return resourceId;
-  const named =
-    typeof runtime === "object" && runtime !== null ? textIn(runtime, "launchId") : null;
-  return named === null || named === launchId ? resourceId : null;
-};
-
-/**
- * The executor's runtime identity (`resourceId`: the Docker container, the Pod, the MicroVM) on
- * sealant's next SDK: from the handle's `launch.runtime` (what `create()` saw become ready, or a
- * replayed create's executor), else `workspace.runtime()` read now. With `launchId`, only the
- * runtime of that launch (review 2026-09-28 (3) #1): another launch's runtime reads null. Null on
- * SDK 0.37.2, which has neither, and while no runtime is launched.
+ * another launch (`runtime.launchId`) is another physical executor, and a record that names none
+ * (a sealant from before launch identities) is taken as it is.
  */
 export const runtimeResourceIdOf = (
-  workspace: object,
+  details: PlatformWorkspaceDetails,
   launchId?: string,
-): Effect.Effect<string | null, SealantPlatformError> => {
-  const launch: unknown = Reflect.get(workspace, "launch");
-  const launched =
-    typeof launch === "object" && launch !== null
-      ? resourceOfLaunch(Reflect.get(launch, "runtime"), launchId)
-      : null;
-  if (launched !== null) return Effect.succeed(launched);
-  if (!readsRuntime(workspace)) return Effect.succeed(null);
-  return wrap(() => workspace.runtime()).pipe(
-    Effect.map((runtime) => resourceOfLaunch(runtime, launchId)),
-  );
+): string | null => {
+  const runtime = details.runtime;
+  if (runtime === undefined || runtime.resourceId === "") return null;
+  if (launchId === undefined || runtime.launchId === undefined) return runtime.resourceId;
+  return runtime.launchId === launchId ? runtime.resourceId : null;
 };
 
 /** An executor's control scope and the launch it serves (SLNT-1332). */
@@ -520,84 +456,38 @@ export interface ExecutorScope {
   readonly retained: boolean;
 }
 
-const scopeOfRuntime = (runtime: unknown): ExecutorScope | null => {
-  if (typeof runtime !== "object" || runtime === null) return null;
-  const controlScope: unknown = Reflect.get(runtime, "controlScope");
-  const launchId: unknown = Reflect.get(runtime, "launchId");
-  return typeof controlScope === "string" &&
+/**
+ * The control scope the workspace's current executor mounts at `/run/sealant`, with the launch it
+ * belongs to, as sealant reports it (`runtime.controlScope`, `runtime.launchId`); null on a runtime
+ * with no scope.
+ */
+export const executorScopeOf = (details: PlatformWorkspaceDetails): ExecutorScope | null => {
+  const runtime = details.runtime;
+  if (runtime === undefined) return null;
+  const { controlScope, launchId } = runtime;
+  return controlScope !== undefined &&
     controlScope !== "" &&
-    typeof launchId === "string" &&
+    launchId !== undefined &&
     launchId !== ""
-    ? { controlScope, launchId, retained: Reflect.get(runtime, "status") === "retained" }
+    ? { controlScope, launchId, retained: runtime.status === "retained" }
     : null;
 };
 
 /**
- * The control scope the workspace's current executor mounts at `/run/sealant`, with the launch it
- * belongs to, as sealant reports it (`runtime.controlScope`, `runtime.launchId`); null on a runtime
- * with no scope, or an SDK that cannot say.
- */
-export const executorScopeOfWorkspace = (
-  workspace: object,
-): Effect.Effect<ExecutorScope | null, SealantPlatformError> => {
-  const launch: unknown = Reflect.get(workspace, "launch");
-  const launched =
-    typeof launch === "object" && launch !== null
-      ? scopeOfRuntime(Reflect.get(launch, "runtime"))
-      : null;
-  if (launched !== null) return Effect.succeed(launched);
-  if (!readsRuntime(workspace)) return Effect.succeed(null);
-  return wrap(() => workspace.runtime()).pipe(Effect.map(scopeOfRuntime));
-};
-
-/**
- * Whether an executor ever ran for the workspace's current launch: `launched` when its handle saw
- * one become ready or sealant reports a runtime, `never` when sealant reports none (sealant keeps a
- * runtime's record after it ends, so none means none was launched: an image build that failed
- * launches none), `unknown` on an SDK that cannot read the runtime (0.37.2).
+ * Whether an executor ever ran for the workspace's current launch: `launched` when sealant reports a
+ * runtime, `never` when it reports none (sealant keeps a runtime's record after it ends, so none
+ * means none was launched: an image build that failed launches none). `unknown` is kept for
+ * callers that handle a platform that cannot say.
  */
 export type LaunchedRuntime = "launched" | "never" | "unknown";
 
-export const launchedRuntimeOf = (
-  workspace: object,
-): Effect.Effect<LaunchedRuntime, SealantPlatformError> => {
-  const launch: unknown = Reflect.get(workspace, "launch");
-  if (
-    typeof launch === "object" &&
-    launch !== null &&
-    resourceIdIn(Reflect.get(launch, "runtime")) !== null
-  ) {
-    return Effect.succeed("launched");
-  }
-  if (!readsRuntime(workspace)) return Effect.succeed("unknown");
-  return wrap(() => workspace.runtime()).pipe(
-    Effect.map((runtime): LaunchedRuntime => (runtime === null ? "never" : "launched")),
-  );
-};
-
-/** sealant's next SDK: `workspaces.findByIdempotencyKey(key)`. */
-interface IdempotentLookup {
-  readonly findByIdempotencyKey: (key: string) => Promise<unknown>;
-}
-
-const looksUpByKey = (workspaces: object): workspaces is IdempotentLookup =>
-  "findByIdempotencyKey" in workspaces && typeof workspaces.findByIdempotencyKey === "function";
+export const launchedRuntimeOf = (details: PlatformWorkspaceDetails): LaunchedRuntime =>
+  details.runtime === undefined ? "never" : "launched";
 
 /**
- * sealant's next SDK (review 3): `workspaces.createState(key)` — `{ state: "pending" | "found" |
- * "cancelled" | "none", workspaceId?, runId?, launchId? }`, what became of the create under the key.
- */
-interface CreateStateLookup {
-  readonly createState: (key: string) => Promise<unknown>;
-}
-
-const readsCreateState = (workspaces: object): workspaces is CreateStateLookup =>
-  "createState" in workspaces && typeof workspaces.createState === "function";
-
-/**
- * A `WorkspaceCreateState` read as `WorkspaceCreateFence`: `cancelled`, `found` with its
- * workspace, `pending` / `none` as `open` (a point in time: the create may still arrive), anything
- * else `unknown` — never `none`.
+ * A create state read as `WorkspaceCreateFence`: `cancelled`, `found` with its workspace,
+ * `pending` / `none` as `open` (a point in time: the create may still arrive), anything else
+ * `unknown` — never `none`.
  */
 const createStateOf = (answer: unknown): WorkspaceCreateFence => {
   if (typeof answer !== "object" || answer === null) {
@@ -621,8 +511,8 @@ const createStateOf = (answer: unknown): WorkspaceCreateFence => {
 /**
  * What an idempotent create's key finds: the workspace it made (`found`), that none is on record
  * as of the lookup (`none` — a point in time, never proof: the create may still be on its way,
- * review 2026-09-28 (3) #21), an answer Mend does not recognise (`unknown`), or that the SDK
- * cannot say (`unsupported`: 0.37.2, which neither sends the key nor looks it up).
+ * review 2026-09-28 (3) #21), a cancelled key, or an answer Mend does not recognise (`unknown`).
+ * `unsupported` is kept for callers that handle a platform that cannot say.
  */
 export type WorkspaceByKey =
   | { readonly kind: "found"; readonly workspaceId: string }
@@ -637,62 +527,28 @@ const shapeOf = (value: unknown): string =>
     ? `object with ${Object.keys(value).toSorted().join(",") || "no fields"}`
     : typeof value;
 
-/**
- * `findByIdempotencyKey` on any SDK's `workspaces`, read as `WorkspaceByKey`: null (or nothing)
- * is `none`, a workspace with an id is `found`, anything else is `unknown`.
- */
-export const workspaceByKeyOf = (
-  workspaces: object,
-  key: string,
-): Effect.Effect<WorkspaceByKey, SealantPlatformError> => {
-  // `createState` says more (a cancelled key, a pending create) and says it of the key itself.
-  if (readsCreateState(workspaces)) {
-    return wrap(() => workspaces.createState(key)).pipe(
-      Effect.map((answer): WorkspaceByKey => {
-        const read = createStateOf(answer);
-        switch (read.kind) {
-          case "found":
-            return { kind: "found", workspaceId: read.workspaceId };
-          case "cancelled":
-            return { kind: "cancelled" };
-          case "open":
-            return { kind: "none" };
-          case "unknown":
-            return read;
-          case "unsupported":
-            return read;
-        }
-      }),
-    );
+/** What became of the create under a key (`GET /v1/workspaces/creates/:key`), as `WorkspaceByKey`. */
+export const workspaceByKeyOf = (answer: unknown): WorkspaceByKey => {
+  const read = createStateOf(answer);
+  switch (read.kind) {
+    case "found":
+      return { kind: "found", workspaceId: read.workspaceId };
+    case "cancelled":
+      return { kind: "cancelled" };
+    case "open":
+      return { kind: "none" };
+    case "unknown":
+      return read;
+    case "unsupported":
+      return read;
   }
-  if (!looksUpByKey(workspaces)) return Effect.succeed({ kind: "unsupported" });
-  return wrap(() => workspaces.findByIdempotencyKey(key)).pipe(
-    Effect.map((found): WorkspaceByKey => {
-      if (found === null || found === undefined) return { kind: "none" };
-      const id = typeof found === "object" ? textIn(found, "id") : null;
-      return id === null
-        ? { kind: "unknown", detail: `an answer that names no workspace: ${shapeOf(found)}` }
-        : { kind: "found", workspaceId: id };
-    }),
-  );
 };
 
 /**
- * sealant's create fence (review 3): `workspaces.cancelCreate(idempotencyKey)` durably cancels the
- * key for the owner — a delayed original create under it is then refused (409
- * `create-cancelled`) — or answers `found` with the workspace a create under it already made.
- */
-interface CreateFence {
-  readonly cancelCreate: (key: string) => Promise<unknown>;
-}
-
-const fencesCreates = (workspaces: object): workspaces is CreateFence =>
-  "cancelCreate" in workspaces && typeof workspaces.cancelCreate === "function";
-
-/**
  * What fencing a create's key established: nothing will be made under it (`cancelled`), the
- * workspace one already made (`found`), a create still open under it (`open`: not a fence), an
- * answer Mend does not recognise (`unknown`), or that the SDK cannot fence (`unsupported`: 0.37.2).
+ * workspace one already made (`found`), a create still open under it (`open`: not a fence), or an
+ * answer Mend does not recognise (`unknown`). `unsupported` is kept for callers that handle a
+ * platform that cannot fence.
  */
 export type WorkspaceCreateFence =
   | { readonly kind: "cancelled" }
@@ -701,14 +557,9 @@ export type WorkspaceCreateFence =
   | { readonly kind: "unknown"; readonly detail: string }
   | { readonly kind: "unsupported" };
 
-/** `cancelCreate` on any SDK's `workspaces`, read as `WorkspaceCreateFence`. */
-export const fenceWorkspaceCreateOf = (
-  workspaces: object,
-  key: string,
-): Effect.Effect<WorkspaceCreateFence, SealantPlatformError> => {
-  if (!fencesCreates(workspaces)) return Effect.succeed({ kind: "unsupported" });
-  return wrap(() => workspaces.cancelCreate(key)).pipe(Effect.map(createStateOf));
-};
+/** `POST /v1/workspaces/creates/:key/cancel`'s answer, read as `WorkspaceCreateFence`. */
+export const workspaceCreateFenceOf = (answer: unknown): WorkspaceCreateFence =>
+  createStateOf(answer);
 
 /**
  * What makes a create idempotent: the key Mend persisted before it asked (`idempotencyKey`), and
@@ -745,145 +596,270 @@ export interface CredentialsHome {
   readonly gid: number;
 }
 
+/**
+ * A workspace as Mend holds one between calls: its id, and nothing that acts on it. Every verb on
+ * `SealantClient` takes the id and reads or acts as the principal of the call it is passed to.
+ */
+export interface WorkspaceRef {
+  readonly id: string;
+}
+
+/** A workspace a create made: its id and name. Everything else about it is read by its id. */
+export interface CreatedWorkspace extends WorkspaceRef {
+  readonly name: string;
+}
+
+/** A session `openSession` opened: its id, its workspace, the run it records into and its mode. */
+export interface OpenedSession {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly runId: string;
+  readonly mode: SessionMode;
+}
+
+/**
+ * A run as sealant reports it: its status, and its exit code once it ended (null while it runs, or
+ * when its exit was not seen). A failed run is an answer, not an error.
+ */
+export interface PlatformRun {
+  readonly id: string;
+  readonly status: RunStatus;
+  readonly exitCode: number | null;
+  readonly errorMessage: string | null;
+}
+
+/**
+ * One command's answer (`exec`): its exit code (-1 when its exit was not seen), its whole stdout and
+ * stderr, and the run it was recorded in. A nonzero exit is data, not a failure.
+ */
+export interface WorkspaceExecReading {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly runId: string;
+}
+
+/**
+ * A person's dotfiles as `applyDotfiles` left them: every file applied, and the bootstrap
+ * (`install.sh`), when one runs, as the process `processId` of the run `runId`, which ends when it
+ * does.
+ */
+export interface DotfilesApplyReading {
+  readonly runId: string;
+  readonly bootstrap: { readonly processId: string } | null;
+}
+
+/**
+ * A workspace a dial opens forwards into: read once, as the dial's principal, for the dial's scope.
+ * Each `open` is one bounded TCP forward (`flow: "bounded"`), open in the caller's scope until it
+ * closes: it resolves only once sealant and the workspace runtime opened it, and a session-bound
+ * destination resolves only with that session's binding. `signal` gives up the open, and resets
+ * the forward once it is open; `deadlineMs` bounds the open.
+ */
+export interface WorkspaceForwardTarget {
+  readonly workspaceId: string;
+  readonly open: (
+    port: number,
+    destination: ForwardDestination,
+    options: { readonly signal: AbortSignal; readonly deadlineMs: number },
+  ) => Effect.Effect<OpenedForward, SealantPlatformError, Scope.Scope>;
+}
+
+/**
+ * Where a launch has got, in one read of its workspace: sealant's own phase (queued, building the
+ * image, booting), null when it reports none, and whether a runtime is reported yet.
+ */
+export interface LaunchProgress {
+  readonly phase: WorkspacePhase | null;
+  readonly runtimeReported: boolean;
+}
+
+/**
+ * The Sealant platform for the principal in context, every workspace, run and session named by its
+ * id. Every call runs on the process's one SDK context (`SealantSdkLayer`) as the principal's
+ * Sealant user (`ActingOwner`), at the fiber's `RequestPriority`: no client is built or kept per
+ * user. The few verbs only the SDK's Promise facade composes (a create from `CreateOptions`, an
+ * image inspection, a stop that observes what became of it, forwards and the decoded record) run
+ * on a facade built for that one call as that owner, at that priority, and closed when it ends.
+ */
 export interface SealantClientShape {
   /**
-   * `launch.idempotencyKey` makes the create idempotent for the owner on sealant's next SDK: a
-   * repeated create returns the workspace the first one made, and `findWorkspaceByKey` finds it
-   * when the answer was lost. SDK 0.37.2 ignores it (PLATFORM-FEEDBACK.md 2026-09-28).
+   * `launch.idempotencyKey` makes the create idempotent for the owner: a repeated create returns
+   * the workspace the first one made, and `findWorkspaceByKey` finds it when the answer was lost.
    */
   readonly createWorkspace: (
     options: CreateOptions,
     launch?: WorkspaceCreateLaunch,
     /**
-     * Runs beside the wait for the workspace to be ready, given its handle as soon as the control
+     * Runs beside the wait for the workspace to be ready, given its id as soon as the control
      * plane accepted the create, and is interrupted once it is ready or the create fails: what
      * lets a launch say whether the platform is still building the image or booting the executor.
      */
-    watch?: (workspace: Workspace) => Effect.Effect<void>,
-  ) => Effect.Effect<Workspace, SealantPlatformError>;
-  /** The workspace a keyed create made (`workspaceByKeyOf`); `unsupported` on SDK 0.37.2. */
+    watch?: (workspaceId: string) => Effect.Effect<void>,
+  ) => Effect.Effect<CreatedWorkspace, SealantPlatformError>;
+  /** The workspace a keyed create made (`workspaceByKeyOf`). */
   readonly findWorkspaceByKey: (key: string) => Effect.Effect<WorkspaceByKey, SealantPlatformError>;
   /**
-   * Fence a keyed create whose answer was lost (`fenceWorkspaceCreateOf`): after `cancelled`,
-   * nothing is ever made under the key. `unsupported` on every SDK so far.
+   * Fence a keyed create whose answer was lost (`workspaceCreateFenceOf`): after `cancelled`,
+   * nothing is ever made under the key.
    */
   readonly fenceWorkspaceCreate: (
     key: string,
   ) => Effect.Effect<WorkspaceCreateFence, SealantPlatformError>;
-  readonly getWorkspace: (id: string) => Effect.Effect<Workspace, SealantPlatformError>;
-  /** Runs outlive workspaces — records are replayable long after close-out. */
-  readonly getRun: (runId: string) => Effect.Effect<Run, SealantPlatformError>;
-  /** BLOCKING: resolves once the harness terminally completed. */
-  readonly runHarness: (
-    workspace: Workspace,
-    prompt: string,
-    options?: RunOptions,
-  ) => Effect.Effect<Run, SealantPlatformError>;
-  /** NON-BLOCKING: a live handle for streaming via `recordStream`. */
-  readonly startHarness: (
-    workspace: Workspace,
-    prompt: string,
-    options?: RunOptions,
-  ) => Effect.Effect<Run, SealantPlatformError>;
   /**
-   * Starts a harness in a workspace BY ID — for runs on a workspace that
-   * outlives the handle that created it (follow-ups, verification passes).
-   * Re-fetched facade handles carry no harness (PLATFORM-FEEDBACK.md), so
-   * this goes through the /effect ops and hand-assembles the run command.
+   * The workspace's status as sealant reports it now. Fails with the platform's 404
+   * (`WorkspaceNotFoundError`) for a workspace it does not know, or no longer knows.
    */
-  readonly startHarnessInWorkspace: (
+  readonly workspaceStatus: (
+    workspaceId: string,
+  ) => Effect.Effect<WorkspaceStatus, SealantPlatformError>;
+  /**
+   * Relaunch a workspace into a fresh runtime (`Workspaces.restart`) and wait until it is ready
+   * again, woken by its events.
+   */
+  readonly restartWorkspace: (workspaceId: string) => Effect.Effect<void, SealantPlatformError>;
+  /**
+   * Whether the workspace's processes can start as a person (sealant#343): `supported` only when
+   * the sealantd of the image it booted reports `exec.user`; `unknown` when sealant does not say.
+   */
+  readonly workspaceProcessUser: (
+    workspaceId: string,
+  ) => Effect.Effect<WorkspaceProcessUserCapability, SealantPlatformError>;
+  /**
+   * sealant's gateway runs the workspace's SSH sessions as root from the next session channel on
+   * (`DELETE /v1/workspaces/:id/ssh-user`, sealant#348).
+   */
+  readonly sshAsRoot: (workspaceId: string) => Effect.Effect<void, SealantPlatformError>;
+  /** A person's logins written into a home of the workspace (`POST …/credentials`, ADR 0016). */
+  readonly putCredentials: (
+    workspaceId: string,
+    options: WorkspaceCredentialsPutOptions,
+  ) => Effect.Effect<WorkspaceCredentialsPutResult, SealantPlatformError>;
+  /** A home's logins and record removed (`DELETE …/credentials`); idempotent. */
+  readonly releaseCredentials: (
+    workspaceId: string,
+    home: string,
+  ) => Effect.Effect<{ readonly released: boolean }, SealantPlatformError>;
+  /** The homes of the running executor (`GET …/credentials`). */
+  readonly listCredentials: (
+    workspaceId: string,
+  ) => Effect.Effect<ReadonlyArray<WorkspaceCredentialHome>, SealantPlatformError>;
+  /**
+   * A person's dotfiles applied as their user into their home (`workspace.dotfiles.apply`,
+   * ADR 0016 decision 11). Answers once every file is applied; the bootstrap, when one runs, ends
+   * with the run `runId` (`waitRun`).
+   */
+  readonly applyDotfiles: (
+    workspaceId: string,
+    options: WorkspaceDotfilesApplyOptions,
+  ) => Effect.Effect<DotfilesApplyReading, SealantPlatformError>;
+  /** Where a launch has got (`LaunchProgress`), in one read. */
+  readonly launchProgress: (
+    workspaceId: string,
+  ) => Effect.Effect<LaunchProgress, SealantPlatformError>;
+  /** The run as sealant reports it now. Runs outlive workspaces. */
+  readonly readRun: (runId: string) => Effect.Effect<PlatformRun, SealantPlatformError>;
+  /** BLOCKING: registers the harness run and resolves once it is completed, failed or cancelled. */
+  readonly runHarness: (
     workspaceId: string,
     harness: Harness,
     prompt: string,
-  ) => Effect.Effect<Run, SealantPlatformError>;
-  readonly waitRun: (run: Run) => Effect.Effect<Run, SealantPlatformError>;
-  /** Open an interactive PTY session in a workspace (0.7.0) — a durable platform resource. */
+    options?: RunOptions,
+  ) => Effect.Effect<PlatformRun, SealantPlatformError>;
+  /**
+   * NON-BLOCKING: registers the harness run with the command `harness` builds and answers with it
+   * at once; follow it with `recordStream`, settle it with `waitRun`.
+   */
+  readonly startHarness: (
+    workspaceId: string,
+    harness: Harness,
+    prompt: string,
+    options?: RunOptions,
+  ) => Effect.Effect<PlatformRun, SealantPlatformError>;
+  /** Waits until the run is completed, failed or cancelled (`Runs.wait`), woken by its events. */
+  readonly waitRun: (runId: string) => Effect.Effect<PlatformRun, SealantPlatformError>;
+  /** Open an interactive PTY or pipe session in a workspace — a durable platform resource. */
   readonly openSession: (
-    workspace: Workspace,
+    workspaceId: string,
     argv: ReadonlyArray<string>,
     options?: PersonSessionOptions,
-  ) => Effect.Effect<InteractiveSession, SealantPlatformError>;
+  ) => Effect.Effect<OpenedSession, SealantPlatformError>;
   /**
    * A UDP datagram pipe into the workspace, where one WS frame is exactly one datagram: one held
    * WebSocket per pipe. The target is loopback or `docker`, the workspace-scoped Docker sidecar
    * where inner compose publishes its ports. TCP goes through `openForward`.
    */
   readonly forwardUdp: (
-    workspace: Workspace,
+    workspaceId: string,
     port: number,
     host: "127.0.0.1" | "docker",
   ) => Effect.Effect<WorkspaceForward, SealantPlatformError>;
   /**
-   * One bounded TCP forward (`flow: "bounded"`), open in the caller's scope until it closes.
-   * Resolves only once sealant and the workspace runtime opened it; a session-bound destination
-   * resolves only with that session's binding. `signal` gives up the open, and resets the forward
-   * once it is open. `deadlineMs` bounds the open. UDP stays on `forward`.
+   * The workspace a dial forwards into (`WorkspaceForwardTarget`), read once for the caller's
+   * scope: its loopback attempt and a sidecar attempt after it open on the one read. Fails with
+   * the platform's 404 for a workspace sealant does not know. UDP stays on `forwardUdp`.
    */
-  readonly openForward: (
-    workspace: Workspace,
-    port: number,
-    destination: ForwardDestination,
-    options: { readonly signal: AbortSignal; readonly deadlineMs: number },
-  ) => Effect.Effect<OpenedForward, SealantPlatformError, Scope.Scope>;
+  readonly forwardTarget: (
+    workspaceId: string,
+  ) => Effect.Effect<WorkspaceForwardTarget, SealantPlatformError, Scope.Scope>;
   /**
    * Ask the platform to stop the workspace, and say what it observed (`WorkspaceStopState`). Only
    * `stopped` is a termination; anything else is watched until the platform reports one.
    */
   readonly stopWorkspace: (
-    workspace: Workspace,
+    workspaceId: string,
     options?: WorkspaceStopOptions,
   ) => Effect.Effect<WorkspaceStopAnswer, SealantPlatformError>;
   /**
-   * The executor's runtime identity (`runtimeResourceIdOf`: `launch.runtime`, else `runtime()`):
-   * what a completion attestation names. Null where the SDK cannot say (0.37.2).
+   * The executor's runtime identity (`runtimeResourceIdOf`): what a completion attestation names.
+   * Null while no runtime is launched.
    */
   readonly runtimeResourceId: (
-    workspace: Workspace,
+    workspaceId: string,
     /** Only the runtime of this launch: another launch's reads null. */
     launchId?: string,
   ) => Effect.Effect<string | null, SealantPlatformError>;
   /** Whether an executor ever ran for the workspace's current launch (`launchedRuntimeOf`). */
   readonly launchedRuntime: (
-    workspace: Workspace,
+    workspaceId: string,
   ) => Effect.Effect<LaunchedRuntime, SealantPlatformError>;
+  /** The control scope the workspace's executor mounts (`executorScopeOf`). */
+  readonly executorScope: (
+    workspaceId: string,
+  ) => Effect.Effect<ExecutorScope | null, SealantPlatformError>;
+  /** What sealant last observed of the executor's drain (`captureDrainOf`), stopping nothing. */
+  readonly captureDrain: (
+    workspaceId: string,
+  ) => Effect.Effect<WorkspaceCaptureDrainReading, SealantPlatformError>;
   /**
-   * Capture-sourced workspaces (0.31.0, sealantd ADR-0015): ship and register what the executor
-   * holds. `suspend` (a checkpoint, a mode switch) forces a small-class capture and ships the queue;
+   * Capture-sourced workspaces (sealantd ADR-0015): ship and register what the executor holds.
+   * `suspend` (a checkpoint, a mode switch) forces a small-class capture and ships the queue;
    * processes keep running. `final` is for an executor that is ending: sealantd stops admitting
    * processes, ends every managed one, snapshots the small and the bulk class, then ships until
    * nothing is pending, and says `complete: true` only when all of that happened.
-   *
-   * SDK 0.37.2's `capture.flush()` takes no kind and is the suspend kind, so a `final` request
-   * reaches the executor as a suspend flush and its answer carries no `complete`: Mend reads that
-   * as not saved (`captureSaved`), never as saved. Once the SDK takes the kind
-   * (PLATFORM-FEEDBACK.md 2026-09-27, "A final flush with a deadline"), `final` is passed through
-   * here and nowhere else changes.
    */
   readonly captureFlush: (
-    workspace: Workspace,
+    workspaceId: string,
     kind: CaptureFlushKind,
   ) => Effect.Effect<WorkspaceCaptureStatus, SealantPlatformError>;
   /**
    * Capture-sourced workspaces: the daemon's capture queue as it stands, nothing flushed and
    * nothing snapped — `pending`, what registered, and (from a daemon that reports them) a snap
    * that is failing (`lastSnapError`, `snapFailingSinceUnixMs`, `snapsFailed`), unreadable paths,
-   * a bulk build under way. Cheap: what Mend polls while a session runs.
-   *
-   * SDK 0.37.2 has no `capture.status()`: this answers null there and Mend reads nothing between
-   * flushes (PLATFORM-FEEDBACK.md 2026-09-27, "A capture status read"). sealant's next SDK adds it,
-   * and it is picked up here as it is, with nothing else changing.
+   * a bulk build under way. Cheap: what Mend polls while a session runs. Null is kept for callers
+   * that handle a platform that cannot say.
    */
   readonly captureStatus: (
-    workspace: Workspace,
+    workspaceId: string,
   ) => Effect.Effect<WorkspaceCaptureStatus | null, SealantPlatformError>;
   /**
-   * Capture-sourced workspaces (0.31.0, sealantd 0.15 `capture.replan`): the daemon asks the
-   * session channel for its plan again with no worktree named, delta-materialises the answer
-   * over its disk and captures under the answered worktree and epoch from then on. The claim
-   * hook for a standby executor; idempotent (`unchanged: true`).
+   * Capture-sourced workspaces (sealantd 0.15 `capture.replan`): the daemon asks the session
+   * channel for its plan again with no worktree named, delta-materialises the answer over its disk
+   * and captures under the answered worktree and epoch from then on. The claim hook for a standby
+   * executor; idempotent (`unchanged: true`).
    */
   readonly captureReplan: (
-    workspace: Workspace,
+    workspaceId: string,
     /**
      * The owner map the claim needs, or null for none (sealant#333): sealant refuses a standby
      * booted with another (`owner-map-mismatch`) before its daemon is reached. Absent: nothing is
@@ -892,30 +868,26 @@ export interface SealantClientShape {
     options?: { readonly expectedOwnerMap: WorkspaceCaptureOwnerMap | null },
   ) => Effect.Effect<WorkspaceCaptureReplanned, SealantPlatformError>;
   /**
-   * When the runtime itself ends this workspace's executor, whatever anyone asks
-   * (`workspace.runtimeDeadline()`, sealant's next SDK): what a planned drain ahead of the platform's
-   * cap counts back from. Null where the runtime imposes no lifetime (Docker, Kubernetes), no
-   * runtime is launched yet, or the SDK cannot say (0.37.2 — PLATFORM-FEEDBACK.md 2026-09-27,
-   * "The runtime deadline").
+   * When the runtime itself ends this workspace's executor, whatever anyone asks: what a planned
+   * drain ahead of the platform's cap counts back from. Null where the runtime imposes no lifetime
+   * (Docker, Kubernetes) or no runtime is launched yet.
    */
   readonly runtimeDeadline: (
-    workspace: Workspace,
+    workspaceId: string,
   ) => Effect.Effect<Date | null, SealantPlatformError>;
   /** The image the workspace's latest launch booted (`bootedImageOf`). */
-  readonly bootedImage: (
-    workspace: Workspace,
-  ) => Effect.Effect<string | null, SealantPlatformError>;
+  readonly bootedImage: (workspaceId: string) => Effect.Effect<string | null, SealantPlatformError>;
   /**
    * Replace a running workspace's network policy and brokered secrets ("Apply updated policy").
    * Revocations sealant holds still win over anything listed here.
    */
   readonly applyNetworkPolicy: (
-    workspace: Workspace,
+    workspaceId: string,
     options: ApplyNetworkPolicyOptions,
   ) => Effect.Effect<NetworkPolicyApplied, SealantPlatformError>;
   /** Durably revoke brokered secrets, hosts or every grant of a workspace. */
   readonly revokeAccess: (
-    workspace: Workspace,
+    workspaceId: string,
     options: RevokeAccessOptions,
   ) => Effect.Effect<AccessRevoked, SealantPlatformError>;
   /** Re-arm the workspace TTL and return the platform's exact resulting expiry. */
@@ -923,10 +895,6 @@ export interface SealantClientShape {
     workspaceId: string,
     ttlSeconds: number,
   ) => Effect.Effect<Date | null, SealantPlatformError>;
-  readonly getSession: (
-    workspace: Workspace,
-    sessionId: string,
-  ) => Effect.Effect<InteractiveSession, SealantPlatformError>;
   /** Sequence-addressed, read-only PTY output. Cursors remain decimal strings. */
   readonly sessionOutput: (
     sessionId: string,
@@ -961,6 +929,12 @@ export interface SealantClientShape {
     sessionId: string,
     options?: { readonly fromSequence?: bigint },
   ) => Stream.Stream<SessionOutputChunk, SealantPlatformError>;
+  /** Sends input to a session in one request (`Sessions.write`): keystrokes, or stdin for a pipe. */
+  readonly writeSession: (
+    workspaceId: string,
+    sessionId: string,
+    data: Uint8Array | string,
+  ) => Effect.Effect<void, SealantPlatformError>;
   /** Hangs the session up (`Sessions.close`): its process ends; its record stays. */
   readonly closeSession: (
     workspaceId: string,
@@ -977,29 +951,27 @@ export interface SealantClientShape {
     options?: PersonExecOptions,
   ) => Effect.Effect<WorkspaceExecSyncReading, SealantPlatformError>;
   /**
-   * Deterministic check run (0.5.0): commands executed verbatim, recorded
-   * into a run record like any process. The exit code is a check datum, not
-   * an error — the effect fails only when execution machinery broke.
+   * A deterministic command run (`Workspaces.exec`), recorded into a run record like any process,
+   * answered with its whole output once the run settled. The exit code is a check datum, not an
+   * error — the effect fails only when execution machinery broke (`exec_failed`).
    */
   readonly exec: (
-    workspace: Workspace,
+    workspaceId: string,
     argv: readonly string[],
     options?: PersonExecOptions,
-  ) => Effect.Effect<WorkspaceExecResult, SealantPlatformError>;
+  ) => Effect.Effect<WorkspaceExecReading, SealantPlatformError>;
   /**
    * Point a standby workspace's working directory (or a bindable extra mount) at one
    * subdirectory of its root (Mend ADR-0001, sealantd ADR-0014). Waits for the workspace to be
    * ready first: the daemon applies the bind over its control connection.
    */
   readonly bindWorkspace: (
-    workspace: Workspace,
+    workspaceId: string,
     options: WorkspaceBindOptions,
   ) => Effect.Effect<ReadonlyArray<WorkspaceBind>, SealantPlatformError>;
   /**
-   * The committed diff between two shas, read from git in the workspace — the
-   * source of truth for what a change contains. Mend prefers this to the
-   * recording-derived `runChanges` diff, which today comes up empty because
-   * the runtime is not recording file-change events (PLATFORM-FEEDBACK.md).
+   * The committed diff between two shas, read from git in the workspace — the source of truth for
+   * what a change contains.
    */
   readonly diffCommits: (
     workspaceId: string,
@@ -1017,36 +989,46 @@ export interface SealantClientShape {
     SealantPlatformError
   >;
   /**
-   * Inference on connected accounts (0.5.0): server-side via the official
-   * agent SDKs; the tool loop is caller-executed via `sessionId`.
+   * Inference on connected accounts: server-side via the official agent SDKs; the tool loop is
+   * caller-executed via `sessionId`.
    */
   readonly inferenceRespond: (
     options: InferenceRespondOptions | InferenceContinueOptions,
   ) => Effect.Effect<InferenceResponse, SealantPlatformError>;
   /** The record's live event stream — typed entries, resumable for crash-resume. */
   readonly recordStream: (
-    run: Run,
+    runId: string,
     options?: { readonly from?: bigint },
   ) => Stream.Stream<TimelineEntry, SealantPlatformError>;
   /** The full timeline as recorded so far — ends at the record's end, never waits for more. */
   readonly recordTimeline: (
-    run: Run,
+    runId: string,
     options?: { readonly from?: bigint },
   ) => Stream.Stream<TimelineEntry, SealantPlatformError>;
   /** The terminal commands the run executed, reconstructed by the platform. */
-  readonly recordCommands: (run: Run) => Effect.Effect<readonly RunCommand[], SealantPlatformError>;
+  readonly recordCommands: (
+    runId: string,
+  ) => Effect.Effect<readonly RunCommand[], SealantPlatformError>;
   /**
-   * Byte-exact scrollback for one process's output stream, concatenated.
-   * "pty" is served by the control plane but missing from the SDK's
-   * IoStream type (PLATFORM-FEEDBACK.md 2026-08-09) — verified live.
+   * A run's record read whole for an audit: the commands it ran, their transcript, and what the
+   * record may have lost. One read of the record; any part that cannot be read fails it.
    */
+  readonly recordAudit: (runId: string) => Effect.Effect<
+    {
+      readonly commands: ReadonlyArray<RunCommand>;
+      readonly transcript: string;
+      readonly loss: LossReport;
+    },
+    SealantPlatformError
+  >;
+  /** Byte-exact scrollback for one process's output stream (`GET /v1/runs/:id/scrollback`). */
   readonly recordScrollback: (
-    run: Run,
+    runId: string,
     processId: string,
     stream: "pty" | "stdout" | "stderr",
   ) => Effect.Effect<Uint8Array, SealantPlatformError>;
   /** The before/after of what a run changed: file list, unified diff, and whether sealant read it. */
-  readonly runChanges: (run: Run) => Effect.Effect<RunChangesReading, SealantPlatformError>;
+  readonly runChanges: (runId: string) => Effect.Effect<RunChangesReading, SealantPlatformError>;
   /** Cheap authenticated round-trip for the settings page. Never fails — the failure is the content. */
   readonly connectionCheck: () => Effect.Effect<SealantConnection>;
   /** Resolve one package against the selected workspace OS through Sealant's public API. */
@@ -1057,9 +1039,8 @@ export interface SealantClientShape {
 }
 
 /**
- * The platform for ONE principal. Which principal is the `SealantPrincipal`
- * reference in context (principal.ts); the live layer below dispatches every
- * call to the per-user client `SealantClients` holds for it.
+ * The platform for whichever principal is in context: the `SealantPrincipal` reference
+ * (principal.ts), read at each call, so one layer serves every request and every session fiber.
  */
 export class SealantClient extends Context.Service<SealantClient, SealantClientShape>()(
   "@mend/sealant/SealantClient",
@@ -1070,10 +1051,10 @@ type SealantEnvShape = Context.Service.Shape<typeof SealantEnv>;
 const publicConfigOf = (
   env: SealantEnvShape,
   ownerUserId?: string,
-): SealantConfig & { readonly requestPriority: () => SealantRequestPriority } => ({
+  requestPriority?: SealantRequestPriority | (() => SealantRequestPriority),
+): SealantConfig => ({
   baseUrl: env.baseUrl,
-  // Older SDKs ignore this public extension. A request-time provider also covers cached handles.
-  requestPriority: sealantRequestPriority,
+  ...(requestPriority === undefined ? {} : { requestPriority }),
   // Asked, in the calling fiber, only when that fiber has no span to continue: a call outside
   // every Mend span, said once per caller so it can be named (SLNT-1404). It continues nothing.
   traceContext: strayCallContext,
@@ -1091,353 +1072,725 @@ const strayCallContext = (): undefined => {
 };
 
 /** The SDK's Effect services the adapter calls: one instance for the process, shared by every user. */
-type SdkServices = SealantApiClient | Workspaces | Sessions;
+type SdkServices = SealantApiClient | Workspaces | Runs | Sessions;
+
+type WireRun = Effect.Success<ReturnType<RunsShape["get"]>>;
+
+const toPlatformRun = (wire: WireRun): PlatformRun => ({
+  id: wire.runId,
+  status: wire.status,
+  exitCode: wire.exitCode ?? null,
+  errorMessage: wire.errorMessage ?? null,
+});
+
+/** The decoded record's polling stays out of every trace: it lasts as long as the run. */
+const recordOf = (
+  facade: Effect.Effect<Sealant, SealantPlatformError, Scope.Scope>,
+  runId: string,
+  read: (
+    record: Awaited<ReturnType<Sealant["runs"]["get"]>>["record"],
+  ) => AsyncIterable<TimelineEntry>,
+): Stream.Stream<TimelineEntry, SealantPlatformError> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const sealant = yield* facade;
+      const run = yield* wrap(() => sealant.runs.get(runId));
+      return Stream.fromAsyncIterable(read(run.record), toPlatformError);
+    }),
+  );
+
+/** The `exec`'d command's process: of the processes its run started, the first that matches. */
+const commandProcessIdOf = (
+  entries: ReadonlyArray<{
+    readonly processId?: string | undefined;
+    readonly executionId?: string | undefined;
+    readonly ref?: unknown;
+  }>,
+  runId: string,
+  executable: string,
+): string | undefined => {
+  // A process stamped with another execution is never it (SLNT-956); untagged entries count only
+  // when no entry carries this run's id.
+  const own = entries.filter((entry) => entry.executionId === runId);
+  const candidates =
+    own.length > 0 ? own : entries.filter((entry) => entry.executionId === undefined);
+  const match = candidates.find(
+    (entry) =>
+      typeof entry.ref === "object" &&
+      entry.ref !== null &&
+      Reflect.get(entry.ref, "executable") === executable,
+  );
+  return (match ?? candidates[0])?.processId;
+};
+
+const decodeBase64 = (base64: string): Uint8Array => {
+  const bytes = Buffer.from(base64, "base64");
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+};
 
 /**
- * The client for one Sealant user. Flat calls and the Effect-native verbs run on the process's one
- * SDK context (`sdk`) as `ownerUserId` (`ActingOwner`); only the stateful object model (workspace,
- * run and session handles) stays on a facade bound to the user, until Mend reads those by id.
+ * A facade acting as `ownerUserId`, at the fiber's priority (`facadeRequestPriority`), for one call:
+ * closed with the scope it is made in. Only for what the SDK composes on its facade alone.
  */
-const makeUserClient = (
+const facadeFor = (
+  env: SealantEnvShape,
+  ownerUserId: string,
+): Effect.Effect<Sealant, never, Scope.Scope> =>
+  Effect.flatMap(facadeRequestPriority, (priority) =>
+    Effect.acquireRelease(
+      Effect.sync(() => new Sealant(publicConfigOf(env, ownerUserId, priority))),
+      (client) => Effect.promise(() => client.close()),
+    ),
+  );
+
+/**
+ * The platform as the Sealant user `ownerOf` names when each call runs. Every call below runs on
+ * the process's one SDK context (`sdk`) as that owner (`ActingOwner`); `facadeFor` serves the
+ * verbs only the facade composes. Building one is a handful of closures: nothing is opened.
+ */
+const makeClient = (
   env: SealantEnvShape,
   sdk: Context.Context<SdkServices>,
-  ownerUserId: string,
-): Effect.Effect<UserClient, never, Scope.Scope> =>
-  Effect.gen(function* () {
-    // The facade, for the stateful object model.
-    const sealant = yield* Effect.acquireRelease(
-      Effect.sync(() => new Sealant(publicConfigOf(env, ownerUserId))),
-      (client) => Effect.promise(() => client.close()),
+  ownerOf: Effect.Effect<string, SealantPlatformError>,
+  features: () => Effect.Effect<SealantFeatures, SealantPlatformError>,
+): SealantClientShape => {
+  /** An SDK effect run on the shared services as the owner, its failure in Mend's words. */
+  const asOwner = <A, E, R>(
+    run: (ownerUserId: string) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, SealantPlatformError, Exclude<R, SdkServices>> =>
+    Effect.flatMap(ownerOf, (ownerUserId) =>
+      run(ownerUserId).pipe(
+        Effect.mapError(toPlatformError),
+        Effect.provideService(ActingOwner, ownerUserId),
+        Effect.provideContext(sdk),
+      ),
     );
-    /** An SDK effect run on the shared services as this user. */
-    const asOwner = <A, E>(effect: Effect.Effect<A, E, SdkServices>): Effect.Effect<A, E> =>
-      effect.pipe(Effect.provideService(ActingOwner, ownerUserId), Effect.provideContext(sdk));
-    const apiContext = sdk;
 
-    const createWorkspace = Effect.fn("SealantClient.createWorkspace")((
-      options: CreateOptions,
-      launch?: WorkspaceCreateLaunch,
-      watch?: (workspace: Workspace) => Effect.Effect<void>,
-    ) => {
-      // SDK 0.37.2 builds its request field by field and drops both; sealant's next SDK sends them.
-      // `credentialsHome` (sealant 0.39): the launcher's logins written into their own home, owned
-      // by the uid their user will have, instead of `$HOME` and the environment.
-      const keyed: CreateOptions & {
-        readonly idempotencyKey?: string;
-        readonly launchId?: string;
-      } =
-        launch === undefined
-          ? options
-          : {
-              ...options,
-              idempotencyKey: launch.idempotencyKey,
-              ...(launch.launchId === undefined ? {} : { launchId: launch.launchId }),
-              ...(launch.credentialsHome === undefined
-                ? {}
-                : { credentialsHome: launch.credentialsHome }),
-              ...(launch.sshAsOwner === true ? { sshAsOwner: true } : {}),
-            };
-      // The SDK's own `create` is `create({ wait: false })` followed by `ready()` on the handle
-      // (whose readiness timeout still stops an abandoned launch). Split here so `POST /v1/workspaces`
-      // carries the launch trace into sealant's build and boot while `ready()`'s `GET /v1/workspaces/:id`
-      // polling stays untraced (SLNT-1438), and so `watch` can observe the handle as it boots.
-      return wrap(() => sealant.workspaces.create({ ...keyed, wait: false })).pipe(
+  /** A read of the workspace as the owner (`Workspaces.get`). */
+  const details = (workspaceId: string) =>
+    asOwner(() => Effect.flatMap(Workspaces, (workspaces) => workspaces.get(workspaceId)));
+
+  /** A facade call as the owner: the facade is closed once `use` ends. */
+  const onFacade = <A>(
+    use: (sealant: Sealant) => Effect.Effect<A, SealantPlatformError, Scope.Scope>,
+  ): Effect.Effect<A, SealantPlatformError> =>
+    Effect.flatMap(ownerOf, (ownerUserId) =>
+      Effect.scoped(Effect.flatMap(facadeFor(env, ownerUserId), use)),
+    );
+
+  /**
+   * A process asked for as a Linux user is asked only of a control plane that reports the as-user
+   * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
+   */
+  const requireProcessUserRoutes = (user: string) =>
+    features().pipe(
+      Effect.map((answer) => answer.processUserRoutes),
+      Effect.orElseSucceed(() => false),
+      Effect.flatMap((supported) =>
+        supported
+          ? Effect.void
+          : Effect.fail(
+              platformFailure(
+                "user-unsupported",
+                `This control plane cannot start a process as the Linux user '${user}' (it does not report the feature, or could not be asked); nothing was sent.`,
+              ),
+            ),
+      ),
+    );
+
+  const createWorkspace = Effect.fn("SealantClient.createWorkspace")((
+    options: CreateOptions,
+    launch?: WorkspaceCreateLaunch,
+    watch?: (workspaceId: string) => Effect.Effect<void>,
+  ) => {
+    // `credentialsHome` (sealant 0.39): the launcher's logins written into their own home, owned
+    // by the uid their user will have, instead of `$HOME` and the environment.
+    const keyed: CreateOptions =
+      launch === undefined
+        ? options
+        : {
+            ...options,
+            idempotencyKey: launch.idempotencyKey,
+            ...(launch.launchId === undefined ? {} : { launchId: launch.launchId }),
+            ...(launch.credentialsHome === undefined
+              ? {}
+              : { credentialsHome: launch.credentialsHome }),
+            ...(launch.sshAsOwner === true ? { sshAsOwner: true } : {}),
+          };
+    // Only the facade turns `CreateOptions` into a create request, so the create and its wait run
+    // on a facade made for them. `create({ wait: false })` then `ready()` on its handle, whose
+    // readiness bound still stops an abandoned launch: split so `POST /v1/workspaces` carries the
+    // launch trace into sealant's build and boot while the readiness reads stay untraced
+    // (SLNT-1438), and so `watch` can say how the launch is going as it boots.
+    return onFacade((sealant) =>
+      wrap(() => sealant.workspaces.create({ ...keyed, wait: false })).pipe(
         Effect.flatMap((workspace) => {
           const waitReady = wrap(() => workspace.ready()).pipe(untraced);
-          if (watch === undefined) return waitReady;
+          const created: CreatedWorkspace = { id: workspace.id, name: workspace.name };
+          if (watch === undefined) return Effect.as(waitReady, created);
           return Effect.gen(function* () {
             const watcher = yield* Effect.forkChild(
-              watch(workspace).pipe(withSealantRequestPriority("normal")),
+              watch(workspace.id).pipe(withSealantRequestPriority("normal")),
             );
-            return yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
+            yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
+            return created;
           });
         }),
-        Effect.mapError(imageBuildFailure),
-      );
-    });
+      ),
+    ).pipe(Effect.mapError(imageBuildFailure));
+  });
 
-    const findWorkspaceByKey = Effect.fn("SealantClient.findWorkspaceByKey")((key: string) =>
-      workspaceByKeyOf(sealant.workspaces, key),
+  const findWorkspaceByKey = Effect.fn("SealantClient.findWorkspaceByKey")((key: string) =>
+    asOwner((ownerUserId) => getWorkspaceCreateOp(key, ownerUserId)).pipe(
+      Effect.map(workspaceByKeyOf),
+    ),
+  );
+
+  const fenceWorkspaceCreate = (key: string) =>
+    asOwner((ownerUserId) => cancelWorkspaceCreateOp(key, { ownerUserId })).pipe(
+      Effect.map(workspaceCreateFenceOf),
     );
 
-    const fenceWorkspaceCreate = (key: string) => fenceWorkspaceCreateOf(sealant.workspaces, key);
+  const workspaceStatus = Effect.fn("SealantClient.workspaceStatus")((workspaceId: string) =>
+    details(workspaceId).pipe(Effect.map((read): WorkspaceStatus => read.status)),
+  );
 
-    const getWorkspace = Effect.fn("SealantClient.getWorkspace")((id: string) =>
-      wrap(() => sealant.workspaces.get(id)),
+  const restartWorkspace = Effect.fn("SealantClient.restartWorkspace")((workspaceId: string) =>
+    asOwner(() =>
+      Effect.flatMap(Workspaces, (workspaces) =>
+        workspaces
+          .restart(workspaceId)
+          .pipe(Effect.andThen(workspaces.waitReady(workspaceId).pipe(untraced))),
+      ),
+    ).pipe(Effect.asVoid),
+  );
+
+  const workspaceProcessUser = (workspaceId: string) =>
+    details(workspaceId).pipe(
+      Effect.map((read): WorkspaceProcessUserCapability => read.processUser ?? "unknown"),
     );
 
-    const getRun = Effect.fn("SealantClient.getRun")((runId: string) =>
-      wrap(() => sealant.runs.get(runId)),
+  const sshAsRoot = (workspaceId: string) =>
+    asOwner((ownerUserId) => clearWorkspaceSshUserOp(workspaceId, { ownerUserId })).pipe(
+      Effect.asVoid,
     );
 
-    const runHarness = Effect.fn("SealantClient.runHarness")(
-      (workspace: Workspace, prompt: string, options?: RunOptions) =>
-        wrap(() => workspace.harness.run(prompt, options)),
+  // A person's credential homes and dotfiles are composed on the facade alone (the placement
+  // receipts, the feature checks, the apply's wait for its files): one facade per call.
+  const putCredentials = Effect.fn("SealantClient.putCredentials")(
+    (workspaceId: string, options: WorkspaceCredentialsPutOptions) =>
+      onFacade((sealant) =>
+        wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.put(options)),
+      ),
+  );
+
+  const releaseCredentials = (workspaceId: string, home: string) =>
+    onFacade((sealant) =>
+      wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.release(home)),
     );
 
-    const startHarness = Effect.fn("SealantClient.startHarness")(
-      (workspace: Workspace, prompt: string, options?: RunOptions) =>
-        wrap(() => workspace.harness.start(prompt, options)),
+  const listCredentials = (workspaceId: string) =>
+    onFacade((sealant) =>
+      wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.list()),
     );
 
-    const waitRun = Effect.fn("SealantClient.waitRun")((run: Run) => wrap(() => run.wait()));
-
-    // A process asked for as a user starts as that user (the SDK refuses where it cannot, before
-    // anything starts), never as root in its place.
-    const openSession = Effect.fn("SealantClient.openSession")(
-      (workspace: Workspace, argv: ReadonlyArray<string>, options?: PersonSessionOptions) =>
-        withProcessUser(options, (sdkOptions) =>
-          wrap(() => workspace.sessions.open(argv, sdkOptions)),
-        ).pipe(Effect.mapError(personProcessRefusal)),
-    );
-
-    const forwardUdp = (workspace: Workspace, port: number, host: "127.0.0.1" | "docker") =>
-      wrap(() => workspace.forward(port, { host, protocol: "udp" }));
-
-    const openForward = Effect.fn("SealantClient.openForward")(
-      (
-        workspace: Workspace,
-        port: number,
-        destination: ForwardDestination,
-        options: { readonly signal: AbortSignal; readonly deadlineMs: number },
-      ) => openWorkspaceForward(workspace, port, destination, options, toPlatformError),
-    );
-
-    // SDK 0.37.2 resolves `stop()` with nothing; sealant's next SDK resolves what it observed. Both
-    // are read through `workspaceStopStateOf`, so the newer answer needs no change here.
-    const stopWorkspace = Effect.fn("SealantClient.stopWorkspace")(
-      (workspace: Workspace, options?: WorkspaceStopOptions) =>
-        wrap(() => stopWith(workspace, options)).pipe(Effect.map(workspaceStopAnswerOf)),
-    );
-
-    const captureFlush = (workspace: Workspace, kind: CaptureFlushKind) =>
-      wrap(() => workspace.capture.flush({ kind }));
-
-    const captureStatus = Effect.fn("SealantClient.captureStatus")((workspace: Workspace) =>
-      captureStatusOf(workspace),
-    );
-
-    const runtimeDeadline = (workspace: Workspace) => runtimeDeadlineOf(workspace);
-
-    const bootedImage = (workspace: Workspace) => bootedImageOf(workspace);
-
-    const runtimeResourceId = (workspace: Workspace, launchId?: string) =>
-      runtimeResourceIdOf(workspace, launchId);
-
-    const launchedRuntime = (workspace: Workspace) => launchedRuntimeOf(workspace);
-
-    const captureReplan = (
-      workspace: Workspace,
-      options?: { readonly expectedOwnerMap: WorkspaceCaptureOwnerMap | null },
-    ) => wrap(() => workspace.capture.replan(options));
-
-    const applyNetworkPolicy = (workspace: Workspace, options: ApplyNetworkPolicyOptions) =>
-      wrap(() => workspace.applyNetworkPolicy(options));
-
-    const revokeAccess = (workspace: Workspace, options: RevokeAccessOptions) =>
-      wrap(() => workspace.revokeAccess(options));
-
-    const expireWorkspace = Effect.fn("SealantClient.expireWorkspace")(
-      (workspaceId: string, ttlSeconds: number) =>
-        expireWorkspaceOp(workspaceId, { ownerUserId, ttlSeconds }).pipe(
-          Effect.provideContext(apiContext),
-          Effect.mapError(toPlatformError),
-          Effect.flatMap(({ expiresAt }) => {
-            if (expiresAt === null) return Effect.succeed(null);
-            return Effect.try({
-              try: () => {
-                const parsed = new Date(expiresAt);
-                if (Number.isNaN(parsed.getTime())) {
-                  throw new Error(`Sealant returned an invalid workspace expiry: ${expiresAt}`);
-                }
-                return parsed;
-              },
-              catch: toPlatformError,
-            });
+  // The bootstrap ends with its run, which `waitRun` follows on the shared services: the facade
+  // is closed once every file is applied.
+  const applyDotfiles = Effect.fn("SealantClient.applyDotfiles")(
+    (workspaceId: string, options: WorkspaceDotfilesApplyOptions) =>
+      onFacade((sealant) =>
+        wrap(async () => (await sealant.workspaces.get(workspaceId)).dotfiles.apply(options)),
+      ).pipe(
+        Effect.map(
+          (applied): DotfilesApplyReading => ({
+            runId: applied.runId,
+            bootstrap:
+              applied.bootstrap === null ? null : { processId: applied.bootstrap.processId },
           }),
         ),
+      ),
+  );
+
+  const launchProgress = (workspaceId: string) =>
+    details(workspaceId).pipe(
+      Effect.map(
+        (read): LaunchProgress => ({
+          phase: workspacePhaseOf(read),
+          runtimeReported: read.runtime !== undefined,
+        }),
+      ),
     );
 
-    const getSession = Effect.fn("SealantClient.getSession")(
-      (workspace: Workspace, sessionId: string) => wrap(() => workspace.sessions.get(sessionId)),
-    );
+  const readRun = Effect.fn("SealantClient.readRun")((runId: string) =>
+    asOwner(() => Effect.flatMap(Runs, (runs) => runs.get(runId))).pipe(Effect.map(toPlatformRun)),
+  );
 
-    const sessionOutput = Effect.fn("SealantClient.sessionOutput")(
-      (sessionId: string, options: { readonly from: string; readonly limit: string }) =>
-        getSessionOutputOp(sessionId, { ownerUserId, ...options }).pipe(
-          Effect.provideContext(apiContext),
-          Effect.mapError(toPlatformError),
-        ),
-    );
+  // The facade's own `run.wait()` gives up after 30 minutes; so does this.
+  const waitRun = Effect.fn("SealantClient.waitRun")((runId: string) =>
+    asOwner(() => Effect.flatMap(Runs, (runs) => runs.wait(runId, { timeout: "30 minutes" }))).pipe(
+      Effect.map(toPlatformRun),
+    ),
+  );
 
-    // No idempotency on this path: `attemptId` is a workspace-attempt FK,
-    // not a client key, and the wire op carries no idempotency header —
-    // callers dedupe upstream (Mend routes each comment exactly once).
-    const startHarnessInWorkspace = Effect.fn("SealantClient.startHarnessInWorkspace")(function* (
-      workspaceId: string,
-      harness: Harness,
-      prompt: string,
-    ) {
-      const wire = yield* createRunOp({
+  // No idempotency on this path: the wire op carries no idempotency header — callers dedupe
+  // upstream (Mend routes each comment exactly once).
+  const startHarness = Effect.fn("SealantClient.startHarness")((
+    workspaceId: string,
+    harness: Harness,
+    prompt: string,
+    options?: RunOptions,
+  ) => {
+    const command = harness.buildRunCommand(prompt);
+    return asOwner((ownerUserId) =>
+      createRunOp({
         workspaceId,
         harnessId: harness.id,
         ownerUserId,
         mode: "one-shot",
         prompt,
-        command: harness.buildRunCommand(prompt),
-      }).pipe(Effect.provideContext(apiContext), Effect.mapError(toPlatformError));
-      // The facade's run handle carries the record surface and wait().
-      return yield* wrap(() => sealant.runs.get(wire.runId));
+        command: { executable: command.executable, args: [...command.args] },
+        ...(options?.metadata === undefined ? {} : { metadata: { ...options.metadata } }),
+      }),
+    ).pipe(Effect.map(toPlatformRun));
+  });
+
+  const runHarness = Effect.fn("SealantClient.runHarness")(
+    (workspaceId: string, harness: Harness, prompt: string, options?: RunOptions) =>
+      startHarness(workspaceId, harness, prompt, options).pipe(
+        Effect.flatMap((run) => waitRun(run.id)),
+      ),
+  );
+
+  // A process asked for as a user starts as that user (sealant refuses where it cannot, before
+  // anything starts), never as root in its place.
+  const openSession = Effect.fn("SealantClient.openSession")(
+    (workspaceId: string, argv: ReadonlyArray<string>, options?: PersonSessionOptions) =>
+      withProcessUser(options, (sdkOptions) => {
+        const request = {
+          workspaceId,
+          argv: [...argv],
+          ...(sdkOptions?.cwd === undefined ? {} : { cwd: sdkOptions.cwd }),
+          ...(sdkOptions?.env === undefined ? {} : { env: sdkOptions.env }),
+          ...(sdkOptions?.cols === undefined ? {} : { cols: sdkOptions.cols }),
+          ...(sdkOptions?.rows === undefined ? {} : { rows: sdkOptions.rows }),
+          ...(sdkOptions?.term === undefined ? {} : { term: sdkOptions.term }),
+          ...(sdkOptions?.mode === undefined ? {} : { mode: sdkOptions.mode }),
+          ...(sdkOptions?.metadata === undefined ? {} : { metadata: { ...sdkOptions.metadata } }),
+        };
+        const user = sdkOptions?.user;
+        const opened =
+          user === undefined
+            ? asOwner(() => Effect.flatMap(Sessions, (sessions) => sessions.open(request)))
+            : requireProcessUserRoutes(user).pipe(
+                Effect.andThen(
+                  asOwner(() =>
+                    Effect.flatMap(Sessions, (sessions) =>
+                      sessions.openAsUser({ ...request, user }),
+                    ),
+                  ),
+                ),
+              );
+        return opened.pipe(
+          Effect.map(
+            (wire): OpenedSession => ({
+              id: wire.sessionId,
+              workspaceId: wire.workspaceId,
+              runId: wire.runId,
+              mode: wire.mode ?? request.mode ?? "pty",
+            }),
+          ),
+        );
+      }).pipe(Effect.mapError(personProcessRefusal)),
+  );
+
+  // The forward's own socket outlives this call: its facade is closed once the forward ends.
+  const forwardUdp = (workspaceId: string, port: number, host: "127.0.0.1" | "docker") =>
+    Effect.gen(function* () {
+      const ownerUserId = yield* ownerOf;
+      const priority = yield* facadeRequestPriority;
+      const sealant = new Sealant(publicConfigOf(env, ownerUserId, priority));
+      const close = () => {
+        sealant.close().catch(() => undefined);
+      };
+      return yield* wrap(async () => {
+        const workspace = await sealant.workspaces.get(workspaceId);
+        return workspace.forward(port, { host, protocol: "udp" });
+      }).pipe(
+        Effect.tap((forward) =>
+          Effect.sync(() => {
+            forward.closed.then(close, close);
+          }),
+        ),
+        Effect.tapError(() => Effect.sync(close)),
+      );
     });
 
-    // The workspace places the session for the caller rule (`byWorkspaceCreator`); sealant needs
-    // only the session's id.
-    const sessionStatus = Effect.fn("SealantClient.sessionStatus")(
-      (_workspaceId: string, sessionId: string) =>
-        asOwner(Effect.flatMap(Sessions, (sessions) => sessions.get(sessionId))).pipe(
-          Effect.mapError(toPlatformError),
-        ),
+  // Forwards are composed on the facade alone: one facade and one read per dial, closed with the
+  // caller's scope, after every forward opened on it.
+  const forwardTarget = Effect.fn("SealantClient.forwardTarget")(function* (workspaceId: string) {
+    const sealant = yield* facadeFor(env, yield* ownerOf);
+    const workspace = yield* wrap(() => sealant.workspaces.get(workspaceId));
+    return {
+      workspaceId,
+      open: (port, destination, options) =>
+        openWorkspaceForward(workspace, port, destination, options, toPlatformError),
+    } satisfies WorkspaceForwardTarget;
+  });
+
+  // The facade's stop waits for the runtime to go and reads what became of the drain.
+  const stopWorkspace = Effect.fn("SealantClient.stopWorkspace")(
+    (workspaceId: string, options?: WorkspaceStopOptions) =>
+      onFacade((sealant) =>
+        wrap(async () => stopWith(await sealant.workspaces.get(workspaceId), options)),
+      ).pipe(Effect.map(workspaceStopAnswerOf)),
+  );
+
+  const captureFlush = (workspaceId: string, kind: CaptureFlushKind) =>
+    asOwner((ownerUserId) => flushWorkspaceCaptureOp(workspaceId, { ownerUserId, kind })).pipe(
+      Effect.flatMap(captureStatusOf),
     );
 
-    const attachSession = (
-      _workspaceId: string,
-      sessionId: string,
-      options?: { readonly fromSequence?: bigint },
-    ) =>
+  const captureStatus = Effect.fn("SealantClient.captureStatus")((workspaceId: string) =>
+    asOwner((ownerUserId) => getWorkspaceCaptureStatusOp(workspaceId, { ownerUserId })).pipe(
+      Effect.flatMap(captureStatusOf),
+    ),
+  );
+
+  const captureReplan = (
+    workspaceId: string,
+    options?: { readonly expectedOwnerMap: WorkspaceCaptureOwnerMap | null },
+  ) => {
+    const expected = options?.expectedOwnerMap;
+    return asOwner((ownerUserId) =>
+      replanWorkspaceCaptureOp(workspaceId, {
+        ownerUserId,
+        ...(expected === undefined
+          ? {}
+          : {
+              expectedOwnerMap:
+                expected === null
+                  ? null
+                  : {
+                      gid: expected.gid,
+                      worktreeUid: expected.worktreeUid,
+                      people: expected.people.map(({ id, uid }) => ({ id, uid })),
+                    },
+            }),
+      }),
+    ).pipe(
+      Effect.map(
+        (result): WorkspaceCaptureReplanned => ({
+          worktreeId: result.worktreeId,
+          epoch: result.epoch,
+          ...(result.headN === undefined ? {} : { headN: result.headN }),
+          ...(result.headCaptureId === undefined ? {} : { headCaptureId: result.headCaptureId }),
+          filesWritten: result.filesWritten,
+          bytesWritten: result.bytesWritten,
+          filesSkipped: result.filesSkipped,
+          bytesSkipped: result.bytesSkipped,
+          removed: result.removed,
+          unchanged: result.unchanged,
+          ...(result.controlScope === undefined ? {} : { controlScope: result.controlScope }),
+        }),
+      ),
+    );
+  };
+
+  const applyNetworkPolicy = (workspaceId: string, options: ApplyNetworkPolicyOptions) =>
+    asOwner((ownerUserId) =>
+      applyWorkspaceNetworkPolicyOp(workspaceId, {
+        ownerUserId,
+        networkPolicy: options.networkPolicy,
+        ...(options.brokeredSecrets === undefined
+          ? {}
+          : { brokeredSecrets: options.brokeredSecrets }),
+        ...(options.brokeredSecretValues === undefined
+          ? {}
+          : { brokeredSecretValues: options.brokeredSecretValues }),
+      }),
+    ).pipe(
+      Effect.map(
+        (answered): NetworkPolicyApplied => ({
+          policyHash: answered.policyHash,
+          revocationWatermark: answered.revocationWatermark,
+          enforcement: answered.enforcement,
+          ...(answered.closed === undefined ? {} : { closed: answered.closed }),
+        }),
+      ),
+    );
+
+  const revokeAccess = (workspaceId: string, options: RevokeAccessOptions) => {
+    const secretIds = options.secretIds ?? [];
+    const hosts = options.hosts ?? [];
+    if (secretIds.length === 0 && hosts.length === 0 && options.all !== true) {
+      // The control plane's words for the same refusal, said before anything is sent.
+      return Effect.fail(
+        platformFailure(
+          "invalid_revocation",
+          "workspace.revokeAccess was rejected: revocation: name secretIds, hosts or all",
+        ),
+      );
+    }
+    return asOwner((ownerUserId) =>
+      revokeWorkspaceAccessOp(workspaceId, {
+        ownerUserId,
+        ...(secretIds.length === 0 ? {} : { secretIds: [...secretIds] }),
+        ...(hosts.length === 0 ? {} : { hosts: [...hosts] }),
+        ...(options.all === true ? { all: true } : {}),
+      }),
+    ).pipe(
+      Effect.map(
+        (answered): AccessRevoked => ({
+          revocationWatermark: answered.revocationWatermark,
+          enforcement: answered.enforcement,
+          ...(answered.closed === undefined ? {} : { closed: answered.closed }),
+        }),
+      ),
+    );
+  };
+
+  const expireWorkspace = Effect.fn("SealantClient.expireWorkspace")(
+    (workspaceId: string, ttlSeconds: number) =>
+      asOwner((ownerUserId) => expireWorkspaceOp(workspaceId, { ownerUserId, ttlSeconds })).pipe(
+        Effect.flatMap(({ expiresAt }) => {
+          if (expiresAt === null) return Effect.succeed(null);
+          return Effect.try({
+            try: () => {
+              const parsed = new Date(expiresAt);
+              if (Number.isNaN(parsed.getTime())) {
+                throw new Error(`Sealant returned an invalid workspace expiry: ${expiresAt}`);
+              }
+              return parsed;
+            },
+            catch: toPlatformError,
+          });
+        }),
+      ),
+  );
+
+  const sessionOutput = Effect.fn("SealantClient.sessionOutput")(
+    (sessionId: string, options: { readonly from: string; readonly limit: string }) =>
+      asOwner((ownerUserId) => getSessionOutputOp(sessionId, { ownerUserId, ...options })),
+  );
+
+  // The workspace places the session for the caller rule (`byWorkspaceCreator`); sealant needs
+  // only the session's id.
+  const sessionStatus = Effect.fn("SealantClient.sessionStatus")(
+    (_workspaceId: string, sessionId: string) =>
+      asOwner(() => Effect.flatMap(Sessions, (sessions) => sessions.get(sessionId))),
+  );
+
+  const attachSession = (
+    _workspaceId: string,
+    sessionId: string,
+    options?: { readonly fromSequence?: bigint },
+  ) =>
+    Effect.flatMap(ownerOf, (ownerUserId) =>
       Effect.flatMap(Sessions, (sessions) =>
         sessions.attach(sessionId, {
           ownerUserId,
           ...(options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence }),
         }),
-      ).pipe(Effect.provideContext(sdk), Effect.withSpan("SealantClient.attachSession"));
+      ).pipe(Effect.provideContext(sdk)),
+    ).pipe(Effect.withSpan("SealantClient.attachSession"));
 
-    const sessionOutputStream = (
-      _workspaceId: string,
-      sessionId: string,
-      options?: { readonly fromSequence?: bigint },
-    ): Stream.Stream<SessionOutputChunk, SealantPlatformError> =>
-      Stream.unwrap(
-        Effect.map(Sessions, (sessions) =>
-          sessions.output(
-            sessionId,
-            options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence },
+  const sessionOutputStream = (
+    _workspaceId: string,
+    sessionId: string,
+    options?: { readonly fromSequence?: bigint },
+  ): Stream.Stream<SessionOutputChunk, SealantPlatformError> =>
+    Stream.unwrap(
+      Effect.map(ownerOf, (ownerUserId) =>
+        Stream.unwrap(
+          Effect.map(Sessions, (sessions) =>
+            sessions.output(
+              sessionId,
+              options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence },
+            ),
           ),
+        ).pipe(
+          Stream.mapError(
+            (error) =>
+              new SealantPlatformError({
+                code: error._tag,
+                status: error.status ?? null,
+                message: error.message,
+                cause: error,
+              }),
+          ),
+          Stream.provideService(ActingOwner, ownerUserId),
+          Stream.provideContext(sdk),
         ),
-      ).pipe(
-        Stream.mapError(
-          (error) =>
-            new SealantPlatformError({
-              code: error._tag,
-              status: error.status ?? null,
-              message: error.message,
-              cause: error,
-            }),
-        ),
-        Stream.provideService(ActingOwner, ownerUserId),
-        Stream.provideContext(sdk),
-      );
-
-    const closeSession = Effect.fn("SealantClient.closeSession")(
-      (_workspaceId: string, sessionId: string) =>
-        asOwner(Effect.flatMap(Sessions, (sessions) => sessions.close(sessionId))).pipe(
-          Effect.asVoid,
-          Effect.mapError(toPlatformError),
-        ),
+      ),
     );
 
-    const execSync = Effect.fn("SealantClient.execSync")(function* (
-      workspaceId: string,
-      argv: readonly string[],
-      options?: PersonExecOptions,
-    ) {
+  const writeSession = Effect.fn("SealantClient.writeSession")(
+    (_workspaceId: string, sessionId: string, data: Uint8Array | string) =>
+      asOwner(() => Effect.flatMap(Sessions, (sessions) => sessions.write(sessionId, data))),
+  );
+
+  const closeSession = Effect.fn("SealantClient.closeSession")(
+    (_workspaceId: string, sessionId: string) =>
+      asOwner(() => Effect.flatMap(Sessions, (sessions) => sessions.close(sessionId))).pipe(
+        Effect.asVoid,
+      ),
+  );
+
+  const execSync = Effect.fn("SealantClient.execSync")(function* (
+    workspaceId: string,
+    argv: readonly string[],
+    options?: PersonExecOptions,
+  ) {
+    const [executable, ...args] = argv;
+    if (executable === undefined || executable === "") {
+      return yield* platformFailure("invalid_argv", "execSync needs at least the executable.");
+    }
+    const commands = [
+      { executable, args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) },
+    ];
+    const user = options?.user;
+    const answered = yield* asOwner(() =>
+      Effect.flatMap(Workspaces, (workspaces) =>
+        user === undefined
+          ? workspaces.execSync(workspaceId, { commands })
+          : workspaces.execSyncAsUser(workspaceId, { commands, user: user.name }),
+      ),
+    ).pipe(Effect.mapError(personProcessRefusal));
+    // As for `exec`: a run that did not complete means its exit code cannot be trusted.
+    if (answered.run.status !== "completed") {
+      return yield* platformFailure(
+        "exec_failed",
+        `Workspace exec run ${answered.run.runId} did not complete: ${answered.run.errorMessage ?? `it is ${answered.run.status}`}`,
+      );
+    }
+    const [result] = answered.results;
+    return {
+      exitCode: result?.exitCode ?? null,
+      stdout: result?.stdout ?? "",
+      stderr: result?.stderr ?? "",
+      truncated: result?.truncated ?? false,
+      runId: answered.run.runId,
+    } satisfies WorkspaceExecSyncReading;
+  });
+
+  /** One output stream of the exec'd process, whole, as text. */
+  const scrollbackText = (runId: string, processId: string, stream: "stdout" | "stderr") =>
+    asOwner((ownerUserId) => getRunScrollbackOp(runId, { ownerUserId, processId, stream })).pipe(
+      Effect.map((response) => Buffer.from(response.contentBase64, "base64").toString("utf8")),
+    );
+
+  // One recorded run per command, settled by `Runs.wait` (woken by the run's events), then its
+  // process's whole output read from the record. Untraced so setup commands never fill a launch
+  // trace with their reads (SLNT-1438): every caller wraps its own work in a named Mend span.
+  const exec = (workspaceId: string, argv: readonly string[], options?: PersonExecOptions) =>
+    Effect.gen(function* () {
       const [executable, ...args] = argv;
       if (executable === undefined || executable === "") {
-        return yield* platformFailure("invalid_argv", "execSync needs at least the executable.");
+        return yield* platformFailure(
+          "invalid_argv",
+          "exec requires argv with at least the executable.",
+        );
       }
       const commands = [
         { executable, args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) },
       ];
       const user = options?.user;
-      const answered = yield* asOwner(
+      if (user !== undefined) yield* requireProcessUserRoutes(user.name);
+      const registered = yield* asOwner(() =>
         Effect.flatMap(Workspaces, (workspaces) =>
           user === undefined
-            ? workspaces.execSync(workspaceId, { commands })
-            : workspaces.execSyncAsUser(workspaceId, { commands, user: user.name }),
+            ? workspaces.exec(workspaceId, { commands })
+            : workspaces.execAsUser(workspaceId, { commands, user: user.name }),
         ),
-      ).pipe(Effect.mapError(toPlatformError), Effect.mapError(personProcessRefusal));
-      // As for `exec`: a run that did not complete means its exit code cannot be trusted.
-      if (answered.run.status !== "completed") {
+      );
+      const runId = registered.runId;
+      const settled = yield* waitRun(runId);
+      // "completed" means every command executed and was recorded — anything else means the
+      // machinery broke and the exit code cannot be trusted, which IS the error case.
+      if (settled.status !== "completed") {
         return yield* platformFailure(
           "exec_failed",
-          `Workspace exec run ${answered.run.runId} did not complete: ${answered.run.errorMessage ?? `it is ${answered.run.status}`}`,
+          `Workspace exec run ${runId} did not complete: ${settled.errorMessage ?? `it is ${settled.status}`}`,
         );
       }
-      const [result] = answered.results;
-      return {
-        exitCode: result?.exitCode ?? null,
-        stdout: result?.stdout ?? "",
-        stderr: result?.stderr ?? "",
-        truncated: result?.truncated ?? false,
-        runId: answered.run.runId,
-      } satisfies WorkspaceExecSyncReading;
-    });
-
-    // `workspace.exec` polls `GET /v1/runs/:runId` every 25-500 ms until the command ends:
-    // untraced so setup commands never fill a launch trace with poll spans (SLNT-1438). Every
-    // caller wraps its own work in a named Mend span (`deliver person home files`, etc.).
-    const exec = (workspace: Workspace, argv: readonly string[], options?: PersonExecOptions) => {
-      return withProcessUser(options, (sdkOptions) =>
-        wrap(() => workspace.exec(argv, sdkOptions)).pipe(untraced),
-      ).pipe(Effect.mapError(personProcessRefusal));
-    };
-    const bindWorkspace = (workspace: Workspace, options: WorkspaceBindOptions) =>
-      wrap(() => workspace.ready()).pipe(
-        untraced,
-        Effect.flatMap(() => wrap(() => workspace.bind(options))),
+      const started = yield* asOwner((ownerUserId) =>
+        getRunTimelineOp(runId, { ownerUserId, kinds: "processStarted" }),
       );
+      const processId = commandProcessIdOf(started, runId, executable);
+      // The two reads are independent: one round trip of waiting, not two.
+      const [stdout, stderr] = yield* Effect.all(
+        processId === undefined
+          ? [Effect.succeed(""), Effect.succeed("")]
+          : [
+              scrollbackText(runId, processId, "stdout"),
+              scrollbackText(runId, processId, "stderr"),
+            ],
+        { concurrency: "unbounded" },
+      );
+      return {
+        exitCode: settled.exitCode ?? -1,
+        stdout,
+        stderr,
+        runId,
+      } satisfies WorkspaceExecReading;
+    }).pipe(untraced, Effect.mapError(personProcessRefusal));
 
-    const diffCommits = Effect.fnUntraced(function* (
-      workspaceId: string,
-      base: string,
-      head: string,
-    ) {
-      const workspace = yield* wrap(() => sealant.workspaces.get(workspaceId));
-      const range = `${base}..${head}`;
-      const unified = yield* wrap(() => workspace.exec(["git", "diff", range])).pipe(untraced);
-      // `--numstat` gives exact per-file counts (tab-separated: adds, dels, path), in one request;
-      // a change too wide for its bound is read whole through the run's record instead.
-      const numstatArgv = ["git", "diff", "--numstat", range];
-      const short = yield* execSync(workspaceId, numstatArgv);
-      const numstat = short.truncated
-        ? yield* wrap(() => workspace.exec(numstatArgv)).pipe(untraced)
-        : short;
-      const files = numstat.stdout
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== "")
-        .map((line) => {
-          const [adds, dels, ...rest] = line.split("\t");
-          return {
-            path: rest.join("\t"),
-            additions: Number(adds) || 0,
-            deletions: Number(dels) || 0,
-          };
-        })
-        .filter((file) => file.path !== "");
-      return { diff: unified.stdout, files };
-    });
+  const bindWorkspace = (workspaceId: string, options: WorkspaceBindOptions) =>
+    asOwner(() =>
+      Effect.flatMap(Workspaces, (workspaces) =>
+        workspaces.waitReady(workspaceId).pipe(
+          untraced,
+          Effect.andThen(
+            workspaces.bind(workspaceId, {
+              ...(options.mountPath === undefined ? {} : { mountPath: options.mountPath }),
+              subpath: options.subpath,
+            }),
+          ),
+        ),
+      ),
+    ).pipe(
+      Effect.map(
+        (result): ReadonlyArray<WorkspaceBind> =>
+          result.binds.map((bind) => ({ mountPath: bind.mountPath, subpath: bind.subpath })),
+      ),
+    );
 
-    const inferenceRespond = (options: InferenceRespondOptions | InferenceContinueOptions) =>
+  const diffCommits = Effect.fnUntraced(function* (
+    workspaceId: string,
+    base: string,
+    head: string,
+  ) {
+    const range = `${base}..${head}`;
+    const unified = yield* exec(workspaceId, ["git", "diff", range]);
+    // `--numstat` gives exact per-file counts (tab-separated: adds, dels, path), in one request;
+    // a change too wide for its bound is read whole through the run's record instead.
+    const numstatArgv = ["git", "diff", "--numstat", range];
+    const short = yield* execSync(workspaceId, numstatArgv);
+    const numstat = short.truncated ? yield* exec(workspaceId, numstatArgv) : short;
+    const files = numstat.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .map((line) => {
+        const [adds, dels, ...rest] = line.split("\t");
+        return {
+          path: rest.join("\t"),
+          additions: Number(adds) || 0,
+          deletions: Number(dels) || 0,
+        };
+      })
+      .filter((file) => file.path !== "");
+    return { diff: unified.stdout, files };
+  });
+
+  const inferenceRespond = (options: InferenceRespondOptions | InferenceContinueOptions) =>
+    asOwner((ownerUserId) =>
       "sessionId" in options
         ? inferenceRespondOp({
             ownerUserId,
             sessionId: options.sessionId,
             toolResults: options.toolResults,
-          }).pipe(
-            Effect.provideContext(apiContext),
-            Effect.mapError(toPlatformError),
-            Effect.map(toInferenceResponse),
-          )
+          })
         : inferenceRespondOp({
             ownerUserId,
             prompt: options.prompt,
@@ -1455,85 +1808,99 @@ const makeUserClient = (
               claude: accountReference(options.credentials.claude),
               codex: accountReference(options.credentials.codex),
             },
-          }).pipe(
-            Effect.provideContext(apiContext),
-            Effect.mapError(toPlatformError),
-            Effect.map(toInferenceResponse),
-          );
+          }),
+    ).pipe(Effect.map(toInferenceResponse));
 
-    const recordStream = (run: Run, options?: { readonly from?: bigint }) =>
-      Stream.fromAsyncIterable(
-        run.record.stream(options?.from === undefined ? {} : { from: options.from }),
-        toPlatformError,
-      );
+  // The record as the SDK decodes it (typed entries) is composed on its facade alone: one facade
+  // per stream, open as long as the stream is.
+  const facadeOfOwner = Effect.flatMap(ownerOf, (ownerUserId) => facadeFor(env, ownerUserId));
 
-    const recordTimeline = (run: Run, options?: { readonly from?: bigint }) =>
-      Stream.fromAsyncIterable(
-        run.record.timeline(options?.from === undefined ? {} : { from: options.from }),
-        toPlatformError,
-      );
-
-    const recordCommands = Effect.fn("SealantClient.recordCommands")((run: Run) =>
-      wrap(() => run.record.commands()),
+  const recordStream = (runId: string, options?: { readonly from?: bigint }) =>
+    recordOf(facadeOfOwner, runId, (record) =>
+      record.stream(options?.from === undefined ? {} : { from: options.from }),
     );
 
-    const recordScrollback = Effect.fn("SealantClient.recordScrollback")(
-      (run: Run, processId: string, stream: "pty" | "stdout" | "stderr") =>
-        wrap(async () => {
-          const chunks: Array<Uint8Array> = [];
-          let total = 0;
-          // The wire accepts "pty" (verified: 150KB+ served for a live PTY run);
-          // only the SDK's IoStream type omits it. The cast bridges that gap
-          // until the type widens upstream.
-          for await (const chunk of run.record.scrollback(
-            processId,
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the SDK's IoStream omits "pty", which the wire accepts
-            stream as "stdout" | "stderr",
-          )) {
-            chunks.push(chunk);
-            total += chunk.length;
-          }
-          const joined = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            joined.set(chunk, offset);
-            offset += chunk.length;
-          }
-          return joined;
-        }),
+  const recordTimeline = (runId: string, options?: { readonly from?: bigint }) =>
+    recordOf(facadeOfOwner, runId, (record) =>
+      record.timeline(options?.from === undefined ? {} : { from: options.from }),
     );
 
-    const runChanges = Effect.fn("SealantClient.runChanges")((run: Run) =>
-      runChangesOf(run.changes),
-    );
+  const recordCommands = Effect.fn("SealantClient.recordCommands")((runId: string) =>
+    onFacade((sealant) => wrap(async () => (await sealant.runs.get(runId)).record.commands())),
+  );
 
-    const connectionCheck = Effect.fn("SealantClient.connectionCheck")(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      return yield* listWorkspacesOp({ ownerUserId, limit: "1" }).pipe(
-        Effect.provideContext(apiContext),
-        Effect.map(
-          () =>
-            new SealantConnection({
-              status: "connected",
-              baseUrl: env.baseUrl,
-              detail: null,
-              checkedAt: new Date(now),
-            }),
-        ),
-        Effect.catch((error) =>
-          Effect.succeed(
-            new SealantConnection({
-              status: connectionStatusOf(error),
-              baseUrl: env.baseUrl,
-              detail: toPlatformError(error).message,
-              checkedAt: new Date(now),
-            }),
+  const recordAudit = Effect.fn("SealantClient.recordAudit")((runId: string) =>
+    onFacade((sealant) =>
+      wrap(async () => {
+        const { record } = await sealant.runs.get(runId);
+        const [commands, transcript, loss] = await Promise.all([
+          record.commands(),
+          record.transcript(),
+          record.loss(),
+        ]);
+        return { commands, transcript, loss };
+      }),
+    ),
+  );
+
+  // The wire takes "pty" (verified: 150KB+ served for a live PTY run) beside stdout and stderr.
+  const recordScrollback = Effect.fn("SealantClient.recordScrollback")(
+    (runId: string, processId: string, stream: "pty" | "stdout" | "stderr") =>
+      asOwner((ownerUserId) => getRunScrollbackOp(runId, { ownerUserId, processId, stream })).pipe(
+        Effect.map((response) => decodeBase64(response.contentBase64)),
+      ),
+  );
+
+  const runChanges = Effect.fn("SealantClient.runChanges")((runId: string) =>
+    asOwner(() => Effect.flatMap(Runs, (runs) => runs.changes(runId))).pipe(
+      Effect.map(runChangesOf),
+    ),
+  );
+
+  // Never fails: a missing principal or identity is reported as the observation.
+  const connectionCheck = Effect.fn("SealantClient.connectionCheck")(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const checkedAt = new Date(now);
+    return yield* ownerOf.pipe(
+      Effect.flatMap((ownerUserId) =>
+        listWorkspacesOp({ ownerUserId, limit: "1" }).pipe(
+          Effect.provideContext(sdk),
+          Effect.map(
+            () =>
+              new SealantConnection({
+                status: "connected",
+                baseUrl: env.baseUrl,
+                detail: null,
+                checkedAt,
+              }),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed(
+              new SealantConnection({
+                status: connectionStatusOf(error),
+                baseUrl: env.baseUrl,
+                detail: toPlatformError(error).message,
+                checkedAt,
+              }),
+            ),
           ),
         ),
-      );
-    });
+      ),
+      Effect.catch((error) =>
+        Effect.succeed(
+          new SealantConnection({
+            status: connectionStatusOf(error.cause ?? error),
+            baseUrl: "",
+            detail: error.message,
+            checkedAt,
+          }),
+        ),
+      ),
+    );
+  });
 
-    const resolveWorkspacePackage = (packageName: string, os: WorkspaceImageOs) =>
+  const resolveWorkspacePackage = (packageName: string, os: WorkspaceImageOs) =>
+    asOwner(() =>
       Effect.gen(function* () {
         const client = yield* SealantApiClient;
         const resolution = yield* client.packages.resolvePackage({
@@ -1549,53 +1916,70 @@ const makeUserClient = (
           packageName: osSupport.packageName ?? null,
           alternatives: resolution.alternatives.map((alternative) => alternative.projectName),
         } satisfies WorkspacePackageResolution;
-      }).pipe(Effect.provideContext(apiContext), Effect.mapError(toPlatformError));
+      }),
+    );
 
-    const client = {
-      createWorkspace,
-      findWorkspaceByKey,
-      fenceWorkspaceCreate,
-      getWorkspace,
-      getRun,
-      runHarness,
-      startHarness,
-      startHarnessInWorkspace,
-      waitRun,
-      openSession,
-      forwardUdp,
-      openForward,
-      stopWorkspace,
-      captureFlush,
-      captureStatus,
-      runtimeDeadline,
-      bootedImage,
-      runtimeResourceId,
-      launchedRuntime,
-      captureReplan,
-      applyNetworkPolicy,
-      revokeAccess,
-      expireWorkspace,
-      getSession,
-      sessionOutput,
-      sessionStatus,
-      attachSession,
-      sessionOutputStream,
-      closeSession,
-      execSync,
-      exec,
-      bindWorkspace,
-      diffCommits,
-      inferenceRespond,
-      recordStream,
-      recordTimeline,
-      recordCommands,
-      recordScrollback,
-      runChanges,
-      connectionCheck,
-      resolveWorkspacePackage,
-    } satisfies SealantClientShape;
-    return { client, facade: sealant };
-  });
+  /** One read of the workspace, as one of Mend's readings of it. */
+  const reading =
+    <A>(read: (details: PlatformWorkspaceDetails) => A) =>
+    (workspaceId: string) =>
+      details(workspaceId).pipe(Effect.map(read));
+
+  return {
+    createWorkspace,
+    findWorkspaceByKey,
+    fenceWorkspaceCreate,
+    workspaceStatus,
+    restartWorkspace,
+    workspaceProcessUser,
+    sshAsRoot,
+    putCredentials,
+    releaseCredentials,
+    listCredentials,
+    applyDotfiles,
+    launchProgress,
+    readRun,
+    runHarness,
+    startHarness,
+    waitRun,
+    openSession,
+    forwardUdp,
+    forwardTarget,
+    stopWorkspace,
+    runtimeResourceId: (workspaceId, launchId) =>
+      details(workspaceId).pipe(Effect.map((read) => runtimeResourceIdOf(read, launchId))),
+    launchedRuntime: reading(launchedRuntimeOf),
+    executorScope: reading(executorScopeOf),
+    captureDrain: reading(captureDrainOf),
+    captureFlush,
+    captureStatus,
+    captureReplan,
+    runtimeDeadline: reading(runtimeDeadlineOf),
+    bootedImage: reading(bootedImageOf),
+    applyNetworkPolicy,
+    revokeAccess,
+    expireWorkspace,
+    sessionOutput,
+    sessionStatus,
+    attachSession,
+    sessionOutputStream,
+    writeSession,
+    closeSession,
+    execSync,
+    exec,
+    bindWorkspace,
+    diffCommits,
+    inferenceRespond,
+    recordStream,
+    recordTimeline,
+    recordCommands,
+    recordAudit,
+    recordScrollback,
+    runChanges,
+    connectionCheck,
+    resolveWorkspacePackage,
+  };
+};
 
 // ─── Per-user clients ────────────────────────────────────────────────────────
 
@@ -1762,13 +2146,6 @@ const toSshKey = (wire: {
   fingerprint: wire.fingerprint,
   createdAt: wire.createdAt,
 });
-
-/** One Sealant user's client, and the facade it holds for the object model. */
-interface UserClient {
-  readonly client: SealantClientShape;
-  readonly facade: Sealant;
-}
-
 export const SealantClientsLive: Layer.Layer<
   SealantClients,
   never,
@@ -1785,31 +2162,21 @@ export const SealantClientsLive: Layer.Layer<
     const sdk: Context.Context<SdkServices> = Context.make(
       SealantApiClient,
       yield* SealantApiClient,
-    ).pipe(Context.add(Workspaces, yield* Workspaces), Context.add(Sessions, yield* Sessions));
-    const scope = yield* Effect.scope;
+    ).pipe(
+      Context.add(Workspaces, yield* Workspaces),
+      Context.add(Runs, yield* Runs),
+      Context.add(Sessions, yield* Sessions),
+    );
 
-    // The service-level facade: features, image keys, runtimes and Boat accounts, which the SDK
-    // composes only on its facade. Bound to no owner on purpose.
+    // The one service-level facade: features, image keys, runtimes and Boat accounts, which the SDK
+    // composes only on its facade. Bound to no owner on purpose, and asked at the operation's own
+    // priority: nothing per person goes through it.
     const admin = yield* Effect.acquireRelease(
       Effect.sync(() => new Sealant(publicConfigOf(env))),
       (client) => Effect.promise(() => client.close()),
     );
     const adminContext = sdk;
-
-    // Per-Sealant-user clients, built once for the process and released with it: concurrent first
-    // calls for one user share one build. Building one never fails, so nothing failed is kept.
-    // Each holds a facade only for the handles (workspaces, runs, sessions) long-lived session
-    // fibers keep, which an idle release would close under them; its HTTP calls run on `sdk`.
-    const clients = yield* Cache.makeWith(
-      (sealantUserId: string) =>
-        makeUserClient(env, sdk, sealantUserId).pipe(Effect.provideService(Scope.Scope, scope)),
-      {
-        // One entry per person the server acts for; nothing is evicted before the process ends.
-        capacity: Number.MAX_SAFE_INTEGER,
-        timeToLive: (exit) => (Exit.isFailure(exit) ? Duration.zero : Duration.infinity),
-      },
-    );
-    const clientFor = (sealantUserId: string) => Cache.get(clients, sealantUserId);
+    const readFeatures = () => wrap(() => admin.features());
 
     const sealantUserIdFor = Effect.fnUntraced(function* (userId: string) {
       const recorded = yield* identities.sealantUserId(userId);
@@ -1833,22 +2200,37 @@ export const SealantClientsLive: Layer.Layer<
       return ensured.userId;
     });
 
-    const forUser = Effect.fnUntraced(function* (userId: string) {
-      const sealantUserId = yield* sealantUserIdFor(userId);
-      return (yield* clientFor(sealantUserId)).client;
-    });
-
-    const forPrincipal = Effect.fnUntraced(function* () {
+    /** The Sealant user the principal in context acts as, read when the call runs. */
+    const principalOwner = Effect.gen(function* () {
       const principal = yield* SealantPrincipal;
       switch (principal.kind) {
         case "user":
-          return yield* forUser(principal.userId);
+          return yield* sealantUserIdFor(principal.userId);
         case "none":
           return yield* platformFailure(
             "NO_PRINCIPAL",
             "Sealant call made without a principal (docs/SEALANT-IDENTITY.md)",
           );
       }
+    });
+
+    // One client for every principal: each call reads whose it is when it runs.
+    const current = makeClient(env, sdk, principalOwner, readFeatures);
+
+    const forUser = Effect.fnUntraced(function* (userId: string) {
+      const sealantUserId = yield* sealantUserIdFor(userId);
+      return makeClient(env, sdk, Effect.succeed(sealantUserId), readFeatures);
+    });
+
+    const forPrincipal = Effect.fnUntraced(function* () {
+      const principal = yield* SealantPrincipal;
+      if (principal.kind === "none") {
+        return yield* platformFailure(
+          "NO_PRINCIPAL",
+          "Sealant call made without a principal (docs/SEALANT-IDENTITY.md)",
+        );
+      }
+      return current;
     });
 
     const connectedAccounts = (userId: string): ConnectedAccountsApi => {
@@ -2076,16 +2458,19 @@ export const SealantClientsLive: Layer.Layer<
       userId: string,
       options: CreateOptions,
     ) {
-      // The user's own facade: `inspectImage` plans the create exactly as that user's create would.
-      const { facade } = yield* clientFor(yield* sealantUserIdFor(userId));
-      return yield* wrap(() => facade.workspaces.inspectImage(options));
+      // A facade as the user, for this one read: `inspectImage` plans the create exactly as that
+      // user's create would, and only the facade turns `CreateOptions` into that plan.
+      const ownerUserId = yield* sealantUserIdFor(userId);
+      return yield* Effect.scoped(
+        Effect.flatMap(facadeFor(env, ownerUserId), (facade) =>
+          wrap(() => facade.workspaces.inspectImage(options)),
+        ),
+      );
     });
 
     const boatAccounts = makeBoatAccountsApi(admin, toPlatformError);
 
-    const controlPlaneFeatures = Effect.fnUntraced(function* () {
-      return yield* wrap(() => admin.features());
-    });
+    const controlPlaneFeatures = readFeatures;
 
     const workspaceRuntimes = Effect.fnUntraced(function* () {
       return toWorkspaceRuntimes(yield* wrap(() => admin.workspaces.runtimes()));
@@ -2134,9 +2519,9 @@ export const SealantClientsLive: Layer.Layer<
 // ─── The dispatching client ──────────────────────────────────────────────────
 
 /**
- * `SealantClient` for whichever principal is in context. Every method resolves
- * the principal's client at call time, so one layer serves every request and
- * every session fiber. Streams unwrap the same way.
+ * `SealantClient` for whichever principal is in context: `SealantClients.forPrincipal`'s one
+ * client, which reads the principal at each call, so one layer serves every request and every
+ * session fiber. A call made for nobody fails with `NO_PRINCIPAL` before anything is sent.
  */
 export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients> = Layer.effect(
   SealantClient,
@@ -2155,35 +2540,42 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
         via((c) => c.createWorkspace(options, launch, watch)),
       findWorkspaceByKey: (key) => via((c) => c.findWorkspaceByKey(key)),
       fenceWorkspaceCreate: (key) => via((c) => c.fenceWorkspaceCreate(key)),
-      getWorkspace: (id) => via((c) => c.getWorkspace(id)),
-      getRun: (runId) => via((c) => c.getRun(runId)),
-      runHarness: (workspace, prompt, options) =>
-        via((c) => c.runHarness(workspace, prompt, options)),
-      startHarness: (workspace, prompt, options) =>
-        via((c) => c.startHarness(workspace, prompt, options)),
-      startHarnessInWorkspace: (workspaceId, harness, prompt) =>
-        via((c) => c.startHarnessInWorkspace(workspaceId, harness, prompt)),
-      waitRun: (run) => via((c) => c.waitRun(run)),
-      openSession: (workspace, argv, options) =>
-        via((c) => c.openSession(workspace, argv, options)),
-      forwardUdp: (workspace, port, host) => via((c) => c.forwardUdp(workspace, port, host)),
-      openForward: (workspace, port, destination, options) =>
-        via((c) => c.openForward(workspace, port, destination, options)),
-      stopWorkspace: (workspace, options) => via((c) => c.stopWorkspace(workspace, options)),
-      captureFlush: (workspace, kind) => via((c) => c.captureFlush(workspace, kind)),
-      captureStatus: (workspace) => via((c) => c.captureStatus(workspace)),
-      runtimeDeadline: (workspace) => via((c) => c.runtimeDeadline(workspace)),
-      bootedImage: (workspace) => via((c) => c.bootedImage(workspace)),
-      runtimeResourceId: (workspace, launchId) =>
-        via((c) => c.runtimeResourceId(workspace, launchId)),
-      launchedRuntime: (workspace) => via((c) => c.launchedRuntime(workspace)),
-      captureReplan: (workspace, options) => via((c) => c.captureReplan(workspace, options)),
-      applyNetworkPolicy: (workspace, options) =>
-        via((c) => c.applyNetworkPolicy(workspace, options)),
-      revokeAccess: (workspace, options) => via((c) => c.revokeAccess(workspace, options)),
+      workspaceStatus: (workspaceId) => via((c) => c.workspaceStatus(workspaceId)),
+      restartWorkspace: (workspaceId) => via((c) => c.restartWorkspace(workspaceId)),
+      workspaceProcessUser: (workspaceId) => via((c) => c.workspaceProcessUser(workspaceId)),
+      sshAsRoot: (workspaceId) => via((c) => c.sshAsRoot(workspaceId)),
+      putCredentials: (workspaceId, options) => via((c) => c.putCredentials(workspaceId, options)),
+      releaseCredentials: (workspaceId, home) =>
+        via((c) => c.releaseCredentials(workspaceId, home)),
+      listCredentials: (workspaceId) => via((c) => c.listCredentials(workspaceId)),
+      applyDotfiles: (workspaceId, options) => via((c) => c.applyDotfiles(workspaceId, options)),
+      launchProgress: (workspaceId) => via((c) => c.launchProgress(workspaceId)),
+      readRun: (runId) => via((c) => c.readRun(runId)),
+      runHarness: (workspaceId, harness, prompt, options) =>
+        via((c) => c.runHarness(workspaceId, harness, prompt, options)),
+      startHarness: (workspaceId, harness, prompt, options) =>
+        via((c) => c.startHarness(workspaceId, harness, prompt, options)),
+      waitRun: (runId) => via((c) => c.waitRun(runId)),
+      openSession: (workspaceId, argv, options) =>
+        via((c) => c.openSession(workspaceId, argv, options)),
+      forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
+      forwardTarget: (workspaceId) => via((c) => c.forwardTarget(workspaceId)),
+      stopWorkspace: (workspaceId, options) => via((c) => c.stopWorkspace(workspaceId, options)),
+      runtimeResourceId: (workspaceId, launchId) =>
+        via((c) => c.runtimeResourceId(workspaceId, launchId)),
+      launchedRuntime: (workspaceId) => via((c) => c.launchedRuntime(workspaceId)),
+      executorScope: (workspaceId) => via((c) => c.executorScope(workspaceId)),
+      captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
+      captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),
+      captureStatus: (workspaceId) => via((c) => c.captureStatus(workspaceId)),
+      captureReplan: (workspaceId, options) => via((c) => c.captureReplan(workspaceId, options)),
+      runtimeDeadline: (workspaceId) => via((c) => c.runtimeDeadline(workspaceId)),
+      bootedImage: (workspaceId) => via((c) => c.bootedImage(workspaceId)),
+      applyNetworkPolicy: (workspaceId, options) =>
+        via((c) => c.applyNetworkPolicy(workspaceId, options)),
+      revokeAccess: (workspaceId, options) => via((c) => c.revokeAccess(workspaceId, options)),
       expireWorkspace: (workspaceId, ttlSeconds) =>
         via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
-      getSession: (workspace, sessionId) => via((c) => c.getSession(workspace, sessionId)),
       sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
       sessionStatus: (workspaceId, sessionId) =>
         via((c) => c.sessionStatus(workspaceId, sessionId)),
@@ -2191,19 +2583,22 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
         via((c) => c.attachSession(workspaceId, sessionId, options)),
       sessionOutputStream: (workspaceId, sessionId, options) =>
         viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
+      writeSession: (workspaceId, sessionId, data) =>
+        via((c) => c.writeSession(workspaceId, sessionId, data)),
       closeSession: (workspaceId, sessionId) => via((c) => c.closeSession(workspaceId, sessionId)),
       execSync: (workspaceId, argv, options) => via((c) => c.execSync(workspaceId, argv, options)),
-      exec: (workspace, argv, options) => via((c) => c.exec(workspace, argv, options)),
-      bindWorkspace: (workspace, options) => via((c) => c.bindWorkspace(workspace, options)),
+      exec: (workspaceId, argv, options) => via((c) => c.exec(workspaceId, argv, options)),
+      bindWorkspace: (workspaceId, options) => via((c) => c.bindWorkspace(workspaceId, options)),
       diffCommits: (workspaceId, base, head) => via((c) => c.diffCommits(workspaceId, base, head)),
       inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
-      recordStream: (run, options) => viaStream((c) => c.recordStream(run, options)),
-      recordTimeline: (run, options) => viaStream((c) => c.recordTimeline(run, options)),
-      recordCommands: (run) => via((c) => c.recordCommands(run)),
-      recordScrollback: (run, processId, stream) =>
-        via((c) => c.recordScrollback(run, processId, stream)),
-      runChanges: (run) => via((c) => c.runChanges(run)),
-      // Never fails: a missing principal or identity is reported as the observation.
+      recordStream: (runId, options) => viaStream((c) => c.recordStream(runId, options)),
+      recordTimeline: (runId, options) => viaStream((c) => c.recordTimeline(runId, options)),
+      recordCommands: (runId) => via((c) => c.recordCommands(runId)),
+      recordAudit: (runId) => via((c) => c.recordAudit(runId)),
+      recordScrollback: (runId, processId, stream) =>
+        via((c) => c.recordScrollback(runId, processId, stream)),
+      runChanges: (runId) => via((c) => c.runChanges(runId)),
+      // Never fails: a missing principal is reported as the observation.
       connectionCheck: () =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;

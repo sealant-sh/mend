@@ -1,85 +1,20 @@
-import type { Run, Workspace, WorkspaceExecResult } from "@sealant/sdk";
+import type { PlatformRun, WorkspaceExecReading, WorkspaceRef } from "@mend/sealant";
 
-/**
- * A workspace handle for tests that pass one through to a faked platform: every call that would
- * reach sealant throws or waits forever, so a test that does reach one fails loudly.
- */
-const never = () => new Promise<never>(() => {});
-const notInTest = async (): Promise<never> => {
-  throw new Error("not in test");
-};
-
-/** What an exec's result names as its run: nothing reads it. */
-export const fakeExecRun: Run = {
+/** What an exec's answer names as its run: completed, exit 0. Nothing reads it further. */
+export const fakeExecRun: PlatformRun = {
   id: "run-exec",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: async () => "" },
-  artifacts: { list: async () => [], get: async () => new Uint8Array() },
-  record: {
-    runId: "run-exec",
-    replay: notInTest,
-    commands: async () => [],
-    transcript: async () => "",
-    stream: async function* () {},
-    timeline: async function* () {},
-    scrollback: async function* () {},
-    loss: notInTest,
-    summary: notInTest,
-    fileTreeAt: notInTest,
-    processTreeAt: notInTest,
-  },
-  wait: async function () {
-    return this;
-  },
+  status: "completed",
+  exitCode: 0,
+  errorMessage: null,
 };
 
-/** An exec's answer, as the SDK gives it. */
-export const execAnswer = (stdout: string, exitCode = 0, stderr = ""): WorkspaceExecResult => ({
+/** An exec's answer, as `SealantClient.exec` gives it. */
+export const execAnswer = (stdout: string, exitCode = 0, stderr = ""): WorkspaceExecReading => ({
   exitCode,
   stdout,
   stderr,
-  run: fakeExecRun,
+  runId: fakeExecRun.id,
 });
 
-export const fakeWorkspace = (id = "workspace-1"): Workspace => ({
-  id,
-  name: "fake",
-  status: async () => "ready",
-  runtimeDeadline: async () => null,
-  runtime: async () => null,
-  publication: async () => null,
-  processUser: async () => "supported",
-  sshAsRoot: async () => {},
-  applyNetworkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  revokeAccess: async () => {
-    throw new Error("not in test");
-  },
-  networkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  phase: async () => null,
-  launch: undefined,
-  recover: never,
-  captureDrain: async () => null,
-  ready: async function () {
-    return this;
-  },
-  harness: { run: never, start: never, session: never },
-  exec: never,
-  execSync: never,
-  bind: async () => [],
-  capture: { flush: never, status: never, replan: never },
-  sessions: { open: never, get: never, list: async () => [] },
-  events: async function* () {},
-  forward: never,
-  stop: async () => ({ state: "stopped" }),
-  restart: async function () {
-    return this;
-  },
-  expire: async () => undefined,
-  image: async () => null,
-  credentials: { put: never, release: never, list: async () => [], prune: never },
-  dotfiles: { apply: never },
-});
+/** A workspace as Mend holds one between calls: its id, for a faked platform to answer about. */
+export const fakeWorkspace = (id = "workspace-1"): WorkspaceRef => ({ id });

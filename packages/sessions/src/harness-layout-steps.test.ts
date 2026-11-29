@@ -20,15 +20,10 @@ import {
   controlPlaneObstacleOf,
   imageBuildFailure,
   toPlatformError,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
-import {
-  claudeCode,
-  type Run,
-  SealantError,
-  type Workspace,
-  type WorkspaceCredentialsOptions,
-} from "@sealant/sdk";
+import { claudeCode, SealantError, type WorkspaceCredentialsOptions } from "@sealant/sdk";
 import {
   ConfigProvider,
   Deferred,
@@ -77,75 +72,9 @@ const noScreen = { ...defaultWorkspaceImage, screen: false };
  * be given their identity.
  */
 
-const never = () => new Promise<never>(() => {});
-const notInTest = async (): Promise<never> => {
-  throw new Error("not in test");
-};
-/** What an exec's result names as its run: nothing here reads it. */
-const execRun: Run = {
-  id: "run-exec",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: async () => "" },
-  artifacts: { list: async () => [], get: async () => new Uint8Array() },
-  record: {
-    runId: "run-exec",
-    replay: notInTest,
-    commands: async () => [],
-    transcript: async () => "",
-    stream: async function* () {},
-    timeline: async function* () {},
-    scrollback: async function* () {},
-    loss: notInTest,
-    summary: notInTest,
-    fileTreeAt: notInTest,
-    processTreeAt: notInTest,
-  },
-  wait: async function () {
-    return this;
-  },
-};
-const workspace: Workspace = {
-  id: "workspace-1",
-  name: "fake",
-  status: async () => "ready",
-  runtimeDeadline: async () => null,
-  runtime: async () => null,
-  publication: async () => null,
-  processUser: async () => "supported",
-  sshAsRoot: async () => {},
-  applyNetworkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  revokeAccess: async () => {
-    throw new Error("not in test");
-  },
-  networkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  phase: async () => null,
-  launch: undefined,
-  recover: never,
-  captureDrain: async () => null,
-  ready: async function () {
-    return this;
-  },
-  harness: { run: never, start: never, session: never },
-  exec: never,
-  execSync: never,
-  bind: async () => [],
-  capture: { flush: never, status: never, replan: never },
-  sessions: { open: never, get: never, list: async () => [] },
-  events: async function* () {},
-  forward: never,
-  stop: async () => ({ state: "stopped" }),
-  restart: async function () {
-    return this;
-  },
-  expire: async () => undefined,
-  image: async () => null,
-  dotfiles: { apply: never },
-  credentials: { put: never, release: never, list: async () => [], prune: never },
-};
+/** The run an exec answers with; nothing reads it further. */
+const execRunId = "run-exec";
+const workspace: WorkspaceRef = { id: "workspace-1" };
 
 /** Every credentials call the platform was asked for, and how sealant answers a POST. */
 interface CoreCalls {
@@ -342,7 +271,7 @@ const stepsWith = (
                   yield* Effect.sleep(options.execTakes);
                   options.log?.push(`exec-done:${execOptions?.user?.name ?? "root"}`);
                 }
-                return { exitCode: 0, stdout: "", stderr: "", run: execRun };
+                return { exitCode: 0, stdout: "", stderr: "", runId: execRunId };
               });
         },
       },
@@ -1634,7 +1563,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
   const release = (
     steps: ReturnType<typeof makeHarnessLayoutSteps>,
     live: ReadonlyArray<string>,
-    handle: Effect.Effect<Workspace> = Effect.succeed(workspace),
+    handle: Effect.Effect<WorkspaceRef> = Effect.succeed(workspace),
   ) =>
     steps.releaseIdle({
       workspaceId: workspace.id,
@@ -2700,7 +2629,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       PersonLayoutPlatform,
       Effect.map(PersonLayoutPlatform, (inner) => ({
         ...inner,
-        applyDotfiles: (on: Workspace, input: Parameters<typeof inner.applyDotfiles>[1]) => {
+        applyDotfiles: (on: WorkspaceRef, input: Parameters<typeof inner.applyDotfiles>[1]) => {
           applied++;
           return inner.applyDotfiles(on, input);
         },
@@ -2919,7 +2848,7 @@ describe("homeForWrite", () => {
             (
               answers.exec(argv[0] === "sh" ? (argv[2] ?? "") : argv.join(" ")) ??
               Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
-            ).pipe(Effect.map((result) => ({ ...result, run: execRun }))),
+            ).pipe(Effect.map((result) => ({ ...result, runId: execRunId }))),
         },
         harnessHome: "/workspace/harness-home",
         origin: "https://mend.example.com",

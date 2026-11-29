@@ -5,7 +5,7 @@ import {
   ForwardSessionOwner,
   asSealantUser,
   forkSealantBackground,
-  sealantRequestPriority,
+  currentSealantRequestPriority,
   withSealantRequestPriority,
   type SealantRequestPriority,
 } from "@mend/sealant";
@@ -139,7 +139,9 @@ export const makeHands = Effect.fnUntraced(function* (
       if (known !== undefined) return Deferred.await(known);
       const answer = Deferred.makeUnsafe<Hand | null>();
       dialling.set(screen.id, answer);
-      return forkSealantBackground(hold(screen, answer, sealantRequestPriority()), scope).pipe(
+      // The dial goes at the caller's priority, read once the dial is claimed above.
+      return currentSealantRequestPriority.pipe(
+        Effect.flatMap((priority) => forkSealantBackground(hold(screen, answer, priority), scope)),
         Effect.andThen(Deferred.await(answer)),
       );
     });

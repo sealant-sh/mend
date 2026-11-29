@@ -25,7 +25,7 @@ import {
   sessionsLayer,
   withEngine,
 } from "./engine/fixture.ts";
-import { execAnswer, fakeWorkspace } from "./fake-workspace.ts";
+import { execAnswer } from "./fake-workspace.ts";
 
 const jsonl = (entries: ReadonlyArray<unknown>) =>
   entries.map((entry) => JSON.stringify(entry)).join("\n");
@@ -219,7 +219,7 @@ describe("pages in a live and a settled transcript", () => {
             const base = yield* SealantClient;
             return {
               ...base,
-              getWorkspace: () => Effect.succeed(fakeWorkspace("ws-pages")),
+              workspaceStatus: () => Effect.succeed("ready" as const),
               // The one live read (SLNT-1235): a script that finds the agent's own transcript and
               // reads it in one exec.
               exec: (_workspace, argv) =>

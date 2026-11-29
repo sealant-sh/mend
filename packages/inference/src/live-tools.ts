@@ -57,7 +57,7 @@ export const readRecordingLayer = Layer.effect(
       }
 
       const sdkRun = yield* sealant
-        .getRun(run.sealantRunId)
+        .readRun(run.sealantRunId)
         .pipe(toToolError("read_recording", "the record could not be opened"));
 
       const from = selector?.fromSequence ?? 0n;
@@ -66,7 +66,7 @@ export const readRecordingLayer = Layer.effect(
       const sourcesOnly = selector?.sourcesOnly ?? false;
 
       // The timeline surface ends at the record's end — a read, not a live tail.
-      const events = yield* sealant.recordTimeline(sdkRun, { from }).pipe(
+      const events = yield* sealant.recordTimeline(sdkRun.id, { from }).pipe(
         Stream.takeWhile((entry) => to === null || entry.sequence <= to),
         Stream.filter((entry) => (sourcesOnly ? SOURCE_KINDS.has(entry.kind) : true)),
         Stream.filter((entry) => (kinds === null ? true : kinds.includes(entry.kind))),
@@ -156,8 +156,8 @@ export const readChangeLayer = Layer.effect(
           ? yield* sealant
               .diffCommits(workspaceId, base, head)
               .pipe(toToolError("read_change", "reading the committed diff failed"))
-          : yield* sealant.getRun(latest.sealantRunId).pipe(
-              Effect.flatMap((sdkRun) => sealant.runChanges(sdkRun)),
+          : yield* sealant.readRun(latest.sealantRunId).pipe(
+              Effect.flatMap((sdkRun) => sealant.runChanges(sdkRun.id)),
               toToolError("read_change", "reading the change failed"),
               // sealant never read this run's changes: its empty diff is not "no changes".
               Effect.filterOrFail(

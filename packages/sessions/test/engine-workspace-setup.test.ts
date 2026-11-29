@@ -237,9 +237,9 @@ describe("SessionEngine workspace git hooks", () => {
           SealantClient,
           Effect.map(SealantClient, (client) => ({
             ...client,
-            stopWorkspace: (workspace, options) =>
+            stopWorkspace: (workspaceId, options) =>
               client
-                .stopWorkspace(workspace, options)
+                .stopWorkspace(workspaceId, options)
                 .pipe(Effect.ensuring(Deferred.succeed(workspaceStopped, undefined))),
           })),
         ).pipe(Layer.provide(sealantLaunchLayer(created, undefined, stopped)));

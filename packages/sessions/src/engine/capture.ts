@@ -43,12 +43,12 @@ import {
   type ProcessUser,
   type CaptureFlushKind,
   asSealantUser,
-  captureDrainOf,
   SealantPlatformError,
   forkSealantAwaited,
   forkSealantBackground,
   type WorkspaceStopOptions,
   SealantClient,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import {
   decodeManifest,
@@ -58,11 +58,7 @@ import {
   DeploymentConfig,
 } from "@mend/store";
 import { inOwnTrace } from "@mend/telemetry";
-import {
-  type WorkspaceCaptureSource,
-  type Workspace,
-  type WorkspaceCredentialsOptions,
-} from "@sealant/sdk";
+import { type WorkspaceCaptureSource, type WorkspaceCredentialsOptions } from "@sealant/sdk";
 import {
   Cache,
   Effect,
@@ -254,8 +250,8 @@ const STANDBY_IDENTITY_READS = 3;
 /** Workspace statuses a hot entry can still serve from; anything else drains it. */
 /** What the platform says of one workspace (`lookupWorkspace`). */
 type WorkspaceLookup =
-  | { readonly kind: "found"; readonly workspace: Workspace; readonly status: string }
-  | { readonly kind: "kept"; readonly workspace: Workspace; readonly status: string }
+  | { readonly kind: "found"; readonly workspace: WorkspaceRef; readonly status: string }
+  | { readonly kind: "kept"; readonly workspace: WorkspaceRef; readonly status: string }
   | { readonly kind: "gone"; readonly status: string }
   | { readonly kind: "unknown"; readonly error: string };
 
@@ -272,7 +268,7 @@ export const workspaceIsLive = (status: string) =>
 /** What a lookup of a live lease holder's workspace found (`leaseHolderWorkspace`). */
 type HolderLookup =
   | { readonly kind: "none" }
-  | { readonly kind: "live"; readonly workspace: Workspace }
+  | { readonly kind: "live"; readonly workspace: WorkspaceRef }
   | { readonly kind: "not-live"; readonly state: string }
   | {
       readonly kind: "failed";
@@ -628,7 +624,7 @@ const build = Effect.gen(function* () {
     function* (
       session: Session,
       project: Project,
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       /** In a person-layout executor the install runs as the launcher (docs/adr/0016). */
       user?: ProcessUser,
     ) {
@@ -639,7 +635,7 @@ const build = Effect.gen(function* () {
         ).pipe(Effect.annotateLogs({ sessionId: session.id, projectId: project.id }));
         return null;
       }
-      const probe = yield* sealant.exec(workspace, ["sh", "-c", PLATFORM_PROBE_SCRIPT]);
+      const probe = yield* sealant.exec(workspace.id, ["sh", "-c", PLATFORM_PROBE_SCRIPT]);
       const platform = platformKeyOf(probe.stdout);
       if (platform === null) {
         yield* Effect.logInfo("session engine: dependency install skipped · platform unknown").pipe(
@@ -720,7 +716,7 @@ const build = Effect.gen(function* () {
       const outcome = yield* runInstallCommand(
         command,
         (script) =>
-          sealant.exec(workspace, withEnvArgv(installEnv, ["sh", "-lc", script]), {
+          sealant.exec(workspace.id, withEnvArgv(installEnv, ["sh", "-lc", script]), {
             cwd: "/workspace/repo",
             ...(user === undefined ? {} : { user }),
           }),
@@ -1126,7 +1122,7 @@ const build = Effect.gen(function* () {
 
   const observeCaptureFlush = (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     why: string,
     timeout: Duration.Duration,
     kind: CaptureFlushKind,
@@ -1137,7 +1133,7 @@ const build = Effect.gen(function* () {
 
   const observeCaptureFlushFenced = Effect.fn("SessionEngine.observeCaptureFlush")(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     why: string,
     timeout: Duration.Duration,
     kind: CaptureFlushKind,
@@ -1153,7 +1149,7 @@ const build = Effect.gen(function* () {
         : null;
     // Receipt is marked as the answer arrives (review 2026-09-28 (8) #4): from here its fence
     // clears only with its publication, whatever fails between.
-    const outcome = yield* sealant.captureFlush(workspace, kind).pipe(
+    const outcome = yield* sealant.captureFlush(workspace.id, kind).pipe(
       Effect.tap(() => markAnswered(fence)),
       Effect.timeoutOption(timeout),
       Effect.result,
@@ -1430,7 +1426,7 @@ const build = Effect.gen(function* () {
    * snapped. Recorded like a flush answer. Null when the SDK cannot ask (SDK 0.37.2), the
    * daemon refused or did not answer in time.
    */
-  const observeCaptureStatus = (session: Session, workspace: Workspace) =>
+  const observeCaptureStatus = (session: Session, workspace: WorkspaceRef) =>
     fencedObservation(workspace.id, (fence) =>
       observeCaptureStatusFenced(session, workspace, fence),
     ).pipe(Effect.map((answer) => answer?.reading ?? null));
@@ -1439,17 +1435,17 @@ const build = Effect.gen(function* () {
    * The same status read, with the worktree the executor answered about: its own word on which
    * identity it captures under (`readClaimedStandby`).
    */
-  const observeCaptureIdentity = (session: Session, workspace: Workspace) =>
+  const observeCaptureIdentity = (session: Session, workspace: WorkspaceRef) =>
     fencedObservation(workspace.id, (fence) =>
       observeCaptureStatusFenced(session, workspace, fence),
     );
 
   const observeCaptureStatusFenced = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     fence: EvidenceFence,
   ) {
-    const outcome = yield* sealant.captureStatus(workspace).pipe(
+    const outcome = yield* sealant.captureStatus(workspace.id).pipe(
       // A status the SDK could not ask for (null) is no answer.
       Effect.tap((status) => (status === null ? Effect.void : markAnswered(fence))),
       Effect.timeoutOption(CAPTURE_STATUS_TIMEOUT),
@@ -1570,20 +1566,22 @@ const build = Effect.gen(function* () {
       }
       return "incomplete" satisfies CaptureFlushObservation;
     }
-    const workspace = yield* sealant
-      .getWorkspace(workspaceId)
+    // Read first, as the holder: a workspace sealant does not answer for within the flush's
+    // bound is not flushed.
+    const known = yield* sealant
+      .workspaceStatus(workspaceId)
       .pipe(
         Effect.timeoutOption(CHECKPOINT_FLUSH_TIMEOUT),
         Effect.option,
         Effect.map(Option.flatten),
         asSealantUser(holder.ownerUserId),
       );
-    if (Option.isNone(workspace)) return "incomplete" satisfies CaptureFlushObservation;
+    if (Option.isNone(known)) return "incomplete" satisfies CaptureFlushObservation;
     // The flush is bounded by its own timeout, its publication by `CHECKPOINT_PUBLISH_WAIT`:
     // past both the checkpoint observes the registered head.
     const reading = yield* observeCaptureFlush(
       holder,
-      workspace.value,
+      { id: workspaceId },
       why,
       CHECKPOINT_FLUSH_TIMEOUT,
       ending ? "final" : "suspend",
@@ -1674,46 +1672,40 @@ const build = Effect.gen(function* () {
    * stays `kept`.
    */
   const lookupWorkspace = (workspaceId: SealantWorkspaceId): Effect.Effect<WorkspaceLookup> =>
-    sealant.getWorkspace(workspaceId).pipe(
-      Effect.flatMap((workspace) =>
-        Effect.tryPromise({
-          try: () => workspace.status(),
-          catch: (cause) => cause,
-        }).pipe(
-          Effect.flatMap((status): Effect.Effect<WorkspaceLookup> => {
-            if (workspaceIsLive(status)) {
-              return Effect.succeed({ kind: "found", workspace, status } as const);
-            }
-            if (capture === null || status === "stopped") {
-              return Effect.succeed({ kind: "gone", status } as const);
-            }
-            const kept: WorkspaceLookup = { kind: "kept", workspace, status };
-            if (status !== "failed" && status !== "cancelled") return Effect.succeed(kept);
-            return captureDrainOf(workspace).pipe(
-              Effect.flatMap(
-                (drain): Effect.Effect<WorkspaceLookup, SealantPlatformError> =>
-                  drain.kind === "drain"
-                    ? Effect.succeed(
-                        !drain.retained && ENDED_DRAIN_STATES.has(drain.state)
-                          ? { kind: "gone", status }
-                          : kept,
+    sealant.workspaceStatus(workspaceId).pipe(
+      Effect.flatMap((status): Effect.Effect<WorkspaceLookup> => {
+        const workspace: WorkspaceRef = { id: workspaceId };
+        if (workspaceIsLive(status)) {
+          return Effect.succeed({ kind: "found", workspace, status } as const);
+        }
+        if (capture === null || status === "stopped") {
+          return Effect.succeed({ kind: "gone", status } as const);
+        }
+        const kept: WorkspaceLookup = { kind: "kept", workspace, status };
+        if (status !== "failed" && status !== "cancelled") return Effect.succeed(kept);
+        return sealant.captureDrain(workspaceId).pipe(
+          Effect.flatMap(
+            (drain): Effect.Effect<WorkspaceLookup, SealantPlatformError> =>
+              drain.kind === "drain"
+                ? Effect.succeed(
+                    !drain.retained && ENDED_DRAIN_STATES.has(drain.state)
+                      ? { kind: "gone", status }
+                      : kept,
+                  )
+                : drain.kind === "none"
+                  ? sealant
+                      .launchedRuntime(workspace.id)
+                      .pipe(
+                        Effect.map(
+                          (launched): WorkspaceLookup =>
+                            launched === "never" ? { kind: "gone", status } : kept,
+                        ),
                       )
-                    : drain.kind === "none"
-                      ? sealant
-                          .launchedRuntime(workspace)
-                          .pipe(
-                            Effect.map(
-                              (launched): WorkspaceLookup =>
-                                launched === "never" ? { kind: "gone", status } : kept,
-                            ),
-                          )
-                      : Effect.succeed(kept),
-              ),
-              Effect.orElseSucceed(() => kept),
-            );
-          }),
-        ),
-      ),
+                  : Effect.succeed(kept),
+          ),
+          Effect.orElseSucceed(() => kept),
+        );
+      }),
       Effect.catch((error) =>
         Effect.succeed(
           workspaceMissing(error)
@@ -1742,7 +1734,7 @@ const build = Effect.gen(function* () {
         if (lookup.kind === "unknown") return Effect.succeed("unknown" as const);
         // Ended on its runtime, kept by the platform for recovery: never dead to Mend.
         if (lookup.kind === "kept") return Effect.succeed("kept" as const);
-        return sealant.exec(lookup.workspace, ["true"]).pipe(
+        return sealant.exec(lookup.workspace.id, ["true"]).pipe(
           Effect.map((result) => (result.exitCode === 0 ? "answering" : "unknown")),
           Effect.timeoutOption(Duration.seconds(30)),
           Effect.map(Option.getOrElse(() => "unknown" as const)),
@@ -1895,7 +1887,7 @@ const build = Effect.gen(function* () {
    */
   const readClaimedStandby = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     placeholder: StandbyPlaceholder,
     claimEpoch: number | null,
   ) {
@@ -2265,21 +2257,18 @@ const build = Effect.gen(function* () {
     // The holder's executor is its owner's, whoever asks (`WorkspaceCaller`), so it is looked
     // up as that owner, like every other holder check here. Asked as a joiner of another
     // person, sealant answered 404, read as `unreachable`, and the join waited `leaseWait` (30
-    // min) on a holder that was running (alpha 2026-10-06, 9e486cfc). The handle it returns
-    // is bound to the owner's client, so the join's own process runs there.
+    // min) on a holder that was running (alpha 2026-10-06, 9e486cfc). What it returns is
+    // the holder's workspace by id: the join's own process is opened there under the caller rule
+    // (`byWorkspaceCreator`), lent the holder's identity while both may work there.
     const lookup: HolderLookup =
       workspaceId === null || holder === null
         ? { kind: "none" }
-        : yield* sealant.getWorkspace(workspaceId).pipe(
-            Effect.flatMap((candidate) =>
-              Effect.promise(() => candidate.status()).pipe(
-                Effect.map(
-                  (status): HolderLookup =>
-                    workspaceIsLive(status)
-                      ? { kind: "live", workspace: candidate }
-                      : { kind: "not-live", state: status },
-                ),
-              ),
+        : yield* sealant.workspaceStatus(workspaceId).pipe(
+            Effect.map(
+              (status): HolderLookup =>
+                workspaceIsLive(status)
+                  ? { kind: "live", workspace: { id: workspaceId } }
+                  : { kind: "not-live", state: status },
             ),
             asSealantUser(holder.ownerUserId),
             Effect.catch((error) =>
@@ -2929,7 +2918,7 @@ const build = Effect.gen(function* () {
    */
   const stopOptionsFor = Effect.fnUntraced(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     options?: { readonly discardUnsaved: boolean },
   ): Effect.fn.Return<WorkspaceStopOptions | undefined> {
     const workspaceId = SealantWorkspaceId.make(workspace.id);
@@ -3018,7 +3007,7 @@ const build = Effect.gen(function* () {
    */
   const noteExecutorResource = Effect.fnUntraced(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ) {
     if (capture === null) return;
     const workspaceId = SealantWorkspaceId.make(workspace.id);
@@ -3029,7 +3018,7 @@ const build = Effect.gen(function* () {
     const launch = yield* sessions.executorLaunchOf(sessionId);
     const resourceId = yield* sealant
       .runtimeResourceId(
-        workspace,
+        workspace.id,
         launch !== null && launch.workspaceId === workspaceId ? launch.launchId : undefined,
       )
       .pipe(Effect.catch(() => Effect.succeed(null)));

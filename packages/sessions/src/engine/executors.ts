@@ -94,12 +94,12 @@ import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   SealantPlatformError,
-  executorScopeOfWorkspace,
   SealantClient,
   asSealantUser,
-  captureDrainOf,
   type ProcessUser,
   PersonLayoutPlatform,
+  type WorkspaceRef,
+  type WorkspaceExecReading,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import {
@@ -117,7 +117,6 @@ import {
   sessionStatePathOf,
   SourcePolicy,
 } from "@mend/store";
-import { type Workspace, type WorkspaceExecResult } from "@sealant/sdk";
 import {
   Effect,
   Duration,
@@ -658,11 +657,11 @@ const build = Effect.gen(function* () {
    * session id is no secret; the person's token stays in their home.
    */
   const execAsPerson = (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     as: PersonExec,
     argv: ReadonlyArray<string>,
-  ): Effect.Effect<WorkspaceExecResult, SealantPlatformError> =>
-    sealant.exec(workspace, [...personExecPrefix(as.sessionId, as.tokenFile), ...argv], {
+  ): Effect.Effect<WorkspaceExecReading, SealantPlatformError> =>
+    sealant.exec(workspace.id, [...personExecPrefix(as.sessionId, as.tokenFile), ...argv], {
       user: as.user,
     });
 
@@ -676,7 +675,7 @@ const build = Effect.gen(function* () {
     purpose: PickupBinding["purpose"],
     session: Session,
     personId: string | null,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     files: ReadonlyArray<PickupFile>,
   ) {
     const launchId = yield* executorLaunchIdOf(session, SealantWorkspaceId.make(workspace.id));
@@ -1133,13 +1132,13 @@ const build = Effect.gen(function* () {
    * is, and the executor keeps whatever it had.
    */
   const bindExecutorScope = (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /** `reported`: `recover` for an executor sealant keeps for recovery, else `normal`. */
     mode: "normal" | "recover" | "reported",
   ) =>
     launchSockets === null
       ? Effect.void
-      : executorScopeOfWorkspace(workspace).pipe(
+      : sealant.executorScope(workspace.id).pipe(
           Effect.flatMap((reported) =>
             reported === null || !reported.controlScope.startsWith("mend-")
               ? Effect.void
@@ -1159,10 +1158,10 @@ const build = Effect.gen(function* () {
         );
 
   /** Close a Mend-named scope's sockets once its executor is gone. */
-  const unbindExecutorScope = (workspace: Workspace) =>
+  const unbindExecutorScope = (workspace: WorkspaceRef) =>
     launchSockets === null
       ? Effect.void
-      : executorScopeOfWorkspace(workspace).pipe(
+      : sealant.executorScope(workspace.id).pipe(
           Effect.flatMap((reported) =>
             reported === null || !reported.controlScope.startsWith("mend-")
               ? Effect.void
@@ -1767,7 +1766,9 @@ const build = Effect.gen(function* () {
         message: `The ${harness} home holds no conversation ${conversation} for session ${sessionId}.`,
       });
     }
-    const workspace = yield* sealant.getWorkspace(agentProcess.sealantWorkspaceId);
+    const workspace = yield* sealant
+      .workspaceStatus(agentProcess.sealantWorkspaceId)
+      .pipe(Effect.as<WorkspaceRef>({ id: agentProcess.sealantWorkspaceId }));
 
     yield* Effect.tryPromise({
       try: () => fs.mkdir(stateDir, { recursive: true }),
@@ -1800,7 +1801,7 @@ const build = Effect.gen(function* () {
     // another (`harvestHarnessStateScript`): a link an agent left under the harness home at
     // `~/.aws/credentials` is archived as a link, not as the secret file it points at
     // (docs/adr/0010; Astra review 2026-10-03).
-    const pack = yield* sealant.exec(workspace, [
+    const pack = yield* sealant.exec(workspace.id, [
       "sh",
       "-c",
       harvestHarnessStateScript(shape.paths),
@@ -1853,7 +1854,7 @@ const build = Effect.gen(function* () {
       own !== null
         ? { providerSessionId: own.providerSessionId, native: own.text }
         : yield* Effect.gen(function* () {
-            const located = yield* sealant.exec(workspace, ["sh", "-c", shape.latestTranscript]);
+            const located = yield* sealant.exec(workspace.id, ["sh", "-c", shape.latestTranscript]);
             const transcriptFile = located.stdout.trim().split("\n")[0] ?? "";
             if (
               (harness === "claude" || harness === "codex") &&
@@ -1883,7 +1884,7 @@ const build = Effect.gen(function* () {
             // Never through a symlink, the file or a directory on the way: a link named like a
             // transcript, or a linked directory holding one, could lead to anything in the home,
             // a secret file included (docs/adr/0010).
-            const read = yield* sealant.exec(workspace, [
+            const read = yield* sealant.exec(workspace.id, [
               "sh",
               "-c",
               readHarnessFileScript(),
@@ -2119,7 +2120,7 @@ const build = Effect.gen(function* () {
   const opencodeLaunchSnapshot = Effect.fn("SessionEngine.opencodeLaunchSnapshot")(function* (
     session: Session,
     storePath: string,
-    liveExecutor: Workspace | null,
+    liveExecutor: WorkspaceRef | null,
     /** Whose database the launch opens: a person's own in a person executor (docs/adr/0016). */
     place: ConversationPlace = SHARED_PLACE,
   ) {
@@ -2664,7 +2665,8 @@ const build = Effect.gen(function* () {
       return false;
     }
     const workspace = yield* sealant
-      .getWorkspace(workspaceId)
+      .workspaceStatus(workspaceId)
+      .pipe(Effect.as<WorkspaceRef>({ id: workspaceId }))
       .pipe(Effect.option, asSealantUser(session.ownerUserId));
     if (Option.isNone(workspace)) {
       yield* Effect.logWarning("session engine: pre-harvest workspace was unreachable").pipe(
@@ -3093,7 +3095,7 @@ const build = Effect.gen(function* () {
         };
       }
       if (lookup.kind === "found") {
-        const answers = yield* sealant.exec(lookup.workspace, ["true"]).pipe(
+        const answers = yield* sealant.exec(lookup.workspace.id, ["true"]).pipe(
           Effect.map((result) => result.exitCode === 0),
           Effect.timeoutOption(Duration.seconds(10)),
           Effect.map(Option.getOrElse(() => false)),
@@ -3156,8 +3158,8 @@ const build = Effect.gen(function* () {
    * it on its own disk, to save what it holds. One that answers an exec while retained is that
    * restart: not the boot the harness ran in. False when sealant cannot be asked or does not say.
    */
-  const executorRetained = Effect.fnUntraced(function* (session: Session, workspace: Workspace) {
-    const drain = yield* captureDrainOf(workspace).pipe(
+  const executorRetained = Effect.fnUntraced(function* (session: Session, workspace: WorkspaceRef) {
+    const drain = yield* sealant.captureDrain(workspace.id).pipe(
       Effect.timeoutOption(Duration.seconds(5)),
       Effect.map(Option.getOrNull),
       Effect.orElseSucceed(() => null),
@@ -3182,7 +3184,11 @@ const build = Effect.gen(function* () {
       if (workspaceId === null) return null;
       const lookup = yield* lookupWorkspace(workspaceId);
       if (lookup.kind !== "found") return null;
-      const result = yield* sealant.exec(lookup.workspace, ["sh", "-c", WORKSPACE_MEMORY_SCRIPT]);
+      const result = yield* sealant.exec(lookup.workspace.id, [
+        "sh",
+        "-c",
+        WORKSPACE_MEMORY_SCRIPT,
+      ]);
       const reading = parseWorkspaceMemory(result.stdout);
       if (reading === null) return null;
       const fresh = yield* sessions.noteMemoryKills(
@@ -4015,7 +4021,9 @@ const build = Effect.gen(function* () {
       agent.runsAs === null
         ? null
         : ((yield* harnessLayouts.identitiesOf([agent.runsAs]))[0] ?? null);
-    const workspace = yield* sealant.getWorkspace(agent.sealantWorkspaceId);
+    const workspace = yield* sealant
+      .workspaceStatus(agent.sealantWorkspaceId)
+      .pipe(Effect.as<WorkspaceRef>({ id: agent.sealantWorkspaceId }));
     const scriptFor = (home: string | null, mountPath: string) =>
       readLiveTranscriptScript({
         harness,
@@ -4040,7 +4048,7 @@ const build = Effect.gen(function* () {
     ];
     for (const attempt of attempts) {
       if (attempt.script === null) return null;
-      const read = yield* sealant.exec(workspace, ["sh", "-c", attempt.script], attempt.options);
+      const read = yield* sealant.exec(workspace.id, ["sh", "-c", attempt.script], attempt.options);
       if (read.exitCode === 0 && read.stdout !== "") return read.stdout;
     }
     return null;

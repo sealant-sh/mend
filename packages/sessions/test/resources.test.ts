@@ -75,7 +75,7 @@ import { ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
 import { SessionChannelRegistry, SessionChannelRegistryLive } from "../src/session-channel.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../src/worktree-reads.ts";
-import { execAnswer, fakeWorkspace } from "./fake-workspace.ts";
+import { execAnswer } from "./fake-workspace.ts";
 
 const postgres = postgresTestConfig();
 const SCRATCH_DB = `mend_resources_session_${process.pid}_${Date.now()}`;
@@ -256,7 +256,7 @@ const tableReads = ResourceTableReadsLive.pipe(
       reads,
       Layer.mock(SessionRepository, { worktreeMount: () => Effect.succeed(undefined) }),
       Layer.mock(SealantClient, {
-        getWorkspace: (id) => Effect.succeed(fakeWorkspace(id)),
+        workspaceStatus: () => Effect.succeed("ready" as const),
         exec: () =>
           Effect.sync(() =>
             execAnswer(

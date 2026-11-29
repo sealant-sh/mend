@@ -138,7 +138,13 @@
 # session ended takes the same definite-refusal branch to failClaimed that the budget refusal took.
 # None changes a turn's status or provider turn id, claim, bind, settle or interrupt, so no action
 # changes. Full tlx run at 0cebc27337: every row as expected.
-sync 0cebc27337c8cd39e9ef11ee0cad6a2884616778
+# 3c7bad7693 (retire the SDK's per-person facade handles, on main at 5fddbc6ecd) changes
+# protocol-host.ts in one read: attachInternal's initialization priority reads the SDK's
+# RequestPriority reference (`currentSealantRequestPriority`) where it read the AsyncLocalStorage
+# bridge (`sealantRequestPriority()`), with the same answer: interactive while a turn runs, else the
+# caller's. A request's priority is no step of the model, so no action changes. Full tlx run at
+# 3c7bad7693: every row as expected.
+sync 3c7bad76937eccfec0a1d8892e08a5aec6382ab7
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

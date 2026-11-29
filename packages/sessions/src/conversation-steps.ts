@@ -14,8 +14,8 @@ import {
   type PlacedLogin,
   SealantPlatformError,
   type SealantClientShape,
+  type WorkspaceRef,
 } from "@mend/sealant";
-import type { Workspace } from "@sealant/sdk";
 import { Effect } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -49,7 +49,7 @@ export const handOverFailed = (code: string, message: string, cause: unknown = n
   new SealantPlatformError({ code, status: null, message, cause });
 
 export interface HandOverInput {
-  readonly workspace: Workspace;
+  readonly workspace: WorkspaceRef;
   readonly sessionId: string;
   readonly revisionKey?: string;
   readonly harness: ConversationHarness;
@@ -120,7 +120,7 @@ export interface ConversationSteps {
    * `H`'s login is released, unless a newer start owns the home. Never fails.
    */
   readonly release: (input: {
-    readonly workspace: Effect.Effect<Workspace, SealantPlatformError>;
+    readonly workspace: Effect.Effect<WorkspaceRef, SealantPlatformError>;
     readonly workspaceId: string;
     readonly sessionId: string;
     readonly processId: string | null;
@@ -171,7 +171,7 @@ export const makeConversationSteps = (deps: {
   const home = (sessionId: string) => conversationHomeOf(sessionId, places.homesRoot);
 
   /** `DELETE { home: H }`: a home sealant does not know (after a restart) is released already. */
-  const releaseHome = (workspace: Workspace, sessionId: string) =>
+  const releaseHome = (workspace: WorkspaceRef, sessionId: string) =>
     platform
       .deleteCredentials(workspace, { home: home(sessionId) })
       .pipe(
@@ -207,7 +207,7 @@ export const makeConversationSteps = (deps: {
           // The seed staged as the sender while the old process stops (decision 6,
           // Performance): only the two sealant calls, the exchange and the start wait for its
           // exit.
-          const stage = sealant.exec(input.workspace, [
+          const stage = sealant.exec(input.workspace.id, [
             "sh",
             "-c",
             stageConversationHomeScript({
@@ -275,7 +275,7 @@ export const makeConversationSteps = (deps: {
         );
         state.holder = null;
       }
-      const exchanged = yield* sealant.exec(input.workspace, [
+      const exchanged = yield* sealant.exec(input.workspace.id, [
         "sh",
         "-c",
         exchangeConversationHomeScript({

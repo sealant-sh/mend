@@ -607,11 +607,12 @@ const build = Effect.gen(function* () {
     const lease = yield* capture.repo.leaseOf(session.worktreeId);
     if (lease === null || !lease.live || lease.executorId !== session.id) return;
     yield* sessionScopes.update(sessionId, (state) => ({ ...state, statusReadAt: nowMs }));
-    const workspace = yield* sealant
-      .getWorkspace(session.sealantWorkspaceId)
+    const workspaceId = session.sealantWorkspaceId;
+    const known = yield* sealant
+      .workspaceStatus(workspaceId)
       .pipe(Effect.option, asSealantUser(session.ownerUserId));
-    if (Option.isNone(workspace)) return;
-    const reading = yield* observeCaptureStatus(session, workspace.value);
+    if (Option.isNone(known)) return;
+    const reading = yield* observeCaptureStatus(session, { id: workspaceId });
     // The executor runs a final flush Mend did not ask for (a `docker stop`, the platform
     // saving ahead of its cap): it is ending, and that flush has already ended every process
     // in it. The session stops as a stop would — its agent recorded ended, a stop drain
@@ -626,7 +627,6 @@ const build = Effect.gen(function* () {
       // flush ran (a client's view asked as the person pressed Stop): that flush is the one
       // in progress, and the end is the person's Stop, not one made outside Mend (box,
       // 2026-10-05).
-      const workspaceId = session.sealantWorkspaceId;
       const now = yield* sessions
         .byId(sessionId)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
@@ -1226,8 +1226,7 @@ const build = Effect.gen(function* () {
    */
   const readRuntimeDeadline = (session: Session, workspaceId: SealantWorkspaceId) =>
     Effect.gen(function* () {
-      const workspace = yield* sealant.getWorkspace(workspaceId);
-      const at = yield* sealant.runtimeDeadline(workspace);
+      const at = yield* sealant.runtimeDeadline(workspaceId);
       const previous = runtimeDeadlines.get(workspaceId);
       runtimeDeadlines.set(workspaceId, { at, readAtMs: clock.currentTimeMillisUnsafe() });
       if (at !== null && previous?.at?.getTime() !== at.getTime()) {
@@ -2204,17 +2203,13 @@ const build = Effect.gen(function* () {
       (row) =>
         (row.sealantRunId === null
           ? Effect.succeed(Option.none())
-          : sealant.getRun(row.sealantRunId).pipe(
-              Effect.flatMap((run) =>
-                sealant.recordTimeline(run).pipe(
-                  Stream.filterMap((entry) =>
-                    entry.kind === "processStarted"
-                      ? Result.succeed(entry.data)
-                      : Result.fail(undefined),
-                  ),
-                  Stream.runHead,
-                ),
+          : sealant.recordTimeline(row.sealantRunId).pipe(
+              Stream.filterMap((entry) =>
+                entry.kind === "processStarted"
+                  ? Result.succeed(entry.data)
+                  : Result.fail(undefined),
               ),
+              Stream.runHead,
             )
         ).pipe(
           Effect.timeout(RECORD_READ_TIMEOUT),
@@ -2310,30 +2305,29 @@ const build = Effect.gen(function* () {
     if (!inside) return { live, stops: recorded, checkedAt: null };
     const { known, unknown } = yield* recordedPidsOf(live);
     const docker = holder.workspaceImage?.services.docker ?? true;
-    const found = yield* sealant.getWorkspace(workspaceId).pipe(
-      Effect.flatMap((workspace) =>
-        sealant.exec(workspace, ["sh", "-c", retireCheckScript({ known, docker })]),
-      ),
-      Effect.timeoutOrElse({
-        duration: RETIRE_CHECK_TIMEOUT,
-        orElse: () =>
-          Effect.fail(
-            new SealantPlatformError({
-              code: "retire_check_timeout",
-              status: null,
-              message: `it did not answer in ${Duration.format(RETIRE_CHECK_TIMEOUT)}`,
-              cause: null,
-            }),
-          ),
-      }),
-      Effect.map((result) => parseRetireCheck(result.stdout)),
-      Effect.catch((error) =>
-        Effect.succeed({
-          checked: false,
-          stops: [uncheckedStop(`what runs in it could not be checked (${error.message})`)],
+    const found = yield* sealant
+      .exec(workspaceId, ["sh", "-c", retireCheckScript({ known, docker })])
+      .pipe(
+        Effect.timeoutOrElse({
+          duration: RETIRE_CHECK_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new SealantPlatformError({
+                code: "retire_check_timeout",
+                status: null,
+                message: `it did not answer in ${Duration.format(RETIRE_CHECK_TIMEOUT)}`,
+                cause: null,
+              }),
+            ),
         }),
-      ),
-    );
+        Effect.map((result) => parseRetireCheck(result.stdout)),
+        Effect.catch((error) =>
+          Effect.succeed({
+            checked: false,
+            stops: [uncheckedStop(`what runs in it could not be checked (${error.message})`)],
+          }),
+        ),
+      );
     const stops = [
       ...recorded,
       ...unknown,
@@ -3195,19 +3189,7 @@ const build = Effect.gen(function* () {
           });
           yield* serviceForwards.markClosed(previous.id);
 
-          const status = yield* Effect.gen(function* () {
-            const candidate = yield* sealant.getWorkspace(previous.sealantWorkspaceId);
-            return yield* Effect.tryPromise({
-              try: () => candidate.status(),
-              catch: (cause) =>
-                new SealantPlatformError({
-                  code: "workspace_status_failed",
-                  status: null,
-                  message: "Could not observe the Service workspace during boot.",
-                  cause,
-                }),
-            });
-          }).pipe(
+          const status = yield* sealant.workspaceStatus(previous.sealantWorkspaceId).pipe(
             Effect.retry({
               times: 4,
               schedule: Schedule.exponential("500 millis"),
@@ -3396,8 +3378,7 @@ const build = Effect.gen(function* () {
       if (bootSwept.has(session.id) || recovering.has(session.id)) continue;
       const workspaceId = session.sealantWorkspaceId;
       const sweepIfAlive = Effect.gen(function* () {
-        const workspace = yield* sealant.getWorkspace(workspaceId);
-        const status = yield* Effect.promise(() => workspace.status());
+        const status = yield* sealant.workspaceStatus(workspaceId);
         // Read again once the platform answered: a session a recovery reopened meanwhile, or
         // whose row moved to another executor, is live work, not a leftover.
         const current = yield* sessions.byId(session.id);

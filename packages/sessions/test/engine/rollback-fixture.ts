@@ -29,7 +29,12 @@ import {
   SessionId,
 } from "@mend/domain";
 import { Session, SessionProcess, TurnBoundaryId } from "@mend/domain/workbench";
-import { PersonLayoutPlatform, SealantClient, SealantPlatformError } from "@mend/sealant";
+import {
+  type OpenedSession,
+  PersonLayoutPlatform,
+  SealantClient,
+  SealantPlatformError,
+} from "@mend/sealant";
 import { SessionEngine, startFromBase } from "@mend/sessions";
 import { makeFsBlobStore, worktreePathOf } from "@mend/store";
 import { Sealant, type InteractiveSession } from "@sealant/sdk";
@@ -490,24 +495,20 @@ export const rollbackCases = (
             SealantClient,
             Effect.map(SealantClient, (inner) => ({
               ...inner,
-              getWorkspace: (id) =>
-                inner.getWorkspace(id).pipe(
-                  Effect.map((workspace) => ({
-                    ...workspace,
-                    id,
-                    ...(id === "prior-workspace" ? { status: async () => "stopped" as const } : {}),
-                  })),
-                ),
-              stopWorkspace: (workspace, options) =>
+              workspaceStatus: (id) =>
+                id === "prior-workspace"
+                  ? Effect.succeed("stopped" as const)
+                  : inner.workspaceStatus(id),
+              stopWorkspace: (workspaceId, options) =>
                 inner
-                  .stopWorkspace(workspace, options)
+                  .stopWorkspace(workspaceId, options)
                   .pipe(
                     Effect.map((result) =>
                       confirmRecoveryStop ? { ...result, state: "stopped" as const } : result,
                     ),
                   ),
-              openSession: (workspace, argv, options) => {
-                if (options?.mode !== "pipe") return inner.openSession(workspace, argv, options);
+              openSession: (workspaceId, argv, options) => {
+                if (options?.mode !== "pipe") return inner.openSession(workspaceId, argv, options);
                 opened++;
                 const resumeAt = argv.indexOf("--resume");
                 if (harness === "claude" && argv.includes("--fork-session") && resumeAt >= 0)
@@ -544,6 +545,12 @@ export const rollbackCases = (
                   }),
                 };
                 nativeSessions.set(pipe.id, pipe);
+                const openedSession: OpenedSession = {
+                  id: pipe.id,
+                  workspaceId,
+                  runId: pipe.runId,
+                  mode: pipe.mode,
+                };
                 if (ownService && opened === 1) {
                   const sourceSessionId = currentSessionId;
                   if (sourceSessionId === null) return Effect.die("Missing rollback session");
@@ -553,16 +560,22 @@ export const rollbackCases = (
                         expect(
                           rows.filter((row) => row.kind === "service" && row.exitedAt === null),
                         ).toHaveLength(0);
-                        return pipe;
+                        return openedSession;
                       }),
                     ),
                   );
                 }
-                return Effect.succeed(pipe);
+                return Effect.succeed(openedSession);
               },
-              getSession: (workspace, id) => {
+              sessionStatus: (workspaceId, id) => {
                 const pipe = nativeSessions.get(id);
-                return pipe === undefined ? inner.getSession(workspace, id) : Effect.succeed(pipe);
+                return pipe === undefined
+                  ? inner.sessionStatus(workspaceId, id)
+                  : Effect.flatMap(inner.sessionStatus(workspaceId, id), (session) =>
+                      Effect.promise(() => pipe.status()).pipe(
+                        Effect.map((now) => ({ ...session, sessionId: id, status: now.status })),
+                      ),
+                    );
               },
               attachSession: (workspaceId, id, options) => {
                 const pipe = nativeSessions.get(id);
@@ -576,7 +589,7 @@ export const rollbackCases = (
                   ? inner.closeSession(workspaceId, id)
                   : Effect.promise(() => pipe.close());
               },
-              exec: (workspace, received, options) => {
+              exec: (workspaceId, received, options) => {
                 const command =
                   received[3] === "mend-as-person"
                     ? received.findIndex(
@@ -611,7 +624,7 @@ export const rollbackCases = (
                     try: async () => ({
                       ...(await exec("sh", ["-c", script], { env: cleanEnv })),
                       exitCode: 0,
-                      run: fakeExecRun,
+                      runId: fakeExecRun.id,
                     }),
                     catch: (cause) =>
                       new SealantPlatformError({
@@ -679,7 +692,7 @@ export const rollbackCases = (
                           env: { ...cleanEnv, ...pickup.env },
                         })),
                         exitCode: 0,
-                        run: fakeExecRun,
+                        runId: fakeExecRun.id,
                       }),
                       catch: (cause) =>
                         new SealantPlatformError({
@@ -692,7 +705,7 @@ export const rollbackCases = (
                   });
                 }
                 if (argv[0] !== "node" || argv[1] !== "-e" || argv[3] === undefined)
-                  return inner.exec(workspace, argv, options);
+                  return inner.exec(workspaceId, argv, options);
                 if (argv[3].startsWith("/")) {
                   const mapped = argv
                     .slice(2)
@@ -701,7 +714,7 @@ export const rollbackCases = (
                     try: async () => ({
                       ...(await exec("node", ["-e", ...mapped], { env: cleanEnv })),
                       exitCode: 0,
-                      run: fakeExecRun,
+                      runId: fakeExecRun.id,
                     }),
                     catch: (cause) =>
                       new SealantPlatformError({
@@ -725,12 +738,12 @@ export const rollbackCases = (
                     exitCode: 3,
                     stdout: "",
                     stderr: "The original save could not complete.",
-                    run: fakeExecRun,
+                    runId: fakeExecRun.id,
                   });
                 }
                 const input = Schema.decodeUnknownSync(fileInput)(argv[3]);
                 if (input.repository !== "/workspace/repo")
-                  return inner.exec(workspace, argv, options);
+                  return inner.exec(workspaceId, argv, options);
                 const mappedRoot = (value: string) => path.join(tmp, "workspace", value);
                 const mappedNativeRoot = mappedRoot(input.nativeRoot);
                 fs.mkdirSync(mappedNativeRoot, { recursive: true });
@@ -747,7 +760,7 @@ export const rollbackCases = (
                       maxBuffer: 16 * 1024 * 1024,
                     })),
                     exitCode: 0,
-                    run: fakeExecRun,
+                    runId: fakeExecRun.id,
                   }),
                   catch: (cause) =>
                     new SealantPlatformError({

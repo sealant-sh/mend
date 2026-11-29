@@ -1480,7 +1480,7 @@ const principalRequired = (
     SealantClient,
     Effect.map(SealantClient, (client) => ({
       ...client,
-      getWorkspace: (id) =>
+      workspaceStatus: (id) =>
         Effect.flatMap(SealantPrincipal, (principal) => {
           seen.push(principal.kind === "none" ? "none" : principal.userId);
           return principal.kind === "none"
@@ -1492,7 +1492,7 @@ const principalRequired = (
                   cause: null,
                 }),
               )
-            : client.getWorkspace(id);
+            : client.workspaceStatus(id);
         }),
     })),
   ).pipe(Layer.provide(inner));

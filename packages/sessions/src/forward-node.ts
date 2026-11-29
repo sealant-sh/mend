@@ -2,7 +2,13 @@ import * as http from "node:http";
 import type * as net from "node:net";
 import { Duplex } from "node:stream";
 
-import { type ForwardBytes, ForwardIoFailure, withInteractiveSealant } from "@mend/sealant";
+import {
+  callerSealantRequestPriority,
+  type ForwardBytes,
+  ForwardIoFailure,
+  withInteractiveSealant,
+  withSealantRequestPriority,
+} from "@mend/sealant";
 import { Cause, Effect, Exit, type Fiber, Result } from "effect";
 
 import {
@@ -255,10 +261,15 @@ export const forwardSockets: Effect.Effect<ForwardSocketConnect, never, ForwardA
     const fork = Effect.runForkWith(context);
     return (target, options) => {
       const socket = new ForwardSocket(options.observe);
+      // A dial goes at the priority of the fiber that asked for it, when one did (maintenance
+      // stays normal); one a person's connection asks for from outside any fiber is interactive.
+      const asked = callerSealantRequestPriority();
+      const priority =
+        asked === undefined ? withInteractiveSealant : withSealantRequestPriority(asked);
       const fiber: Fiber.Fiber<void> = fork(
         Effect.scoped(
           Effect.gen(function* () {
-            const connection = yield* adapter.open(target, options).pipe(withInteractiveSealant);
+            const connection = yield* adapter.open(target, options).pipe(priority);
             socket.opened(connection);
             return yield* Effect.never;
           }),

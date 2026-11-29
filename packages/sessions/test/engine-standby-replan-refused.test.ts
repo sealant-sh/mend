@@ -1,11 +1,15 @@
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { HotWorkspace, Project, Session, SessionProcess } from "@mend/domain/workbench";
-import { SealantClient, type SealantClientShape, SealantPlatformError } from "@mend/sealant";
+import {
+  SealantClient,
+  type SealantClientShape,
+  SealantPlatformError,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import { SessionEngine, SessionSocketHost, type SessionSocketApi } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
-  Workspace,
   WorkspaceCaptureReplanned,
   WorkspaceCaptureStatus,
 } from "@sealant/sdk";
@@ -105,7 +109,7 @@ const distinctWorkspaces = (
   Layer.effect(
     SealantClient,
     Effect.map(SealantClient, (client) => {
-      const workspaces = new Map<string, Workspace>();
+      const workspaces = new Set<string>();
       return {
         ...client,
         createWorkspace: (options, launch, watch) =>
@@ -114,25 +118,20 @@ const distinctWorkspaces = (
             .pipe(
               Effect.map((workspace) => {
                 const id = `workspace-${workspaces.size + 1}`;
-                const created: Workspace = {
-                  ...workspace,
-                  id,
-                  status: async () => (stopped.has(id) ? "stopped" : "ready"),
-                };
-                workspaces.set(id, created);
+                workspaces.add(id);
                 launches.set(id, launch?.launchId ?? "");
-                return created;
+                return { ...workspace, id };
               }),
             ),
-        getWorkspace: (id) => {
-          const workspace = workspaces.get(id);
-          return workspace === undefined ? client.getWorkspace(id) : Effect.succeed(workspace);
-        },
-        stopWorkspace: (workspace, options) =>
-          client.stopWorkspace(workspace, options).pipe(
+        workspaceStatus: (id) =>
+          workspaces.has(id)
+            ? Effect.succeed(stopped.has(id) ? "stopped" : "ready")
+            : client.workspaceStatus(id),
+        stopWorkspace: (workspaceId, options) =>
+          client.stopWorkspace(workspaceId, options).pipe(
             Effect.tap((answer) =>
               Effect.sync(() => {
-                if (answer.state === "stopped") stopped.add(workspace.id);
+                if (answer.state === "stopped") stopped.add(workspaceId);
               }),
             ),
           ),
@@ -218,7 +217,7 @@ const run = (
       if (api === undefined) throw new Error("the executor serves no capture api");
       return yield* api.planGet({ worktree_id: null, epoch: 0 }).pipe(Effect.orDie);
     });
-    const replan = (_workspace: Workspace) =>
+    const replan = (_workspace: WorkspaceRef) =>
       Effect.gen(function* () {
         const ask = scenario.asks[Math.min(asks, scenario.asks.length - 1)] ?? "drop";
         asks++;

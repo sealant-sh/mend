@@ -156,11 +156,11 @@ export const makeSessionChangePass = (deps: {
       input: ReadRecordingInput,
       run: (input) =>
         Effect.gen(function* () {
-          const sdkRun = yield* sealant.getRun(deps.sealantRunId);
+          const sdkRun = yield* sealant.readRun(deps.sealantRunId);
           const from = input.fromSequence ?? 0n;
           const to = input.toSequence ?? null;
           const kinds = input.kinds ?? null;
-          const events = yield* sealant.recordTimeline(sdkRun, { from }).pipe(
+          const events = yield* sealant.recordTimeline(sdkRun.id, { from }).pipe(
             Stream.takeWhile((entry) => to === null || entry.sequence <= to),
             Stream.filter((entry) => (kinds === null ? true : kinds.includes(entry.kind))),
             Stream.take(MAX_RECORDING_EVENTS),
@@ -199,9 +199,9 @@ export const makeSessionChangePass = (deps: {
       input: ReadTerminalInput,
       run: (input) =>
         Effect.gen(function* () {
-          const sdkRun = yield* sealant.getRun(deps.sealantRunId);
-          const commands = yield* sealant.recordCommands(sdkRun);
-          const started = yield* sealant.recordTimeline(sdkRun, { from: 0n }).pipe(
+          const sdkRun = yield* sealant.readRun(deps.sealantRunId);
+          const commands = yield* sealant.recordCommands(sdkRun.id);
+          const started = yield* sealant.recordTimeline(sdkRun.id, { from: 0n }).pipe(
             Stream.filter((entry) => entry.kind === "processStarted"),
             Stream.take(1),
             Stream.runCollect,
@@ -212,9 +212,9 @@ export const makeSessionChangePass = (deps: {
           if (processId !== null && processId !== undefined) {
             // A TUI session's output rides the PTY stream; exec-style
             // processes ride stdout. Try the PTY first, fall back.
-            let bytes = yield* sealant.recordScrollback(sdkRun, processId, "pty");
+            let bytes = yield* sealant.recordScrollback(sdkRun.id, processId, "pty");
             if (bytes.length === 0) {
-              bytes = yield* sealant.recordScrollback(sdkRun, processId, "stdout");
+              bytes = yield* sealant.recordScrollback(sdkRun.id, processId, "stdout");
             }
             const text = stripAnsi(new TextDecoder().decode(bytes));
             totalChars = text.length;

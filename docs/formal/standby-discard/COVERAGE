@@ -263,7 +263,19 @@
 # pointer). No hot-pool, claim, retire, drain, discard or session-process call changes, so no
 # action changes. Full tlx run at d73520597b87: every row as expected (`code` 129,386,795 states,
 # 241 s on four workers).
-sync d73520597b87a6f0e8572b073ef6841863995590
+# 3c7bad7693 (retire the SDK's per-person facade handles, on main at 5fddbc6ecd) changes the
+# covered files only in how they name a workspace to sealant: by its id (`WorkspaceRef`), through
+# `SealantClient`'s id-based verbs, where they held the SDK facade's `Workspace` handle. In the
+# covered functions: drainHotWorkspace still reads the workspace (`workspaceStatus`, where it was
+# `getWorkspace`) and then asks the one `stopWorkspace(id, discard ? { discardUnsaved: true } :
+# undefined)` (DStop, still counted as sent when the read fails first); adoptClaimedWorkspace's and
+# reconcileHotPoolOnce's liveness reads are one status read where they were a handle read and its
+# `status()`; replanClaimedStandby asks the same `captureReplan` by id; readClaimedStandby's,
+# leaseHolderWorkspace's and the reaper's lookups (`lookupWorkspace`) read the status once and the
+# drain by id; discardStandbyNeverClaimed and settleSession change only their parameter types. No
+# hot-pool, claim, retire, drain, discard or session-process call is added, removed or reordered, so
+# no action changes. Full tlx run at 3c7bad7693: every row as expected.
+sync 3c7bad76937eccfec0a1d8892e08a5aec6382ab7
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

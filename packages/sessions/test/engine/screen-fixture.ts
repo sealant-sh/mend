@@ -13,7 +13,7 @@ import {
 } from "@mend/sealant";
 import type { ProtocolHost } from "@mend/sessions";
 import { ServiceHost, SessionEngine } from "@mend/sessions";
-import type { CreateOptions, SessionOptions, Workspace } from "@sealant/sdk";
+import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 
 import { SCREEN_REKEYED } from "../../src/screen/script.ts";
@@ -122,23 +122,13 @@ export const withScreens = <A, E>(
           SealantClient,
           Effect.map(SealantClient, (client) => {
             if (options.distinctWorkspaces !== true) return client;
-            const workspaces = new Map<string, Workspace>();
+            let made = 0;
             return {
               ...client,
               createWorkspace: (...args) =>
-                client.createWorkspace(...args).pipe(
-                  Effect.map((workspace) => {
-                    const handle = { ...workspace, id: `workspace-${workspaces.size + 1}` };
-                    workspaces.set(handle.id, handle);
-                    return handle;
-                  }),
-                ),
-              getWorkspace: (id) => {
-                const workspace = workspaces.get(id);
-                return workspace === undefined
-                  ? client.getWorkspace(id)
-                  : Effect.succeed(workspace);
-              },
+                client
+                  .createWorkspace(...args)
+                  .pipe(Effect.map((workspace) => ({ ...workspace, id: `workspace-${++made}` }))),
             };
           }),
         ).pipe(Layer.provide(base)),

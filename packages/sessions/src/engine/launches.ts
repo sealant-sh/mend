@@ -133,6 +133,8 @@ import {
   type PersonSessionOptions,
   SealantClient,
   PersonLayoutPlatform,
+  type WorkspaceRef,
+  type PlatformRun,
 } from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, DotfilesStore } from "@mend/store";
 import {
@@ -147,7 +149,6 @@ import {
   AgentBridge,
 } from "@mend/store";
 import { inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { type Run as SdkRun, type Workspace } from "@sealant/sdk";
 import {
   Effect,
   Duration,
@@ -557,7 +558,7 @@ const conversationEndedMeanwhile = () =>
 /** Where a launch into a retained executor runs, beyond the session's own current workspace. */
 interface RetainedLaunch {
   /** Capture mode: the lease holder's workspace, where a join runs as one more process. */
-  readonly workspace?: Workspace;
+  readonly workspace?: WorkspaceRef;
   /**
    * With `workspace`: who owns the lease holder's session, so the home it writes into is known to
    * be theirs (docs/adr/0010): a join into another person's executor receives no secret files of
@@ -1335,8 +1336,7 @@ const build = Effect.gen(function* () {
         key,
       );
       yield* workspaceCaller.recorded(workspaceId, session.ownerUserId);
-      const workspace = yield* sealant.getWorkspace(workspaceId).pipe(Effect.option);
-      if (Option.isSome(workspace)) yield* noteExecutorResource(sessionId, workspace.value);
+      yield* noteExecutorResource(sessionId, { id: workspaceId });
       yield* Effect.logWarning(
         "session engine: capture mode · executor create · its answer was lost · the executor it made is the session's · draining it",
       ).pipe(Effect.annotateLogs({ sessionId, key, workspaceId }));
@@ -1410,11 +1410,8 @@ const build = Effect.gen(function* () {
    * (`forkSealantBackground`). Following the record is untraced, one write per entry; the
    * first output and the run's end are each a trace of their own, linked to the launch.
    */
-  const supervise = Effect.fnUntraced(function* (
-    session: Session,
-    sessionRun: SessionRun,
-    sdkRun: SdkRun,
-  ) {
+  const supervise = Effect.fnUntraced(function* (session: Session, sessionRun: SessionRun) {
+    const runId = sessionRun.sealantRunId;
     const attributes = {
       "mend.session_id": session.id,
       "sealant.run_id": sessionRun.sealantRunId,
@@ -1423,7 +1420,7 @@ const build = Effect.gen(function* () {
     // process row says so and the session line stops saying it is starting. Stamped before
     // the cursor moves past it, so a restart that resumes after it has nothing to miss.
     let firstOutputSeen = false;
-    yield* sealant.recordStream(sdkRun, { from: sessionRun.lastSeenSequence }).pipe(
+    yield* sealant.recordStream(runId, { from: sessionRun.lastSeenSequence }).pipe(
       Stream.tap((entry) =>
         Effect.gen(function* () {
           if (!firstOutputSeen && isOutputEntry(entry)) {
@@ -1451,7 +1448,7 @@ const build = Effect.gen(function* () {
     );
 
     // Polls the run until it ends, which can be hours: untraced.
-    const settled = yield* sealant.waitRun(sdkRun).pipe(untraced);
+    const settled = yield* sealant.waitRun(runId).pipe(untraced);
     yield* settleSupervisedRun(session, sessionRun, settled).pipe(
       inOwnTrace("mend.session.settle_run", { attributes }),
     );
@@ -1461,29 +1458,26 @@ const build = Effect.gen(function* () {
   const settleSupervisedRun = Effect.fnUntraced(function* (
     session: Session,
     sessionRun: SessionRun,
-    settled: SdkRun,
+    settled: PlatformRun,
   ) {
     // The run ended, so the agent process recording it ended too. The PTY watcher races
     // this path; whichever observes the end first records it, and the other finds the row
     // already ended.
     const agentProcess = yield* agentProcessForRun(session.id, sessionRun.sealantRunId);
-    const exitCode = typeof settled.result.exitCode === "number" ? settled.result.exitCode : null;
+    // An exit sealant did not see reads -1, as the SDK's run result reads it.
+    const exitCode = settled.exitCode ?? -1;
     // sealant settles an interactive session's run `completed` whatever its process exited with,
     // so the outcome reads the exit code as the PTY watcher does (`endProcess`): a launch that
     // exits non-zero is failed whichever of the two observes its end first (2026-10-05, two
     // joins that failed to start read `failed · exited with code 1` and `completed`). An
     // open-workbench shell's exit never judges the work.
     const outcome: SessionOutcome =
-      settled.result.outcome !== "completed"
+      settled.status !== "completed"
         ? "failed"
-        : (agentProcess?.harness ?? session.harness) === "shell" ||
-            exitCode === null ||
-            exitCode === 0
+        : (agentProcess?.harness ?? session.harness) === "shell" || exitCode === 0
           ? "completed"
           : "failed";
-    const summary =
-      settled.result.summary ??
-      (outcome === "failed" ? `harness exited with code ${settled.result.exitCode}` : null);
+    const summary = outcome === "failed" ? `harness exited with code ${exitCode}` : null;
     if (agentProcess !== null) {
       yield* observeAgentEnd(
         agentProcess,
@@ -1554,12 +1548,13 @@ const build = Effect.gen(function* () {
         yield* Effect.gen(function* () {
           // Picking the run up is a trace of its own, linked to what forked the supervisor;
           // following it, which lasts the session, is not (`supervise`).
-          const sdkRun = yield* sealant.getRun(sealantRunId).pipe(
+          // The run read first: one sealant no longer knows settles the session here.
+          yield* sealant.readRun(sealantRunId).pipe(
             inOwnTrace("mend.session.follow_run", {
               attributes: { "mend.session_id": sessionId, "sealant.run_id": sealantRunId },
             }),
           );
-          yield* supervise(current, sessionRun, sdkRun);
+          yield* supervise(current, sessionRun);
         }).pipe(
           withSealantRequestPriority(() =>
             process?.kind === "agent-protocol"
@@ -2161,7 +2156,7 @@ const build = Effect.gen(function* () {
     // The launch identity of the executor this launch is asking for (cross-repo decision 5):
     // set by each create before it is asked, never shared with another executor.
     let launchId: string | null = null;
-    const acceptExecutor = (workspace: Workspace, launch: string) =>
+    const acceptExecutor = (workspace: WorkspaceRef, launch: string) =>
       Effect.gen(function* () {
         executorCreated = true;
         if (capture === null) return;
@@ -2174,9 +2169,9 @@ const build = Effect.gen(function* () {
         yield* workspaceCaller.recorded(workspace.id, ownerUserId);
         yield* noteExecutorResource(sessionId, workspace);
       });
-    const abandonExecutor = (workspace: Workspace, message: string) =>
+    const abandonExecutor = (workspace: WorkspaceRef, message: string) =>
       capture === null
-        ? sealant.stopWorkspace(workspace).pipe(Effect.ignore)
+        ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore)
         : Effect.logWarning(
             "session engine: capture mode · the launch failed after its executor was created · draining it",
           ).pipe(
@@ -2537,7 +2532,7 @@ const build = Effect.gen(function* () {
     // the harness starts on the executor's own disk.
     if (capture === null) {
       yield* sealant
-        .bindWorkspace(workspace, { subpath: session.worktree })
+        .bindWorkspace(workspace.id, { subpath: session.worktree })
         .pipe(
           Effect.tapError((error) =>
             settleSession(
@@ -2614,7 +2609,7 @@ const build = Effect.gen(function* () {
             }),
         }).pipe(
           Effect.andThen(
-            sealant.exec(workspace, [
+            sealant.exec(workspace.id, [
               "sh",
               "-c",
               `tar -xzf "/workspace/repo/${tarName}" -C "$HOME"; ` +
@@ -3130,7 +3125,7 @@ const build = Effect.gen(function* () {
     const pty = yield* refuseIfStoppedDuringLaunch(sessionId).pipe(
       Effect.andThen(
         sealant.openSession(
-          workspace,
+          workspace.id,
           onScreen === null ? startedArgv : onScreenPath(startedArgv),
           launchOpenOptions({
             pipe: protocolStart !== null,
@@ -3551,7 +3546,7 @@ const build = Effect.gen(function* () {
   const launchConversation = (
     sessionId: SessionId,
     next: ConversationStart,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     handOver: NonNullable<RetainedLaunch["handOver"]>,
   ) =>
     launchInRetainedWorkspace(
@@ -3591,7 +3586,10 @@ const build = Effect.gen(function* () {
           });
         }
         const session = yield* sessions.byId(agentProcess.sessionId);
-        const workspace = yield* sealant.getWorkspace(agentProcess.sealantWorkspaceId);
+        // Read first: a workspace sealant no longer knows refuses the hand-over before anything
+        // stops.
+        yield* sealant.workspaceStatus(agentProcess.sealantWorkspaceId);
+        const workspace: WorkspaceRef = { id: agentProcess.sealantWorkspaceId };
         const next = yield* conversationStartOf(
           session,
           agentProcess,
@@ -4085,7 +4083,7 @@ const build = Effect.gen(function* () {
           yield* executorLaunchIdOf(session, SealantWorkspaceId.make(workspace.id)),
         );
         yield* sealant
-          .exec(workspace, [
+          .exec(workspace.id, [
             "sh",
             "-c",
             workspaceScriptStaging(SESSION_SOCKET_MOUNT_PATH, {
@@ -4495,7 +4493,7 @@ const build = Effect.gen(function* () {
       const pty = yield* refuseIfStoppedDuringLaunch(sessionId).pipe(
         Effect.andThen(
           sealant.openSession(
-            workspace,
+            workspace.id,
             onScreen === null ? startedArgv : onScreenPath(startedArgv),
             launchOpenOptions({
               pipe: protocolStart !== null,
@@ -5651,7 +5649,7 @@ const build = Effect.gen(function* () {
       }
       const words = causeWords(cause).replace(/\.+$/, "");
       const restarted = yield* Effect.gen(function* () {
-        const workspace = yield* sealant.getWorkspace(conversation.sealantWorkspaceId);
+        const workspace: WorkspaceRef = { id: conversation.sealantWorkspaceId };
         const next = yield* conversationStartOf(session, conversation, providerSessionId);
         return yield* launchConversation(session.id, next, workspace, {
           sender: as,

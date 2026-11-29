@@ -9,8 +9,8 @@ import {
   forwardIssueOf,
   SealantClient,
   type SealantPlatformError,
+  type WorkspaceForwardTarget,
 } from "@mend/sealant";
-import type { Workspace } from "@sealant/sdk";
 import { Cause, Clock, Data, Duration, Effect, Exit, Layer, Option, type Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -294,13 +294,12 @@ const makeForwardAdapter = Effect.gen(function* () {
           givenUp,
         );
 
-      const attempt = (workspace: Workspace, route: "loopback" | "docker") =>
+      const attempt = (workspace: WorkspaceForwardTarget, route: "loopback" | "docker") =>
         Effect.gen(function* () {
           const attemptStarted = now();
           progress.inFlightSince = attemptStarted;
           const opened = yield* settled(
-            sealant.openForward(
-              workspace,
+            workspace.open(
               target.port,
               route === "loopback"
                 ? { route: "loopback", binding: target.binding }
@@ -317,7 +316,7 @@ const makeForwardAdapter = Effect.gen(function* () {
           return yield* new ForwardDialFailure({ record: refused(cancelled()) });
 
         const lookupStarted = now();
-        const workspace = yield* settled(sealant.getWorkspace(target.workspaceId));
+        const workspace = yield* settled(sealant.forwardTarget(target.workspaceId));
         const lookupAnswered =
           workspace.ok ||
           (workspace.issue.reason !== "cancelled" &&

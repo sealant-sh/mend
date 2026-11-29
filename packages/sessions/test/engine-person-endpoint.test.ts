@@ -3,9 +3,14 @@
 
 import { linuxLoginNameOf } from "@mend/db";
 import { EndpointUrl } from "@mend/domain/endpoint-url";
-import { PersonLayoutPlatform, type PersonSessionOptions, type PlacedLogin } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type PersonSessionOptions,
+  type PlacedLogin,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
-import type { SessionOptions, Workspace } from "@sealant/sdk";
+import type { SessionOptions } from "@sealant/sdk";
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -29,7 +34,10 @@ const placingEndpointKeysFor = (holder: string) =>
     PersonLayoutPlatform,
     Effect.map(PersonLayoutPlatform, (inner) => ({
       ...inner,
-      postCredentials: (workspace: Workspace, input: Parameters<typeof inner.postCredentials>[1]) =>
+      postCredentials: (
+        workspace: WorkspaceRef,
+        input: Parameters<typeof inner.postCredentials>[1],
+      ) =>
         inner.postCredentials(workspace, input).pipe(
           Effect.as({
             skipped: [],

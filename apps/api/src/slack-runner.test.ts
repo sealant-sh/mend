@@ -70,7 +70,7 @@ import {
 } from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
-import { SealantClients, SealantPrincipal, sealantRequestPriority } from "@mend/sealant";
+import { currentSealantRequestPriority, SealantClients, SealantPrincipal } from "@mend/sealant";
 import { ResourceStatusReadsNone } from "@mend/sessions";
 import {
   ProtocolHostNotLiveError,
@@ -953,8 +953,8 @@ const world = (options: WorldOptions = {}) => {
     Layer.mock(SealantClients, {
       connectedAccounts: (userId) => ({
         list: () =>
-          Effect.sync(() => {
-            expect(sealantRequestPriority()).toBe("interactive");
+          Effect.gen(function* () {
+            expect(yield* currentSealantRequestPriority).toBe("interactive");
             accountReaders.push(userId);
             return options.accounts ?? [account("claude"), account("codex")];
           }),

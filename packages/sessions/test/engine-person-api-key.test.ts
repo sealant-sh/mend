@@ -8,9 +8,10 @@ import {
   type PersonSessionOptions,
   type PlacedLogin,
   SealantPlatformError,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
-import type { CreateOptions, SessionOptions, Workspace } from "@sealant/sdk";
+import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -40,7 +41,10 @@ const placingKeysFor = (calls: Array<string>, keyHolders: ReadonlySet<string>) =
     PersonLayoutPlatform,
     Effect.map(PersonLayoutPlatform, (inner) => ({
       ...inner,
-      postCredentials: (workspace: Workspace, input: Parameters<typeof inner.postCredentials>[1]) =>
+      postCredentials: (
+        workspace: WorkspaceRef,
+        input: Parameters<typeof inner.postCredentials>[1],
+      ) =>
         inner.postCredentials(workspace, input).pipe(
           Effect.as({
             skipped: [],
@@ -67,7 +71,10 @@ const unprobedImageWithKeysFor = (calls: Array<string>, keyHolders: ReadonlySet<
           calls.push(`key?:${accountId}:${provider}`);
           return provider === "claude" && keyHolders.has(accountId);
         }),
-      postCredentials: (workspace: Workspace, input: Parameters<typeof inner.postCredentials>[1]) =>
+      postCredentials: (
+        workspace: WorkspaceRef,
+        input: Parameters<typeof inner.postCredentials>[1],
+      ) =>
         inner.postCredentials(workspace, input).pipe(
           Effect.as({
             // sealant never places a key in a shared home: `/root` leaves the key holder's Claude out.

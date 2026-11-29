@@ -40,16 +40,26 @@ const makeHarvestClock = () =>
   Effect.gen(function* () {
     const clock = yield* makeEngineClock(["sessions", "processes"]);
     const ptyHandles = yield* Queue.make<string>();
+    const looked = new Set<string>();
     const { looks, captureStatus } = yield* statusLooks;
     const platform = (inner: Layer.Layer<SealantClient>): Layer.Layer<SealantClient> =>
       Layer.effect(
         SealantClient,
         Effect.map(SealantClient, (client) => ({
           ...client,
-          getSession: (workspace, sessionId) =>
+          // The watcher's first read of a PTY, by id: what its later polls follow.
+          sessionStatus: (workspaceId, sessionId) =>
             client
-              .getSession(workspace, sessionId)
-              .pipe(Effect.tap(() => Queue.offer(ptyHandles, sessionId))),
+              .sessionStatus(workspaceId, sessionId)
+              .pipe(
+                Effect.tap(() =>
+                  looked.has(sessionId)
+                    ? Effect.void
+                    : Effect.sync(() => looked.add(sessionId)).pipe(
+                        Effect.andThen(Queue.offer(ptyHandles, sessionId)),
+                      ),
+                ),
+              ),
         })),
       ).pipe(Layer.provide(inner));
     /** The watcher holds the exited PTY's handle; its next poll, 2 s on, reads the exit. */

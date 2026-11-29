@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { ScreensRepo, ScreensRepoMemory } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import type { Screen } from "@mend/domain/workbench";
-import { sealantRequestPriority, withInteractiveSealant } from "@mend/sealant";
+import { withInteractiveSealant } from "@mend/sealant";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, Layer, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vitest";
@@ -82,6 +82,7 @@ describe.skipIf(!dockerReady)("a screen's hand, against TigerVNC Xvnc", () => {
             binding: { kind: "session", session: `pty-${screen.processId}` },
           },
           as: { kind: "user", userId: OWNER },
+          priority: "normal",
         });
         expect(dials.records.at(-1)?.purpose).toBe("screen");
         expect(ended).toEqual([]);
@@ -96,8 +97,7 @@ describe.skipIf(!dockerReady)("a screen's hand, against TigerVNC Xvnc", () => {
         const hands = yield* makeHands(() => Effect.void);
         const screen = yield* screenOf(freshSession());
         const priorities: string[] = [];
-        world.onDial = () => {
-          const priority = sealantRequestPriority();
+        world.onDial = ({ priority }) => {
           priorities.push(priority);
           if (priority !== "interactive") throw new Error("normal owner allowance exhausted");
         };

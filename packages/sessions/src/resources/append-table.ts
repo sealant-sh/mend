@@ -241,7 +241,7 @@ const make: Effect.Effect<
         return unreachable(input.table, "The worktree has no co-located files or live workspace");
       const exec = (args: ReadonlyArray<string>) =>
         sealant
-          .exec(live.workspace, [
+          .exec(live.workspace.id, [
             "sh",
             "-c",
             WORKSPACE_RESOURCE_TABLE_SCRIPT,

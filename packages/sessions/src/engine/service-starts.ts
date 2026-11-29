@@ -75,7 +75,7 @@ import {
   type ServiceStopCause,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import {
   forkSealantBackground,
   SealantPlatformError,
@@ -90,7 +90,6 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { type Workspace } from "@sealant/sdk";
 import {
   Effect,
   Deferred,
@@ -102,6 +101,7 @@ import {
   Context,
   Layer,
   Scope,
+  Stream,
 } from "effect";
 
 import type { AccessPolicyStore } from "../access-policy.ts";
@@ -156,37 +156,24 @@ import {
   WorkspaceServices,
 } from "./workspace-services.ts";
 
-/** A dead command's last words — the PTY record replays after settle. Bounded, best-effort. */
-const ptyOutputTail = (pty: {
-  output: (options?: { readonly signal?: AbortSignal }) => AsyncIterable<{
-    readonly data: string | Uint8Array;
-  }>;
-}): Effect.Effect<string> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const controller = new AbortController();
-      yield* Effect.sleep("3 seconds").pipe(
-        Effect.andThen(Effect.sync(() => controller.abort())),
-        Effect.forkScoped,
-      );
-      return yield* Effect.tryPromise({
-        try: async (signal) => {
-          let text = "";
-          for await (const chunk of pty.output({
-            signal: AbortSignal.any([signal, controller.signal]),
-          })) {
-            text +=
-              typeof chunk.data === "string" ? chunk.data : new TextDecoder().decode(chunk.data);
-            if (text.length > 4000) {
-              text = text.slice(-4000);
-            }
-          }
-          return text.slice(-1500).trim();
-        },
-        catch: () => new Error("output unavailable"),
-      }).pipe(Effect.orElseSucceed(() => ""));
-    }),
+/**
+ * A dead command's last words — the PTY record replays after settle. Bounded to three seconds
+ * and the last 4000 characters, best-effort: what arrived by then is what it said.
+ */
+const ptyOutputTail = <E>(
+  output: Stream.Stream<{ readonly data: Uint8Array }, E>,
+): Effect.Effect<string> => {
+  const decoder = new TextDecoder();
+  return output.pipe(
+    Stream.interruptWhen(Effect.sleep("3 seconds")),
+    Stream.runFold(
+      () => "",
+      (text, chunk) => (text + decoder.decode(chunk.data, { stream: true })).slice(-4000),
+    ),
+    Effect.map((text) => text.slice(-1500).trim()),
+    Effect.orElseSucceed(() => ""),
   );
+};
 
 /**
  * How long a recipe start's request waits on its plan (ADR 0017, delivery 9): inside an edge's cut
@@ -426,13 +413,16 @@ const build = Effect.gen(function* () {
    * ends the wait at once, with its reason. Each probe gets only the time
    * left, so a hanging dial cannot stretch the wait.
    */
+  /** The session's status now; null when it could not be read. */
+  const ptyStatusOf = (workspaceId: SealantWorkspaceId, ptyId: string) =>
+    sealant.sessionStatus(workspaceId, ptyId).pipe(Effect.orElseSucceed(() => null));
+
+  /** What the session last printed (`ptyOutputTail`), read from its journal. */
+  const ptyTailOf = (workspaceId: SealantWorkspaceId, ptyId: string) =>
+    ptyOutputTail(sealant.sessionOutputStream(workspaceId, ptyId));
+
   const awaitServicePort = (
-    pty: {
-      status: () => Promise<{ status: string; exitCode?: number }>;
-      output: (options?: { readonly signal?: AbortSignal }) => AsyncIterable<{
-        readonly data: string | Uint8Array;
-      }>;
-    },
+    ptyId: string,
     workspaceId: SealantWorkspaceId,
     workspacePort: number,
     processId: SessionProcessId,
@@ -458,16 +448,13 @@ const build = Effect.gen(function* () {
         // A Stop or a restart ended the attempt: whatever finishes the start reads it ended.
         const row = yield* processes.byId(processId);
         if (row === null || row.exitedAt !== null) return verdict;
-        const status = yield* Effect.tryPromise({
-          try: () => pty.status(),
-          catch: () => new Error("status failed"),
-        }).pipe(Effect.orElseSucceed(() => null));
+        const status = yield* ptyStatusOf(workspaceId, ptyId);
         if (status !== null && status.status !== "running" && status.status !== "starting") {
           yield* markProcessExited(processId, "exited", status.exitCode ?? null);
           yield* reconcileSession(sessionId, { sweep: false }).pipe(
             Effect.catchTag("SessionNotFoundError", () => Effect.void),
           );
-          const tail = yield* ptyOutputTail(pty);
+          const tail = yield* ptyTailOf(workspaceId, ptyId);
           return yield* new ServiceStartError({
             message:
               `The command exited (code ${status.exitCode ?? "unknown"}) before :${workspacePort} answered.` +
@@ -481,7 +468,7 @@ const build = Effect.gen(function* () {
 
   const openAttemptOf = Effect.fn("SessionEngine.openServiceAttempt")(function* (start: {
     readonly session: Session;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly service: Service;
     readonly argv: ReadonlyArray<string>;
     readonly launch: ServiceLaunch;
@@ -547,7 +534,7 @@ const build = Effect.gen(function* () {
       Effect.flatMap((startAs) => Effect.succeed({ startAs, resources: preparedResources.env })),
       Effect.flatMap(({ startAs, resources }) => {
         const cwd = serviceCwdOf(launch.cwd);
-        return sealant.openSession(workspace, argv, {
+        return sealant.openSession(workspace.id, argv, {
           ...(cwd === undefined ? {} : { cwd }),
           env: serviceProcessEnv({
             resources,
@@ -666,7 +653,7 @@ const build = Effect.gen(function* () {
       const { service, attempt, pty, workspaceId, ready } = started;
       if (service.transport === "tcp") {
         return yield* awaitServicePort(
-          pty,
+          pty.id,
           workspaceId,
           service.workspacePort,
           attempt.id,
@@ -676,13 +663,10 @@ const build = Effect.gen(function* () {
         );
       }
       yield* Effect.sleep("1500 millis");
-      const early = yield* Effect.tryPromise({
-        try: () => pty.status(),
-        catch: () => new Error("status failed"),
-      }).pipe(Effect.orElseSucceed(() => null));
+      const early = yield* ptyStatusOf(workspaceId, pty.id);
       if (early !== null && early.status !== "running" && early.status !== "starting") {
         yield* markProcessExited(attempt.id, "exited", early.exitCode ?? null);
-        const tail = yield* ptyOutputTail(pty);
+        const tail = yield* ptyTailOf(workspaceId, pty.id);
         return yield* new ServiceStartError({
           message:
             `The command exited (code ${early.exitCode ?? "unknown"}) immediately.` +
@@ -811,13 +795,12 @@ const build = Effect.gen(function* () {
     }
     const ptyId = attempt.sealantSessionId;
     if (ptyId === null) return { _tag: "NotReady", reason: "its process has not started" } as const;
-    const pty = yield* sealant.getSession(
-      yield* sealant.getWorkspace(attempt.sealantWorkspaceId),
-      ptyId,
-    );
+    // The workspace and the PTY read first: one sealant no longer knows fails here.
+    yield* sealant.workspaceStatus(attempt.sealantWorkspaceId);
+    yield* sealant.sessionStatus(attempt.sealantWorkspaceId, ptyId);
     const ready = yield* attemptReadyOf(service, attempt.id);
     const verdict = yield* awaitServicePort(
-      pty,
+      ptyId,
       attempt.sealantWorkspaceId,
       service.workspacePort,
       attempt.id,
@@ -1269,7 +1252,9 @@ const build = Effect.gen(function* () {
     }
     // Resolve the retained workspace before committing a new live-attempt row. A failed
     // lookup therefore leaves nothing for boot recovery or the one-live-attempt index.
-    const workspace = yield* sealant.getWorkspace(previous.sealantWorkspaceId);
+    const workspace = yield* sealant
+      .workspaceStatus(previous.sealantWorkspaceId)
+      .pipe(Effect.as<WorkspaceRef>({ id: previous.sealantWorkspaceId }));
     const session = yield* sessions
       .byId(service.sessionId)
       .pipe(

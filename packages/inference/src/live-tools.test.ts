@@ -1,7 +1,11 @@
 import { ChangesRepo, RunsRepo } from "@mend/db";
 import { Change, ChangeId, IssueId, Run, RunId, SealantRunId } from "@mend/domain";
-import { runChangesOf, SealantClient } from "@mend/sealant";
-import type { Run as SdkRun, RunChanges } from "@sealant/sdk";
+import {
+  type PlatformRun,
+  type PlatformRunChanges,
+  runChangesOf,
+  SealantClient,
+} from "@mend/sealant";
 import { Effect, Layer, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -46,32 +50,15 @@ const run = new Run({
   updatedAt: NOW,
 });
 
-const notInTest = async (): Promise<never> => new Promise(() => undefined);
+/** The run, as sealant reports it once it ended. */
+const platformRun: PlatformRun = {
+  id: "sealant-run",
+  status: "completed",
+  exitCode: 0,
+  errorMessage: null,
+};
 
-const sdkRun = (changes: RunChanges): SdkRun => ({
-  id: "sealant-run-1",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes,
-  artifacts: { list: async () => [], get: async () => new Uint8Array() },
-  record: {
-    runId: "sealant-run-1",
-    replay: notInTest,
-    commands: async () => [],
-    transcript: async () => "",
-    stream: async function* () {},
-    timeline: async function* () {},
-    scrollback: async function* () {},
-    loss: notInTest,
-    summary: notInTest,
-    fileTreeAt: notInTest,
-    processTreeAt: notInTest,
-  },
-  wait: async function () {
-    return this;
-  },
-});
-
-const readChange = (changes: RunChanges) =>
+const readChange = (changes: PlatformRunChanges) =>
   Effect.gen(function* () {
     const tool = yield* ReadChange;
     return yield* tool.read(CHANGE);
@@ -83,8 +70,8 @@ const readChange = (changes: RunChanges) =>
             Layer.mock(ChangesRepo, { byId: () => Effect.succeed(change) }),
             Layer.mock(RunsRepo, { listForIssue: () => Effect.succeed([run]) }),
             Layer.mock(SealantClient, {
-              getRun: () => Effect.succeed(sdkRun(changes)),
-              runChanges: (read) => runChangesOf(read.changes),
+              readRun: () => Effect.succeed(platformRun),
+              runChanges: () => Effect.succeed(runChangesOf(changes)),
             }),
           ),
         ),
@@ -98,7 +85,7 @@ describe("read_change from a run's changes (sealant#313)", () => {
       Effect.flip(
         readChange({
           files: [],
-          diff: async () => "",
+          diff: "",
           available: false,
           unavailableReason: "no reading of the run's changes was recorded",
         }),
@@ -110,7 +97,7 @@ describe("read_change from a run's changes (sealant#313)", () => {
 
   it("says the changes were not read when sealant gave no reason", async () => {
     const error = await Effect.runPromise(
-      Effect.flip(readChange({ files: [], diff: async () => "", available: false })),
+      Effect.flip(readChange({ files: [], diff: "", available: false })),
     );
     expect(error.message).toBe("changes not read · sealant gave no reason");
   });
@@ -120,7 +107,7 @@ describe("read_change from a run's changes (sealant#313)", () => {
     const view = await Effect.runPromise(
       readChange({
         files: [{ path: "src/login.ts", change: "modified" }],
-        diff: async () => diff,
+        diff: diff,
         available: true,
       }),
     );
@@ -129,9 +116,7 @@ describe("read_change from a run's changes (sealant#313)", () => {
       { path: "src/login.ts", additions: 1, deletions: 0 },
     ]);
 
-    const empty = await Effect.runPromise(
-      readChange({ files: [], diff: async () => "", available: true }),
-    );
+    const empty = await Effect.runPromise(readChange({ files: [], diff: "", available: true }));
     expect(empty.diff).toBe("");
     expect(empty.files).toEqual([]);
   });
@@ -144,7 +129,7 @@ describe("live recording tool", () => {
         Layer.mergeAll(
           Layer.mock(RunsRepo, { byId: () => Effect.succeed(run) }),
           Layer.mock(SealantClient, {
-            getRun: () => Effect.succeed(sdkRun({ files: [], diff: async () => "" })),
+            readRun: () => Effect.succeed(platformRun),
             recordTimeline: () => Stream.make({ ...exitedEvent(), occurredAt: "27010301602537" }),
           }),
         ),

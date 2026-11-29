@@ -196,7 +196,7 @@ describe("a Mend server with telemetry on", () => {
           repository: "https://example.test/org/repo.git",
           harness: codex(),
         });
-        yield* client.exec(workspace, ["true"]);
+        yield* client.exec(workspace.id, ["true"]);
       }).pipe(
         asSealantUser("user-1"),
         Effect.withSpan("mend.session.launch"),

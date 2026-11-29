@@ -88,49 +88,52 @@ const servicePlatform = () => {
           control.workspaceStopped = false;
           return { ...workspace, id: `workspace-${control.creates}` };
         }),
-      getWorkspace: (id) =>
-        client.getWorkspace(id).pipe(
-          Effect.map((workspace) => ({
-            ...workspace,
-            id,
-            status: async () => (control.workspaceStopped ? "stopped" : workspace.status()),
-            restart: async () => {
-              control.restarts += 1;
-              control.workspaceStopped = false;
-              return workspace;
-            },
-          })),
-        ),
-      openSession: (workspace, argv, options) =>
+      workspaceStatus: (id) =>
+        client
+          .workspaceStatus(id)
+          .pipe(Effect.map((status) => (control.workspaceStopped ? "stopped" : status))),
+      restartWorkspace: () =>
+        Effect.sync(() => {
+          control.restarts += 1;
+          control.workspaceStopped = false;
+        }),
+      openSession: (workspaceId, argv, options) =>
         Effect.gen(function* () {
           if (isService(argv) && gate.current !== null) yield* Deferred.await(gate.current);
           allOpened.push(argv);
-          const pty = yield* client.openSession(workspace, argv, options);
+          const pty = yield* client.openSession(workspaceId, argv, options);
           if (!isService(argv)) return pty;
           opened.push(argv);
-          if (!control.exitOnOpen) return pty;
-          dead.add(pty.id);
-          return {
-            ...pty,
-            status: async () => ({ status: "exited", exitCode: 1, outputHighWater: 0n }),
-          };
+          if (control.exitOnOpen) dead.add(pty.id);
+          return pty;
         }),
-      getSession: (workspace, ptyId) =>
-        client.getSession(workspace, ptyId).pipe(
-          Effect.map((pty) => ({
-            ...pty,
-            close: async () => {
-              const held = closing.gate;
-              if (held !== null) {
-                closing.waiting += 1;
-                await Effect.runPromise(Deferred.await(held));
-              }
-              closed.push(ptyId);
-              if (control.failClose) throw new Error("the daemon did not answer");
-              return pty.close();
-            },
-          })),
-        ),
+      // A Service opened to exit at once reads exited, code 1, from its first look.
+      sessionStatus: (workspaceId, ptyId) =>
+        client
+          .sessionStatus(workspaceId, ptyId)
+          .pipe(
+            Effect.map((session) =>
+              dead.has(ptyId) ? { ...session, status: "exited" as const, exitCode: 1 } : session,
+            ),
+          ),
+      closeSession: (workspaceId, ptyId) =>
+        Effect.gen(function* () {
+          const held = closing.gate;
+          if (held !== null) {
+            closing.waiting += 1;
+            yield* Deferred.await(held);
+          }
+          closed.push(ptyId);
+          if (control.failClose) {
+            return yield* new SealantPlatformError({
+              code: "pty_close_failed",
+              status: null,
+              message: "the daemon did not answer",
+              cause: null,
+            });
+          }
+          return yield* client.closeSession(workspaceId, ptyId);
+        }),
     })),
   ).pipe(Layer.provide(sealantLaunchLayer(Array<CreateOptions>())));
   return { layer, gate, closing, opened, allOpened, creators, created, closed, control, dead };

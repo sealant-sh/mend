@@ -80,11 +80,17 @@ const sdk = new Sealant({
   ownerUserId: required("owner", values.owner),
 });
 
+// The bench dials as one owner, on its own facade: one read of the workspace per dial, as the
+// server's client reads it.
 const platform = Layer.mock(SealantClient, {
-  getWorkspace: (id) =>
-    Effect.tryPromise({ try: () => sdk.workspaces.get(id), catch: toPlatformError }),
-  openForward: (workspace, port, destination, options) =>
-    openWorkspaceForward(workspace, port, destination, options, toPlatformError),
+  forwardTarget: (workspaceId) =>
+    Effect.tryPromise({ try: () => sdk.workspaces.get(workspaceId), catch: toPlatformError }).pipe(
+      Effect.map((workspace) => ({
+        workspaceId,
+        open: (port, destination, options) =>
+          openWorkspaceForward(workspace, port, destination, options, toPlatformError),
+      })),
+    ),
 });
 const adapter = ForwardAdapterLive.pipe(Layer.provide(platform));
 

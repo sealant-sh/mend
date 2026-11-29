@@ -34,7 +34,12 @@ import {
   isWaitingTurn,
   SessionProcess,
 } from "@mend/domain/workbench";
-import { type PlacedLogin, sealantRequestPriority, withInteractiveSealant } from "@mend/sealant";
+import {
+  currentSealantRequestPriority,
+  facadeRequestPriority,
+  type PlacedLogin,
+  withInteractiveSealant,
+} from "@mend/sealant";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { SealantApiError, type InteractiveSession } from "@sealant/sdk";
 import { SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
@@ -4470,33 +4475,45 @@ it.effect(
     const peer = makePipe(["provider-first", "provider-second"]);
     const readPriorities: string[] = [];
     const writePriorities: string[] = [];
-    const pipe: InteractiveSession = {
-      ...peer.pipe,
-      send: async (data) => {
-        const text = typeof data === "string" ? data : new TextDecoder().decode(data);
-        if (text.includes('"initialize"') || text.includes('"thread/start"')) {
-          expect(sealantRequestPriority()).toBe("interactive");
-        }
-        if (text.includes('"turn/start"')) {
-          await Promise.resolve();
-          writePriorities.push(sealantRequestPriority());
-          if (sealantRequestPriority() !== "interactive")
-            throw new Error("normal allowance exhausted");
-        }
-        await peer.pipe.send(data);
-      },
-      output: (options) => ({
-        async *[Symbol.asyncIterator]() {
-          for await (const frame of peer.pipe.output(options)) {
-            readPriorities.push(sealantRequestPriority());
-            yield frame;
-          }
-        },
-      }),
+    // Each write goes at the priority of the fiber that writes it; each frame read is counted at
+    // what a request of the reader's would go at (its provider asked then, as a facade asks it).
+    const base = pipeOf(peer.pipe);
+    const pipe: ProtocolPipe = {
+      ...base,
+      attach: (fromSequence) =>
+        Effect.map(base.attach(fromSequence), (attached) => ({
+          ...attached,
+          output: attached.output.pipe(
+            Stream.tap(() =>
+              Effect.map(facadeRequestPriority, (source) => {
+                readPriorities.push(typeof source === "function" ? source() : (source ?? "normal"));
+              }),
+            ),
+          ),
+          write: (data) =>
+            Effect.gen(function* () {
+              const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+              const priority = yield* currentSealantRequestPriority;
+              if (text.includes('"initialize"') || text.includes('"thread/start"')) {
+                expect(priority).toBe("interactive");
+              }
+              if (text.includes('"turn/start"')) {
+                writePriorities.push(priority);
+                if (priority !== "interactive") {
+                  return yield* new SessionAttachError({
+                    sessionId: base.sessionId,
+                    message: "normal allowance exhausted",
+                    cause: null,
+                  });
+                }
+              }
+              return yield* attached.write(data);
+            }),
+        })),
     };
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
-      yield* attachCodex(host, pipe).pipe(withInteractiveSealant);
+      yield* attachCodexOn(host, pipe).pipe(withInteractiveSealant);
       const first = yield* host
         .submitTurn(sessionId, "priority-first", "user-1")
         .pipe(withInteractiveSealant);

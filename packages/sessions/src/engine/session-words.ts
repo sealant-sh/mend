@@ -13,8 +13,9 @@ import {
   HOST_DOCKER_STOPPED,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantClient, type WorkspaceRef } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
-import { type Workspace, type WorkspacePhase } from "@sealant/sdk";
+import { type WorkspacePhase } from "@sealant/sdk";
 import { Effect, Option, Duration, Cause, Clock, Context, Layer } from "effect";
 
 import type { CaptureRuntime } from "../capture-runtime.ts";
@@ -83,12 +84,14 @@ const STALE_ON_START_PREFIXES = [
 
 /** What the service yields itself, its sibling services included. */
 type SessionWordsRequirementsNoDeps =
+  | SealantClient
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
   | SessionPrincipals;
 /** The infrastructure the composition root provides. */
 type SessionWordsRequirements =
+  | SealantClient
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
@@ -107,6 +110,7 @@ const build = Effect.gen(function* () {
   const drainPolicy = yield* CaptureDrainPolicy;
 
   const sessions = yield* SessionsRepo;
+  const sealant = yield* SealantClient;
   const { capture } = yield* SessionPrincipals;
 
   const ACTIVE_STATUSES = new Set(["starting", "running", "waiting", "idle"]);
@@ -171,7 +175,7 @@ const build = Effect.gen(function* () {
    */
   const watchLaunchPhase =
     (sessionId: SessionId) =>
-    (workspace: Workspace): Effect.Effect<void> =>
+    (workspaceId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
         const since = clock.currentTimeMillisUnsafe();
         yield* sayLaunchPhase(sessionId, LAUNCH_BOOTING);
@@ -180,17 +184,15 @@ const build = Effect.gen(function* () {
           // sealant's own launch phase (sealant#342): queued, building the image (step N/M), or
           // booting. One read; a platform that reports none answers null, and the executor
           // read below says what was observed instead.
-          const phase = yield* Effect.tryPromise(() => workspace.phase()).pipe(
-            Effect.orElseSucceed(() => null),
-          );
+          const progress = yield* sealant.launchProgress(workspaceId).pipe(Effect.option);
+          if (Option.isNone(progress)) continue;
+          const { phase, runtimeReported } = progress.value;
           if (phase !== null) {
             yield* sayLaunchPhase(sessionId, launchPhaseWords(phase));
             continue;
           }
-          const runtime = yield* Effect.tryPromise(() => workspace.runtime()).pipe(Effect.option);
-          if (Option.isNone(runtime)) continue;
           const building =
-            runtime.value === null &&
+            !runtimeReported &&
             clock.currentTimeMillisUnsafe() - since >=
               Duration.toMillis(drainPolicy.imageBuildAfter);
           yield* sayLaunchPhase(sessionId, building ? LAUNCH_PREPARING : LAUNCH_BOOTING);
@@ -228,7 +230,7 @@ const build = Effect.gen(function* () {
    */
   const resourceEnvOf = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     launcher: string | null,
     say: boolean,
   ) {

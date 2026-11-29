@@ -15,7 +15,7 @@ import {
   type SealantPlatformError,
   SealantPrincipal,
 } from "@mend/sealant";
-import type { Run, Workspace } from "@sealant/sdk";
+import { claudeCode } from "@sealant/sdk";
 import { Effect, Layer, ManagedRuntime, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -66,11 +66,9 @@ const sessionOf = (id: string, ownerUserId: string, workspaceId: string | null) 
     updatedAt: now(),
   });
 
-// Only their ids are read on the way through; the platform beneath is a mock.
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fixture: the code under test reads only its id
-const workspace = { id: HOLDER_WORKSPACE } as unknown as Workspace;
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fixture: the code under test reads only its id
-const run = { id: "run-joined" } as unknown as Run;
+// The client is addressed by ids alone; the platform beneath is a mock.
+const workspace = { id: HOLDER_WORKSPACE };
+const run = { id: "run-joined" };
 
 const joinedRun = new SessionRun({
   sealantRunId: SealantRunId.make("run-joined"),
@@ -117,13 +115,17 @@ const world = (
     });
   const holder = sessionOf("s-alice", "alice", HOLDER_WORKSPACE);
   const platform = Layer.mock(SealantClient, {
-    getWorkspace: () => record("getWorkspace").pipe(Effect.as(workspace)),
-    exec: () => record("exec").pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "", run })),
+    workspaceStatus: () => record("workspaceStatus").pipe(Effect.as("ready" as const)),
+    exec: () =>
+      record("exec").pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "", runId: run.id })),
     stopWorkspace: () =>
       record("stopWorkspace").pipe(
         Effect.as({ state: "stopped" as const, retained: null, completion: null }),
       ),
-    startHarness: () => record("startHarness").pipe(Effect.as(run)),
+    startHarness: () =>
+      record("startHarness").pipe(
+        Effect.as({ id: run.id, status: "running" as const, exitCode: null, errorMessage: null }),
+      ),
     findWorkspaceByKey: () =>
       record("findWorkspaceByKey").pipe(Effect.as({ kind: "none" as const })),
     recordStream: () => Stream.unwrap(record("recordStream").pipe(Effect.as(Stream.empty))),
@@ -172,8 +174,8 @@ const world = (
   return { asked, creatorReads, members, runAs };
 };
 
-const lookup = Effect.flatMap(SealantClient, (client) => client.getWorkspace(HOLDER_WORKSPACE));
-const exec = Effect.flatMap(SealantClient, (client) => client.exec(workspace, ["ls"]));
+const lookup = Effect.flatMap(SealantClient, (client) => client.workspaceStatus(HOLDER_WORKSPACE));
+const exec = Effect.flatMap(SealantClient, (client) => client.exec(workspace.id, ["ls"]));
 const codeOf = <A>(result: Result.Result<A, SealantPlatformError>) =>
   Result.isFailure(result) ? result.failure.code : "answered";
 
@@ -182,7 +184,12 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const { asked, runAs } = world();
     await runAs("bob", Effect.andThen(lookup, exec));
     await runAs("alice", Effect.andThen(lookup, exec));
-    expect(asked).toEqual(["getWorkspace alice", "exec alice", "getWorkspace alice", "exec alice"]);
+    expect(asked).toEqual([
+      "workspaceStatus alice",
+      "exec alice",
+      "workspaceStatus alice",
+      "exec alice",
+    ]);
   });
 
   it("refuses an act for someone who may not work there, but observes and ends as the creator", async () => {
@@ -192,13 +199,13 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     await runAs("bob", lookup);
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace)),
+      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace.id)),
     );
     // Nobody outside the organization is lent anything either, nor is nobody.
     const outsider = await runAs("dave", exec);
     await runAs(null, lookup);
     expect([codeOf(acted), codeOf(outsider)]).toEqual(["no_standing", "no_standing"]);
-    expect(asked).toEqual(["getWorkspace alice", "stopWorkspace alice", "getWorkspace none"]);
+    expect(asked).toEqual(["workspaceStatus alice", "stopWorkspace alice", "workspaceStatus none"]);
   });
 
   it("lends nothing once the creator lost access: acts are refused, the executor can still be ended", async () => {
@@ -207,7 +214,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const acted = await runAs("bob", exec);
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace)),
+      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace.id)),
     );
     expect(codeOf(acted)).toBe("creator_no_access");
     expect(asked).toEqual(["stopWorkspace alice"]);
@@ -219,7 +226,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
       "bob",
       Effect.gen(function* () {
         const client = yield* SealantClient;
-        return yield* client.exec(workspace, ["true"]);
+        return yield* client.exec(workspace.id, ["true"]);
       }),
     );
     expect(result._tag).toBe("Success");
@@ -243,7 +250,9 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
   });
   it("refuses a harness run in another person's workspace: it would spend the logins it was created with", async () => {
     const { asked, runAs } = world();
-    const start = Effect.flatMap(SealantClient, (client) => client.startHarness(workspace, "go"));
+    const start = Effect.flatMap(SealantClient, (client) =>
+      client.startHarness(workspace.id, claudeCode(), "go"),
+    );
     const bob = await runAs("bob", start);
     const alice = await runAs("alice", start);
     expect(bob._tag).toBe("Failure");
@@ -256,23 +265,23 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const { asked, runAs } = world();
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => Stream.runDrain(client.recordStream(run))),
+      Effect.flatMap(SealantClient, (client) => Stream.runDrain(client.recordStream(run.id))),
     );
     expect(asked).toEqual(["recordStream alice"]);
   });
 
   it("asks as the principal about a workspace whose creator Mend has not recorded, and believes that a while", async () => {
     const { asked, creatorReads, runAs } = world();
-    const unknown = Effect.flatMap(SealantClient, (client) => client.getWorkspace("ws-unknown"));
+    const unknown = Effect.flatMap(SealantClient, (client) => client.workspaceStatus("ws-unknown"));
     await runAs("bob", unknown);
     await runAs("bob", unknown);
     await runAs("bob", lookup);
     await runAs("bob", lookup);
     expect(asked).toEqual([
-      "getWorkspace bob",
-      "getWorkspace bob",
-      "getWorkspace alice",
-      "getWorkspace alice",
+      "workspaceStatus bob",
+      "workspaceStatus bob",
+      "workspaceStatus alice",
+      "workspaceStatus alice",
     ]);
     // One read each: "none on record" is kept for a while, a creator for good.
     expect(creatorReads).toEqual(["ws-unknown", HOLDER_WORKSPACE]);
@@ -291,7 +300,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     );
     // Bob joins within the 10 s a miss is believed for.
     await runAs("bob", Effect.andThen(lookup, exec));
-    expect(asked).toEqual(["getWorkspace alice", "getWorkspace alice", "exec alice"]);
+    expect(asked).toEqual(["workspaceStatus alice", "workspaceStatus alice", "exec alice"]);
   });
 
   it("an act never rests on a cached miss, and mayAct checks without running anything", async () => {
@@ -306,7 +315,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
       "bob",
       Effect.flatMap(WorkspaceCaller, (caller) => caller.mayAct(HOLDER_WORKSPACE)),
     );
-    expect(asked).toEqual(["getWorkspace bob", "exec alice"]);
+    expect(asked).toEqual(["workspaceStatus bob", "exec alice"]);
     expect(codeOf(may)).toBe("no_standing");
   });
 });

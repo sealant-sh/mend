@@ -737,7 +737,8 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 waitRun: () =>
                   Effect.succeed({
                     ...fakeExecRun,
-                    result: { status: "completed", outcome: "completed", exitCode: 137 },
+                    status: "completed" as const,
+                    exitCode: 137,
                   }),
               },
             }),
@@ -785,7 +786,8 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 waitRun: () =>
                   Effect.succeed({
                     ...fakeExecRun,
-                    result: { status: "completed", outcome: "completed", exitCode: 1 },
+                    status: "completed" as const,
+                    exitCode: 1,
                   }),
               },
             }),
