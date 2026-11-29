@@ -43,7 +43,7 @@ const requested = (signals: ReadonlyArray<BusSignal>, count: number, setup: Prev
   );
 
 const of = (payload: Extract<BusSignal, { readonly kind: "event" }>["event"]) =>
-  event({ kind: "event", event: payload, payload: "{}" });
+  event({ kind: "event", seq: 0, event: payload, payload: "{}" });
 
 const signals = [
   of({ type: "agent-conversation", sessionId: "s-2", projectId: "p-1" }),
@@ -66,7 +66,7 @@ const signals = [
     worktreeId: "w",
     projectId: "p",
   }),
-  { kind: "resync" },
+  { kind: "resync", seq: 0, reason: "listen-resumed" },
 ] as const;
 
 describe("the Slack reporter on the events bus", () => {

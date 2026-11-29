@@ -88,7 +88,7 @@ import {
   UserGitAuthorRepo,
   UsersRepo,
   UserFacts,
-  type MendEvent,
+  type MendPointer,
   makeUpgradeTicketsMemory,
   ScreensRepo,
   UpgradeTicketsRepo,
@@ -126,10 +126,12 @@ import { observedWebHandler, serveObserved } from "@mend/network/http-observatio
 import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
 import {
   AccessPolicyEnforcement,
+  type ConversationFeed,
   McpAppConnections,
   McpAppRequestsLive,
   OrganizationExecutor,
   SessionRepository,
+  SessionScopeRegistry,
 } from "@mend/sessions";
 import {
   readWorktreeTables,
@@ -224,6 +226,7 @@ import { RemovalLive } from "../../src/removal.ts";
 import { apiResponseHeaders } from "../../src/response-headers.ts";
 import { MendApiLive } from "../../src/routes/api-live.ts";
 import { BoatKeyRemovalWait, type RemovalWait } from "../../src/routes/boat-key.ts";
+import { ConversationStreamRoutes } from "../../src/routes/conversation-stream.ts";
 import { EventsRoutes } from "../../src/routes/events.ts";
 import { Gh } from "../../src/routes/github.ts";
 import { ServiceTunnelRoutes } from "../../src/routes/service-tunnel.ts";
@@ -268,13 +271,38 @@ export interface TenancyApi {
     signal?: AbortSignal,
   ) => Promise<Response>;
   /** Publish one NOTIFY payload into the in-memory event bus, as Postgres would. */
-  readonly notify: (event: MendEvent) => Promise<void>;
-  /** Open `/api/events` as `user`; frames are read one at a time, `null` after the timeout. */
-  readonly events: (user: HarnessUser | null) => Promise<{
+  readonly notify: (event: MendPointer) => Promise<void>;
+  /**
+   * Open `/api/events` as `user`; frames are read one at a time, `null` after the timeout, each
+   * without its `id:` line (`ids` keeps those, in order). With `Last-Event-ID` in `headers`, the
+   * stream's opening `resync` is read before this returns, as `opening`.
+   */
+  readonly events: (
+    user: HarnessUser | null,
+    init?: { readonly headers?: Record<string, string> },
+  ) => Promise<{
     readonly status: number;
+    readonly opening: string | null;
+    readonly ids: ReadonlyArray<string>;
     readonly next: (timeoutMs?: number) => Promise<string | null>;
     readonly close: () => Promise<void>;
   }>;
+  /**
+   * Open `GET /api/sessions/:id/stream` as `user`, with request headers (`Last-Event-ID`) and a
+   * query; frames read as `events` reads them.
+   */
+  readonly conversation: (
+    user: HarnessUser | null,
+    sessionId: string,
+    init?: { readonly headers?: Record<string, string>; readonly query?: string },
+  ) => Promise<{
+    readonly status: number;
+    readonly ids: ReadonlyArray<string>;
+    readonly next: (timeoutMs?: number) => Promise<string | null>;
+    readonly close: () => Promise<void>;
+  }>;
+  /** The session's conversation feed, as a live process holds it, for the harness's lifetime. */
+  readonly conversationFeed: (sessionId: SessionId) => Promise<ConversationFeed>;
   /** Send a raw (WebSocket upgrade) route request: `/api/tty` and `/api/service-tunnel`. */
   readonly rawRequest: (user: HarnessUser | null, path: string) => Promise<Response>;
   /** How often the shared listen stream behind the event bus was started and ended. */
@@ -312,6 +340,37 @@ export const clearPageViewTokens: PageViewTokens["Service"] = {
       expiresAt: new Date("2030-01-01T00:00:00.000Z"),
     }),
   read: () => Effect.succeed(null),
+};
+
+/** Reads an event stream's frames one at a time, each without its `id:` line (kept in `ids`). */
+const frameReader = (response: Response) => {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  const ids: Array<string> = [];
+  let pending = "";
+  // One read at a time: a read that loses the timeout race stays in flight and is awaited
+  // by the next call instead of being replaced (which would drop its chunk).
+  let inFlight: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  const next = async (timeoutMs = 200): Promise<string | null> => {
+    while (!pending.includes("\n\n")) {
+      if (reader === undefined) return null;
+      inFlight ??= reader.read();
+      const chunk = await Promise.race([
+        inFlight,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+      ]);
+      if (chunk === null) return null;
+      inFlight = null;
+      if (chunk.done) return null;
+      pending += decoder.decode(chunk.value);
+    }
+    const end = pending.indexOf("\n\n");
+    const lines = pending.slice(0, end).split("\n");
+    pending = pending.slice(end + 2);
+    for (const line of lines) if (line.startsWith("id: ")) ids.push(line.slice(4));
+    return lines.filter((line) => !line.startsWith("id: ")).join("\n");
+  };
+  return { ids, next, cancel: () => reader?.cancel().catch(() => undefined) };
 };
 
 /**
@@ -1428,6 +1487,18 @@ export const createTenancyApi = async (
     Layer.provide(busLayer),
     Layer.provide(authorization),
   );
+  // One registry, as the root gives the engine and the routes: the harness holds feeds in it as a
+  // live process would.
+  const scopesScope = Effect.runSync(Scope.make());
+  const scopes = Effect.runSync(SessionScopeRegistry.make.pipe(Scope.provide(scopesScope)));
+  const conversationRoutes = HttpRouter.toWebHandler(
+    ConversationStreamRoutes.pipe(
+      Layer.provide(HttpServer.layerServices),
+      Layer.provide(Layer.succeed(SessionScopeRegistry, scopes)),
+      Layer.provide(authorization),
+    ),
+    { disableLogger: true },
+  );
   // A streamed body runs on the handler's own services, not the request's context: the stream
   // reads an Effect clock only when the handler is built with it.
   const eventRoutes = HttpRouter.toWebHandler(
@@ -1479,44 +1550,24 @@ export const createTenancyApi = async (
       Effect.runPromise(
         Queue.offer(source, JSON.stringify(event)).pipe(Effect.andThen(Effect.sleep("20 millis"))),
       ),
-    events: async (user) => {
+    events: async (user, init) => {
       const before = subscriptions.taken;
       const controller = new AbortController();
       const response = await eventRoutes.handler(
         new Request("http://api.internal/api/events", {
-          headers: user === null ? {} : { authorization: `Bearer ${user}` },
+          headers: {
+            ...(user === null ? {} : { authorization: `Bearer ${user}` }),
+            ...init?.headers,
+          },
           signal: controller.signal,
         }),
         context,
       );
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
-      let pending = "";
-      // One read at a time: a read that loses the timeout race stays in flight and is awaited
-      // by the next call instead of being replaced (which would drop its chunk).
-      let inFlight: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
-      const next = async (timeoutMs = 200): Promise<string | null> => {
-        while (!pending.includes("\n\n")) {
-          if (reader === undefined) return null;
-          inFlight ??= reader.read();
-          const chunk = await Promise.race([
-            inFlight,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-          ]);
-          if (chunk === null) return null;
-          inFlight = null;
-          if (chunk.done) return null;
-          pending += decoder.decode(chunk.value);
-        }
-        const end = pending.indexOf("\n\n");
-        const frame = pending.slice(0, end);
-        pending = pending.slice(end + 2);
-        return frame;
-      };
+      const { ids, next, cancel } = frameReader(response);
       // The subscription starts when the body is first pulled. Pull, then wait until the bus has
       // handed this stream its subscription, so nothing published after `events()` returns can
       // be missed. A refused stream never subscribes and is not waited for.
-      await next(1);
+      let opening = await next(1);
       if (response.status === 200) {
         const listening = () => subscriptions.taken > before;
         const deadline = Date.now() + 5_000;
@@ -1524,16 +1575,47 @@ export const createTenancyApi = async (
           await new Promise((resolve) => setTimeout(resolve, 2));
         }
         if (!listening()) throw new Error("the event stream never subscribed");
+        if (init?.headers?.["last-event-id"] !== undefined) opening ??= await next(5_000);
       }
       return {
         status: response.status,
+        opening,
+        ids,
         next,
         close: async () => {
           controller.abort();
-          await reader?.cancel().catch(() => undefined);
+          await cancel();
         },
       };
     },
+    conversation: async (user, sessionId, init) => {
+      const controller = new AbortController();
+      const response = await conversationRoutes.handler(
+        new Request(
+          `http://api.internal/api/sessions/${sessionId}/stream${init?.query === undefined ? "" : `?${init.query}`}`,
+          {
+            headers: {
+              ...(user === null ? {} : { authorization: `Bearer ${user}` }),
+              ...init?.headers,
+            },
+            signal: controller.signal,
+          },
+        ),
+        context,
+      );
+      const { ids, next, cancel } = frameReader(response);
+      return {
+        status: response.status,
+        ids,
+        next,
+        close: async () => {
+          controller.abort();
+          await cancel();
+        },
+      };
+    },
+    conversationFeed: (sessionId) =>
+      Effect.runPromise(scopes.holdConversation(sessionId, "harness", Effect.never)),
     deviceWrites,
     listen,
     openConnections: (user, kind) => Effect.runPromise(registry.countFor(user, kind)),
@@ -1551,6 +1633,8 @@ export const createTenancyApi = async (
       await dispose();
       await raw.dispose();
       await eventRoutes.dispose();
+      await conversationRoutes.dispose();
+      await Effect.runPromise(Scope.close(scopesScope, Exit.void));
       await runtime.dispose();
       await world.dispose();
     },

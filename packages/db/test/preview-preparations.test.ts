@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
-import { MEND_EVENTS_CHANNEL, MendEvent } from "../src/events.ts";
+import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   AgentConversationRepo,
@@ -242,7 +242,7 @@ describe.skipIf(postgres.skip)("preview_preparations: one worker prepares each e
         const notices = yield* pg.listen(MEND_EVENTS_CHANNEL);
         const next = Queue.take(notices).pipe(
           Effect.map((notice) =>
-            Schema.decodeUnknownSync(Schema.fromJsonString(MendEvent))(notice.payload),
+            Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
           ),
           Effect.timeoutOption("1 second"),
           Effect.map(Option.getOrNull),

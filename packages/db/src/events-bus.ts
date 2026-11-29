@@ -3,16 +3,31 @@ import { Effect, Layer, PubSub, Ref, Schedule, Schema, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
 
-import { MendEvent, openEvents } from "./events.ts";
+import { MendPointer, openEvents } from "./events.ts";
 
 /**
  * What subscribers receive: a decoded pointer event with its original payload, or `resync` when
- * events may have been missed: once when the listen connection is lost, and once when it listens
- * again.
+ * events may have been missed: once when the listen connection is lost (`listen-lost`), and once
+ * when it listens again (`listen-resumed`). `seq` counts the bus's signals from 1, so a subscriber
+ * that sees one skipped knows the sliding buffer dropped signals it was too slow to take.
  */
 export type BusSignal =
-  | { readonly kind: "event"; readonly event: MendEvent; readonly payload: string }
-  | { readonly kind: "resync" };
+  | {
+      readonly kind: "event";
+      readonly seq: number;
+      readonly event: MendPointer;
+      readonly payload: string;
+    }
+  | {
+      readonly kind: "resync";
+      readonly seq: number;
+      readonly reason: "listen-lost" | "listen-resumed";
+    };
+
+/** A signal before the bus numbers it. */
+export type BusSignalInput =
+  | Omit<Extract<BusSignal, { readonly kind: "event" }>, "seq">
+  | Omit<Extract<BusSignal, { readonly kind: "resync" }>, "seq">;
 
 /**
  * One application-owned fan-out of the `mend_events` NOTIFY channel. A single LISTEN per process
@@ -32,17 +47,17 @@ export class EventBus extends Context.Service<
 /** A slow subscriber loses the oldest pointers, never slows the others; clients re-read anyway. */
 const BUFFER = 1024;
 
-const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendEvent));
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendPointer));
 
 /** Publish every decodable payload of one stream of NOTIFY payloads; undecodable ones drop. */
 export const pumpEvents = <E, R>(
-  pubsub: PubSub.PubSub<BusSignal>,
+  publish: (signal: BusSignalInput) => Effect.Effect<void>,
   payloads: Stream.Stream<string, E, R>,
 ) =>
   Stream.runForEach(payloads, (payload) => {
     const decoded = decodeEvent(payload);
     return decoded._tag === "Some"
-      ? PubSub.publish(pubsub, { kind: "event", event: decoded.value, payload })
+      ? publish({ kind: "event", event: decoded.value, payload })
       : Effect.void;
   });
 
@@ -69,14 +84,21 @@ export const makeEventBus = <E, R>(
 ) =>
   Effect.gen(function* () {
     const pubsub = yield* PubSub.sliding<BusSignal>(BUFFER);
+    // One writer at a time (the listen fiber below), so the numbers go out in order.
+    let seq = 0;
+    const publish = (signal: BusSignalInput) =>
+      Effect.suspend(() => {
+        seq += 1;
+        return PubSub.publish(pubsub, { ...signal, seq });
+      }).pipe(Effect.asVoid);
     const down = yield* Ref.make(false);
     const attempt = Effect.scoped(
       Effect.gen(function* () {
         const payloads = yield* open;
         if (yield* Ref.getAndSet(down, false)) {
-          yield* PubSub.publish(pubsub, { kind: "resync" });
+          yield* publish({ kind: "resync", reason: "listen-resumed" });
         }
-        yield* pumpEvents(pubsub, payloads);
+        yield* pumpEvents(publish, payloads);
       }),
     ).pipe(
       Effect.catchCause((cause) =>
@@ -87,7 +109,7 @@ export const makeEventBus = <E, R>(
       Effect.andThen(
         Effect.gen(function* () {
           if (!(yield* Ref.getAndSet(down, true))) {
-            yield* PubSub.publish(pubsub, { kind: "resync" });
+            yield* publish({ kind: "resync", reason: "listen-lost" });
           }
         }),
       ),

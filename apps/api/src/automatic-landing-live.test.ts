@@ -1,6 +1,6 @@
 import {
   type BusSignal,
-  MendEvent,
+  MendPointer,
   AgentConversationRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
@@ -132,7 +132,7 @@ interface SignalRecord {
   readonly signal: BusSignal;
   readonly handled: Deferred.Deferred<void>;
 }
-const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendEvent));
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendPointer));
 /**
  * The worker's subscription to the events bus, one signal per pull: the next pull acknowledges
  * the one before, so `publish` and `resync` return once the worker has handled theirs. A payload
@@ -163,9 +163,16 @@ const makeEvents = Effect.gen(function* () {
   const publish = (payload: string) =>
     Option.match(decodeEvent(payload), {
       onNone: () => Effect.void,
-      onSome: (event) => offer({ kind: "event", event, payload }),
+      onSome: (event) => offer({ kind: "event", seq: 0, event, payload }),
     });
-  return { records, ready, closed, stream, publish, resync: offer({ kind: "resync" }) };
+  return {
+    records,
+    ready,
+    closed,
+    stream,
+    publish,
+    resync: offer({ kind: "resync", seq: 0, reason: "listen-resumed" }),
+  };
 });
 type Events = Effect.Success<typeof makeEvents>;
 const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {

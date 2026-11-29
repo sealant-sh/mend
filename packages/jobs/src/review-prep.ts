@@ -4,7 +4,7 @@ import {
   type BusSignal,
   ChangePassesRepo,
   EventBus,
-  type MendEvent,
+  type MendPointer,
   ProjectsRepo,
   WorktreeChangesRepo,
   SessionProcessesRepo,
@@ -490,7 +490,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
 
     // Settled for review reads the live agents as well as the status: an agent that exits while
     // a shell keeps the session `idle` changes only its process row.
-    const handle = (event: MendEvent) =>
+    const handle = (event: MendPointer) =>
       event.type === "session" || event.type === "session-process"
         ? observeOrForget(SessionId.make(event.sessionId))
         : // A pass row's write: the pass a prep waits behind may have ended.

@@ -13,7 +13,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
-import { MEND_EVENTS_CHANNEL, MendEvent } from "../src/events.ts";
+import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   AgentConversationRepo,
@@ -1304,7 +1304,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           const next = Queue.take(notices).pipe(
             Effect.timeout("2 seconds"),
             Effect.map((notice) =>
-              Schema.decodeUnknownSync(Schema.fromJsonString(MendEvent))(notice.payload),
+              Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
             ),
           );
           const steers = repo

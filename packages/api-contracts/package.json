@@ -6,7 +6,10 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./route-templates": "./src/route-templates.ts"
+    "./route-templates": "./src/route-templates.ts",
+    "./events": "./src/events.ts",
+    "./conversation-events": "./src/conversation-events.ts",
+    "./sse": "./src/sse.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware .",

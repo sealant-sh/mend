@@ -119,7 +119,18 @@
 # a span of its own, `mend.session.open_output`, linked to the launch: the same stream, from the
 # same sequence, read the same way. No dispatch, bind, settle, interrupt or turn write changes, so
 # no action changes. --quick tlx run at e5ec67df44: every row as expected.
-sync 5bd2971016fd380148667889c3f2f6e14f111569
+# dbdf02e8f5 (P5-M1, the conversation stream) adds what protocol-host.ts tells whoever watches a
+# conversation live (`entry.live`, the session's in-memory ConversationFeed): a delta as it
+# arrives, turn.started after the bind or a harness turn's open, the turn's end after
+# settleCompletion, each item once upsertItem stored it, and a request once openRequest or
+# resolveProviderRequest ran. Each is an in-memory publish after the write it reports, so no
+# turn's status or provider turn id, claim, bind, settle or interrupt changes. attachInternal
+# holds the session's feed (holdConversation) until the process is aborted. The item writer
+# lets a snapshot that only grew a streaming item's text wait 400 ms; every lifecycle event
+# still drains all waiting snapshots before it (drainItems(true)), as do detach and
+# detachForHandOver (flushItems), and a closing host flushes too. No action changes. Full tlx
+# run at dbdf02e8f5: every row as expected.
+sync dbdf02e8f5aa2cba2a6797debfd745090d3c545f
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

@@ -1,4 +1,4 @@
-import type { MendEvent } from "@mend/db";
+import type { MendPointer } from "@mend/db";
 import { makeEventBus } from "@mend/db";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, PubSub, Queue, Scope, Stream } from "effect";
@@ -8,7 +8,7 @@ import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-ap
 import { ids } from "../../test/support/tenancy-harness.ts";
 import { admits, audienceOf, type EventView } from "./events.ts";
 
-const event = (value: MendEvent) => ({ value, payload: JSON.stringify(value) });
+const event = (value: MendPointer) => ({ value, payload: JSON.stringify(value) });
 
 describe("the event bus", () => {
   it("keeps delivering to other subscribers after one stream ends", async () => {
@@ -91,8 +91,28 @@ describe("the event bus", () => {
     );
     expect(heard.opens).toBe(4);
     expect(
-      heard.signals.map((signal) => (signal.kind === "event" ? signal.event.type : "resync")),
-    ).toEqual(["project", "resync", "resync", "session"]);
+      heard.signals.map((signal) => (signal.kind === "event" ? signal.event.type : signal.reason)),
+    ).toEqual(["project", "listen-lost", "listen-resumed", "session"]);
+    expect(heard.signals.map((signal) => signal.seq)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("numbers its signals, so a subscriber too slow to take them sees what it lost", async () => {
+    const first = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const source = yield* Queue.unbounded<string>();
+          const bus = yield* makeEventBus(Effect.succeed(Stream.fromQueue(source)));
+          const slow = yield* bus.subscribe;
+          const payload = event({ type: "project", projectId: "project-1" }).payload;
+          // More than the sliding buffer holds, none of them taken.
+          for (let i = 0; i < 1_100; i += 1) yield* Queue.offer(source, payload);
+          while ((yield* Queue.size(source)) > 0) yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          return yield* PubSub.take(slow);
+        }),
+      ),
+    );
+    expect(first.seq).toBeGreaterThan(1);
   });
 });
 

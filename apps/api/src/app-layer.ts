@@ -349,6 +349,7 @@ import { RemovalLive } from "./removal.ts";
 import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLive } from "./routes/api-live.ts";
+import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
@@ -688,6 +689,7 @@ const ServerLive = Layer.unwrap(
         MendApiLive,
         AuthRoutes,
         EventsRoutes,
+        ConversationStreamRoutes,
         WebSocketRoutes,
         PreviewAuthRoutes,
         // Headers, origin policy, the error boundary and the budgets, in the order they promise

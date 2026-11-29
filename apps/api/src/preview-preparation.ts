@@ -1,7 +1,7 @@
 import {
   AgentConversationRepo,
   CheckpointsRepo,
-  MendEvent,
+  MendPointer,
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
   SessionsRepo,
@@ -43,7 +43,7 @@ export const PREPARATION_SWEEP_INTERVAL = Duration.seconds(60);
 const FLUSH_ATTEMPTS = 3;
 const FLUSH_PAUSE = Duration.seconds(15);
 
-const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(MendEvent));
+const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(MendPointer));
 
 const skipped = (why: string): PreviewPreparationDecision => ({ _tag: "Skipped", why });
 const SUPERSEDED: PreviewPreparationDecision = { _tag: "Superseded" };

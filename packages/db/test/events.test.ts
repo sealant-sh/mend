@@ -20,7 +20,7 @@ import {
   listenBudget,
   listenEvents,
   MEND_EVENTS_CHANNEL,
-  type MendEvent,
+  type MendPointer,
   notifyEvent,
 } from "../src/events.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -149,7 +149,7 @@ describe.skipIf(postgres.skip)("mend_events in Postgres", () => {
           }),
         );
         const db = yield* MendDB;
-        const event: MendEvent = { type: "session", sessionId: "pinned", projectId: "p1" };
+        const event: MendPointer = { type: "session", sessionId: "pinned", projectId: "p1" };
         yield* db
           .transaction(() => notifyEvent(sql, event))
           .pipe(Effect.timeout("2 seconds"), Effect.orDie);
@@ -231,8 +231,8 @@ describe.skipIf(postgres.skip)("mend_events in Postgres", () => {
     run(
       Effect.gen(function* () {
         const { sql, received } = yield* listening;
-        const inside: MendEvent = { type: "session", sessionId: "inside", projectId: "p1" };
-        const outside: MendEvent = { type: "session", sessionId: "outside", projectId: "p1" };
+        const inside: MendPointer = { type: "session", sessionId: "inside", projectId: "p1" };
+        const outside: MendPointer = { type: "session", sessionId: "outside", projectId: "p1" };
         const sendOutside = yield* Deferred.make<void>();
         const sentOutside = yield* Deferred.make<void>();
         yield* Deferred.await(sendOutside).pipe(
@@ -257,12 +257,12 @@ describe.skipIf(postgres.skip)("mend_events in Postgres", () => {
     run(
       Effect.gen(function* () {
         const { sql, received } = yield* listening;
-        const rolledBack: MendEvent = {
+        const rolledBack: MendPointer = {
           type: "session",
           sessionId: "rolled-back",
           projectId: "p1",
         };
-        const after: MendEvent = { type: "session", sessionId: "after", projectId: "p1" };
+        const after: MendPointer = { type: "session", sessionId: "after", projectId: "p1" };
         const exit = yield* sql
           .withTransaction(notifyEvent(sql, rolledBack).pipe(Effect.andThen(Effect.fail("abort"))))
           .pipe(Effect.exit);

@@ -1,5 +1,6 @@
+import type { MendResync, MendResyncReason } from "@mend/api-contracts/events";
 import { Auth } from "@mend/auth";
-import { ProjectsRepo, type MendEvent, type SignIn, EventBus, type BusSignal } from "@mend/db";
+import { ProjectsRepo, type MendPointer, type SignIn, EventBus, type BusSignal } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
 import { Deferred, Effect, Option, Ref, Schedule, Stream } from "effect";
@@ -9,8 +10,16 @@ import { ProjectAccess, signInOf } from "../access.ts";
 import { Budgets } from "../budgets.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { connectionRefusal } from "../socket-budgets.ts";
+import { sseComment, sseFrame, sseResponse } from "./sse.ts";
 
-const encoder = new TextEncoder();
+const resyncData = (reason: MendResyncReason) =>
+  JSON.stringify({ type: "resync", reason } satisfies MendResync);
+
+/** What a stream hears: the bus, its own heartbeat, and its own opening. */
+type StreamSignal = BusSignal | { readonly kind: "tick" } | { readonly kind: "subscribed" };
+
+/** What a stream sends: a numbered frame of `data`, or a comment. */
+type Outgoing = { readonly data: string } | { readonly comment: string };
 
 /** Which part of the caller's view an event belongs to (docs/adr/0003-organizations-and-tenancy.md). */
 export type EventAudience =
@@ -20,7 +29,7 @@ export type EventAudience =
   | { readonly kind: "member"; readonly userId: string; readonly organizationId: string }
   | { readonly kind: "operator" };
 
-export const audienceOf = (event: MendEvent): EventAudience => {
+export const audienceOf = (event: MendPointer): EventAudience => {
   switch (event.type) {
     case "project":
     case "session":
@@ -88,6 +97,13 @@ const REVOKED_GRACE = "1 second";
  * project was visible before or after the refresh, so a client also learns that something left its
  * view. Clients re-read state through the API on receipt; the comment heartbeat keeps proxies from
  * closing the idle connection.
+ *
+ * Every frame has an `id:`, counting from 1 on each stream. Nothing is replayed: a stream opened
+ * with `Last-Event-ID` starts with `resync` (`subscribed`), and a `resync` says when the bus lost
+ * its listen connection, got it back, or dropped pointers this stream was too slow to take
+ * (`lagged`, seen as a gap in the bus's own numbering). A first connection gets no opening
+ * `resync`: every client reads what it shows as it connects, and the clients written before
+ * this read any `resync` as "read everything again".
  */
 export const EventsRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -133,6 +149,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
         const overBudget = yield* connectionRefusal(budgets, connections, userId, "event-stream");
         if (overBudget !== null) return overBudget;
         const initial = yield* viewOf(signIn);
+        const resuming = request.headers["last-event-id"] !== undefined;
         const view = yield* Ref.make(initial);
         // The stream lives for hours, and its request's span ends once its headers go out
         // (SLNT-1404). What the stream does after is not that request: a refresh an event asked
@@ -147,7 +164,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
         });
         const refresh = reread.pipe(inOwnTrace("mend.page.refresh_view", { origin }), traced);
 
-        const ends = (signal: BusSignal | { readonly kind: "tick" }) =>
+        const ends = (signal: StreamSignal) =>
           Effect.gen(function* () {
             if (signal.kind !== "event") return false;
             const event = signal.event;
@@ -166,20 +183,45 @@ export const EventsRoutes = HttpRouter.use((router) =>
         // Removing the account ends the stream; the client's reconnect is then refused.
         const revoked = yield* Deferred.make<void>();
 
-        /** The SSE frame for one signal, or null when this caller must not see it. */
-        const frameFor = (signal: BusSignal | { readonly kind: "tick" }) =>
+        // The bus's number of the last signal heard: one skipped is one the sliding buffer dropped.
+        const heard = yield* Ref.make<number | null>(null);
+        const lagged = (signal: BusSignal) =>
+          Ref.modify(
+            heard,
+            (last) => [last !== null && signal.seq > last + 1, signal.seq] as const,
+          );
+
+        /**
+         * What this caller may see of one signal: nothing, a heartbeat or a frame, after a
+         * `lagged` resync when the bus dropped signals this stream had not taken.
+         */
+        const outgoingFor = (signal: StreamSignal) =>
+          Effect.gen(function* () {
+            const behind =
+              (signal.kind === "event" || signal.kind === "resync") &&
+              (yield* lagged(signal)) &&
+              !(yield* Deferred.isDone(revoked));
+            if (behind) yield* refresh;
+            const frame = yield* frameFor(signal);
+            const sent: ReadonlyArray<Outgoing> = frame === null ? [] : [frame];
+            return behind ? [{ data: resyncData("lagged") }, ...sent] : sent;
+          });
+
+        /** The frame for one signal, or null when this caller must not see it. */
+        const frameFor = (signal: StreamSignal) =>
           Effect.gen(function* () {
             // A revoked stream says nothing more but why it ended.
             if ((yield* Deferred.isDone(revoked)) && !(yield* ends(signal))) return null;
             if (signal.kind === "tick") {
               yield* reread;
-              return ": ping\n\n";
+              return { comment: "ping" };
             }
+            if (signal.kind === "subscribed") return { data: resyncData("subscribed") };
             if (signal.kind === "resync") {
               yield* refresh;
-              return `data: {"type":"resync"}\n\n`;
+              return { data: resyncData(signal.reason) };
             }
-            const frame = `data: ${signal.payload}\n\n`;
+            const frame = { data: signal.payload };
             const audience = audienceOf(signal.event);
             const before = yield* Ref.get(view);
             if (signal.event.type === "project" && audience.kind === "project") {
@@ -209,14 +251,20 @@ export const EventsRoutes = HttpRouter.use((router) =>
             // A removal that landed between sign-in and registration ends the stream too.
             if (Option.isNone(yield* auth.getSession(headers))) yield* end;
             const subscription = yield* bus.subscribe;
-            return Stream.fromSubscription(subscription);
+            // Subscribed first: whatever is published from here on reaches this stream. A
+            // reconnect (`Last-Event-ID`) is told it missed what came before; a first connection
+            // is not, since its client reads everything as it opens.
+            const live = Stream.fromSubscription(subscription);
+            return resuming
+              ? Stream.concat(Stream.succeed({ kind: "subscribed" } as const), live)
+              : live;
           }).pipe(inOwnTrace("mend.page.open_updates", { origin })),
         );
         const ticks = Stream.fromSchedule(Schedule.spaced(VIEW_REFRESH)).pipe(
           Stream.map(() => ({ kind: "tick" as const })),
         );
 
-        return HttpServerResponse.stream(
+        return sseResponse(
           Stream.merge(events, ticks).pipe(
             // The page hears its `access` event and then the stream ends. Removal closes the
             // stream on that same event, from a subscriber that may hear it first: the close waits
@@ -226,14 +274,16 @@ export const EventsRoutes = HttpRouter.use((router) =>
             Stream.interruptWhen(
               Deferred.await(revoked).pipe(Effect.andThen(Effect.sleep(REVOKED_GRACE))),
             ),
-            Stream.mapEffect((signal) => untraced(frameFor(signal))),
-            Stream.filter((frame): frame is string => frame !== null),
-            Stream.map((chunk) => encoder.encode(chunk)),
+            Stream.mapEffect((signal) => untraced(outgoingFor(signal))),
+            Stream.flattenIterable,
+            Stream.mapAccum(
+              () => 0,
+              (sent, outgoing): readonly [number, ReadonlyArray<string>] =>
+                "comment" in outgoing
+                  ? [sent, [sseComment(outgoing.comment)]]
+                  : [sent + 1, [sseFrame(String(sent + 1), outgoing.data)]],
+            ),
           ),
-          {
-            contentType: "text/event-stream",
-            headers: { "cache-control": "no-cache", connection: "keep-alive" },
-          },
         );
       }),
     );

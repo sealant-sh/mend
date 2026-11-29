@@ -528,7 +528,7 @@ export const MendChangeDiff = Schema.Struct({
 export type MendChangeDiff = typeof MendChangeDiff.Type;
 
 /**
- * One SSE frame of `GET /api/events` (`MendEvent` in @mend/db): a pointer, never data. The
+ * One SSE frame of `GET /api/events` (`MendPointer` in @mend/api-contracts): a pointer, never data. The
  * gateway reads which project and session it concerns and re-reads through the API.
  */
 export const MendEventPointer = Schema.Struct({

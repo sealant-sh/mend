@@ -775,6 +775,7 @@ describe("a held request ends when its viewer's access does", () => {
         world.revokeGrants("carol");
         yield* world.publish({
           kind: "event",
+          seq: 0,
           event: { type: "user", userId: "carol", facet: "access" },
           payload: "{}",
         });

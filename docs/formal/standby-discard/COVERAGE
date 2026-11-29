@@ -240,7 +240,14 @@
 # per run. None is a hot-pool, claim, retire, drain, discard or session-process call, so no action
 # changes. Full tlx run at e9b2b1e1db: every row as expected (`code` 129,386,795 states, 237 s
 # on four workers).
-sync e9b2b1e1dbeac36969114a5c8f1820c891e2538f
+# dbdf02e8f5 (P5-M1, the conversation stream): session-scope-registry.ts makes a conversation
+# feed in each scope's lookup (a PubSub and a replay window, closed with the scope), adds
+# holdConversation, which runs a named fiber in the session's FiberMap until a hosted process
+# is aborted (evict interrupts it like any other), and conversation, a stream holding the
+# scope's RcMap entry while it runs. None reads or writes the session's live state, its gate,
+# its permits, or any standby, claim, drain or discard, so no action changes. Full tlx run at
+# dbdf02e8f5: every row as expected.
+sync dbdf02e8f5aa2cba2a6797debfd745090d3c545f
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

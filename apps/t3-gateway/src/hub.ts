@@ -1308,7 +1308,7 @@ const printProjection = (
   });
 
 /**
- * Which pointers move what (`MendEvent` in @mend/db). Record lines (`session-progress`) and
+ * Which pointers move what (`MendPointer` in @mend/api-contracts). Record lines (`session-progress`) and
  * review comments change nothing t3code shows; membership and resyncs may move anything.
  */
 export const refreshKeyOf = (pointer: MendEventPointer): string | null => {

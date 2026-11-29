@@ -1,4 +1,4 @@
-import { type BusSignal, MendEvent } from "@mend/db";
+import { type BusSignal, MendPointer } from "@mend/db";
 import { Deferred, Effect, Option, Queue, Schema, Stream } from "effect";
 
 interface SignalRecord {
@@ -6,7 +6,7 @@ interface SignalRecord {
   readonly handled: Deferred.Deferred<void>;
 }
 
-const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendEvent));
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendPointer));
 
 /**
  * What an event worker hears from the events bus, one signal per pull with no prefetch: the next
@@ -45,13 +45,13 @@ export const makeBusSignals = Effect.gen(function* () {
   const publish = (payload: string) =>
     Option.match(decodeEvent(payload), {
       onNone: () => Effect.void,
-      onSome: (event) => offer({ kind: "event", event, payload }),
+      onSome: (event) => offer({ kind: "event", seq: 0, event, payload }),
     });
   return {
     stream,
     publish,
     /** The bus lost its LISTEN, or listens again: whatever was notified in between is gone. */
-    resync: offer({ kind: "resync" }),
+    resync: offer({ kind: "resync", seq: 0, reason: "listen-resumed" }),
     ready,
     closed: () => closed,
     shutdown: Queue.shutdown(records),
