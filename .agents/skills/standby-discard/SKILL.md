@@ -23,7 +23,7 @@ The model stands for the code in the coverage record below. Diff that code from 
 your tree:
 
 ```sh
-git diff --stat aa029659e3 -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts
+git diff --stat aa029659e3 -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts packages/sessions/src/capture-channel/standby.ts
 git diff aa029659e3 -- packages/sessions/src/engine.ts packages/sessions/src/engine packages/db/src/repos/hot-workspaces.ts | grep -nE '^[-+].*(hotWorkspaces\.|drainHotWorkspace|reconcileHotPoolOnce|hotPoolSweep|provisionHotWorkspace|claimHotSession|claimedEntry|adoptClaimedWorkspace|acceptExecutor|replanClaimedStandby|readClaimedStandby|discardStandbyNeverClaimed|existsForWorkspace|changingBoatKey|leavingBoatAccounts|discardUnsaved|retire|setFailed|setReady|sessions\.create)'
 ```
 
@@ -147,7 +147,7 @@ guards allow it, and the value it acts on was read where and when the code reads
 | `JEnter`, `JLook`                                                  | `launchSession`'s join: `enterJoin` (`workspaceHolds`), `leaseHolderWorkspace`'s look at the holder's `captureDrain`, then the joined process's row                                                                                                   |
 | `Stop`, `AgentStarts`                                              | `stop`'s `stoppedDuringLaunch` mark (`SessionScopeRegistry`) and its drain of the session's executor; a stopped launch's `launchCancelled()` in `replanClaimedStandby` and `launchSession`, and `refuseIfStoppedDuringLaunch` before the agent starts |
 | `Settle`, `Resume`, `Restart`                                      | `settleSession`; a person's resume or wake running `launchSession`; a process restart (`resume()`, then the boot sweep)                                                                                                                               |
-| (relied on, not modelled)                                          | `standbyApiFor` and `captureApiFor` (`packages/sessions/src/capture-channel.ts`, `engine/capture.ts`): a workspace with no session under its id uploads nothing, which is why discarding an unclaimed standby loses nothing                           |
+| (relied on, not modelled)                                          | `standbyApiFor` and `captureApiFor` (`packages/sessions/src/capture-channel/standby.ts`, `engine/capture.ts`): a workspace with no session under its id uploads nothing, which is why discarding an unclaimed standby loses nothing                   |
 
 **Sync commit: `aa029659e3`** (2026-11-13), the SLNT-823 fix on the branch of mend#1628, on top of
 `origin/main` at `a37a2600f0`. Once that pull request merges, its squash commit on `main` stands for

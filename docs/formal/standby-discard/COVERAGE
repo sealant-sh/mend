@@ -301,6 +301,7 @@ path packages/sessions/src/engine/standbys.ts
 path packages/sessions/src/engine/session-scope-registry.ts
 path packages/sessions/src/launch-gate.ts
 path packages/sessions/src/capture-channel.ts
+path packages/sessions/src/capture-channel/standby.ts
 
 # How long check.sh may run on CI's four-core runner before formal.mjs stops it and fails
 # naming this model (SLNT-1065, SLNT-1081). With tlx the full bounds took 8.4 minutes on CI
