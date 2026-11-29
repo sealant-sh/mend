@@ -40,8 +40,27 @@ const OPEN: ReadonlyArray<QueryKey> = [
 let requests: Array<string> = [];
 const unsubscribes: Array<() => void> = [];
 
-const openTab = async () => {
-  for (const queryKey of OPEN) {
+/**
+ * The same tab with the live reads that once polled: a screen's log, Executor calls, the waiting
+ * line, ready workspaces, a clone's dialog, the queued sessions and the Boat key.
+ */
+const WITH_LIVE_READS: ReadonlyArray<QueryKey> = [
+  ...OPEN,
+  ...["s1", "s2"].flatMap((id) => [
+    trpc.screens.log.queryKey({ id }),
+    [...trpc.executor.calls.queryKey({ sessionId: id }), "history"],
+    trpc.sessions.conversationWait.queryKey({ id }),
+  ]),
+  trpc.projects.hotSessionsStatus.queryKey({ id: "p1" }),
+  trpc.projects.hotSessionsStatus.queryKey({ id: "p2" }),
+  trpc.projects.adoption.queryKey({ id: "CLONE-1" }),
+  trpc.projects.adoption.queryKey({ id: "clone-2" }),
+  trpc.queuedSessions.list.queryKey(),
+  trpc.boatKey.status.queryKey(),
+];
+
+const openTab = async (open: ReadonlyArray<QueryKey>) => {
+  for (const queryKey of open) {
     const observer = new QueryObserver(queryClient, {
       queryKey,
       queryFn: () => {
@@ -57,8 +76,11 @@ const openTab = async () => {
 };
 
 /** The requests one event sends from that tab. */
-const requestsFor = async (event: Parameters<typeof invalidationsFor>[0]) => {
-  await openTab();
+const requestsFor = async (
+  event: Parameters<typeof invalidationsFor>[0],
+  open: ReadonlyArray<QueryKey> = OPEN,
+) => {
+  await openTab(open);
   await Promise.all(
     invalidationsFor(event, trpc).map((filter) => queryClient.invalidateQueries(filter)),
   );
@@ -141,6 +163,13 @@ describe("what one event reads again, from a tab holding 13 projects and 5 sessi
       "organization",
       "session-progress",
       "user",
+      "screen",
+      "executor-call",
+      "conversation-wait",
+      "hot-workspaces",
+      "adoption",
+      "queued-session",
+      "boat-key",
     ]) {
       const sent = await requestsFor({
         type,
@@ -156,5 +185,50 @@ describe("what one event reads again, from a tab holding 13 projects and 5 sessi
       for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
       queryClient.clear();
     }
+  });
+});
+
+describe("what the pointers that replaced polls read again", () => {
+  const live = (event: Parameters<typeof invalidationsFor>[0]) =>
+    requestsFor(event, WITH_LIVE_READS);
+
+  it("a screen: that session's screen and its log, nothing else", async () => {
+    expect(await live({ type: "screen", sessionId: "s1", projectId: "p1" })).toEqual([
+      'screens.log({"id":"s1"})',
+      'screens.read({"id":"s1"})',
+    ]);
+  });
+
+  it("an Executor call: that session's calls", async () => {
+    expect(await live({ type: "executor-call", sessionId: "s2", projectId: "p1" })).toEqual([
+      'executor.calls({"sessionId":"s2"})',
+    ]);
+  });
+
+  it("a waiting line: that session's line", async () => {
+    expect(await live({ type: "conversation-wait", sessionId: "s1", projectId: "p1" })).toEqual([
+      'sessions.conversationWait({"id":"s1"})',
+    ]);
+  });
+
+  it("ready workspaces: that project's", async () => {
+    expect(await live({ type: "hot-workspaces", projectId: "p2" })).toEqual([
+      'projects.hotSessionsStatus({"id":"p2"})',
+    ]);
+  });
+
+  it("a clone: its dialog, whatever case the page keyed it in, and the sessions queued behind it", async () => {
+    // The server keeps the key in lower case; a page holds it as it made it.
+    expect(await live({ type: "adoption", adoptionId: "clone-1", userId: "u1" })).toEqual([
+      'projects.adoption({"id":"CLONE-1"})',
+      "queuedSessions.list()",
+    ]);
+  });
+
+  it("a queued session: the queue; a Boat key's check: the key", async () => {
+    expect(await live({ type: "queued-session", queuedSessionId: "q1", userId: "u1" })).toEqual([
+      "queuedSessions.list()",
+    ]);
+    expect(await live({ type: "boat-key", organizationId: "o1" })).toEqual(["boatKey.status()"]);
   });
 });

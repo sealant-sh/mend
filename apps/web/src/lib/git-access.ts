@@ -10,19 +10,12 @@ import type { TrpcProxy } from "./trpc.ts";
  */
 
 /**
- * The person's Git access, read fresh on each visit. With their computer's key it is read again
- * every few seconds until the computer connects (the bridge sends no event when it does), then
- * now and then, so a computer that goes away shows.
+ * The person's Git access, read fresh on each visit, and again on each `user` event for their
+ * `git-access`: the server sends one when their choice or key changes, and when their computer's
+ * key connects (`mend keys share`) or goes.
  */
 export const gitAccessOptions = (trpc: TrpcProxy) =>
-  trpc.git.access.queryOptions(undefined, {
-    staleTime: 0,
-    refetchInterval: (query) => {
-      const access = query.state.data;
-      if (access?.mode !== "bridge") return false;
-      return access.bridge.connected ? 10_000 : 2_000;
-    },
-  });
+  trpc.git.access.queryOptions(undefined, { staleTime: 0 });
 
 /** Where a person adds an SSH key to their GitHub account. */
 export const GITHUB_SSH_KEYS_URL = "https://github.com/settings/keys";

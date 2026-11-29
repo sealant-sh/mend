@@ -116,25 +116,13 @@ export const useAdoptionAttempt = (userId: string): AdoptionAttempt | null =>
     ),
   );
 
-/** How often a running clone's progress is read. */
-const PROGRESS_MS = 1_000;
-
 /**
- * How far a clone got, read again every second while it runs. A key the server doesn't know (a
- * restart forgets clones; one ended more than 15 minutes ago) answers null.
+ * How far a clone got, read again on each `adoption` event: the server announces its phases and
+ * git's progress, at most once a second, and its end. A key the server doesn't know (a restart
+ * forgets clones; one ended more than 15 minutes ago) answers null.
  */
 export const adoptionProgressOptions = (trpc: TrpcProxy, id: string) =>
-  trpc.projects.adoption.queryOptions(
-    { id },
-    {
-      retry: false,
-      refetchInterval: (query) =>
-        query.state.status !== "error" &&
-        (query.state.data === undefined || query.state.data?.state === "running")
-          ? PROGRESS_MS
-          : false,
-    },
-  );
+  trpc.projects.adoption.queryOptions({ id }, { retry: false });
 
 /** How far a running clone got, as a whole percent; null before git says. */
 export const clonePercent = (progress: AdoptionProgressDto | null | undefined): number | null =>

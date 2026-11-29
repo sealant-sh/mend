@@ -42,7 +42,7 @@ export const invalidationsFor = (
   trpc: TrpcProxy,
   patched?: (query: Query) => boolean,
 ): ReadonlyArray<QueryFilters> => {
-  const { sessionId, projectId, worktreeId, changeId } = event;
+  const { sessionId, projectId, worktreeId, changeId, organizationId } = event;
   const session = (id: string) => [
     readFor(trpc.sessions.pathFilter(), "id", id, patched),
     readFor(trpc.screens.pathFilter(), "id", id),
@@ -125,6 +125,41 @@ export const invalidationsFor = (
         trpc.projects.list.queryFilter(),
         trpc.sessions.listActive.queryFilter(),
       ];
+    case "screen":
+      // Its screen started or ended, its input changed hands, or its log grew.
+      return sessionId === undefined ? [] : [readFor(trpc.screens.pathFilter(), "id", sessionId)];
+    case "executor-call":
+      return sessionId === undefined
+        ? []
+        : [readFor(trpc.executor.calls.pathFilter(), "sessionId", sessionId)];
+    case "conversation-wait":
+      return sessionId === undefined
+        ? []
+        : [trpc.sessions.conversationWait.queryFilter({ id: sessionId })];
+    case "hot-workspaces":
+      return projectId === undefined
+        ? []
+        : [readFor(trpc.projects.hotSessionsStatus.pathFilter(), "id", projectId)];
+    case "adoption": {
+      // The clone's dialog, and the sessions queued behind it, which show how far it got. The
+      // server keeps a clone's key in lower case.
+      const { adoptionId } = event;
+      if (adoptionId === undefined) return [];
+      return [
+        {
+          ...trpc.projects.adoption.pathFilter(),
+          predicate: (query) => {
+            const id = inputField(query.queryKey, "id");
+            return typeof id === "string" && id.toLowerCase() === adoptionId;
+          },
+        },
+        trpc.queuedSessions.list.queryFilter(),
+      ];
+    }
+    case "queued-session":
+      return [trpc.queuedSessions.pathFilter()];
+    case "boat-key":
+      return organizationId === undefined ? [] : [trpc.boatKey.status.queryFilter()];
     case "resync":
       // The server lost its event feed for a moment; anything could have changed meanwhile.
       return [{}];

@@ -818,20 +818,22 @@ const fullCheckKey = (holder: KeyHolder) =>
         buildsInFlight: null,
         unseen: null,
       });
-    const run = yield* (yield* BoatKeyFullChecks).run(key.sealantBoatAccountId).pipe(
-      Effect.tapError(logBoatRefusal),
-      Effect.mapError((error) =>
-        error._tag === "BoatAccountRefusal" && error.reason === "proof-running"
-          ? new BoatKeyConflict({
-              reason: "proof-running",
-              message: `A full check of this key is running, or Sealant is still removing what the last one made in Boat, so no other was started. Sealant says: ${error.message}`,
-              liveRuns: null,
-              buildsInFlight: null,
-              unseen: null,
-            })
-          : boatKeyFailure(error, holder.words, "full-check"),
-      ),
-    );
+    const run = yield* (yield* BoatKeyFullChecks)
+      .run(key.sealantBoatAccountId, holder.found.organization.id)
+      .pipe(
+        Effect.tapError(logBoatRefusal),
+        Effect.mapError((error) =>
+          error._tag === "BoatAccountRefusal" && error.reason === "proof-running"
+            ? new BoatKeyConflict({
+                reason: "proof-running",
+                message: `A full check of this key is running, or Sealant is still removing what the last one made in Boat, so no other was started. Sealant says: ${error.message}`,
+                liveRuns: null,
+                buildsInFlight: null,
+                unseen: null,
+              })
+            : boatKeyFailure(error, holder.words, "full-check"),
+        ),
+      );
     return run._tag === "finished"
       ? new BoatKeyFullCheck({ last: run.proof, runningSince: null })
       : new BoatKeyFullCheck({ last: null, runningSince: run.since });

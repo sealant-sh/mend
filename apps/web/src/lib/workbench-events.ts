@@ -221,6 +221,12 @@ export const refreshAfterReconnect = (queryClient: QueryClient, trpc: TrpcProxy)
     trpc.platform.sessionDefaults.pathFilter(),
     // An agent login connected from a terminal meanwhile (`mend connect`), for setup's Agent login.
     trpc.platform.sealantIdentity.pathFilter(),
+    // State whose pointers the stream may have dropped: Executor calls, sessions queued behind a
+    // clone, Git access (the computer's key connecting), and a Boat key's full check.
+    trpc.executor.calls.pathFilter(),
+    trpc.queuedSessions.pathFilter(),
+    trpc.git.access.pathFilter(),
+    trpc.boatKey.status.pathFilter(),
   ])
     void queryClient.invalidateQueries(filter);
 };

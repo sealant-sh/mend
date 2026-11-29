@@ -1,3 +1,4 @@
+import type { MendPointer } from "@mend/db";
 import {
   boatKeyProofFixture,
   boatKeyReportFixture,
@@ -62,12 +63,16 @@ describe("an organization's Boat key", () => {
   const logs: Array<string> = [];
   const boat = makeBoatWorld();
   const { keys, core, audited, reconciled, standbys, steps } = boat;
+  const published: Array<MendPointer> = [];
 
   beforeAll(async () => {
     api = await createTenancyApi(undefined, {
       logs,
       sessionRuntime: "boat",
-      implement: boat.implement,
+      implement: {
+        ...boat.implement,
+        eventPublisher: { publish: (pointer) => Effect.sync(() => void published.push(pointer)) },
+      },
       boatKeyRemovalWait: { within: Duration.millis(200), every: Duration.millis(20) },
     });
     const kept = [...api.world.projects.values()].find(
@@ -732,7 +737,11 @@ describe("an organization's Boat key", () => {
         await connect("alice");
         boat.proves(boatKeyProofFixture("passed", FINISHED), true);
         core.length = 0;
+        published.length = 0;
+        const told = { type: "boat-key", organizationId: organizationIdOf("A") };
         const first = fullCheckBody(await (await fullCheck("alice")).json());
+        // The organization's pages hear that it started, and once more when it ends.
+        expect(published).toEqual([told]);
         expect(first.last).toBeNull();
         expect(first.runningSince).not.toBeNull();
         expect((await lastFullCheck()).runningSince).toBe(first.runningSince);
@@ -740,9 +749,11 @@ describe("an organization's Boat key", () => {
         const second = fullCheckBody(await (await fullCheck("alice")).json());
         expect(second.runningSince).toBe(first.runningSince);
         expect(core.filter((call) => call.call === "prove")).toHaveLength(1);
+        expect(published).toEqual([told]);
         boat.releaseProof();
         await expect.poll(async () => (await lastFullCheck()).runningSince).toBeNull();
         expect((await lastFullCheck()).last).toMatchObject({ outcome: "passed" });
+        expect(published).toEqual([told, told]);
       },
     );
   });

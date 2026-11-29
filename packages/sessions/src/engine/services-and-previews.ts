@@ -47,6 +47,7 @@ import {
   ProjectServiceRecipesRepo,
   AgentConversationRepo,
   ServiceForwardsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   type SessionId,
@@ -248,6 +249,7 @@ type ServicesAndPreviewsRequirementsNoDeps =
   | Conversations;
 /** The infrastructure the composition root provides. */
 type ServicesAndPreviewsRequirements =
+  | EventPublisher
   | SealantClient
   | WorkspaceCaller
   | AgentConversationRepo

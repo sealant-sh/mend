@@ -338,16 +338,10 @@ describe("the waiting line", () => {
 
   it("is read only where people run as themselves and someone besides the owner steers", () => {
     const base = { livePeople: live, ownerUserId: GRACE, sharedControlEnabledAt: null };
-    expect(waitingLineQuery({ ...base, sharedControlUserIds: [ADA] }, true)).toEqual({
-      enabled: true,
-      refetchInterval: 5_000,
-    });
-    expect(waitingLineQuery({ ...base, sharedControlUserIds: [ADA] }, false).refetchInterval).toBe(
-      false,
-    );
-    expect(waitingLineQuery({ ...base, sharedControlUserIds: [] }, true).enabled).toBe(false);
+    expect(waitingLineQuery({ ...base, sharedControlUserIds: [ADA] }).enabled).toBe(true);
+    expect(waitingLineQuery({ ...base, sharedControlUserIds: [] }).enabled).toBe(false);
     expect(
-      waitingLineQuery({ ...base, livePeople: [], sharedControlEnabledAt: asked }, true).enabled,
+      waitingLineQuery({ ...base, livePeople: [], sharedControlEnabledAt: asked }).enabled,
     ).toBe(false);
   });
 

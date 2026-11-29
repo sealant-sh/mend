@@ -46,6 +46,7 @@ import {
   type SessionGitOpsRepo,
   type InstanceRolesRepo,
   type HarnessLayoutsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { WAITING_TURN_IN_TERMINAL } from "@mend/domain/workbench";
@@ -121,6 +122,7 @@ const resumeRefusalOf = (
 
 type SessionEngineRequirements =
   | AccessPolicies
+  | EventPublisher
   | AccessPolicyStore
   | ResourceRuntime
   | ResourceStatusReads

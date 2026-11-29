@@ -46,6 +46,7 @@ import {
   SessionsRepo,
   ServiceForwardsRepo,
   RemovalFencesRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -286,6 +287,7 @@ type ServiceStartsRequirementsNoDeps =
   | CaptureDrains;
 /** The infrastructure the composition root provides. */
 type ServiceStartsRequirements =
+  | EventPublisher
   | SealantClient
   | ResourceRuntime
   | SessionsRepo

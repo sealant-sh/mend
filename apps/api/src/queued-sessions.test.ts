@@ -19,7 +19,10 @@ import {
   SessionsRepoLive,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
+  MEND_EVENTS_CHANNEL,
+  MendPointer,
   migrations,
+  EventPublisherLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -37,8 +40,11 @@ import {
   Effect,
   Layer,
   ManagedRuntime,
+  Option,
+  Queue,
   Redacted,
   Schedule,
+  Schema,
   String as Str,
 } from "effect";
 import { SqlClient } from "effect/sql";
@@ -152,7 +158,7 @@ const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) =>
     }),
   );
   const layer = QueuedSessionsLive.pipe(
-    Layer.provideMerge(Layer.fresh(AdoptionsLive)),
+    Layer.provideMerge(Layer.fresh(AdoptionsLive.pipe(Layer.provide(EventPublisherLive)))),
     Layer.provide(sessionStart),
     Layer.provide(ProjectAccessLive),
   );
@@ -429,6 +435,36 @@ describe.skipIf(postgres.skip)("sessions started while their project clones, in 
     expect(
       await onDatabase(Effect.flatMap(QueuedSessionsRepo, (repo) => repo.byId(asked.id))),
     ).toBeNull();
+    await process.runtime.dispose();
+  });
+
+  it("tells only its owner each time a queued start is queued or cancelled, and nothing for a refusal", async () => {
+    const process = await makeProcess();
+    const adoption = await startAdoption(process, "billing");
+    const asked = request(adoption.id);
+    const heard = await reposRuntime.runPromise(
+      Effect.gen(function* () {
+        const notices = yield* (yield* PgClient.PgClient).listen(MEND_EVENTS_CHANNEL);
+        // The next queued-session pointer; the clone's own `adoption` pointers pass by.
+        const next = Queue.take(notices).pipe(
+          Effect.map((notice) =>
+            Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
+          ),
+          Effect.repeat({ until: (pointer) => pointer.type === "queued-session" }),
+          Effect.timeoutOption("1 second"),
+          Effect.map(Option.getOrNull),
+        );
+        yield* Effect.promise(() => call(process, (queued) => queued.queue(ADA, asked)));
+        const onQueued = yield* next;
+        yield* Effect.promise(() => failureOf(process, (queued) => queued.cancel(BOB, asked.id)));
+        const onRefused = yield* next;
+        yield* Effect.promise(() => call(process, (queued) => queued.cancel(ADA, asked.id)));
+        return { onQueued, onRefused, onCancelled: yield* next };
+      }).pipe(Effect.scoped),
+    );
+    const moved = { type: "queued-session", queuedSessionId: asked.id, userId: "ada" };
+    expect(heard).toEqual({ onQueued: moved, onRefused: null, onCancelled: moved });
+    await adoption.end(false);
     await process.runtime.dispose();
   });
 

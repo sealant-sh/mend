@@ -30,8 +30,6 @@ import { useScreenRead } from "../view-facts.ts";
 import type { ViewPlace } from "../views.tsx";
 import { useScreenViewer } from "./screen-viewer.ts";
 
-/** A person's clicks and keys have no event either: the log is read again while one holds it. */
-const SCREEN_LOG_MS = 3_000;
 /** Under this height the tile shows the screen alone, without its log. */
 const LOG_MIN_HEIGHT = 560;
 
@@ -78,17 +76,7 @@ export function ScreenBody({ place }: { readonly place: ViewPlace }) {
       ) : (
         <NoScreen place={place} />
       )}
-      {withLog ? (
-        <ScreenLog
-          place={place}
-          personHolds={
-            read.isSuccess &&
-            read.data._tag === "Screen" &&
-            read.data.life._tag === "Live" &&
-            read.data.holder._tag === "Person"
-          }
-        />
-      ) : null}
+      {withLog ? <ScreenLog place={place} /> : null}
     </div>
   );
 }
@@ -492,23 +480,14 @@ function Card({
   );
 }
 
-/** The screen log: what the agent and people did on the screen, newest first. */
-function ScreenLog({
-  place,
-  personHolds,
-}: {
-  readonly place: ViewPlace;
-  /** A person holds the input: their clicks and keys have no event, so the log is read often. */
-  readonly personHolds: boolean;
-}) {
+/**
+ * The screen log: what the agent and people did on the screen, newest first. Read again on each
+ * `screen` event: every entry the server writes announces one.
+ */
+function ScreenLog({ place }: { readonly place: ViewPlace }) {
   const trpc = useTRPC();
   const facts = useSessionFacts(place.sessionId);
-  const log = useQuery(
-    trpc.screens.log.queryOptions(
-      { id: place.sessionId },
-      { refetchInterval: personHolds ? SCREEN_LOG_MS : false },
-    ),
-  );
+  const log = useQuery(trpc.screens.log.queryOptions({ id: place.sessionId }));
   const nameOf = (userId: string) =>
     userId === facts.viewerId ? "You" : (facts.nameOf(userId) ?? "Someone");
   return (

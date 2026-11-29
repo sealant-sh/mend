@@ -46,6 +46,7 @@ import {
   SessionChannelTokensRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import {
@@ -237,6 +238,7 @@ type CaptureDrainsRequirementsNoDeps =
   | WorkspaceServices;
 /** The infrastructure the composition root provides. */
 type CaptureDrainsRequirements =
+  | EventPublisher
   | SealantClient
   | AgentConversationRepo
   | SessionChannelTokensRepo

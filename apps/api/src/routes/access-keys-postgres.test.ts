@@ -56,6 +56,7 @@ import {
   UsersRepoLive,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
+  EventPublisherLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
@@ -222,7 +223,7 @@ const dependencies = Layer.mergeAll(
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   SessionSteeringLive,
   ProjectCreationLive,
-  AdoptionsLive,
+  AdoptionsLive.pipe(Layer.provide(EventPublisherLive)),
   MemberRemovalLive,
 ).pipe(
   Layer.provideMerge(ProjectAccessLive),

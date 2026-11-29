@@ -53,6 +53,7 @@ import {
   SessionRepositoriesRepo,
   ServiceForwardsRepo,
   SessionGitOpsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -828,6 +829,7 @@ type SessionLaunchesRequirementsNoDeps =
   | ServiceStarts;
 /** The infrastructure the composition root provides. */
 type SessionLaunchesRequirements =
+  | EventPublisher
   | SessionScopeRegistry
   | SealantClient
   | ResourceRuntime

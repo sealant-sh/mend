@@ -240,6 +240,10 @@ export interface WorkbenchEventDto {
   readonly userId?: string;
   readonly facet?: string;
   readonly organizationId?: string;
+  /** `adoption` events: which clone moved, in lower case. */
+  readonly adoptionId?: string;
+  /** `queued-session` events: which queued start moved. */
+  readonly queuedSessionId?: string;
 }
 
 // ─── Queue-era actions ──────────────────────────────────────────────────────

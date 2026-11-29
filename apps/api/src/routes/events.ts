@@ -40,14 +40,21 @@ export const audienceOf = (event: MendPointer): EventAudience => {
     case "session-change":
     case "review-comment":
     case "shared-control-off":
+    case "screen":
+    case "executor-call":
+    case "conversation-wait":
+    case "hot-workspaces":
       return { kind: "project", projectId: event.projectId };
     case "organization":
+    case "boat-key":
       return { kind: "organization", organizationId: event.organizationId };
     case "user":
       return event.organizationId === undefined
         ? { kind: "user", userId: event.userId }
         : { kind: "member", userId: event.userId, organizationId: event.organizationId };
     case "sign-in-organization":
+    case "adoption":
+    case "queued-session":
       return { kind: "user", userId: event.userId };
     case "issue":
     case "run":
@@ -229,7 +236,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
               const after = yield* refresh;
               return admits(before, audience) || admits(after, audience) ? frame : null;
             }
-            if (audience.kind === "organization") {
+            if (signal.event.type === "organization" && audience.kind === "organization") {
               // A member's own organization, or any organization for an account in none yet:
               // it may have just joined this one.
               if (!admits(before, audience) && before.organizationId !== null) return null;

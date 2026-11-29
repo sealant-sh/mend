@@ -11,11 +11,12 @@ import {
   ViewerConnectionId,
 } from "@mend/domain";
 import { FrameDigest, type ScreenAction, screenActionNote } from "@mend/domain/workbench";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
+import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   makeScreensMemory,
@@ -475,6 +476,50 @@ describe.skipIf(postgres.skip)("screens in Postgres", () => {
   });
 
   describe("shared contract", () => screenContract(runPostgresContract));
+
+  it("tells the session's project of each change to its screen, and of no refused one", async () =>
+    run(
+      Effect.gen(function* () {
+        const { screens, session, agentProcess } = yield* postgresFixture;
+        const pg = yield* PgClient.PgClient;
+        const notices = yield* pg.listen(MEND_EVENTS_CHANNEL);
+        const sessionId = yield* session();
+        const moved = { type: "screen", sessionId, projectId: "p-screens" };
+        // This session's screen pointers only: the next one, or null when none comes.
+        const next = Queue.take(notices).pipe(
+          Effect.map((notice) =>
+            Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
+          ),
+          Effect.repeat({
+            until: (pointer) => pointer.type === "screen" && pointer.sessionId === sessionId,
+          }),
+          Effect.timeoutOption("1 second"),
+          Effect.map(Option.getOrNull),
+        );
+        const screen = yield* screens.reserve({ sessionId, workspaceId: workspace() });
+        expect(yield* next).toEqual(moved);
+        yield* screens.setLife(screen.id, {
+          life: { _tag: "Starting" },
+          processId: yield* agentProcess(sessionId),
+        });
+        expect(yield* next).toEqual(moved);
+        const connection = ViewerConnectionId.make("c-pointer");
+        yield* screens.control(screen.id, { _tag: "Take", by: "bob", connection }, OWNER);
+        expect(yield* next).toBeNull();
+        yield* screens.control(screen.id, { _tag: "Take", by: OWNER, connection }, OWNER);
+        expect(yield* next).toEqual(moved);
+        yield* screens.append({
+          screenId: screen.id,
+          actor: { _tag: "Mend" },
+          body: { _tag: "PersonInput", clicks: 0, keys: 0, pastes: 1 },
+          frame: null,
+        });
+        expect(yield* next).toEqual(moved);
+        yield* screens.release(screen.id);
+        expect(yield* next).toEqual(moved);
+        // The listen ends here, while its pool is still open.
+      }).pipe(Effect.scoped, Effect.orDie),
+    ));
 
   it("gives concurrent reservations in one workspace distinct displays", async () =>
     runPostgresContract(({ screens, session }) =>

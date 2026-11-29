@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 import { PreviewId, PreviewLabel, ProjectId, WorktreeId } from "@mend/domain";
-import {
-  PREVIEW_POLL_CAP_MS,
-  PREVIEW_POLL_MS,
-  PREVIEW_POLL_STALL_MS,
-  type PreviewStatus,
-  previewStatusLine,
-} from "@mend/domain/workbench";
+import { type PreviewStatus, previewStatusLine } from "@mend/domain/workbench";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createTRPCClient } from "@trpc/client";
 import { act } from "react";
@@ -20,7 +14,6 @@ import { joinPath, previewShowing, useWorktreePreviews, whyNoOpen } from "./prev
 import { TRPCProvider, trpcLinks } from "./trpc.ts";
 
 const WORKTREE = WorktreeId.make("worktree-1");
-const OTHER = WorktreeId.make("worktree-2");
 
 const shown = (
   name: string,
@@ -55,18 +48,7 @@ const said = (
 });
 
 const setupFact: PreviewStatus = { _tag: "Starting", service: "web", phase: "setup" };
-const observed = (service: string, at: Date, reachable = true): PreviewStatus => ({
-  _tag: "Observed",
-  service,
-  reachable,
-  httpStatus: reachable ? 200 : null,
-  observedAt: at,
-});
-
 const setup = () => said(true, shown("web", [setupFact]));
-const service = () =>
-  said(true, shown("web", [{ _tag: "Starting", service: "web", phase: "service" }]));
-const settled = () => said(false, shown("web", [observed("web", new Date())]));
 
 let host: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -119,76 +101,14 @@ const mount = (answer: (id: string) => WorktreePreviewsDto, worktreeId = WORKTRE
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 describe("the Services card's previews read", () => {
-  it("is fetched again while a preview starts, and no more once it settles", async () => {
+  it("is not read again on a timer while a preview starts: the workbench events read it", async () => {
     vi.useFakeTimers();
-    let answer = setup;
-    const page = mount(() => answer());
+    const page = mount(() => setup());
     await wait(10);
-    expect(page.asked).toHaveLength(1);
+    expect(page.asked).toEqual([WORKTREE]);
     expect(page.text()).toBe("preview · web · starting · setup");
-
-    answer = service;
-    await wait(PREVIEW_POLL_MS);
-    expect(page.asked).toHaveLength(2);
-    expect(page.text()).toBe("preview · web · starting · web");
-
-    answer = settled;
-    await wait(PREVIEW_POLL_MS);
-    expect(page.asked).toHaveLength(3);
-    expect(page.text()).toBe("preview · web · answered HTTP 200 · observed 0 s ago");
-
-    await wait(PREVIEW_POLL_MS * 10);
-    expect(page.asked).toHaveLength(3);
-  });
-
-  it("stops at the stall limit though a bound preview's observation keeps ageing", async () => {
-    vi.useFakeTimers();
-    const observedAt = new Date();
-    const page = mount(() =>
-      said(true, shown("docs", [observed("docs", observedAt)]), shown("web", [setupFact])),
-    );
-    await wait(PREVIEW_POLL_STALL_MS + PREVIEW_POLL_MS);
-    const stalled = page.asked.length;
-    await wait(PREVIEW_POLL_MS * 10);
-    expect(page.asked).toHaveLength(stalled);
-  });
-
-  it("stops at the cap for a start that never settles, however the worktree's other facts move", async () => {
-    vi.useFakeTimers();
-    let reads = 0;
-    const page = mount(() => {
-      reads += 1;
-      return said(
-        true,
-        shown("docs", [observed("docs", new Date(), reads % 2 === 0)]),
-        shown("web", [setupFact]),
-      );
-    });
-    await wait(PREVIEW_POLL_CAP_MS - PREVIEW_POLL_MS);
-    const before = page.asked.length;
-    await wait(PREVIEW_POLL_MS);
-    expect(page.asked.length).toBeGreaterThan(before);
-    await wait(PREVIEW_POLL_MS * 2);
-    const capped = page.asked.length;
-    await wait(PREVIEW_POLL_MS * 10);
-    expect(page.asked).toHaveLength(capped);
-  });
-
-  it("gives each worktree its own polling, though their starts say the same", async () => {
-    vi.useFakeTimers();
-    const page = mount(() => setup(), OTHER);
-    await wait(10);
-    page.show(WORKTREE);
-    await wait(PREVIEW_POLL_STALL_MS + PREVIEW_POLL_MS);
-    const stalled = page.asked.length;
-    await wait(PREVIEW_POLL_MS * 3);
-    expect(page.asked).toHaveLength(stalled);
-
-    page.show(OTHER);
-    await wait(10);
-    const switched = page.asked.length;
-    await wait(PREVIEW_POLL_MS * 3);
-    expect(page.asked.slice(switched)).toEqual([OTHER, OTHER, OTHER]);
+    await wait(10 * 60_000);
+    expect(page.asked).toEqual([WORKTREE]);
   });
 });
 

@@ -655,9 +655,6 @@ export const askersDetail = (askers: ReadonlyArray<string | null>): string => {
 
 // ─── The waiting line (docs/adr/0016, decision 6) ───────────────────────────
 
-/** How often the waiting line is read again while it can show: background work ends unannounced. */
-export const WAIT_POLL_MS = 5_000;
-
 /** What decides whether a session can show the waiting line. */
 export interface WaitFacts {
   readonly livePeople: ReadonlyArray<unknown>;
@@ -667,19 +664,15 @@ export interface WaitFacts {
 }
 
 /**
- * How the waiting line ("Waits for Ada's 2 background tasks to finish before Grace's turn
+ * Whether the waiting line ("Waits for Ada's 2 background tasks to finish before Grace's turn
  * starts.") is read: never where it can't show, which is unless people run as themselves in the
- * workspace (`livePeople`) and someone besides the owner steers; while it can, every few seconds as
- * long as the session is live, since nothing announces background work ending.
+ * workspace (`livePeople`) and someone besides the owner steers. Where it can, it is read again on
+ * each `conversation-wait` event: the server sends one whenever the line changes or goes.
  */
-export const waitingLineQuery = (
-  session: WaitFacts,
-  live: boolean,
-): { readonly enabled: boolean; readonly refetchInterval: number | false } => {
+export const waitingLineQuery = (session: WaitFacts): { readonly enabled: boolean } => {
   const shared =
     session.sharedControlEnabledAt !== null || (session.sharedControlUserIds ?? []).length > 0;
-  const enabled = session.livePeople.length > 0 && shared;
-  return { enabled, refetchInterval: enabled && live ? WAIT_POLL_MS : false };
+  return { enabled: session.livePeople.length > 0 && shared };
 };
 
 /**

@@ -10,8 +10,29 @@ import { type TrpcClient, type TrpcProxy, useTRPC, useTRPCClient } from "#/lib/t
 
 import type { SessionFacts } from "./session-facts";
 
-/** Executor calls change without an event: a session's are read again this often. */
-const CALLS_READ_MS = 5_000;
+/**
+ * How long after a held call's `expiresAt` it is read again. The server expires a held call as
+ * the list is read, once its time is strictly past, so the read waits a beat beyond it.
+ */
+const PAST_EXPIRY_MS = 1_000;
+
+/**
+ * When the calls are next read on their own: just after the first held call's time runs out,
+ * since nothing announces that, and never while none waits. Every other change to a call comes
+ * as an `executor-call` event.
+ */
+export const nextExpiryRead = (
+  calls: ReadonlyArray<Pick<ExecutorCall, "outcome" | "expiresAt">>,
+  now: number,
+): number | false => {
+  const deadlines = calls.flatMap((call) =>
+    (call.outcome === "held" || call.outcome === "answering") && call.expiresAt !== null
+      ? [call.expiresAt.getTime()]
+      : [],
+  );
+  if (deadlines.length === 0) return false;
+  return Math.max(Math.min(...deadlines) - now, 0) + PAST_EXPIRY_MS;
+};
 
 /** Whom a call ran as, from where the viewer stands. */
 const callerOf = (call: ExecutorCall, facts: SessionFacts): string => {
@@ -102,7 +123,10 @@ export function ExecutorCalls({ facts }: { readonly facts: SessionFacts }) {
   );
 }
 
-/** A session's Executor calls, newest first, a page at a time, read again every few seconds. */
+/**
+ * A session's Executor calls, newest first, a page at a time: read again on each `executor-call`
+ * event, and once just after a held call's time runs out (`nextExpiryRead`).
+ */
 export const executorCallsQuery = (trpc: TrpcProxy, client: TrpcClient, sessionId: string) =>
   infiniteQueryOptions({
     queryKey: [...trpc.executor.calls.queryKey({ sessionId }), "history"],
@@ -110,7 +134,13 @@ export const executorCallsQuery = (trpc: TrpcProxy, client: TrpcClient, sessionI
     initialPageParam: null as string | null,
     getNextPageParam: (last: Awaited<ReturnType<ReturnType<typeof readCalls>>>) =>
       last.olderCursor ?? undefined,
-    refetchInterval: CALLS_READ_MS,
+    refetchInterval: (query) => {
+      const pages = query.state.data?.pages ?? [];
+      return nextExpiryRead(
+        pages.flatMap((page) => page.calls),
+        Date.now(),
+      );
+    },
     retry: false,
   });
 

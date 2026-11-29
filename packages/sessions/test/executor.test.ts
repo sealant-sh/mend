@@ -13,12 +13,14 @@ import {
   ProjectsRepoLive,
   SessionsRepoLive,
   migrations,
+  MEND_EVENTS_CHANNEL,
+  MendPointer,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { MendKeysConfig, SecretCipher, SecretCipherLive } from "@mend/store";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { McpSchema } from "effect/ai";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -191,7 +193,7 @@ const run = <A, E>(
   program: Effect.Effect<
     A,
     E,
-    OrganizationExecutor | ExecutorRepo | SqlClient.SqlClient | SecretCipher
+    OrganizationExecutor | ExecutorRepo | SqlClient.SqlClient | SecretCipher | PgClient.PgClient
   >,
 ) => Effect.runPromise(program.pipe(Effect.provide(services), Effect.scoped));
 const sqlRun = <A, E>(program: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -417,6 +419,45 @@ describe.skipIf(pg.skip)(
         name: "resume",
         arguments: { requestId: "apr-upstream", response: { action: "accept", content: {} } },
       });
+    });
+    it("tells the session's readers each time a call moves, and nothing for a refused answer", async () => {
+      answer = held();
+      const heard = await run(
+        Effect.gen(function* () {
+          yield* addLink("bob");
+          const notices = yield* (yield* PgClient.PgClient).listen(MEND_EVENTS_CHANNEL);
+          /** The `executor-call` pointers heard until the channel is quiet. */
+          const drain = Effect.gen(function* () {
+            const pointers: Array<MendPointer> = [];
+            for (;;) {
+              const notice = yield* Queue.take(notices).pipe(Effect.timeoutOption("300 millis"));
+              if (Option.isNone(notice)) return pointers;
+              const pointer = Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(
+                notice.value.payload,
+              );
+              if (pointer.type === "executor-call") pointers.push(pointer);
+            }
+          });
+          const ex = yield* OrganizationExecutor;
+          yield* ex.relay(caller("bob", "held-told"), "call", {});
+          const onHeld = yield* drain;
+          const row = (yield* (yield* ExecutorRepo).calls(SESSION)).calls[0];
+          if (row === undefined) return yield* Effect.die("missing call");
+          yield* Effect.result(
+            ex.approve(SESSION, row.id, "alice", { action: "accept", content: {} }),
+          );
+          const onRefused = yield* drain;
+          answer = completed;
+          yield* ex.approve(SESSION, row.id, "bob", { action: "accept", content: {} });
+          return { onHeld, onRefused, onAnswered: yield* drain };
+        }).pipe(Effect.scoped),
+      );
+      const moved = { type: "executor-call", sessionId: SESSION, projectId: "project-executor" };
+      // At least once, and only ever this session's.
+      expect(heard.onHeld.length).toBeGreaterThan(0);
+      expect(heard.onHeld).toEqual(heard.onHeld.map(() => moved));
+      expect(heard.onRefused).toEqual([]);
+      expect(heard.onAnswered).toContainEqual(moved);
     });
     it("records missing links and expires approvals without dispatching an answer", async () => {
       await run(

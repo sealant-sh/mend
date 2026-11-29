@@ -115,6 +115,47 @@ export const MendPointer = Schema.Union([
     type: Schema.Literal("organization"),
     organizationId: Schema.String,
   }),
+  Schema.Struct({
+    // A session's screen changed: it started or ended, its input changed hands, or its log grew.
+    type: Schema.Literal("screen"),
+    sessionId: Schema.String,
+    projectId: Schema.String,
+  }),
+  Schema.Struct({
+    // An Executor call of one session was asked, answered, held for approval or expired.
+    type: Schema.Literal("executor-call"),
+    sessionId: Schema.String,
+    projectId: Schema.String,
+  }),
+  Schema.Struct({
+    // What the next sender's turn waits for under shared control changed, or it stopped waiting.
+    type: Schema.Literal("conversation-wait"),
+    sessionId: Schema.String,
+    projectId: Schema.String,
+  }),
+  Schema.Struct({
+    // A workspace Mend keeps started for a person in this project was warmed, used, failed or
+    // dropped. Each person re-reads their own.
+    type: Schema.Literal("hot-workspaces"),
+    projectId: Schema.String,
+  }),
+  Schema.Struct({
+    // One account's clone moved on: a phase, git's progress, or its end. Not yet a project.
+    type: Schema.Literal("adoption"),
+    adoptionId: Schema.String,
+    userId: Schema.String,
+  }),
+  Schema.Struct({
+    // One account's session queued behind a clone was queued, started, failed or cancelled.
+    type: Schema.Literal("queued-session"),
+    queuedSessionId: Schema.String,
+    userId: Schema.String,
+  }),
+  Schema.Struct({
+    // A full check of the organization's Boat key started or ended.
+    type: Schema.Literal("boat-key"),
+    organizationId: Schema.String,
+  }),
 ]).pipe(Schema.toTaggedUnion("type"));
 export type MendPointer = typeof MendPointer.Type;
 

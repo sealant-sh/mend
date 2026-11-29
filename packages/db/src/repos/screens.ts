@@ -29,6 +29,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 
 import { type MendDatabase, MendDB } from "../client.ts";
+import { notifyEvent } from "../events.ts";
 import {
   agentSessions,
   checkpoints,
@@ -318,6 +319,18 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
     const db = yield* MendDB;
     const pg = yield* PgClient.PgClient;
 
+    /** A session's screen changed: who holds it, whether it runs, or its log. */
+    const announce = Effect.fnUntraced(function* (sessionId: SessionId) {
+      const [row] = yield* db
+        .select({ projectId: agentSessions.projectId })
+        .from(agentSessions)
+        .where(eq(agentSessions.id, sessionId))
+        .limit(1)
+        .pipe(Effect.orDie);
+      if (row === undefined) return;
+      yield* notifyEvent(pg, { type: "screen", sessionId, projectId: row.projectId });
+    });
+
     const reserve = Effect.fnUntraced(function* (at: {
       readonly sessionId: SessionId;
       readonly workspaceId: SealantWorkspaceId;
@@ -365,6 +378,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
       if (reserved === null) {
         return yield* new ScreenDisplaysFullError({ workspaceId: at.workspaceId });
       }
+      yield* announce(at.sessionId);
       return toScreen(reserved);
     });
 
@@ -411,11 +425,12 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
         .returning()
         .pipe(Effect.orDie);
       if (row === undefined) return yield* new ScreenNotFoundError({ screenId: id });
+      yield* announce(row.sessionId);
       return toScreen(row);
     });
 
     const release = Effect.fnUntraced(function* (id: ScreenId) {
-      yield* db
+      const released = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
             const [held] = yield* tx
@@ -423,10 +438,13 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
               .from(screens)
               .where(and(eq(screens.id, id), isNull(screens.releasedAt)))
               .for("update");
-            if (held !== undefined) yield* releaseRow(tx, held, ENDED_BY_SESSION);
+            if (held === undefined) return null;
+            yield* releaseRow(tx, held, ENDED_BY_SESSION);
+            return held.sessionId;
           }),
         )
         .pipe(Effect.orDie);
+      if (released !== null) yield* announce(released);
     });
 
     const listHeld = Effect.fnUntraced(function* () {
@@ -458,7 +476,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
         .transaction((tx) =>
           Effect.gen(function* () {
             const [row] = yield* tx
-              .select({ input: screens.input })
+              .select({ input: screens.input, sessionId: screens.sessionId })
               .from(screens)
               .where(eq(screens.id, id))
               .for("update");
@@ -478,12 +496,13 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
                 .where(eq(screens.id, id));
               if (transition.log !== null) yield* appendIn(tx, id, { ...transition.log, frame });
             }
-            return transition;
+            return { transition, sessionId: row.sessionId };
           }),
         )
         .pipe(Effect.orDie);
       if (decided === null) return yield* new ScreenNotFoundError({ screenId: id });
-      return decided;
+      if (decided.transition._tag === "Changed") yield* announce(decided.sessionId);
+      return decided.transition;
     });
 
     const append = Effect.fnUntraced(function* ({ screenId, ...written }: NewScreenLogEntry) {
@@ -491,6 +510,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
         .transaction((tx) => appendIn(tx, screenId, written))
         .pipe(Effect.orDie);
       if (appended === null) return yield* new ScreenNotFoundError({ screenId });
+      yield* announce(appended.sessionId);
       return appended.entry;
     });
 
@@ -570,7 +590,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
             if (claimed === undefined)
               return yield* Effect.die("settled a screen call never claimed");
             const before = settledOf(claimed);
-            if (before !== null) return { call: before, episodeOf: null };
+            if (before !== null) return { call: before, episodeOf: null, logged: null };
             const { answer } = call;
             const appended =
               answer === null
@@ -591,6 +611,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
             return {
               call: { outcome: call.outcome, seq },
               episodeOf: episode ? appended.sessionId : null,
+              logged: appended?.sessionId ?? null,
             };
           }),
         )
@@ -598,6 +619,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
       if (settled.episodeOf !== null) {
         yield* notifyAgentConversation(db, pg, settled.episodeOf);
       }
+      if (settled.logged !== null) yield* announce(settled.logged);
       return settled.call;
     });
 

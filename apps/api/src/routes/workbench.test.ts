@@ -30,6 +30,7 @@ import {
   WorktreesRepo,
   RemovalFencesRepo,
   SettingsRepo,
+  makeEventPublisherMemory,
 } from "@mend/db";
 import { defaultWorkspaceImage, newOrganizationSettings } from "@mend/domain";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
@@ -368,7 +369,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   ResourceStatusReadsNone,
   Layer.mock(ProjectCreation, {}),
-  AdoptionsLive,
+  AdoptionsLive.pipe(Layer.provide(makeEventPublisherMemory().layer)),
   Layer.mock(AuditEventsRepo, {}),
   Layer.mock(OrganizationSettingsRepo, {
     sessionRuntime: () => Effect.succeed(null),

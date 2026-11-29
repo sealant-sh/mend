@@ -2,6 +2,7 @@ export * from "./client.ts";
 export * from "./errors.ts";
 export * from "./events.ts";
 export * from "./events-bus.ts";
+export * from "./event-publisher.ts";
 export * from "./migrations.ts";
 export * from "./migrator.ts";
 export * from "./schema/index.ts";

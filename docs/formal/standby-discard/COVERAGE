@@ -254,7 +254,16 @@
 # `sessionStatus` instead of a workspace read, a session read and its `status()`. Neither reads or
 # writes a standby, claim, drain, discard or the launch gate, so no action changes. Full tlx run at
 # 0cebc27337: every row as expected.
-sync 0cebc27337c8cd39e9ef11ee0cad6a2884616778
+# d73520597b87 (retire the web's polls for /api/events pointers) changes hot-workspaces.ts only
+# after each write: create, setReady, setFailed, retire, claim and remove keep their statement,
+# its WHERE and SET as they were, read back the row's project (`returning`) and then send one
+# `hot-workspaces` NOTIFY, a separate statement no actor of the model reads. retire still answers
+# whether it changed a row, claim the row it took. drains.ts, hot-pool.ts, launches.ts and
+# recovery.ts change only their requirement types (EventPublisher, for the waiting line's
+# pointer). No hot-pool, claim, retire, drain, discard or session-process call changes, so no
+# action changes. Full tlx run at d73520597b87: every row as expected (`code` 129,386,795 states,
+# 241 s on four workers).
+sync d73520597b87a6f0e8572b073ef6841863995590
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

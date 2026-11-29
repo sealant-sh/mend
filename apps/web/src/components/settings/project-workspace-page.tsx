@@ -680,8 +680,8 @@ function DependenciesSection({
 
 /**
  * How many workspaces Mend keeps started per person (hot-sessions.md): the count saves at once,
- * and what is ready for the signed-in person is read again every five seconds, so a save of the
- * image shows its ready workspaces starting again (S17).
+ * and what is ready for the signed-in person is read again on each `hot-workspaces` event, so a
+ * save of the image shows its ready workspaces starting again (S17).
  */
 function ReadyWorkspacesSection({
   project,
@@ -693,10 +693,7 @@ function ReadyWorkspacesSection({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const phone = usePhone();
-  const status = useQuery({
-    ...trpc.projects.hotSessionsStatus.queryOptions({ id: project.id }),
-    refetchInterval: 5_000,
-  });
+  const status = useQuery(trpc.projects.hotSessionsStatus.queryOptions({ id: project.id }));
   const runtime = useQuery({ ...trpc.organization.runtime.queryOptions(), retry: false });
   const count = useMutation(
     trpc.projects.setHotSessions.mutationOptions({

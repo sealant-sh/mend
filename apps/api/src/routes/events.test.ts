@@ -147,6 +147,42 @@ describe("what one stream may deliver (docs/adr/0003)", () => {
     ).toBe(false);
   });
 
+  it("a session's screen, Executor calls and waiting line, and a project's ready workspaces, follow project visibility", () => {
+    for (const type of ["screen", "executor-call", "conversation-wait"] as const) {
+      expect(
+        admits(carol, audienceOf({ type, sessionId: "s", projectId: "project-shared-a" })),
+      ).toBe(true);
+      expect(
+        admits(carol, audienceOf({ type, sessionId: "s", projectId: "project-private-alice" })),
+      ).toBe(false);
+    }
+    expect(
+      admits(carol, audienceOf({ type: "hot-workspaces", projectId: "project-private-carol" })),
+    ).toBe(true);
+    expect(
+      admits(carol, audienceOf({ type: "hot-workspaces", projectId: "project-private-alice" })),
+    ).toBe(false);
+  });
+
+  it("a clone and the sessions queued behind it reach only their owner; a Boat key's check its organization", () => {
+    for (const userId of ["carol", "alice"]) {
+      const own = userId === "carol";
+      expect(admits(carol, audienceOf({ type: "adoption", adoptionId: "a", userId }))).toBe(own);
+      expect(
+        admits(carol, audienceOf({ type: "queued-session", queuedSessionId: "q", userId })),
+      ).toBe(own);
+    }
+    expect(admits(carol, audienceOf({ type: "boat-key", organizationId: "org-a" }))).toBe(true);
+    expect(admits(carol, audienceOf({ type: "boat-key", organizationId: "org-b" }))).toBe(false);
+    // An account in no organization yet is not told of one's key.
+    expect(
+      admits(
+        { ...carol, organizationId: null },
+        audienceOf({ type: "boat-key", organizationId: "org-a" }),
+      ),
+    ).toBe(false);
+  });
+
   it("organization events reach members, user events their user, queue events the operator", () => {
     expect(admits(carol, audienceOf({ type: "organization", organizationId: "org-a" }))).toBe(true);
     expect(admits(carol, audienceOf({ type: "organization", organizationId: "org-b" }))).toBe(
@@ -219,5 +255,20 @@ describe("GET /api/events over the two-organization world", () => {
     expect(await carol.next()).toBeNull();
     expect(api.world.calls).toEqual([]);
     await carol.close();
+  });
+
+  it("a Boat key's check reaches its organization's members, and refreshes no stream", async () => {
+    const carol = await api.events("carol");
+    const dave = await api.events("dave");
+    api.world.calls.splice(0, api.world.calls.length);
+    await api.notify({ type: "boat-key", organizationId: "org-B" });
+    await api.notify({ type: "boat-key", organizationId: "org-A" });
+    expect(await carol.next()).toContain('"boat-key"');
+    expect(await carol.next()).toBeNull();
+    expect(await dave.next()).toBeNull();
+    // Unlike `organization`, it never moves who sees what, so no stream reads its view again.
+    expect(api.world.calls).toEqual([]);
+    await carol.close();
+    await dave.close();
   });
 });

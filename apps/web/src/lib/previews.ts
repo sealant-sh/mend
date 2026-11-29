@@ -1,25 +1,20 @@
 import type { PreviewId, WorktreeId } from "@mend/domain";
-import { makePreviewPoll, type PreviewStatus } from "@mend/domain/workbench";
+import type { PreviewStatus } from "@mend/domain/workbench";
 import { useQuery } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 import type { WorktreePreviewsDto } from "#/lib/api";
 import { useTRPC } from "#/lib/trpc";
 
 /**
  * A worktree's previews (ADR 0017): each one's status facts, where it opens, which Service it is
- * bound to, and the site Mend frames previews on. Read again while a preview starts, and no more
- * once it settles (`makePreviewPoll`): each worktree polls on its own.
+ * bound to, and the site Mend frames previews on. Read again when the workbench events say a
+ * Service's process, port or observation moved (`session-process`) or its preparation did
+ * (`worktree`): those are everything a preview's facts are made of.
  */
 export const useWorktreePreviews = (worktreeId: WorktreeId) => {
   const trpc = useTRPC();
-  const [poll] = useState(makePreviewPoll);
-  return useQuery(
-    trpc.worktrees.previews.queryOptions(
-      { id: worktreeId },
-      { refetchInterval: (query) => poll(worktreeId, query.state.data, Date.now()) },
-    ),
-  );
+  return useQuery(trpc.worktrees.previews.queryOptions({ id: worktreeId }));
 };
 
 export interface ServicePreview {

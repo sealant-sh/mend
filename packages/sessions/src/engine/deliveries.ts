@@ -51,6 +51,7 @@ import {
   HarnessLayoutsRepo,
   ServicesRepo,
   OrganizationsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   type SessionId,
@@ -210,6 +211,7 @@ type DeliveriesRequirementsNoDeps =
   | Conversations;
 /** The infrastructure the composition root provides. */
 type DeliveriesRequirements =
+  | EventPublisher
   | SealantClient
   | AgentConversationRepo
   | CaptureDrainPolicy

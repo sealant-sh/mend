@@ -47,6 +47,7 @@ import {
   ProjectsRepo,
   OrganizationsRepo,
   DopplerRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   type SessionId,
@@ -318,6 +319,7 @@ type WorkspaceServicesRequirementsNoDeps =
   | ConversationState;
 /** The infrastructure the composition root provides. */
 type WorkspaceServicesRequirements =
+  | EventPublisher
   | SessionScopeRegistry
   | SealantClient
   | WorkspaceCaller

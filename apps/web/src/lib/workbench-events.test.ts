@@ -311,6 +311,17 @@ describe("a reconnect", () => {
       trpc.projects.list.queryKey(),
       // Saved on another device while this one's stream was down.
       trpc.platform.automation.queryKey(),
+      // The reads that once polled: their pointers may be among those the stream missed.
+      trpc.screens.log.queryKey({ id: "s-1" }),
+      [...trpc.executor.calls.queryKey({ sessionId: "s-1" }), "history"],
+      trpc.sessions.conversationWait.queryKey({ id: "s-1" }),
+      trpc.projects.hotSessionsStatus.queryKey({ id: "p-1" }),
+      trpc.projects.adoption.queryKey({ id: "clone-1" }),
+      trpc.queuedSessions.list.queryKey(),
+      trpc.git.access.queryKey(),
+      trpc.boatKey.status.queryKey(),
+      trpc.services.list.queryKey({ all: true }),
+      trpc.worktrees.previews.queryKey({ id: "w-1" }),
     ];
     for (const key of keys) queryClient.setQueryData([...key], { held: true });
     // The review a tab opened is pinned to its slice; a reconnect must not open another.
