@@ -160,6 +160,7 @@ const sealantFakeLayer = Layer.succeed(SealantClient, {
   sessionOutput: () => Effect.die("not in test"),
   sessionStatus: () => Effect.die("not in test"),
   attachSession: () => Effect.die("not in test"),
+  sessionOutputStream: () => Stream.die("not in test"),
   closeSession: () => Effect.die("not in test"),
   execSync: () => Effect.die("not in test"),
   exec: () => Effect.die("not in test"),

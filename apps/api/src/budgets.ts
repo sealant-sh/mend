@@ -51,6 +51,8 @@ export interface BudgetLimits {
   readonly accountEventStreams: number;
   /** Open conversation streams (`GET /api/sessions/:id/stream`): one per conversation on screen. */
   readonly accountConversationStreams: number;
+  /** Open process log streams (`GET /api/processes/:id/logs/stream`): one per log followed. */
+  readonly accountLogStreams: number;
   readonly accountTerminals: number;
   readonly accountTunnels: number;
   readonly accountKeyBridges: number;
@@ -96,6 +98,7 @@ export const DEFAULT_BUDGET_LIMITS: BudgetLimits = {
   accountOriginChecksPerMinute: 30,
   accountEventStreams: 12,
   accountConversationStreams: 24,
+  accountLogStreams: 24,
   accountTerminals: 24,
   accountTunnels: 24,
   accountKeyBridges: 4,
@@ -128,6 +131,7 @@ const ENV: Readonly<Record<BudgetName, string>> = {
   accountOriginChecksPerMinute: "MEND_BUDGET_ACCOUNT_ORIGIN_CHECKS_PER_MINUTE",
   accountEventStreams: "MEND_BUDGET_ACCOUNT_EVENT_STREAMS",
   accountConversationStreams: "MEND_BUDGET_ACCOUNT_CONVERSATION_STREAMS",
+  accountLogStreams: "MEND_BUDGET_ACCOUNT_LOG_STREAMS",
   accountTerminals: "MEND_BUDGET_ACCOUNT_TERMINALS",
   accountTunnels: "MEND_BUDGET_ACCOUNT_TUNNELS",
   accountKeyBridges: "MEND_BUDGET_ACCOUNT_KEY_BRIDGES",
@@ -160,6 +164,7 @@ const WORDS: Readonly<Record<BudgetName, string>> = {
   accountOriginChecksPerMinute: "fetches of origin per minute for one account",
   accountEventStreams: "open event streams for one account",
   accountConversationStreams: "open conversation streams for one account",
+  accountLogStreams: "open log streams for one account",
   accountTerminals: "open terminals for one account",
   accountTunnels: "open service tunnels for one account",
   accountKeyBridges: "open key bridges for one account",
@@ -334,6 +339,7 @@ export const budgetLimitsConfig = Config.all({
   accountOriginChecksPerMinute: limit("accountOriginChecksPerMinute"),
   accountEventStreams: limit("accountEventStreams"),
   accountConversationStreams: limit("accountConversationStreams"),
+  accountLogStreams: limit("accountLogStreams"),
   accountTerminals: limit("accountTerminals"),
   accountTunnels: limit("accountTunnels"),
   accountKeyBridges: limit("accountKeyBridges"),

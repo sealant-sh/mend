@@ -14,6 +14,7 @@ import { budgetRefusal } from "./request-budgets.ts";
 const BUDGET_OF: Readonly<Record<ConnectionKind, BudgetName>> = {
   "event-stream": "accountEventStreams",
   "conversation-stream": "accountConversationStreams",
+  "log-stream": "accountLogStreams",
   terminal: "accountTerminals",
   tunnel: "accountTunnels",
   "key-bridge": "accountKeyBridges",

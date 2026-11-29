@@ -9,9 +9,24 @@ import {
 } from "@mend/db";
 import { SealantWorkspaceId, SessionProcessId } from "@mend/domain";
 import { SessionProcess } from "@mend/domain/workbench";
-import { SealantClient, SealantPrincipal, sealantRequestPriority } from "@mend/sealant";
+import {
+  SealantClient,
+  SealantPlatformError,
+  SealantPrincipal,
+  sealantRequestPriority,
+} from "@mend/sealant";
 import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
-import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
+import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
+import {
+  type Cause,
+  Deferred,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Queue,
+  type Scope,
+  Stream,
+} from "effect";
 import { HttpRouter } from "effect/http";
 import { describe, expect, it } from "vitest";
 
@@ -28,72 +43,77 @@ import { SessionSteeringLive } from "../session-steering.ts";
 import { TtyRoutes } from "./tty.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
-type Workspace = Effect.Success<ReturnType<SealantClient["Service"]["getWorkspace"]>>;
-type PlatformSession = Effect.Success<ReturnType<SealantClient["Service"]["getSession"]>>;
-type Attachment = Awaited<ReturnType<PlatformSession["attach"]>>;
-const unused = (): never => {
-  throw new Error("unused owned terminal fixture capability");
-};
+type Attached = Effect.Success<ReturnType<SealantClient["Service"]["attachSession"]>>;
 const BANNER = new Uint8Array([0x1b, 0x5b, 0x33, 0x32, 0x6d, 0x00, 0xff]);
 const LIVE_OUTPUT = new Uint8Array([0x72, 0x65, 0x61, 0x64, 0x79, 0x0d, 0x0a, 0x80]);
 const INPUT = new Uint8Array([0x6c, 0x73, 0x0d, 0x00, 0xff]);
 
-const makeAttachment = () => {
-  const ended = Promise.withResolvers<"closed">();
+/**
+ * The platform's session as its attach socket carries it (`Sessions.attach`): a journal of output
+ * records numbered from `first`, each attachment replaying from the sequence it asked for and then
+ * following, input and resizes recorded, and the session's end ending every attachment's output.
+ */
+const makeJournal = (first: bigint) => {
+  const records: Array<{ readonly sequence: bigint; readonly data: Uint8Array }> = [
+    { sequence: first, data: BANNER },
+  ];
+  const followers = new Set<Queue.Queue<SessionOutputChunk, SessionAttachError | Cause.Done>>();
   const closed = Effect.runSync(Deferred.make<void>());
   const written = Effect.runSync(Deferred.make<void>());
-  const priorities: string[] = [];
   const inputs: Array<string | Uint8Array> = [];
   const resizes: Array<readonly [number, number]> = [];
-  const queued: Array<Uint8Array> = [BANNER];
-  let pending: ((value: IteratorResult<Uint8Array>) => void) | undefined;
-  let finished = false;
+  let ended = false;
   let closeCount = 0;
-  const attachment: Attachment = {
-    send: (input) => {
-      inputs.push(typeof input === "string" ? input : Uint8Array.from(input));
-    },
-    resize: (cols, rows) => {
-      resizes.push([cols, rows]);
-      Effect.runSync(Deferred.succeed(written, undefined));
-    },
-    output: {
-      [Symbol.asyncIterator]: () => ({
-        next: () => {
-          priorities.push(sealantRequestPriority());
-          const value = queued.shift();
-          if (value !== undefined) return Promise.resolve({ value, done: false });
-          if (finished) return Promise.resolve({ value: undefined, done: true });
-          if (pending !== undefined) throw new Error("concurrent owned PTY reads");
-          return new Promise<IteratorResult<Uint8Array>>((resolve) => {
-            pending = resolve;
-          });
-        },
-      }),
-    },
-    closed: ended.promise,
-    signal: () => undefined,
-    exit: ended.promise.then(() => null),
-    close: () => {
-      closeCount++;
-      finished = true;
-      pending?.({ value: undefined, done: true });
-      pending = undefined;
-      ended.resolve("closed");
-      Effect.runSync(Deferred.succeed(closed, undefined));
-    },
+  const attach = (from: bigint): Effect.Effect<Attached, never, Scope.Scope> =>
+    Effect.gen(function* () {
+      const queue = yield* Queue.unbounded<SessionOutputChunk, SessionAttachError | Cause.Done>();
+      for (const record of records) if (record.sequence >= from) yield* Queue.offer(queue, record);
+      if (ended) yield* Queue.end(queue);
+      followers.add(queue);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          followers.delete(queue);
+          closeCount++;
+          Effect.runSync(Deferred.succeed(closed, undefined));
+        }),
+      );
+      return {
+        sessionId: "platform-session",
+        output: Stream.fromQueue(queue),
+        write: (data) =>
+          Effect.sync(() => {
+            inputs.push(typeof data === "string" ? data : Uint8Array.from(data));
+          }),
+        resize: (cols, rows) =>
+          Effect.sync(() => {
+            resizes.push([cols, rows]);
+            Effect.runSync(Deferred.succeed(written, undefined));
+          }),
+        signal: () => Effect.void,
+        exit: Effect.never,
+      };
+    });
+  /** One more record, the sequence after the last. */
+  const output = (data: Uint8Array) => {
+    const sequence = (records.at(-1)?.sequence ?? first - 1n) + 1n;
+    const record = { sequence, data };
+    records.push(record);
+    for (const queue of followers) Effect.runSync(Queue.offer(queue, record));
   };
-  const output = (bytes: Uint8Array) => {
-    if (finished) throw new Error("output after owned PTY attachment close");
-    const wake = pending;
-    pending = undefined;
-    if (wake === undefined) queued.push(bytes);
-    else wake({ value: bytes, done: false });
+  const end = () => {
+    ended = true;
+    for (const queue of followers) Effect.runSync(Queue.end(queue));
+  };
+  /** The platform's socket kept being cut: every attachment's output fails. */
+  const cut = () => {
+    const error = new SessionAttachError({ sessionId: "platform-session", message: "cut" });
+    for (const queue of followers) Effect.runSync(Queue.fail(queue, error));
   };
   return {
-    attachment,
+    attach,
     output,
-    priorities,
+    end,
+    cut,
     inputs,
     resizes,
     closed,
@@ -101,39 +121,7 @@ const makeAttachment = () => {
     closeCount: () => closeCount,
   };
 };
-const platformWorkspace = (id: string): Workspace => ({
-  id,
-  name: "owned terminal",
-  launch: undefined,
-  status: unused,
-  runtimeDeadline: unused,
-  runtime: unused,
-  publication: unused,
-  image: unused,
-  processUser: unused,
-  ready: unused,
-  phase: unused,
-  harness: { run: unused, start: unused, session: unused },
-  exec: unused,
-  execSync: unused,
-  bind: unused,
-  capture: { flush: unused, status: unused, replan: unused },
-  sessions: { open: unused, get: unused, list: unused },
-  events: unused,
-  stop: unused,
-  recover: unused,
-  captureDrain: unused,
-  restart: unused,
-  credentials: { put: unused, release: unused, list: unused, prune: unused },
-  dotfiles: { apply: unused },
-  expire: unused,
-  sshAsRoot: unused,
-  forward: unused,
-  applyNetworkPolicy: unused,
-  revokeAccess: unused,
-  networkPolicy: unused,
-});
-const wait = (signal: Deferred.Deferred<void>) =>
+const wait = <A>(signal: Deferred.Deferred<A>) =>
   Effect.runPromise(Deferred.await(signal).pipe(Effect.timeout("3 seconds")));
 
 const CAROL_AGENT_IN_SHARED_A = SessionProcessId.make("process-shared-a-carol-agent");
@@ -162,23 +150,32 @@ const carolAgent = new SessionProcess({
   updatedAt: new Date("2026-10-19T09:00:00.000Z"),
 });
 
+/** What one client saw on its socket, in order: cursor and end frames as text, output as bytes. */
+type Seen = { readonly text: string } | { readonly bytes: Uint8Array };
+
 const startServer = async (
   address: "process" | "session",
   privateProject: boolean,
   process: SessionProcessId = CAROL_SHELL_IN_SHARED_A,
   clears = true,
+  platformOptions: {
+    /** The banner's journal sequence: the first record the fake session holds. */
+    readonly first?: bigint;
+    /** The platform refuses the attach, and the session read says why. */
+    readonly refusedAs?: SealantPlatformError;
+  } = {},
 ) => {
   const world = await createTenancyWorld(
     [],
     process === CAROL_AGENT_IN_SHARED_A ? [carolAgent] : [],
   );
   const typed: Array<SessionProcessId> = [];
-  const pty = makeAttachment();
+  const pty = makeJournal(platformOptions.first ?? 17n);
   const audits: Array<Parameters<SessionControlEventsRepo["Service"]["record"]>[0]> = [];
   const lookups: Array<{
     operation: string;
     workspace: string;
-    session?: string;
+    session: string;
     principal: unknown;
     priority: string;
   }> = [];
@@ -187,46 +184,28 @@ const startServer = async (
   const connection = Effect.runSync(makeConnectionRegistry);
   const tickets = makeUpgradeTicketsMemory();
   const server = createServer();
+  const refusedAs = platformOptions.refusedAs;
   const platform = Layer.mock(SealantClient, {
-    getWorkspace: (id) =>
+    attachSession: (workspace, id, options) =>
       Effect.gen(function* () {
         lookups.push({
-          operation: "workspace",
-          workspace: id,
-          priority: sealantRequestPriority(),
-          principal: yield* SealantPrincipal,
-        });
-        return platformWorkspace(id);
-      }),
-    getSession: (workspace, id) =>
-      Effect.gen(function* () {
-        lookups.push({
-          operation: "session",
-          workspace: workspace.id,
+          operation: "attach",
+          workspace,
           session: id,
           priority: sealantRequestPriority(),
           principal: yield* SealantPrincipal,
         });
-        const session: PlatformSession = {
-          id,
-          workspaceId: workspace.id,
-          runId: "owned-run",
-          mode: "pty",
-          send: unused,
-          output: unused,
-          resize: unused,
-          signal: unused,
-          status: unused,
-          close: unused,
-          attach: async (options) => {
-            if (sealantRequestPriority() !== (privateProject ? "normal" : lookups.at(-1)?.priority))
-              throw new Error("lost attach allowance");
-            attaches.push(options?.from);
-            return pty.attachment;
-          },
-        };
-        return session;
+        attaches.push(options?.fromSequence);
+        if (refusedAs !== undefined) {
+          return yield* new SessionAttachError({
+            sessionId: id,
+            message: `Could not attach to session ${id}.`,
+          });
+        }
+        return yield* pty.attach(options?.fromSequence ?? 0n);
       }),
+    sessionStatus: () =>
+      refusedAs === undefined ? Effect.die("read only after a refusal") : Effect.fail(refusedAs),
   });
   const dependencies = Layer.mergeAll(
     world.authLayer,
@@ -247,6 +226,7 @@ const startServer = async (
       act: () => (self) => self,
       observeRun: () => (self) => self,
       observeRunStream: () => (self) => self,
+      observeStream: () => (self) => self,
     }),
     Layer.mock(SessionControlEventsRepo, {
       record: (event) =>
@@ -288,6 +268,17 @@ const startServer = async (
     if (listening === null || typeof listening === "string")
       throw new Error("no owned HTTP server address");
     const query = address === "process" ? { process } : { session: CAROL_SESSION_IN_SHARED_A };
+    const ticketFor = async (user: HarnessUser) =>
+      (
+        await Effect.runPromise(
+          tickets.mint({
+            userId: user,
+            credential: null,
+            target: "tty",
+            scope: scopeOf("tty", query),
+          }),
+        )
+      ).ticket;
     return {
       world,
       typed,
@@ -297,43 +288,52 @@ const startServer = async (
       attaches,
       permissions,
       connection,
-      connect: async (user: HarnessUser) => {
-        const ticket = await Effect.runPromise(
-          tickets.mint({
-            userId: user,
-            credential: null,
-            target: "tty",
-            scope: scopeOf("tty", query),
-          }),
-        );
-        const params = new URLSearchParams({ ...query, ticket: ticket.ticket, from: "17" });
+      /** The upgrade asked as a plain GET: what a refused one answers. */
+      refusal: async (user: HarnessUser, extra: Readonly<Record<string, string>> = {}) => {
+        const params = new URLSearchParams({ ...query, ...extra, ticket: await ticketFor(user) });
+        const response = await fetch(`http://127.0.0.1:${listening.port}/api/tty?${params}`);
+        return { status: response.status, text: await response.text() };
+      },
+      connect: async (user: HarnessUser, from = "17") => {
+        const params = new URLSearchParams({ ...query, ticket: await ticketFor(user), from });
         const client = new WebSocket(`ws://127.0.0.1:${listening.port}/api/tty?${params}`);
         clients.add(client);
         client.binaryType = "arraybuffer";
         const open = Effect.runSync(Deferred.make<void>());
         const banner = Effect.runSync(Deferred.make<void>());
         const live = Effect.runSync(Deferred.make<void>());
-        const closed = Effect.runSync(Deferred.make<void>());
+        const closed = Effect.runSync(Deferred.make<number>());
+        const seen: Array<Seen> = [];
         const output: Array<Uint8Array> = [];
         client.addEventListener("open", () => Effect.runSync(Deferred.succeed(open, undefined)), {
           once: true,
         });
         client.addEventListener("message", (event) => {
+          if (typeof event.data === "string") {
+            seen.push({ text: event.data });
+            return;
+          }
           if (!(event.data instanceof ArrayBuffer)) throw new Error("expected binary PTY output");
-          output.push(new Uint8Array(event.data));
+          const bytes = new Uint8Array(event.data);
+          seen.push({ bytes });
+          output.push(bytes);
           Effect.runSync(Deferred.succeed(output.length === 1 ? banner : live, undefined));
         });
         client.addEventListener(
           "close",
-          () => Effect.runSync(Deferred.succeed(closed, undefined)),
+          (event) => Effect.runSync(Deferred.succeed(closed, event.code)),
           { once: true },
         );
         await wait(open);
         await wait(banner);
         return {
           client,
+          seen,
           output,
           live,
+          /** The close code, once the server closed the socket. */
+          closedWith: () =>
+            Effect.runPromise(Deferred.await(closed).pipe(Effect.timeout("3 seconds"))),
           close: async () => {
             client.close();
             await wait(closed);
@@ -344,17 +344,19 @@ const startServer = async (
       close: async () => {
         for (const client of clients) client.close();
         await runtime.dispose();
-        pty.attachment.close();
         await world.dispose();
       },
     };
   } catch (error) {
     await runtime.dispose();
-    pty.attachment.close();
     await world.dispose();
     throw error;
   }
 };
+
+const cursor = (sequence: bigint) => ({
+  text: JSON.stringify({ t: "seq", sequence: `${sequence}` }),
+});
 
 describe("admitted terminal sockets", () => {
   for (const address of ["process", "session"] as const) {
@@ -373,14 +375,20 @@ describe("admitted terminal sockets", () => {
         const server = await startServer(address, scenario.privateProject);
         try {
           const socket = await server.connect(scenario.user);
-          expect(socket.output).toEqual([BANNER]);
+          // Each record after its cursor frame: the journal sequence it carries.
+          expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
           socket.client.send(INPUT);
           socket.client.send(JSON.stringify({ t: "input", data: "pwd\r" }));
           socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
           if (scenario.typing) await wait(server.pty.written);
           server.pty.output(LIVE_OUTPUT);
           await wait(socket.live);
-          expect(socket.output).toEqual([BANNER, LIVE_OUTPUT]);
+          expect(socket.seen).toEqual([
+            cursor(17n),
+            { bytes: BANNER },
+            cursor(18n),
+            { bytes: LIVE_OUTPUT },
+          ]);
           // Close is ordered after preceding client frames. The actual runRaw consumer then exits,
           // finalizes the platform attachment and unregisters the connection before negative assertions.
           await socket.close();
@@ -388,8 +396,6 @@ describe("admitted terminal sockets", () => {
           expect(server.typed).toEqual([]);
           expect(server.pty.resizes).toEqual(scenario.typing ? [[132, 47]] : []);
           expect(server.pty.closeCount()).toBe(1);
-          expect(server.pty.priorities.length).toBeGreaterThan(1);
-          expect(new Set(server.pty.priorities)).toEqual(new Set(["normal"]));
           expect(
             await Effect.runPromise(server.connection.countFor(scenario.user, "terminal")),
           ).toBe(0);
@@ -404,15 +410,10 @@ describe("admitted terminal sockets", () => {
             target.sealantSessionId === null
           )
             throw new Error("missing addressed fixture PTY");
+          // One attach, as the session's owner, with the typing owner's allowance.
           expect(server.lookups).toEqual([
             {
-              operation: "workspace",
-              workspace: target.sealantWorkspaceId,
-              priority: scenario.typing ? "interactive" : "normal",
-              principal: { kind: "user", userId: "carol" },
-            },
-            {
-              operation: "session",
+              operation: "attach",
               workspace: target.sealantWorkspaceId,
               session: target.sealantSessionId,
               priority: scenario.typing ? "interactive" : "normal",
@@ -536,4 +537,87 @@ describe("keys in a terminal agent's terminal (G4)", () => {
       await server.close();
     }
   });
+});
+
+describe("the terminal's place in the session's output", () => {
+  it("resumes from the sequence after the last one drawn, with nothing drawn twice", async () => {
+    const server = await startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
+      first: 0n,
+    });
+    try {
+      const first = await server.connect("alice", "0");
+      server.pty.output(LIVE_OUTPUT);
+      await wait(first.live);
+      await first.close();
+      // Printed while nobody watched.
+      const missed = new Uint8Array([0x6d, 0x69, 0x73, 0x73, 0x65, 0x64]);
+      server.pty.output(missed);
+      const again = await server.connect("alice", "2");
+      expect(again.seen).toEqual([cursor(2n), { bytes: missed }]);
+      expect(server.attaches).toEqual([0n, 2n]);
+      await again.close();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("ends with the session: `end`, then a clean close", async () => {
+    const server = await startServer("process", false);
+    try {
+      const socket = await server.connect("carol");
+      server.pty.end();
+      expect(await socket.closedWith()).toBe(1000);
+      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }, { text: '{"t":"end"}' }]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("closes without `end` when the platform's socket could not be kept open", async () => {
+    const server = await startServer("process", false);
+    try {
+      const socket = await server.connect("carol");
+      server.pty.cut();
+      expect(await socket.closedWith()).toBe(1011);
+      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a `from` that is no sequence before it attaches", async () => {
+    const server = await startServer("process", false);
+    try {
+      const answer = await server.refusal("carol", { from: "-1" });
+      expect(answer.status).toBe(400);
+      expect(server.attaches).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { code: "SessionNotFoundError", status: 404 },
+    { code: "SessionConflictError", status: 409 },
+    { code: "SessionBadGatewayError", status: 502 },
+  ])(
+    "answers a refused attach with the platform's own status ($code → $status)",
+    async (refusal) => {
+      const server = await startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
+        refusedAs: new SealantPlatformError({
+          code: refusal.code,
+          status: null,
+          message: `the platform said ${refusal.code}`,
+          cause: null,
+        }),
+      });
+      try {
+        const answer = await server.refusal("carol");
+        expect(answer.status).toBe(refusal.status);
+        expect(server.pty.closeCount()).toBe(0);
+      } finally {
+        await server.close();
+      }
+    },
+  );
 });

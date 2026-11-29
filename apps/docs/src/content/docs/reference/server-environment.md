@@ -350,6 +350,7 @@ See [Exposure and the public gate](/operate/exposure/) for what each item means.
 | `MEND_BUDGET_ACCOUNT_ORIGIN_CHECKS_PER_MINUTE`    | `30`       |
 | `MEND_BUDGET_ACCOUNT_EVENT_STREAMS`               | `12`       |
 | `MEND_BUDGET_ACCOUNT_CONVERSATION_STREAMS`        | `24`       |
+| `MEND_BUDGET_ACCOUNT_LOG_STREAMS`                 | `24`       |
 | `MEND_BUDGET_ACCOUNT_TERMINALS`                   | `24`       |
 | `MEND_BUDGET_ACCOUNT_TUNNELS`                     | `24`       |
 | `MEND_BUDGET_ACCOUNT_KEY_BRIDGES`                 | `4`        |

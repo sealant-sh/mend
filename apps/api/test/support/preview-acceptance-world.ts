@@ -99,6 +99,7 @@ const lendingToEveryone = Layer.mock(WorkspaceCaller, {
   act: () => (self) => self,
   observeRun: () => (self) => self,
   observeRunStream: () => (self) => self,
+  observeStream: () => (self) => self,
   mayAct: () => Effect.void,
 });
 

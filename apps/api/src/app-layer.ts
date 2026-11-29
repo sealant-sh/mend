@@ -355,6 +355,7 @@ import { EventsRoutes } from "./routes/events.ts";
 import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
+import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
 import { TerminalProjectsLive } from "./routes/upgrade-tickets.ts";
 import { UrlBearersLive } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
@@ -692,6 +693,7 @@ const ServerLive = Layer.unwrap(
         AuthRoutes,
         EventsRoutes,
         ConversationStreamRoutes,
+        ProcessLogStreamRoutes,
         WebSocketRoutes,
         PreviewAuthRoutes,
         // Headers, origin policy, the error boundary and the budgets, in the order they promise

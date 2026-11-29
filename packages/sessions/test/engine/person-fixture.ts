@@ -337,6 +337,14 @@ export const workspacesPerOwner = (
               ? client.attachSession(workspaceId, sessionId, options)
               : Effect.fail(notFound),
           ),
+        sessionOutputStream: (workspaceId, sessionId, options) =>
+          Stream.unwrap(
+            Effect.map(SealantPrincipal, (principal) =>
+              judge("sessionOutputStream", owners.get(workspaceId), principal)
+                ? client.sessionOutputStream(workspaceId, sessionId, options)
+                : Stream.fail(notFound),
+            ),
+          ),
         closeSession: (workspaceId, sessionId) =>
           guarded("closeSession", ofWorkspace(workspaceId), () =>
             client.closeSession(workspaceId, sessionId),

@@ -1,10 +1,10 @@
 import { WorktreeId } from "@mend/domain";
 import { isLoopbackHostname } from "@mend/domain/workbench";
-import { infiniteQueryOptions, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useEffect, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 
 import { useWorktreePreviews } from "#/lib/previews";
-import { useTRPC, useTRPCClient } from "#/lib/trpc";
+import { useTRPC } from "#/lib/trpc";
 import {
   fileRecipes,
   readPreviews,
@@ -91,52 +91,3 @@ export const useOnMendHost = (): boolean =>
     () => isLoopbackHostname(window.location.hostname),
     () => true,
   );
-
-/** How many chunks one read of a log asks for: the most the API gives. */
-const LOG_PAGE = 1_000;
-/** How often an open log of a running Service reads what it printed since. */
-const LOG_FOLLOW_MS = 2_000;
-/** Pages kept; older ones fall away as new output arrives (the record keeps them). */
-const LOG_PAGES_KEPT = 20;
-
-/**
- * A Service attempt's recorded output, from its start, read on while `follow` (the Service runs
- * and its log is open). Null `processId` (an adopted port, which has no process of Mend's) reads
- * nothing.
- */
-export const useServiceLog = (processId: string | null, follow: boolean) => {
-  const client = useTRPCClient();
-  const log = useInfiniteQuery(
-    infiniteQueryOptions({
-      // Not under tRPC's own keys: an event that reads every Services query again would read the
-      // whole record again too. Reading on moves it.
-      queryKey: ["service-log", processId],
-      queryFn: ({ pageParam }) =>
-        client.services.logs.query({
-          processId: processId ?? "",
-          from: pageParam,
-          limit: LOG_PAGE,
-        }),
-      initialPageParam: "0",
-      getNextPageParam: (last) => last.nextFrom,
-      maxPages: LOG_PAGES_KEPT,
-      enabled: processId !== null,
-      staleTime: Number.POSITIVE_INFINITY,
-    }),
-  );
-  const { fetchNextPage, isFetchingNextPage, data } = log;
-  const behind = data?.pages.at(-1)?.chunks.length === LOG_PAGE;
-  // A full page means more is already recorded: read it now. Otherwise, while the Service runs,
-  // look again every few seconds for what it printed since.
-  useEffect(() => {
-    if (processId === null || data === undefined || isFetchingNextPage) return;
-    if (behind) {
-      void fetchNextPage();
-      return;
-    }
-    if (!follow) return;
-    const timer = setTimeout(() => void fetchNextPage(), LOG_FOLLOW_MS);
-    return () => clearTimeout(timer);
-  }, [processId, data, behind, follow, isFetchingNextPage, fetchNextPage]);
-  return log;
-};

@@ -441,6 +441,7 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
       act: () => (self) => self,
       observeRun: () => (self) => self,
       observeRunStream: () => (self) => self,
+      observeStream: () => (self) => self,
       mayAct: () =>
         Effect.gen(function* () {
           const principal = yield* SealantPrincipal;

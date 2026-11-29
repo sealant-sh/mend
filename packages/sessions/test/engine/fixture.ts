@@ -338,6 +338,7 @@ export const sealantDeadLayer = Layer.succeed(SealantClient, {
   sessionOutput: () => Effect.die("not in test"),
   sessionStatus: () => Effect.die("not in test"),
   attachSession: () => Effect.die("not in test"),
+  sessionOutputStream: () => Stream.die("not in test"),
   closeSession: () => Effect.die("not in test"),
   execSync: () => Effect.die("not in test"),
   exec: () => Effect.die("not in test"),
@@ -891,6 +892,7 @@ export const sealantLaunchLayer = (
     // sequence asked for, writes sent to it.
     attachSession: (_workspaceId, id, options) =>
       pipeOf(ptys.get(id) ?? initialPty).attach(options?.fromSequence ?? 0n),
+    sessionOutputStream: () => Stream.die("not in test"),
     closeSession: (_workspaceId, id) => Effect.promise(() => (ptys.get(id) ?? initialPty).close()),
     execSync: () => Effect.die("not in test"),
     recordCommands: () => Effect.die("not in test"),

@@ -2,8 +2,9 @@
 // MIT — see modules/t3-terminal/THIRD_PARTY_NOTICES.md) fed by the SAME
 // /api/tty WebSocket every Mend surface uses — now through the supervised
 // socket hook, so a dropped link reconnects itself instead of freezing the
-// surface. Each reconnect replays the PTY record from 0; the buffer restarts
-// on the new generation and the native side rebuilds from the fresh prefix.
+// surface. A reconnect carries on from the record after the last one drawn
+// and appends; an attach that replays from 0 comes on a new generation, the
+// buffer restarts and the native side rebuilds from the fresh prefix.
 // When the installed binary lacks the native module (Expo Go, stale build),
 // the WebView terminal takes over — the app never loses its terminal.
 
@@ -123,7 +124,7 @@ export function GhosttyTerminal({
     const chunk = pendingRef.current;
     pendingRef.current = "";
     if (restartRef.current) {
-      // A fresh connection replays from 0 — replace, never append.
+      // A connection that replays from 0 — replace, never append.
       restartRef.current = false;
       setBuffer(trimBuffer(chunk));
       return;

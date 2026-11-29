@@ -7,14 +7,16 @@
 //   - foregrounding after a real absence REPLACES the socket instead of
 //     trusting readyState — mobile OSes suspend sockets without delivering
 //     a close event;
-//   - the server replays the PTY record from 0 on every attach, so each
-//     fresh connection bumps `generation` and consumers rebuild their
-//     buffer wholesale (a terminal is a screen, not an event log — no
-//     sequence-resume here by design);
+//   - a reconnect carries on from the record after the last one drawn
+//     (`@mend/api-contracts/tty-cursor`: the server names each record's
+//     journal sequence), so the buffer is appended to and `generation`
+//     stays; only an attach that replays from 0 (the first, or one to a
+//     server without cursor frames) bumps `generation`, and consumers
+//     rebuild their buffer wholesale;
 //   - a settled session ({"t":"end"}) is terminal state, not a failure:
 //     no retry.
 
-import { Predicate } from "effect";
+import { makeTtyCursor } from "@mend/api-contracts/tty-cursor";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
@@ -128,6 +130,8 @@ export function useTtySocket({
     let connectSeq = 0;
     let connectedAt: number | null = null;
     let backgroundedAt: number | null = null;
+    // Where the buffer is in the session's output, across this target's connections.
+    const place = makeTtyCursor();
 
     const connect = () => {
       if (disposed || ended) return;
@@ -141,7 +145,8 @@ export function useTtySocket({
       }
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set(target.kind, target.id);
-      url.searchParams.set("from", "0");
+      const point = place.attachPoint();
+      url.searchParams.set("from", point.from);
       // The credential in the URL is an upgrade ticket: single use, thirty seconds, good for this
       // terminal only (docs/adr/0004, "Upgrade tickets"). The device bearer goes to the server in
       // a header, on the mint, and never in a URL that every proxy on the way would log. Tickets
@@ -152,7 +157,7 @@ export function useTtySocket({
         (credential) => {
           if (disposed || ended || seq !== connectSeq) return undefined;
           url.searchParams.set(credential.name, credential.value);
-          openSocket(url);
+          openSocket(url, point.resumes);
           return undefined;
         },
         () => {
@@ -171,7 +176,7 @@ export function useTtySocket({
       timer = setTimeout(connect, delay);
     };
 
-    const openSocket = (url: URL) => {
+    const openSocket = (url: URL, resumes: boolean) => {
       const socket = new WebSocket(url.toString());
       socket.binaryType = "arraybuffer";
       ws = socket;
@@ -181,27 +186,27 @@ export function useTtySocket({
       socket.addEventListener("open", () => {
         if (disposed || socket !== ws) return;
         connectedAt = Date.now();
-        generationRef.current += 1;
+        // A replay from 0 starts the buffer over; carrying on appends to it.
+        if (!resumes) generationRef.current += 1;
         generation = generationRef.current;
         setPhase("connected");
       });
       socket.addEventListener("message", (event) => {
         if (disposed || socket !== ws) return;
         if (typeof event.data === "string") {
-          try {
-            const frame: unknown = JSON.parse(event.data);
-            if (Predicate.isObject(frame) && frame["t"] === "end") {
-              ended = true;
-              setPhase("ended");
-              onEndRef.current?.();
-            }
-          } catch {
-            // Unknown control frame — ignore.
+          // The cursor frame names the record after it; any other frame but `end` is ignored.
+          if (place.text(event.data) === "end") {
+            ended = true;
+            setPhase("ended");
+            onEndRef.current?.();
           }
           return;
         }
         // binaryType is "arraybuffer", so every binary frame arrives as one.
-        if (event.data instanceof ArrayBuffer) onBinaryRef.current?.(event.data, generation);
+        if (event.data instanceof ArrayBuffer) {
+          place.drawn();
+          onBinaryRef.current?.(event.data, generation);
+        }
       });
       socket.addEventListener("close", (event) => {
         if (disposed || socket !== ws) return;

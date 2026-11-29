@@ -1149,6 +1149,7 @@ export const createTenancyApi = async (
           act: () => (self) => self,
           observeRun: () => (self) => self,
           observeRunStream: () => (self) => self,
+          observeStream: () => (self) => self,
           ...options.implement?.workspaceCaller,
         },
         calls,
