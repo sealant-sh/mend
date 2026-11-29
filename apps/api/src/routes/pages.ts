@@ -23,7 +23,7 @@ export const PagesGroupLive = HttpApiBuilder.group(MendApi, "pages", (handlers) 
         if (page === null) return yield* new NotFound({ id: params.id });
         yield* (yield* ProjectAccess)
           .session(page.sessionId)
-          .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
+          .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: params.id }))));
         const caller = yield* CurrentUser;
         const issued = yield* (yield* PageViewTokens).issue({
           pageId: page.id,
@@ -50,7 +50,7 @@ export const PageViewGroupLive = HttpApiBuilder.group(MendApi, "pageView", (hand
       if (page === null) return yield* new PageViewRefused();
       yield* (yield* ProjectAccess)
         .sessionAsMember(grant.accountId, page.sessionId)
-        .pipe(Effect.mapError(() => new PageViewRefused()));
+        .pipe(Effect.catchTag("NotFound", () => Effect.fail(new PageViewRefused())));
       return HttpServerResponse.text(pageDocument(page.html, grant.appearance), {
         contentType: "text/html; charset=utf-8",
       });

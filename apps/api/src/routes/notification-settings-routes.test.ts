@@ -7,6 +7,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AuthMiddlewareLive, DevicesGroupLive } from "./api-live.ts";
 
 /** What the signed-in account hears about on its phones, over `/api/me/notifications`. */
@@ -57,6 +58,7 @@ const world = () => {
       Layer.provide(DevicesGroupLive),
       Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
+      Layer.provide(RemovalFenceLive),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

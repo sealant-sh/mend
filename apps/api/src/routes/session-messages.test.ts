@@ -13,6 +13,7 @@ import { SealantPlatformError } from "@mend/sealant";
 import {
   ProtocolHostNotLiveError,
   SessionNotLiveError,
+  SessionResumeRefusedError,
   SessionTurnRefusedError,
   checkPastedImage,
 } from "@mend/sessions";
@@ -247,12 +248,11 @@ describe("session messages HTTP", () => {
                 if (resumes === 1) {
                   order.push("resume refused: starting");
                   return Effect.fail(
-                    new SealantPlatformError({
-                      code: "session_starting",
-                      status: 409,
+                    new SessionResumeRefusedError({
+                      sessionId: shared.session,
+                      reason: "launch-under-way",
                       message:
                         "starting · a launch of this session is already under way · nothing new started",
-                      cause: null,
                     }),
                   );
                 }

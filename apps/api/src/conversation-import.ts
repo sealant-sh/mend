@@ -35,7 +35,7 @@ import { backfillFromNative, SessionEngine } from "@mend/sessions";
 import { Deferred, Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
-import { ProjectAccess } from "./access.ts";
+import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 import { budgetMessage, Budgets } from "./budgets.ts";
 import { refuseStartWhileRemoving } from "./removal.ts";
 import { budgetExceeded, requireSessionRoom } from "./session-budgets.ts";
@@ -57,7 +57,7 @@ const targetOf = (query: ConversationImportQueryInput): ConversationImportTarget
       ? { _tag: "Worktree", worktree: query.worktree }
       : null;
 
-type ImportError = NotFound | ConversationImportRefused | BudgetExceeded | StoreFailure;
+type ImportError = ProjectRefusal | ConversationImportRefused | BudgetExceeded | StoreFailure;
 
 const refused = (reason: ConversationImportRefused["reason"], message: string) =>
   new ConversationImportRefused({
@@ -252,7 +252,7 @@ export class ConversationImport extends Context.Service<
       caller: SignIn,
       projectId: ProjectId,
       query: { readonly harness: ImportedHarness; readonly nativeId: string },
-    ) => Effect.Effect<ConversationImportLookup, NotFound>;
+    ) => Effect.Effect<ConversationImportLookup, ProjectRefusal>;
     readonly importAs: (
       caller: SignIn,
       projectId: ProjectId,

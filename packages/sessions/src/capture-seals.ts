@@ -46,7 +46,7 @@ export interface CaptureCompletionSeal {
  * final flush seals it again).
  *
  * The API provides it from `CaptureStoreRepo.sealedCompletion` (migration 0080) beside the capture
- * runtime (`apps/api/src/main.ts`), as it stands over what the bucket can still replace
+ * runtime (`apps/api/src/app-layer.ts`), as it stands over what the bucket can still replace
  * (`CaptureSealsStoreLive`). Where nothing provides it — the co-located store, tests —
  * the engine reads `CaptureSealsNone`: no seal is ever found, so nothing reads saved on a seal
  * and every drain still needs the executor's own `complete: true`. Never the other way round.

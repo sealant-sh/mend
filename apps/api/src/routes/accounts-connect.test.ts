@@ -19,6 +19,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AccountsGroupLive, AuthMiddlewareLive } from "./api-live.ts";
 
 /** Connecting a Claude or Codex API key over `/api/me/sealant` (ADR 0018). */
@@ -127,6 +128,7 @@ const world = (options: {
       Layer.provide(AccountsGroupLive),
       Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
+      Layer.provide(RemovalFenceLive),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

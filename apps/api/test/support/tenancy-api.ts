@@ -237,6 +237,7 @@ import { ScreenWatchLive } from "../../src/screen-watch.ts";
 import { DopplerApi } from "../../src/services/doppler.ts";
 import { GithubApi } from "../../src/services/github-api.ts";
 import { HostEnvironment } from "../../src/services/host-environment.ts";
+import { SessionStartLive } from "../../src/session-start.ts";
 import { SessionStarts } from "../../src/session-starts.ts";
 import { SessionSteeringLive } from "../../src/session-steering.ts";
 import { SshKeyRevoker } from "../../src/ssh-key-revocation.ts";
@@ -1258,6 +1259,8 @@ export const createTenancyApi = async (
   });
   const authorization = Layer.mergeAll(
     ProjectAccessLive,
+    // The one SessionStart the session and worktree routes start through, as the root provides it.
+    SessionStartLive,
     SessionSteeringLive,
     GithubIdentityLive,
     MemberRemovalLive,

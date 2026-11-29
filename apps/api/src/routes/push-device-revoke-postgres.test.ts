@@ -35,6 +35,7 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AuthMiddlewareLive, DevicesGroupLive } from "./api-live.ts";
 import { DevicePairingLive } from "./devices.ts";
 
@@ -91,6 +92,7 @@ const api = HttpApiBuilder.layer(
   Layer.provide(AuthMiddlewareLive),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
+  Layer.provide(RemovalFenceLive),
 );
 let databaseCreated = false;
 let send: (bearer: string, method: string, path: string, body?: unknown) => Promise<Response>;

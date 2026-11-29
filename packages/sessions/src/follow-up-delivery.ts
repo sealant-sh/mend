@@ -21,6 +21,7 @@ import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { SessionEngine, SessionNotLiveError } from "./engine.ts";
+import { SESSION_ACTIVE } from "./launch-gate.ts";
 
 export interface DeliverFollowUpInput {
   readonly sessionId: SessionId;
@@ -104,7 +105,7 @@ const errorMessage = (error: unknown): string => {
 };
 
 const sessionBecameActive = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && "code" in error && error.code === "session_active";
+  typeof error === "object" && error !== null && "code" in error && error.code === SESSION_ACTIVE;
 
 type DeliveryDecision =
   | { readonly kind: "return"; readonly followUp: FollowUp }

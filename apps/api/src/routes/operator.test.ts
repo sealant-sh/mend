@@ -25,6 +25,7 @@ import { afterAll, beforeEach, describe, expect } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { ExposureConfig, type ExposureOutcome } from "../exposure.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { evaluateGate, TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { OperatorGroupLive } from "./operator.ts";
@@ -196,6 +197,7 @@ const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(OperatorGroupLive),
   Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
   Layer.provide(HttpServer.layerServices),
+  Layer.provide(RemovalFenceLive),
 );
 const all = Layer.merge(dependencies, operatorOnly);
 const runtime = ManagedRuntime.make(all);

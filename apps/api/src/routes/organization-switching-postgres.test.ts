@@ -43,6 +43,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ProjectAccessLive } from "../access.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { MemberRemovalLive } from "../member-removal.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
@@ -202,6 +203,7 @@ const apiLayerWith = (auth: Auth["Service"]) =>
     ),
     Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(Layer.succeed(Auth, auth)))),
     Layer.provide(HttpServer.layerServices),
+    Layer.provide(RemovalFenceLive),
   );
 
 let runtime: ManagedRuntime.ManagedRuntime<

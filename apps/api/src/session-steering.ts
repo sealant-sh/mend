@@ -39,9 +39,9 @@ import {
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
-import { type Actor, ProjectAccess, signInOf } from "./access.ts";
+import { type ProjectRefusal, type Actor, ProjectAccess, signInOf } from "./access.ts";
 
-type SteeringError = NotFound | SessionNotSteerable;
+type SteeringError = ProjectRefusal | SessionNotSteerable;
 
 const refuse = (session: Session) =>
   new SessionNotSteerable({
@@ -228,7 +228,7 @@ export const SessionSteeringLive: Layer.Layer<
     const authorizeUser = Effect.fnUntraced(function* (session: Session, actor: Actor) {
       yield* access
         .projectAs(actor, session.projectId)
-        .pipe(Effect.mapError(() => new NotFound({ id: session.id })));
+        .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: session.id }))));
       if (!canSteerSession(session, actor.userId)) return yield* refuse(session);
       return session;
     });

@@ -68,6 +68,7 @@ import { BoatKeyFullChecksLive } from "../boat-key-full-checks.ts";
 import { ExposureConfig } from "../exposure.ts";
 import { loginOf } from "../github-identity.ts";
 import { instanceIdOf } from "../instance-id.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AccessKeysGroupLive } from "./access-keys.ts";
 import {
@@ -911,5 +912,5 @@ export const MendApiLive = HttpApiBuilder.layer(MendApi).pipe(
       UpgradeTicketExchangeGroupLive,
     ),
   ),
-  Layer.provide(AuthMiddlewareLive),
+  Layer.provide(Layer.merge(AuthMiddlewareLive, RemovalFenceLive)),
 );

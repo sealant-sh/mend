@@ -179,12 +179,21 @@ describe("typed HTTP error contracts", () => {
   });
 
   it("keeps worktree endpoint statuses typed: 404/409/422 never collapse to 500", () => {
+    // Each status's tags, less the one every endpoint declares through `RemovalFence`
+    // (`RemovalInProgress`, 409): what is left is the endpoint's own.
     const statuses = new Map<string, ReadonlySet<number>>();
+    const declared = new Map<string, ReadonlySet<number>>();
     HttpApi.reflect(MendApi, {
       onGroup: () => {},
       onEndpoint: ({ group, endpoint, errors }) => {
         if (group.identifier === "worktrees") {
-          statuses.set(endpoint.identifier, new Set(errors.keys()));
+          const own = [...errors].filter(([status, schemas]) =>
+            [...schemas].some(
+              (schema) => !(status === 409 && tagOf(schema.ast) === "RemovalInProgress"),
+            ),
+          );
+          statuses.set(endpoint.identifier, new Set(own.map(([status]) => status)));
+          declared.set(endpoint.identifier, new Set(errors.keys()));
         }
       },
     });
@@ -227,7 +236,7 @@ describe("typed HTTP error contracts", () => {
     expect(statuses.get("remove")?.has(409), "remove should preserve RemovalRefused").toBe(true);
     expect(statuses.get("remove")?.has(403), "remove should preserve RemovalForbidden").toBe(true);
     expect(
-      statuses.get("createSession")?.has(409),
+      declared.get("createSession")?.has(409),
       "createSession should preserve RemovalInProgress",
     ).toBe(true);
     expect(statuses.get("diff")?.has(422), "diff should preserve StoreFailure").toBe(true);

@@ -12,6 +12,7 @@ import {
   organizationGroup,
   pairGroup,
   projectsGroup,
+  RemovalFence,
   SessionNotSteerable,
   userDevicesGroup,
 } from "@mend/api-contracts";
@@ -96,6 +97,7 @@ import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { MemberRemovalLive } from "../member-removal.ts";
 import { ProjectCreationLive } from "../project-creation.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { Removal } from "../removal.ts";
 import { SessionSteering, SessionSteeringLive } from "../session-steering.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
@@ -257,6 +259,7 @@ const testApi = HttpApi.make("mend")
   .add(steeringGroup)
   .add(organizationGroup)
   .add(accountOrganizationsGroup)
+  .middleware(RemovalFence)
   .prefix("/api");
 const SteeringGroupLive = HttpApiBuilder.group(testApi, "steering", (handlers) =>
   handlers.handle("steer", ({ params }) =>
@@ -278,6 +281,7 @@ const api = Layer.mergeAll(
       ),
     ),
     Layer.provide(AuthMiddlewareLive),
+    Layer.provide(RemovalFenceLive),
   ),
   errorBoundary({ mode: "redacted" }),
 ).pipe(Layer.provide(HttpServer.layerServices));

@@ -1647,7 +1647,7 @@ describe("SessionEngine capture mode", () => {
 
           // Lease live → attach, never a relaunch.
           const active = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
-          expect(active._tag === "SealantPlatformError" && active.code).toBe("session_active");
+          expect(active._tag === "SessionResumeRefusedError" && active.reason).toBe("agent-live");
           expect(created).toHaveLength(1);
 
           // The executor dies: heartbeats stop, the lease lapses, the platform stops answering.

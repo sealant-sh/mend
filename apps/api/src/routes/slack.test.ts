@@ -32,6 +32,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { changedSettings, slackFailure, SlackGroupLive, tokenProblem } from "./slack.ts";
 
@@ -361,6 +362,7 @@ const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(SlackGroupLive),
   Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(dependencies))),
   Layer.provide(HttpServer.layerServices),
+  Layer.provide(RemovalFenceLive),
 );
 const runtime = ManagedRuntime.make(dependencies);
 const context = await runtime.runPromise(Effect.context<Layer.Success<typeof dependencies>>());

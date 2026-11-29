@@ -167,8 +167,18 @@ const make: Effect.Effect<
           .made(owner, key, session.id)
           .pipe(Effect.andThen(Effect.annotateCurrentSpan("mend.session_id", session.id))),
       ),
-      Effect.tapError((refusal) => repo.failed(owner, key, refusalWords(refusal))),
-      Effect.tapDefect(() => repo.failed(owner, key, START_BROKE)),
+      // However the making ends without a session (a refusal, a defect, the engine shutting
+      // down), the key stops reading "making": a reload reads why instead of waiting for days.
+      Effect.onError((cause) =>
+        repo.failed(
+          owner,
+          key,
+          Option.match(Cause.findErrorOption(cause), {
+            onNone: () => START_BROKE,
+            onSome: refusalWords,
+          }),
+        ),
+      ),
       // Whatever became of the making, the request waiting on it hears.
       Effect.onExit((exit) => Deferred.done(made, exit)),
       Effect.flatMap((session) =>

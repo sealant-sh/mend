@@ -32,6 +32,7 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { DevicePairingLive } from "./devices.ts";
 
@@ -84,6 +85,7 @@ const api = HttpApiBuilder.layer(
   Layer.provide(AuthMiddlewareLive),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
+  Layer.provide(RemovalFenceLive),
 );
 let databaseCreated = false;
 

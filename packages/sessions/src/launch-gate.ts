@@ -1,6 +1,12 @@
 import { SealantPlatformError } from "@mend/sealant";
 import { Deferred, Effect } from "effect";
 
+/** The code of a launch refused because another launch of the session is still under way. */
+export const SESSION_STARTING = "session_starting";
+
+/** The code of a launch or follow-up refused because the session's agent is already live. */
+export const SESSION_ACTIVE = "session_active";
+
 export const LAUNCH_UNDER_WAY_WORDS =
   "starting · a launch of this session is already under way · nothing new started";
 
@@ -131,7 +137,7 @@ export const makeLaunchGate = (): LaunchGate => {
         sessionId,
         Effect.fail(
           new SealantPlatformError({
-            code: "session_starting",
+            code: SESSION_STARTING,
             status: 409,
             message: LAUNCH_UNDER_WAY_WORDS,
             cause: null,

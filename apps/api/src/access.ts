@@ -3,6 +3,7 @@ import {
   type AuthenticatedSession,
   CurrentUser,
   NotFound,
+  type RemovalInProgress,
 } from "@mend/api-contracts";
 import {
   InstanceRolesRepo,
@@ -41,7 +42,7 @@ import { Effect, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 import { HttpServerRequest } from "effect/http";
 
-import { RemovedProjectWork } from "./removal-refusal.ts";
+import { removedProjectWorkRefused } from "./removal-refusal.ts";
 
 export type Actor = SignIn | { readonly userId: string; readonly organizationId: OrganizationId };
 
@@ -66,42 +67,50 @@ const viewerFrom = (userId: string, membership: OrganizationMembership | null): 
  *
  * A removed project reads as missing, except to an HTTP request that would change something in
  * it (any method but GET and HEAD) from a person who can see it in Removed projects: that request
- * is refused, as the database's removal fence refuses a start, with a defect the error boundary
- * answers `409 RemovalInProgress` saying to restore it (`RemovedProjectWork`).
+ * fails with `RemovalInProgress` (409) saying to restore it, as the database's removal fence
+ * refuses a start. Every endpoint declares it (`RemovalFence`).
  */
+/** Why a project-scoped lookup gave nothing: not visible (or missing), or a removed project's work. */
+export type ProjectRefusal = NotFound | RemovalInProgress;
+
 export class ProjectAccess extends Context.Service<
   ProjectAccess,
   {
     readonly viewer: () => Effect.Effect<Viewer | null, never, CurrentUser>;
     readonly viewerOf: (actor: Actor) => Effect.Effect<Viewer | null>;
-    readonly project: (id: ProjectId) => Effect.Effect<Project, NotFound, CurrentUser>;
-    readonly projectAs: (actor: Actor, id: ProjectId) => Effect.Effect<Project, NotFound>;
+    readonly project: (id: ProjectId) => Effect.Effect<Project, ProjectRefusal, CurrentUser>;
+    readonly projectAs: (actor: Actor, id: ProjectId) => Effect.Effect<Project, ProjectRefusal>;
     /** Settings, removal and launch inputs: an owner, or the member who created the project. */
-    readonly manageProject: (id: ProjectId) => Effect.Effect<Project, NotFound, CurrentUser>;
+    readonly manageProject: (id: ProjectId) => Effect.Effect<Project, ProjectRefusal, CurrentUser>;
     /** Private or shared: owners only. */
-    readonly changeVisibility: (id: ProjectId) => Effect.Effect<Project, NotFound, CurrentUser>;
-    readonly worktree: (id: WorktreeId) => Effect.Effect<Worktree, NotFound, CurrentUser>;
-    readonly change: (id: ChangeId) => Effect.Effect<Change, NotFound, CurrentUser>;
-    readonly session: (id: SessionId) => Effect.Effect<Session, NotFound, CurrentUser>;
+    readonly changeVisibility: (
+      id: ProjectId,
+    ) => Effect.Effect<Project, ProjectRefusal, CurrentUser>;
+    readonly worktree: (id: WorktreeId) => Effect.Effect<Worktree, ProjectRefusal, CurrentUser>;
+    readonly change: (id: ChangeId) => Effect.Effect<Change, ProjectRefusal, CurrentUser>;
+    readonly session: (id: SessionId) => Effect.Effect<Session, ProjectRefusal, CurrentUser>;
     /**
      * `session` as the session view reads it: the row with the people live in its executor
      * (docs/adr/0016, decision 13), in the same query.
      */
-    readonly sessionView: (id: SessionId) => Effect.Effect<Session, NotFound, CurrentUser>;
-    readonly sessionAs: (actor: Actor, id: SessionId) => Effect.Effect<Session, NotFound>;
-    readonly sessionAsMember: (userId: string, id: SessionId) => Effect.Effect<Session, NotFound>;
+    readonly sessionView: (id: SessionId) => Effect.Effect<Session, ProjectRefusal, CurrentUser>;
+    readonly sessionAs: (actor: Actor, id: SessionId) => Effect.Effect<Session, ProjectRefusal>;
+    readonly sessionAsMember: (
+      userId: string,
+      id: SessionId,
+    ) => Effect.Effect<Session, ProjectRefusal>;
     readonly process: (
       id: SessionProcessId,
     ) => Effect.Effect<
       { readonly process: SessionProcess; readonly session: Session },
-      NotFound,
+      ProjectRefusal,
       CurrentUser
     >;
     readonly service: (
       id: ServiceId,
     ) => Effect.Effect<
       { readonly service: Service; readonly session: Session },
-      NotFound,
+      ProjectRefusal,
       CurrentUser
     >;
     /** Every project the caller can see, by name. */
@@ -160,15 +169,14 @@ export const ProjectAccessLive: Layer.Layer<
       return yield* viewerOf(signInOf(yield* CurrentUser));
     });
 
-    /** Dies with `RemovedProjectWork` when the request would change a removed project `viewer` sees. */
-    const refuseRemovedWork = (projectId: ProjectId, caller: Viewer) =>
-      Effect.gen(function* () {
-        const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
-        if (Option.isNone(request) || READS.has(request.value.method)) return;
-        const kept = yield* projects.removedById(projectId);
-        if (kept !== null && canSeeProject(kept.project, caller))
-          return yield* Effect.die(new RemovedProjectWork({ state: kept.state }));
-      });
+    /** `RemovalInProgress` when the request would change a removed project `caller` sees. */
+    const refuseRemovedWork = Effect.fnUntraced(function* (projectId: ProjectId, caller: Viewer) {
+      const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
+      if (Option.isNone(request) || READS.has(request.value.method)) return;
+      const kept = yield* projects.removedById(projectId);
+      if (kept !== null && canSeeProject(kept.project, caller))
+        return yield* removedProjectWorkRefused(kept.state);
+    });
 
     /** The project row when `allowed` holds for the viewer; `NotFound` for `requested` otherwise. */
     const guarded = (
@@ -263,7 +271,7 @@ export const ProjectAccessLive: Layer.Layer<
       const row = yield* processes.byId(id);
       if (row === null) return yield* new NotFound({ id });
       const parent = yield* session(row.sessionId).pipe(
-        Effect.mapError(() => new NotFound({ id })),
+        Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
       );
       return { process: row, session: parent };
     });
@@ -272,7 +280,7 @@ export const ProjectAccessLive: Layer.Layer<
       const row = yield* services.byId(id);
       if (row === null) return yield* new NotFound({ id });
       const parent = yield* session(row.sessionId).pipe(
-        Effect.mapError(() => new NotFound({ id })),
+        Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
       );
       return { service: row, session: parent };
     });

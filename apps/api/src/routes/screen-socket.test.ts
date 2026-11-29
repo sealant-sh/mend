@@ -56,6 +56,7 @@ import {
 import { ProjectAccessLive } from "../access.ts";
 import { type BudgetLimits, Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, ConnectionRegistryLive } from "../connections.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { type ScreenRtc, makeScreenRtcLayer } from "../screen-rtc.ts";
 import { ScreenVideoSourceLive } from "../screen-video-source.ts";
 import { makeScreenWatchLayer } from "../screen-watch.ts";
@@ -217,6 +218,7 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(screensGroup).prefix("/api")).pipe(
     Layer.provide(ScreensGroupLive),
     Layer.provide(AuthMiddlewareLive),
+    Layer.provide(RemovalFenceLive),
   );
   const server = createServer();
   const runtime = ManagedRuntime.make(

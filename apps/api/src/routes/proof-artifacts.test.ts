@@ -43,6 +43,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { ProjectAccessLive } from "../access.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { ProofArtifactsGroupLive } from "./proof-artifacts.ts";
 
 const postgres = postgresTestConfig();
@@ -86,6 +87,7 @@ const app = HttpApiBuilder.layer(HttpApi.make("mend").add(proofArtifactsGroup).p
   Layer.provide(auth),
   Layer.provide(services),
   Layer.provide(HttpServer.layerServices),
+  Layer.provide(RemovalFenceLive),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
 const request = async (path: string, account = "proof-reader", method = "GET", range?: string) =>

@@ -1,4 +1,4 @@
-import { RemovalInProgress } from "@mend/api-contracts";
+import { RemovalFence, RemovalInProgress } from "@mend/api-contracts";
 import {
   isRemovalFenced,
   isRemovalStopped,
@@ -12,37 +12,27 @@ import {
   REMOVAL_START_REFUSED,
   REMOVAL_START_REFUSED_STOPPED,
 } from "@mend/domain/workbench";
-import { Cause, Data, Effect } from "effect";
+import { Cause, Effect, Layer } from "effect";
 
 /**
- * A request that would change a removed project, refused by `ProjectAccess` before it reads
- * anything more: the access check's twin of the database's fence, answered the same way.
+ * A request that would change a removed project the caller can still see, refused by
+ * `ProjectAccess` before it reads anything more: the access check's twin of the database's fence,
+ * in the same words a person reads there, saying to restore the project first.
  */
-export class RemovedProjectWork extends Data.TaggedError("RemovedProjectWork")<{
-  readonly state: RetainedProject["state"];
-}> {}
-
-const removedProjectWorkOf = (cause: Cause.Cause<unknown>): RemovedProjectWork | null => {
-  for (const reason of cause.reasons)
-    if (Cause.isDieReason(reason) && reason.defect instanceof RemovedProjectWork)
-      return reason.defect;
-  return null;
-};
+export const removedProjectWorkRefused = (state: RetainedProject["state"]): RemovalInProgress =>
+  new RemovalInProgress({
+    message: state === "purging" ? PURGING_PROJECT_WORK_REFUSED : REMOVED_PROJECT_WORK_REFUSED,
+  });
 
 /**
- * New work a removal's mark refused (migration 0166's triggers, or `refuseStartWhileRemoving`),
- * as the person reads it; null for any other failure. The API's error boundary answers every
- * route with it, and `refusedWhileRemoving` types it for `SessionStart`, whose Slack caller has
- * no boundary.
+ * New work a removal's mark refused in the database (migration 0166's triggers, or
+ * `refuseStartWhileRemoving`), as the person reads it; null for any other failure. The fence is
+ * a failed query, and a failed query is a defect, so it is read from the cause: the API's error
+ * boundary answers every route with it, and `refusedWhileRemoving` types it for `SessionStart`,
+ * whose Slack caller has no boundary.
  */
-export const removalInProgressOf = (cause: Cause.Cause<unknown>): RemovalInProgress | null => {
-  const work = removedProjectWorkOf(cause);
-  if (work !== null)
-    return new RemovalInProgress({
-      message:
-        work.state === "purging" ? PURGING_PROJECT_WORK_REFUSED : REMOVED_PROJECT_WORK_REFUSED,
-    });
-  return isRemovalFenced(cause)
+export const removalInProgressOf = (cause: Cause.Cause<unknown>): RemovalInProgress | null =>
+  isRemovalFenced(cause)
     ? new RemovalInProgress({
         message: isRemovedProject(cause)
           ? REMOVED_PROJECT_START_REFUSED
@@ -51,7 +41,6 @@ export const removalInProgressOf = (cause: Cause.Cause<unknown>): RemovalInProgr
             : REMOVAL_START_REFUSED,
       })
     : null;
-};
 
 /** A start whose refusal by a removal's mark its caller reads as `RemovalInProgress`. */
 export const refusedWhileRemoving = <A, E, R>(
@@ -63,3 +52,12 @@ export const refusedWhileRemoving = <A, E, R>(
       return refusal === null ? Effect.failCause(cause) : Effect.fail(refusal);
     }),
   );
+
+/**
+ * The contract's `RemovalFence`: it only declares `RemovalInProgress` on every endpoint, so it runs
+ * each request as it is. The refusal is raised where the removal is met (`ProjectAccess`, or the
+ * database's fence the error boundary reads).
+ */
+export const RemovalFenceLive: Layer.Layer<RemovalFence> = Layer.succeed(RemovalFence)(
+  (httpEffect) => httpEffect,
+);

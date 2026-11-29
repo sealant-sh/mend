@@ -30,6 +30,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { ProjectAccess, ProjectAccessLive } from "../access.ts";
 import { pageViewKeyOf, pageViewTokensOf, PageViewTokens } from "../page-view-tokens.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { apiResponseHeaders } from "../response-headers.ts";
 import { PageViewGroupLive, PagesGroupLive } from "./pages.ts";
 
@@ -72,6 +73,7 @@ const routes = Layer.mergeAll(
   HttpApiBuilder.layer(api).pipe(
     Layer.provide(Layer.mergeAll(PagesGroupLive, PageViewGroupLive)),
     Layer.provide(auth),
+    Layer.provide(RemovalFenceLive),
   ),
   apiResponseHeaders,
 );

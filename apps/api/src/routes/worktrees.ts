@@ -48,7 +48,7 @@ import { LIVE_STATES } from "../live-states.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
 import { describeWorktreePreviews } from "../preview-reads.ts";
 import { Removal } from "../removal.ts";
-import { makeSessionStart } from "../session-start.ts";
+import { SessionStart } from "../session-start.ts";
 import { generateWorktreeCommitMessage } from "../worktree-commit.ts";
 import { rawFileResponse } from "./raw-file-response.ts";
 import { observationOf, readFailure, withinCheckpointLimit } from "./workbench.ts";
@@ -66,7 +66,7 @@ const rawFile = (
   Effect.gen(function* () {
     const worktree = yield* (yield* ProjectAccess)
       .worktree(id)
-      .pipe(Effect.mapError(() => new WorktreeNotFound({ id })));
+      .pipe(Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id }))));
     if (query.at !== undefined && query.capture !== undefined)
       return yield* new RawFileNotFound({});
     let view: RawView =
@@ -211,7 +211,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const caller = yield* CurrentUser;
         if (!worktree.changeOwnerProven || worktree.changeOwnerUserId !== caller.user.id)
           return yield* new WorktreeGitRefused({
@@ -231,7 +233,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         return yield* readWorktreeGitStatus(worktree);
       }),
     )
@@ -239,7 +243,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const caller = yield* CurrentUser;
         if (!worktree.changeOwnerProven || worktree.changeOwnerUserId !== caller.user.id)
           return yield* new WorktreeGitRefused({
@@ -271,7 +277,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         return yield* readWorktreeBranchRefs(worktree);
       }),
     )
@@ -279,7 +287,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const caller = yield* CurrentUser;
         if (!worktree.changeOwnerProven || worktree.changeOwnerUserId !== caller.user.id)
           return yield* new WorktreeGitRefused({
@@ -384,7 +394,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const chain = yield* (yield* CheckpointsRepo).listForWorktree(worktree.id);
         const to = chain.find((checkpoint) => checkpoint.id === query.to);
         if (to === undefined) return yield* new NotFound({ id: query.to });
@@ -492,7 +504,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const reads = yield* WorktreeReads;
         if ((query.path === undefined) === (query.query === undefined)) {
           return yield* new StoreFailure({
@@ -578,7 +592,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
         const processes = yield* SessionProcessesRepo;
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const members = yield* sessions.listForWorktree(worktree.id);
         const change = yield* changes.byWorktree(worktree.id);
         const chain = yield* checkpoints.listForWorktree(worktree.id);
@@ -618,7 +634,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const views = yield* (yield* PreviewsRepo)
           .ensureForWorktree(worktree.id)
           .pipe(
@@ -655,7 +673,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
         const access = yield* ProjectAccess;
         const worktree = yield* access
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const managesProject = yield* access.manageProject(worktree.projectId).pipe(
           Effect.as(true),
           Effect.catchTag("NotFound", () => Effect.succeed(false)),
@@ -668,9 +688,11 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         const caller = yield* CurrentUser;
-        return yield* (yield* makeSessionStart).createInWorktreeAs(signInOf(caller), worktree, {
+        return yield* (yield* SessionStart).createInWorktreeAs(signInOf(caller), worktree, {
           harness: payload.harness,
           label: payload.label,
           autoLand: payload.autoLand,
@@ -684,7 +706,9 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
         const engine = yield* SessionEngine;
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
-          .pipe(Effect.mapError(() => new WorktreeNotFound({ id: params.id })));
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
         // Snapshot through a conversation: newest live wins, else the change's
         // last contributor — provenance stays honest either way.
         const change = yield* changes.byWorktree(worktree.id);

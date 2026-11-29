@@ -44,6 +44,7 @@ import { afterAll, beforeEach, describe, expect } from "vitest";
 
 import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { MemberRemoval, type RemoveMemberInput } from "../member-removal.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import {
@@ -390,6 +391,7 @@ const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(Layer.mergeAll(OrganizationGroupLive, InvitationsGroupLive)),
   Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
   Layer.provide(HttpServer.layerServices),
+  Layer.provide(RemovalFenceLive),
 );
 const runtime = ManagedRuntime.make(dependencies);
 const context = await runtime.runPromise(Effect.context<Layer.Success<typeof dependencies>>());

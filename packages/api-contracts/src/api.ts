@@ -63,6 +63,7 @@ import {
   workspaceSshGroup,
 } from "./system.ts";
 import { upgradeTicketExchangeGroup, upgradeTicketsGroup } from "./upgrade-tickets.ts";
+import { RemovalFence } from "./workbench-views.ts";
 import { worktreesGroup } from "./worktrees.ts";
 
 export const MendApi = HttpApi.make("mend")
@@ -134,4 +135,5 @@ export const MendApi = HttpApi.make("mend")
   .add(cliAuthGroup)
   .add(upgradeTicketsGroup)
   .add(upgradeTicketExchangeGroup)
+  .middleware(RemovalFence)
   .prefix("/api");

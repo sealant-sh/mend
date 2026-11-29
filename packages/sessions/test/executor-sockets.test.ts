@@ -851,13 +851,15 @@ describe("the store capture.sock relays to, from the configuration", () => {
       Schema.Struct({ urls: Schema.Record(Schema.String, Schema.String) }),
     );
     let networkPayload: unknown;
-    await dispatchCaptureRoute(
-      localApi,
-      "/upload.urls",
-      { worktree_id: "w", epoch: 1, keys: ["captures/w/1/packs/a"] },
-      (_status, payload) => {
-        networkPayload = payload;
-      },
+    await Effect.runPromise(
+      dispatchCaptureRoute(
+        localApi,
+        "/upload.urls",
+        { worktree_id: "w", epoch: 1, keys: ["captures/w/1/packs/a"] },
+        (_status, payload) => {
+          networkPayload = payload;
+        },
+      ),
     );
     expect(new URL(decodeUrls(networkPayload).urls["public"] ?? "").origin).toBe(
       "https://remote.example.ts.net:10000",

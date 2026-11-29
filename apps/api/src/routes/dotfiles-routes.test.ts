@@ -30,6 +30,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { DotfilesGroupLive } from "./workbench.ts";
 
@@ -222,6 +223,7 @@ const putRepository = async (
     Layer.provide(DotfilesGroupLive),
     Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
     Layer.provide(HttpServer.layerServices),
+    Layer.provide(RemovalFenceLive),
   );
   const runtime = ManagedRuntime.make(dependencies);
   const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
@@ -372,6 +374,7 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
       Layer.provide(DotfilesGroupLive),
       Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
+      Layer.provide(RemovalFenceLive),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

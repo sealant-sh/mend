@@ -1,11 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import {
-  BudgetExceeded,
-  NotFound,
-  type ScreenRtcAnswer,
-  ScreenRtcUnavailable,
-} from "@mend/api-contracts";
+import { BudgetExceeded, type ScreenRtcAnswer, ScreenRtcUnavailable } from "@mend/api-contracts";
 import { ScreensRepo } from "@mend/db";
 import { type SessionId, ViewerConnectionId } from "@mend/domain";
 import { NetworkConfig } from "@mend/network";
@@ -16,13 +11,14 @@ import * as Context from "effect/Context";
 import { H264Packetizer, MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
 
 import type { AccessSubject } from "./access-recheck.ts";
+import type { ProjectRefusal } from "./access.ts";
 import { Budgets } from "./budgets.ts";
 import { ConnectionRegistry, reserveSocket } from "./connections.ts";
 import { ScreenRtcUdp } from "./screen-rtc-udp.ts";
 import { ScreenVideoSource } from "./screen-video-source.ts";
 import { ScreenWatch } from "./screen-watch.ts";
 
-type RtcError = NotFound | BudgetExceeded | ScreenRtcUnavailable;
+type RtcError = ProjectRefusal | BudgetExceeded | ScreenRtcUnavailable;
 /** The one-call signalling boundary. The layer holds admitted peers after the HTTP answer. */
 export class ScreenRtc extends Context.Service<
   ScreenRtc,

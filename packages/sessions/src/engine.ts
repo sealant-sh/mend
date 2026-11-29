@@ -654,7 +654,12 @@ import {
   type SessionAgentLiveError,
   type SessionMovedOnError,
 } from "./launch-admission.ts";
-import { LAUNCH_UNDER_WAY_WORDS, makeLaunchGate } from "./launch-gate.ts";
+import {
+  LAUNCH_UNDER_WAY_WORDS,
+  makeLaunchGate,
+  SESSION_ACTIVE,
+  SESSION_STARTING,
+} from "./launch-gate.ts";
 import {
   agentProcessRefOf,
   MEND_AGENT_PROCESS_ENV,
@@ -2573,6 +2578,44 @@ const worktreeIdentityFor = (worktreeId: WorktreeId, name: string | null) =>
     ? { id: worktreeId, directory: `wt-${worktreeId}`, branch: `mend/wt/${worktreeId}` }
     : { id: worktreeId, directory: name, branch: `mend/${name}` };
 
+/**
+ * A resume the session does not take: its agent is already live (`agent-live`), or another launch
+ * of it is still under way (`launch-under-way`). `message` is what the person reads.
+ */
+export class SessionResumeRefusedError extends Schema.TaggedError<SessionResumeRefusedError>()(
+  "SessionResumeRefusedError",
+  {
+    sessionId: Schema.String,
+    reason: Schema.Literals(["agent-live", "launch-under-way"]),
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * A launch refusal a resume answers with its own tag, by the engine's code for it; any other
+ * platform error as it is.
+ */
+const resumeRefusalOf = (
+  sessionId: SessionId,
+  error: SealantPlatformError,
+): SessionResumeRefusedError | SealantPlatformError =>
+  error.code === SESSION_ACTIVE || error.code === SESSION_STARTING
+    ? new SessionResumeRefusedError({
+        sessionId,
+        reason: error.code === SESSION_ACTIVE ? "agent-live" : "launch-under-way",
+        message: error.message,
+      })
+    : error;
+
+/**
+ * A replacement's executor that did not go because its final flush was not saved (decision 14):
+ * kept, never lost, and the drain asks again. `outcome` is what the drain answered.
+ */
+export class ReplacementNotSavedError extends Schema.TaggedError<ReplacementNotSavedError>()(
+  "ReplacementNotSavedError",
+  { workspaceId: Schema.String, outcome: Schema.String, message: Schema.String },
+) {}
+
 /** A supporting process needs a current reachable workspace. */
 export class SessionNotLiveError extends Schema.TaggedError<SessionNotLiveError>()(
   "SessionNotLiveError",
@@ -3785,6 +3828,7 @@ export class SessionEngine extends Context.Service<
       | SessionNotLiveError
       | LegacyBenchReadOnlyError
       | ProjectNotFoundError
+      | SessionResumeRefusedError
       | SealantPlatformError
       | HarnessStateError
       | SessionLaunchSetupError
@@ -8663,7 +8707,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
       const pickUpReplaced = (session: Session, failed: string) =>
         oneLaunch(session.id)(resumeSession(session.id, null)).pipe(
           Effect.catch((error) =>
-            error instanceof SealantPlatformError && error.code === "session_starting"
+            error instanceof SealantPlatformError && error.code === SESSION_STARTING
               ? Effect.gen(function* () {
                   if (stoppedDuringReplacement.has(session.id)) return;
                   yield* updatePlan(session.id, (stored) => owingPickup(stored, session.harness));
@@ -19466,9 +19510,11 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
         const outcome = yield* drainThenTerminate(holder.id, workspaceId, "replacement", true);
         if (outcome !== "terminated" && outcome !== "stop-requested" && outcome !== "gone") {
           // Kept, never lost: the drain's own intent asks again, and nothing new starts in it.
-          return yield* Effect.fail(
-            new Error(`not replaced yet · the final flush was not saved (${outcome})`),
-          );
+          return yield* new ReplacementNotSavedError({
+            workspaceId,
+            outcome,
+            message: `not replaced yet · the final flush was not saved (${outcome})`,
+          });
         }
         yield* Effect.logInfo(
           "session engine: pre-release executor · saved · replaced · the next launch runs each person as themselves",
@@ -19585,12 +19631,14 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
               replacing.delete(holder.id);
               stoppedDuringReplacement.delete(holder.id);
               if (Exit.isSuccess(exit)) return Effect.void;
-              const why = Cause.squash(exit.cause);
               // Its final flush was sent: the executor admits nothing new and its drain asks
               // again, so it stays `retiring`, with why, as it would after a restart.
-              if (why instanceof Error && why.message.startsWith("not replaced yet")) {
+              const notSaved = Cause.findErrorOption(exit.cause).pipe(
+                Option.filter(Schema.is(ReplacementNotSavedError)),
+              );
+              if (Option.isSome(notSaved)) {
                 return harnessLayouts
-                  .noteRetiring(workspaceId, { reason: why.message })
+                  .noteRetiring(workspaceId, { reason: notSaved.value.message })
                   .pipe(Effect.ignore);
               }
               return unmark(
@@ -23282,7 +23330,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
         const rows = yield* processes.listForSession(sessionId);
         if (rows.some(isLiveAgentProcess)) {
           return yield* new SealantPlatformError({
-            code: "session_active",
+            code: SESSION_ACTIVE,
             status: null,
             message: "The session already has a live agent process.",
             cause: null,
@@ -25071,7 +25119,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
             return yield* sessions.byId(sessionId);
           }
           return yield* new SealantPlatformError({
-            code: "session_active",
+            code: SESSION_ACTIVE,
             status: null,
             message: "The session became active before this follow-up could be delivered.",
             cause: null,
@@ -25168,7 +25216,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
           const pickup = capture === null ? "live-lease" : yield* confirmDeadExecutor(session);
           if (pickup === "live-lease") {
             return yield* new SealantPlatformError({
-              code: "session_active",
+              code: SESSION_ACTIVE,
               status: null,
               message: "The session is already live — attach to it instead of resuming.",
               cause: null,
@@ -26009,7 +26057,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
           }
           if (switched.kind === "held") {
             return yield* new SealantPlatformError({
-              code: "session_starting",
+              code: SESSION_STARTING,
               status: 409,
               message: LAUNCH_UNDER_WAY_WORDS,
               cause: null,
@@ -32783,7 +32831,7 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
           sessionId,
           Effect.fail(
             new SealantPlatformError({
-              code: "session_starting",
+              code: SESSION_STARTING,
               status: 409,
               message: LAUNCH_UNDER_WAY_WORDS,
               cause: null,
@@ -33710,7 +33758,12 @@ export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineR
         resumeSession: (sessionId, harness, fresh) =>
           detached(
             owned(sessionId)(oneLaunch(sessionId)(resumeSession(sessionId, harness, fresh))),
-          ).pipe(withInteractiveSealant),
+          ).pipe(
+            Effect.catchTag("SealantPlatformError", (error) =>
+              Effect.fail(resumeRefusalOf(sessionId, error)),
+            ),
+            withInteractiveSealant,
+          ),
         // A hold that finds another launch verb under way answers the session as it stands, and
         // settles nothing: that launch is the session's.
         holdWorkspace: (sessionId, slot) =>

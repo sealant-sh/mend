@@ -71,6 +71,7 @@ import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
 import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { ProjectCreation } from "../project-creation.ts";
+import { RemovalFenceLive } from "../removal-refusal.ts";
 import { Removal } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
@@ -486,6 +487,7 @@ const requestRoute = async (
     HttpApiBuilder.layer(ProjectsApi).pipe(
       Layer.provide(ProjectsGroupLive),
       Layer.provide(authMiddlewareLayer),
+      Layer.provide(RemovalFenceLive),
     ),
     errorBoundary({ mode: "redacted" }),
   ).pipe(Layer.provide(HttpServer.layerServices));

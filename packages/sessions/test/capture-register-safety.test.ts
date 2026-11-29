@@ -1482,8 +1482,10 @@ const routedPlan = (api: SessionCaptureApi, body: unknown) =>
   Effect.promise(
     () =>
       new Promise<{ status: number; json: Record<string, unknown> }>((resolve) => {
-        void dispatchCaptureRoute(api, "/plan.get", body, (status, payload) =>
-          resolve({ status, json: JSON.parse(JSON.stringify(payload)) }),
+        void Effect.runPromise(
+          dispatchCaptureRoute(api, "/plan.get", body, (status, payload) =>
+            resolve({ status, json: JSON.parse(JSON.stringify(payload)) }),
+          ),
         );
       }),
   );

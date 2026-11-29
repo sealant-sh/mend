@@ -10,7 +10,7 @@ import {
   makeAccessRecheck,
   type RecheckTiming,
 } from "./access-recheck.ts";
-import { ProjectAccess } from "./access.ts";
+import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 
 /** One viewer of a session's screen, admitted: whose access it runs on, and on what. */
 export interface ScreenViewer extends Admission {
@@ -34,13 +34,13 @@ export class ScreenWatch extends Context.Service<
     readonly admit: (
       subject: AccessSubject,
       sessionId: SessionId,
-    ) => Effect.Effect<ScreenViewer, NotFound>;
+    ) => Effect.Effect<ScreenViewer, ProjectRefusal>;
     /** Admits the viewer and runs `use` until it ends, or until the viewer's access does. */
     readonly hold: <B, E, R>(
       subject: AccessSubject,
       sessionId: SessionId,
       use: (viewer: ScreenViewer) => Effect.Effect<B, E, R>,
-    ) => Effect.Effect<B, E | NotFound | ScreenAccessEnded, R>;
+    ) => Effect.Effect<B, E | ProjectRefusal | ScreenAccessEnded, R>;
     /** Holds `connection` as `userId`'s open viewer of `sessionId` until the scope closes. */
     readonly open: (
       connection: ViewerConnectionId,

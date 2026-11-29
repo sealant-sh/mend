@@ -13,7 +13,7 @@ const visible = Effect.fnUntraced(function* (id: ProofArtifactId) {
   if (artifact === null) return yield* new NotFound({ id });
   yield* (yield* ProjectAccess)
     .change(artifact.changeId)
-    .pipe(Effect.mapError(() => new NotFound({ id })));
+    .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))));
   return artifact;
 });
 

@@ -45,6 +45,7 @@ import { SCRIPT_TRANSPORT_PRELUDE } from "./script-transport.ts";
 import {
   handleGitConnect,
   handleSessionRequest,
+  makeChannelRuntime,
   SessionChannelRegistry,
 } from "./session-channel.ts";
 import type { AddableProject } from "./session-repositories.ts";
@@ -1107,6 +1108,7 @@ export const SessionSocketHostLive: Layer.Layer<
     const storeConfig = yield* StoreConfig;
     const deployment = yield* DeploymentConfig;
     const registry = yield* SessionChannelRegistry;
+    const runtime = yield* makeChannelRuntime;
     const runRoot = sessionRunRoot(storeConfig.root);
     const active = new Map<SessionId, ActiveSocket>();
 
@@ -1167,11 +1169,11 @@ export const SessionSocketHostLive: Layer.Layer<
         // 2026-09-28 (4) #10).
         const local: SessionSocketApi = { ...api, capture: undefined, captureAs: undefined };
         const server = http.createServer((request, response) => {
-          void handleSessionRequest(local, request, response, registry);
+          void handleSessionRequest(local, request, response, registry, runtime);
         });
         // Node hands "connect" a net.Socket unless the server was given another socket type.
         server.on("connect", (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
-          void handleGitConnect(local, request, socket, head);
+          void handleGitConnect(local, request, socket, head, runtime);
         });
         await new Promise<void>((resolve, reject) => {
           server.once("error", reject);

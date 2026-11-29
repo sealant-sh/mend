@@ -8,8 +8,8 @@ import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/
 import { ProjectId, SessionId, SessionRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import { type ResourceSessionAnswer, SessionRepository } from "@mend/domain/workbench";
 import { DeploymentConfig, StoreConfig } from "@mend/store";
-import { Effect, Layer, Redacted } from "effect";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Effect, Layer, Logger, Redacted } from "effect";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { frame, makeFrameFeed } from "../src/git-transport.ts";
 import { makeScreenPasswords } from "../src/screen/passwords.ts";
@@ -897,7 +897,12 @@ describe("SessionChannelNetworkHost", () => {
   });
 
   it("mend resource sends every verb to the server as the session, and prints its lines as text", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The listener's runtime is the layer's: its failures reach the logger the app installed.
+    const lines: string[] = [];
+    const failures = () => lines.filter((line) => line.includes('"level":"ERROR"'));
+    const captured = Logger.layer([
+      Logger.make((entry) => lines.push(Logger.formatJson.log(entry))),
+    ]);
     try {
       await Effect.runPromise(
         Effect.scoped(
@@ -971,8 +976,8 @@ describe("SessionChannelNetworkHost", () => {
               status: 503,
               json: { message: "resources could not be reached now" },
             });
-            expect(logged).toHaveBeenCalledOnce();
-            const diagnostic = JSON.stringify(logged.mock.calls);
+            expect(failures()).toHaveLength(1);
+            const diagnostic = JSON.stringify(failures());
             expect(diagnostic).toContain("the database is down");
             expect(diagnostic).toContain(SESSION);
             for (const secret of [
@@ -994,7 +999,7 @@ describe("SessionChannelNetworkHost", () => {
               status: 503,
               json: { message: "resources could not be reached now" },
             });
-            expect(JSON.stringify(logged.mock.calls)).toContain("synchronous resource failure");
+            expect(JSON.stringify(failures())).toContain("synchronous resource failure");
             registry.serveResourceLoads?.(() =>
               Effect.die(new Error("load failure password=private-load-password")),
             );
@@ -1014,20 +1019,22 @@ describe("SessionChannelNetworkHost", () => {
             yield* Effect.promise(() =>
               call(address, "POST", "/resources", headers, { argv: ["start", "db", "--worktree"] }),
             );
-            expect(logged).toHaveBeenCalledTimes(4);
-            expect(JSON.stringify(logged.mock.calls)).toContain("underlying database cause");
-            expect(JSON.stringify(logged.mock.calls)).not.toContain("private-unlabeled-value");
-            expect(JSON.stringify(logged.mock.calls)).toContain("load failure");
-            expect(JSON.stringify(logged.mock.calls)).not.toContain("private-load-password");
+            expect(failures()).toHaveLength(4);
+            expect(JSON.stringify(failures())).toContain("underlying database cause");
+            expect(JSON.stringify(failures())).not.toContain("private-unlabeled-value");
+            expect(JSON.stringify(failures())).toContain("load failure");
+            expect(JSON.stringify(failures())).not.toContain("private-load-password");
           }).pipe(
             Effect.provide(
-              layers({ listen: "127.0.0.1:0", url: "http://127.0.0.1:0" }, "kubernetes"),
+              layers({ listen: "127.0.0.1:0", url: "http://127.0.0.1:0" }, "kubernetes").pipe(
+                Layer.provide(captured),
+              ),
             ),
           ),
         ),
       );
     } finally {
-      logged.mockRestore();
+      lines.length = 0;
     }
   });
 

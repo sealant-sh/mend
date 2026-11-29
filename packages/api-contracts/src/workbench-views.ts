@@ -20,6 +20,7 @@ import {
   Worktree,
 } from "@mend/domain/workbench";
 import { Effect, Schema } from "effect";
+import { HttpApiMiddleware } from "effect/http-api";
 
 // ─── Workbench (the product model in apps/docs concepts/product-model.md) ────────────────────────
 
@@ -284,6 +285,18 @@ export class RemovalInProgress extends Schema.TaggedError<RemovalInProgress>()(
   "RemovalInProgress",
   { message: Schema.String },
   { httpApiStatus: 409 },
+) {}
+
+/**
+ * Declares `RemovalInProgress` on every endpoint of the API: any route that changes something
+ * may meet a removal, in the access check (a removed project the caller can still see) or in the
+ * database's fence. Effect's HttpApi has no API-wide error list, so the contract carries it the
+ * way it carries any cross-cutting error, on a middleware every endpoint runs through. The
+ * middleware itself decides nothing; the refusal is raised where the removal is met.
+ */
+export class RemovalFence extends HttpApiMiddleware.Service<RemovalFence>()(
+  "@mend/api-contracts/RemovalFence",
+  { error: RemovalInProgress },
 ) {}
 
 /** Deleting a live session is refused — stop it first. */
