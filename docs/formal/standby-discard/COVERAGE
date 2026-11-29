@@ -230,7 +230,17 @@
 # runtime, logging a defect before its 500. None is a hot-pool, claim, retire, drain, discard or
 # session-process call, so no action changes. Full tlx run at e71a2f94bd73: every row as expected
 # (`code` 129,386,795 states, 238 s on four workers).
-sync e71a2f94bd73cf8edc4729eea18450afb2ffba9e
+# e9b2b1e1db splits engine.ts into services under packages/sessions/src/engine/ and moves each
+# session's in-memory launch and Stop marks into SessionScopeRegistry. Every covered function moved
+# statement for statement into the file the paths below name (standbys.ts, hot-pool.ts,
+# launches.ts, drains.ts, capture.ts, recovery.ts). Inside them: `stop` sets stoppedDuringLaunch
+# and the worktree wait's stop in one update of the session's state, under the same condition as
+# before (a launch under way); the launch gate keeps its holder and waiters in that state, not in
+# Deferreds; Stops in flight are a count the discard waits on; a run's supervisor is forked once
+# per run. None is a hot-pool, claim, retire, drain, discard or session-process call, so no action
+# changes. Full tlx run at e9b2b1e1db: every row as expected (`code` 129,386,795 states, 237 s
+# on four workers).
+sync e9b2b1e1dbeac36969114a5c8f1820c891e2538f
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
