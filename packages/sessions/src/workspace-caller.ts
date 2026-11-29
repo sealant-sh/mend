@@ -16,10 +16,10 @@ import * as Context from "effect/Context";
  * to the Sealant user that created it, and answers anyone else 404; the creator is the owner of
  * the session whose own launch made the executor (`SessionsRepo.executorSessionOf`).
  *
- * - **Observing and ending run as the creator, for any named person, unconditionally:** looking a
- *   workspace, a PTY or a run up, reading a record, flushing captures, stopping the workspace.
- *   These only read what Mend already holds or take access away (closing a process is a lookup
- *   and a close on its handle), so they never depend on whether the asker may still work there.
+ * - **Observing and ending run as the creator, for any named person, unconditionally:** reading a
+ *   workspace, a PTY or a run, reading a record, flushing captures, stopping the workspace.
+ *   These only read what Mend already holds or take access away (closing a process is a close by
+ *   its id), so they never depend on whether the asker may still work there.
  *   Above all, a 404 seen by someone who lost access is never read as "the executor is gone":
  *   liveness, removal and project-removal checks see what the creator sees (mend#558 review,
  *   P1-1, P2).
@@ -27,8 +27,7 @@ import * as Context from "effect/Context";
  *   pipe, a forward, a bind, a replan, a TTL renewal, a git read. The asker must still be a member
  *   of the project's organization who can see the project (`canSeeProject`), and the creator must
  *   still be a member of it, both read in one query (`SessionsRepo.executorAccessOf`). Otherwise
- *   the act is refused here (403), never handed to sealant as the asker: a handle the creator
- *   fetched would run it anyway. A creator who is no longer a member lends nothing: their
+ *   the act is refused here (403), never handed to sealant as the creator. A creator who is no longer a member lends nothing: their
  *   executor is retired (`SessionEngine.windDownPerson`, `reconcileAccess`), and joiners start
  *   their own. A creator who is still a member keeps their executor whatever they can see: a
  *   project going private leaves their own sessions running, as the setting says.
@@ -321,31 +320,32 @@ export const byWorkspaceCreator = (
     findWorkspaceByKey: (key) => client.findWorkspaceByKey(key),
     fenceWorkspaceCreate: (key) => client.fenceWorkspaceCreate(key),
     // Observing and ending: as the creator, whatever the asker's standing.
-    getWorkspace: (id) => look(id)(client.getWorkspace(id)),
-    getSession: (workspace, sessionId) =>
-      look(workspace.id)(client.getSession(workspace, sessionId)),
-    stopWorkspace: (workspace, options) =>
-      look(workspace.id)(client.stopWorkspace(workspace, options)),
-    captureFlush: (workspace, kind) => look(workspace.id)(client.captureFlush(workspace, kind)),
-    captureStatus: (workspace) => look(workspace.id)(client.captureStatus(workspace)),
-    runtimeDeadline: (workspace) => look(workspace.id)(client.runtimeDeadline(workspace)),
-    bootedImage: (workspace) => look(workspace.id)(client.bootedImage(workspace)),
-    runtimeResourceId: (workspace, launchId) =>
-      look(workspace.id)(client.runtimeResourceId(workspace, launchId)),
-    launchedRuntime: (workspace) => look(workspace.id)(client.launchedRuntime(workspace)),
-    getRun: (runId) => run(runId)(client.getRun(runId)),
-    waitRun: (sdkRun) => run(sdkRun.id)(client.waitRun(sdkRun)),
-    recordStream: (sdkRun, options) => runStream(sdkRun.id)(client.recordStream(sdkRun, options)),
-    recordTimeline: (sdkRun, options) =>
-      runStream(sdkRun.id)(client.recordTimeline(sdkRun, options)),
-    recordCommands: (sdkRun) => run(sdkRun.id)(client.recordCommands(sdkRun)),
-    recordScrollback: (sdkRun, processId, stream) =>
-      run(sdkRun.id)(client.recordScrollback(sdkRun, processId, stream)),
-    runChanges: (sdkRun) => run(sdkRun.id)(client.runChanges(sdkRun)),
+    workspaceStatus: (workspaceId) => look(workspaceId)(client.workspaceStatus(workspaceId)),
+    launchProgress: (workspaceId) => look(workspaceId)(client.launchProgress(workspaceId)),
+    stopWorkspace: (workspaceId, options) =>
+      look(workspaceId)(client.stopWorkspace(workspaceId, options)),
+    captureFlush: (workspaceId, kind) => look(workspaceId)(client.captureFlush(workspaceId, kind)),
+    captureStatus: (workspaceId) => look(workspaceId)(client.captureStatus(workspaceId)),
+    captureDrain: (workspaceId) => look(workspaceId)(client.captureDrain(workspaceId)),
+    runtimeDeadline: (workspaceId) => look(workspaceId)(client.runtimeDeadline(workspaceId)),
+    bootedImage: (workspaceId) => look(workspaceId)(client.bootedImage(workspaceId)),
+    runtimeResourceId: (workspaceId, launchId) =>
+      look(workspaceId)(client.runtimeResourceId(workspaceId, launchId)),
+    launchedRuntime: (workspaceId) => look(workspaceId)(client.launchedRuntime(workspaceId)),
+    executorScope: (workspaceId) => look(workspaceId)(client.executorScope(workspaceId)),
+    readRun: (runId) => run(runId)(client.readRun(runId)),
+    waitRun: (runId) => run(runId)(client.waitRun(runId)),
+    recordStream: (runId, options) => runStream(runId)(client.recordStream(runId, options)),
+    recordTimeline: (runId, options) => runStream(runId)(client.recordTimeline(runId, options)),
+    recordCommands: (runId) => run(runId)(client.recordCommands(runId)),
+    recordAudit: (runId) => run(runId)(client.recordAudit(runId)),
+    recordScrollback: (runId, processId, stream) =>
+      run(runId)(client.recordScrollback(runId, processId, stream)),
+    runChanges: (runId) => run(runId)(client.runChanges(runId)),
     // Addressed by a PTY id alone, which this cannot place: callers name the workspace
     // (`WorkspaceCaller.observe`), as the process logs route does.
     sessionOutput: (sessionId, options) => client.sessionOutput(sessionId, options),
-    // A session read, attached to or hung up as its workspace's creator, as `getSession` was.
+    // A session read, attached to or hung up as its workspace's creator.
     sessionStatus: (workspaceId, sessionId) =>
       look(workspaceId)(client.sessionStatus(workspaceId, sessionId)),
     attachSession: (workspaceId, sessionId, options) =>
@@ -356,34 +356,48 @@ export const byWorkspaceCreator = (
       ),
     closeSession: (workspaceId, sessionId) =>
       look(workspaceId)(client.closeSession(workspaceId, sessionId)),
+    // Input reaches a process that already exists: an act, lent only while both may work there.
+    writeSession: (workspaceId, sessionId, data) =>
+      act(workspaceId)(client.writeSession(workspaceId, sessionId, data)),
+    // A person's homes, logins and dotfiles in the executor, and how its SSH sessions run: as the
+    // creator, as the workspace handle the creator held did before Mend read workspaces by id.
+    workspaceProcessUser: (workspaceId) =>
+      look(workspaceId)(client.workspaceProcessUser(workspaceId)),
+    sshAsRoot: (workspaceId) => look(workspaceId)(client.sshAsRoot(workspaceId)),
+    putCredentials: (workspaceId, options) =>
+      look(workspaceId)(client.putCredentials(workspaceId, options)),
+    releaseCredentials: (workspaceId, home) =>
+      look(workspaceId)(client.releaseCredentials(workspaceId, home)),
+    listCredentials: (workspaceId) => look(workspaceId)(client.listCredentials(workspaceId)),
+    applyDotfiles: (workspaceId, options) =>
+      look(workspaceId)(client.applyDotfiles(workspaceId, options)),
     // Acting: lent only while both people may work there, refused otherwise.
-    openSession: (workspace, argv, options) =>
-      act(workspace.id)(client.openSession(workspace, argv, options)),
-    exec: (workspace, argv, options) => act(workspace.id)(client.exec(workspace, argv, options)),
+    openSession: (workspaceId, argv, options) =>
+      act(workspaceId)(client.openSession(workspaceId, argv, options)),
+    exec: (workspaceId, argv, options) => act(workspaceId)(client.exec(workspaceId, argv, options)),
     execSync: (workspaceId, argv, options) =>
       act(workspaceId)(client.execSync(workspaceId, argv, options)),
-    forwardUdp: (workspace, port, host) =>
-      act(workspace.id)(client.forwardUdp(workspace, port, host)),
-    openForward: (workspace, port, destination, options) =>
-      act(workspace.id)(client.openForward(workspace, port, destination, options)),
-    bindWorkspace: (workspace, options) =>
-      act(workspace.id)(client.bindWorkspace(workspace, options)),
-    captureReplan: (workspace, options) =>
-      act(workspace.id)(client.captureReplan(workspace, options)),
+    forwardUdp: (workspaceId, port, host) =>
+      act(workspaceId)(client.forwardUdp(workspaceId, port, host)),
+    // A dial's target is read under the act rule; every forward opened on it is that dial's.
+    forwardTarget: (workspaceId) => act(workspaceId)(client.forwardTarget(workspaceId)),
+    restartWorkspace: (workspaceId) => act(workspaceId)(client.restartWorkspace(workspaceId)),
+    bindWorkspace: (workspaceId, options) =>
+      act(workspaceId)(client.bindWorkspace(workspaceId, options)),
+    captureReplan: (workspaceId, options) =>
+      act(workspaceId)(client.captureReplan(workspaceId, options)),
     expireWorkspace: (workspaceId, ttlSeconds) =>
       act(workspaceId)(client.expireWorkspace(workspaceId, ttlSeconds)),
     // A workspace's network policy is its worktree's: Mend's own server applies it, for anyone.
-    applyNetworkPolicy: (workspace, options) => client.applyNetworkPolicy(workspace, options),
-    revokeAccess: (workspace, options) => client.revokeAccess(workspace, options),
+    applyNetworkPolicy: (workspaceId, options) => client.applyNetworkPolicy(workspaceId, options),
+    revokeAccess: (workspaceId, options) => client.revokeAccess(workspaceId, options),
     diffCommits: (workspaceId, base, head) =>
       act(workspaceId)(client.diffCommits(workspaceId, base, head)),
     // A harness run spends the workspace's logins: its creator's alone.
-    runHarness: (workspace, prompt, options) =>
-      harness(workspace.id, client.runHarness(workspace, prompt, options)),
-    startHarness: (workspace, prompt, options) =>
-      harness(workspace.id, client.startHarness(workspace, prompt, options)),
-    startHarnessInWorkspace: (workspaceId, harnessId, prompt) =>
-      harness(workspaceId, client.startHarnessInWorkspace(workspaceId, harnessId, prompt)),
+    runHarness: (workspaceId, harnessValue, prompt, options) =>
+      harness(workspaceId, client.runHarness(workspaceId, harnessValue, prompt, options)),
+    startHarness: (workspaceId, harnessValue, prompt, options) =>
+      harness(workspaceId, client.startHarness(workspaceId, harnessValue, prompt, options)),
     // The asker's own login (ADR 0008): never borrowed.
     inferenceRespond: (options) => client.inferenceRespond(options),
     connectionCheck: () => client.connectionCheck(),

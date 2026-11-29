@@ -291,7 +291,7 @@ launch was made at the sync commit (see "Last full run").
   Read Committed: nothing in `engine.ts` wraps them in `withTransaction`. The SQL drizzle generates
   for `claim`, `retire` and `setFailed` is the SQL in `postgres-read-committed.sh`.
 - **Stop answers.** Every stop can be answered ended or not ended. A discard counts as sent even
-  when `getWorkspace` fails before it.
+  when the status read (`workspaceStatus`) fails before it.
 - **Claims.** A claim may take any `ready` row. That covers `SKIP LOCKED` and the owner,
   fingerprint, layout and oldest-first conditions.
 - **Reconcile drains.** A pass may drain any entry that was not `claimed` in its list. That covers

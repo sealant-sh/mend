@@ -13,7 +13,7 @@ import {
   SealantClient,
   SealantPlatformError,
   SealantPrincipal,
-  sealantRequestPriority,
+  currentSealantRequestPriority,
 } from "@mend/sealant";
 import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
@@ -192,7 +192,7 @@ const startServer = async (
           operation: "attach",
           workspace,
           session: id,
-          priority: sealantRequestPriority(),
+          priority: yield* currentSealantRequestPriority,
           principal: yield* SealantPrincipal,
         });
         attaches.push(options?.fromSequence);

@@ -10,7 +10,13 @@ import {
   ServiceObservationId,
 } from "@mend/domain";
 import { ServiceForward, ServiceObservation } from "@mend/domain/workbench";
-import { openBoundedForward, SealantClient, toPlatformError } from "@mend/sealant";
+import {
+  openBoundedForward,
+  SealantClient,
+  toPlatformError,
+  type WorkspaceForwardTarget,
+} from "@mend/sealant";
+import { deadSealantClient } from "@mend/sealant/test-client";
 import {
   ForwardAdapterLive,
   ServiceHost,
@@ -19,9 +25,9 @@ import {
   type ServiceStartInput,
 } from "@mend/sessions";
 import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
-import type { Workspace, WorkspaceForward } from "@sealant/sdk";
+import type { WorkspaceForward } from "@sealant/sdk";
 import { ForwardDialError } from "@sealant/sdk";
-import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Scope, Stream } from "effect";
+import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { echo, fakeForward } from "./forward-fixture.ts";
@@ -71,109 +77,22 @@ afterEach(() => {
   else process.env["MEND_SERVICE_PORT_MAX"] = previousMax;
 });
 
-const fakeWorkspace: Workspace = {
-  id: "workspace-1",
-  name: "fake",
-  status: async () => "ready",
-  runtimeDeadline: async () => null,
-  runtime: async () => null,
-  publication: async () => null,
-  processUser: async () => "supported",
-  sshAsRoot: async () => {},
-  applyNetworkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  revokeAccess: async () => {
-    throw new Error("not in test");
-  },
-  networkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  phase: async () => null,
-  launch: undefined,
-  recover: async () => new Promise(() => {}),
-  captureDrain: async () => null,
-  ready: async function () {
-    return this;
-  },
-  harness: {
-    run: async () => new Promise(() => {}),
-    start: async () => new Promise(() => {}),
-    session: async () => new Promise(() => {}),
-  },
-  exec: async () => new Promise(() => {}),
-  execSync: async () => new Promise(() => {}),
-  bind: async () => [],
-  capture: {
-    flush: async () => new Promise(() => {}),
-    status: async () => new Promise(() => {}),
-    replan: async () => new Promise(() => {}),
-  },
-  sessions: {
-    open: async () => new Promise(() => {}),
-    get: async () => new Promise(() => {}),
-    list: async () => [],
-  },
-  events: async function* () {},
-  forward: () => new Promise<never>(() => {}),
-  stop: async () => ({ state: "stopped" }),
-  restart: async function () {
-    return this;
-  },
-  expire: async () => undefined,
-  image: async () => null,
-  dotfiles: { apply: async () => new Promise(() => {}) },
-  credentials: {
-    put: async () => new Promise(() => {}),
-    release: async () => new Promise(() => {}),
-    list: async () => [],
-    prune: async () => new Promise(() => {}),
-  },
-};
+/** One forward target in it, each forward opened by `open`. */
+const targetOf = (
+  workspaceId: string,
+  open: WorkspaceForwardTarget["open"],
+): WorkspaceForwardTarget => ({ workspaceId, open });
 
 const sealantFakeLayer = Layer.succeed(SealantClient, {
-  createWorkspace: () => Effect.die("not in test"),
-  getWorkspace: () => Effect.succeed(fakeWorkspace),
-  getRun: () => Effect.die("not in test"),
-  runHarness: () => Effect.die("not in test"),
-  startHarness: () => Effect.die("not in test"),
-  startHarnessInWorkspace: () => Effect.die("not in test"),
-  waitRun: () => Effect.die("not in test"),
-  openSession: () => Effect.die("not in test"),
-  forwardUdp: () => Effect.die("not in test"),
-  openForward: (_workspace, _port, _destination, options) =>
-    openBoundedForward(async () => fakeForward(echo).forward, options.signal, toPlatformError),
-  stopWorkspace: () => Effect.die("not in test"),
-  captureFlush: () => Effect.die("not in test"),
+  ...deadSealantClient,
+  forwardTarget: (workspaceId) =>
+    Effect.succeed(
+      targetOf(workspaceId, (_port, _destination, options) =>
+        openBoundedForward(async () => fakeForward(echo).forward, options.signal, toPlatformError),
+      ),
+    ),
   captureStatus: () => Effect.succeed(null),
-  runtimeDeadline: () => Effect.succeed(null),
-  bootedImage: () => Effect.succeed(null),
-  runtimeResourceId: () => Effect.succeed(null),
-  launchedRuntime: () => Effect.succeed("unknown" as const),
-  findWorkspaceByKey: () => Effect.succeed({ kind: "unsupported" as const }),
-  fenceWorkspaceCreate: () => Effect.succeed({ kind: "unsupported" as const }),
-  captureReplan: () => Effect.die("not in test"),
-  applyNetworkPolicy: () => Effect.die("not in test"),
-  revokeAccess: () => Effect.die("not in test"),
-  expireWorkspace: () => Effect.die("not in test"),
-  getSession: () => Effect.die("not in test"),
-  sessionOutput: () => Effect.die("not in test"),
-  sessionStatus: () => Effect.die("not in test"),
-  attachSession: () => Effect.die("not in test"),
-  sessionOutputStream: () => Stream.die("not in test"),
-  closeSession: () => Effect.die("not in test"),
-  execSync: () => Effect.die("not in test"),
-  exec: () => Effect.die("not in test"),
   bindWorkspace: () => Effect.succeed([]),
-  diffCommits: () => Effect.die("not in test"),
-  inferenceRespond: () => Effect.die("not in test"),
-  recordStream: () => Stream.fromEffect(Effect.die("not in test")),
-  recordTimeline: () => Stream.fromEffect(Effect.die("not in test")),
-  recordCommands: () => Effect.die("not in test"),
-  recordScrollback: () => Effect.die("not in test"),
-  runChanges: () => Effect.die("not in test"),
-  connectionCheck: () => Effect.die("not in test"),
-  resolveWorkspacePackage: () => Effect.die("not in test"),
 });
 
 const stubForwards: ServiceForwardsRepo["Service"] = {
@@ -314,26 +233,29 @@ describe("ServiceHost", () => {
     const hanging: { signal: AbortSignal | null } = { signal: null };
     const opened: Array<ReturnType<typeof fakeForward>> = [];
     const sealant = Layer.mock(SealantClient, {
-      getWorkspace: () => Effect.succeed(fakeWorkspace),
-      openForward: (_workspace, _port, _destination, options) =>
-        openBoundedForward(
-          async (signal) => {
-            const answer = answers.shift();
-            if (answer === "refuse") {
-              throw new ForwardDialError({ reason: "not-found", status: 404, message: "gone" });
-            }
-            if (answer === "hang") {
-              hanging.signal = signal;
-              return new Promise<never>((_, reject) =>
-                signal.addEventListener("abort", () => reject(signal.reason)),
-              );
-            }
-            const forward = fakeForward(echo);
-            opened.push(forward);
-            return forward.forward;
-          },
-          options.signal,
-          toPlatformError,
+      forwardTarget: (workspaceId) =>
+        Effect.succeed(
+          targetOf(workspaceId, (_port, _destination, options) =>
+            openBoundedForward(
+              async (signal) => {
+                const answer = answers.shift();
+                if (answer === "refuse") {
+                  throw new ForwardDialError({ reason: "not-found", status: 404, message: "gone" });
+                }
+                if (answer === "hang") {
+                  hanging.signal = signal;
+                  return new Promise<never>((_, reject) =>
+                    signal.addEventListener("abort", () => reject(signal.reason)),
+                  );
+                }
+                const forward = fakeForward(echo);
+                opened.push(forward);
+                return forward.forward;
+              },
+              options.signal,
+              toPlatformError,
+            ),
+          ),
         ),
     });
     await Effect.runPromise(
@@ -536,8 +458,7 @@ const udpTestLayer = (
   ServiceHostOverAdapter.pipe(
     Layer.provide(
       Layer.mock(SealantClient, {
-        getWorkspace: () => Effect.succeed(fakeWorkspace),
-        forwardUdp: (_workspace, _port, target) =>
+        forwardUdp: (_workspaceId, _port, target) =>
           Effect.promise(() => (target === firstHost ? first : second).connect()),
       }),
     ),

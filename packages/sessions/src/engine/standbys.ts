@@ -27,10 +27,10 @@ import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRep
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
 import { type HotWorkspace, type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import { type CaptureOwnerMap, asSealantUser, SealantClient } from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, MendKeys, AgentBridge } from "@mend/store";
-import { type Workspace, type WorkspaceCaptureReplanned } from "@sealant/sdk";
+import { type WorkspaceCaptureReplanned } from "@sealant/sdk";
 import { Effect, Duration, Result, Option, Clock, Context, Layer } from "effect";
 
 import type { CaptureRuntime, CaptureDrainPolicy } from "../capture-runtime.ts";
@@ -170,8 +170,8 @@ const build = Effect.gen(function* () {
     }
     const workspaceId = entry.sealantWorkspaceId;
     const live = yield* Effect.gen(function* () {
-      const workspace = yield* sealant.getWorkspace(workspaceId);
-      const status = yield* Effect.promise(() => workspace.status());
+      const status = yield* sealant.workspaceStatus(workspaceId);
+      const workspace: WorkspaceRef = { id: workspaceId };
       return status === "queued" || status === "running" || status === "ready" ? workspace : null;
     }).pipe(
       Effect.catch(() => Effect.succeed(null)),
@@ -219,7 +219,7 @@ const build = Effect.gen(function* () {
    */
   const replanClaimedStandby = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /** The owner map the standby booted with (`standbyOwnerMapOf`); null for a shared one. */
     expectedOwnerMap: CaptureOwnerMap | null,
   ) {
@@ -245,7 +245,7 @@ const build = Effect.gen(function* () {
       // shared standby, its owner's for a person one. sealant refuses any other
       // (`owner-map-mismatch`) before its daemon is reached, and the launch goes cold.
       const outcome = yield* sealant
-        .captureReplan(workspace, { expectedOwnerMap })
+        .captureReplan(workspace.id, { expectedOwnerMap })
         .pipe(Effect.timeoutOption(Duration.millis(left)), Effect.result);
       if (Result.isFailure(outcome)) {
         const ownerMapRefused =
@@ -402,13 +402,16 @@ const build = Effect.gen(function* () {
     const discard = retired && !adopted;
     if (entry.sealantWorkspaceId !== null) {
       const workspaceId = SealantWorkspaceId.make(entry.sealantWorkspaceId);
-      const answer = yield* sealant.getWorkspace(workspaceId).pipe(
-        Effect.flatMap((workspace) =>
-          sealant.stopWorkspace(workspace, discard ? { discardUnsaved: true } : undefined),
-        ),
-        Effect.result,
-        asSealantUser(entry.ownerUserId),
-      );
+      // Read first, as before: a stop is asked only of a workspace sealant answers for.
+      const answer = yield* sealant
+        .workspaceStatus(workspaceId)
+        .pipe(
+          Effect.andThen(
+            sealant.stopWorkspace(workspaceId, discard ? { discardUnsaved: true } : undefined),
+          ),
+          Effect.result,
+          asSealantUser(entry.ownerUserId),
+        );
       // Capture mode: sealant's stop answer is honoured as every other stop's is (e2e run 6).
       // Kept, still draining, or an end not observed: the standby may still be running its
       // final flush, so its token, its socket and its pool row stay — revoked, its flush

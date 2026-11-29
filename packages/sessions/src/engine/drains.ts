@@ -70,7 +70,7 @@ import {
   captureHarvestReady,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import { SealantPlatformError, forkSealantBackground, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -81,7 +81,6 @@ import type {
   SecretCipher,
 } from "@mend/store";
 import { inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { type Workspace } from "@sealant/sdk";
 import {
   Effect,
   Exit,
@@ -487,7 +486,7 @@ const build = Effect.gen(function* () {
    */
   const terminateWorkspace = Effect.fn("SessionEngine.terminateWorkspace")(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     options?: { readonly discardUnsaved: boolean },
   ) {
     const workspaceId = SealantWorkspaceId.make(workspace.id);
@@ -502,7 +501,7 @@ const build = Effect.gen(function* () {
           workspaceId,
           Effect.gen(function* () {
             const decided = yield* stopOptionsFor(sessionId, workspace, options);
-            return { sent: decided, answer: yield* sealant.stopWorkspace(workspace, decided) };
+            return { sent: decided, answer: yield* sealant.stopWorkspace(workspace.id, decided) };
           }),
         ),
       () =>
@@ -644,7 +643,7 @@ const build = Effect.gen(function* () {
    */
   const discardStandbyNeverClaimed = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     reason: CaptureDrainReason,
   ) {
     const workspaceId = SealantWorkspaceId.make(workspace.id);
@@ -1280,10 +1279,13 @@ const build = Effect.gen(function* () {
         return yield* drainThenTerminate(sessionId, workspaceId, options?.reason ?? "stop", force);
       }
       const lookup = yield* lookupWorkspace(workspaceId);
-      if (lookup.kind === "found") yield* sealant.stopWorkspace(lookup.workspace);
+      if (lookup.kind === "found") yield* sealant.stopWorkspace(lookup.workspace.id);
       else if (lookup.kind === "unknown") {
         // Not answered for: nothing is known to be gone, so nothing is tidied or removed.
-        yield* sealant.getWorkspace(workspaceId).pipe(Effect.flatMap(sealant.stopWorkspace));
+        // Read first, as before: a stop is asked only of a workspace sealant answers for.
+        yield* sealant
+          .workspaceStatus(workspaceId)
+          .pipe(Effect.andThen(sealant.stopWorkspace(workspaceId)));
       }
       // The container is gone; no row for it can still be live, and the
       // in-workspace socket has nobody left to serve.
@@ -1783,28 +1785,24 @@ const build = Effect.gen(function* () {
       if (ptyId === null) {
         return;
       }
-      const workspace = yield* sealant.getWorkspace(shellProcess.sealantWorkspaceId);
-      const pty = yield* sealant.getSession(workspace, ptyId);
+      const workspaceId = shellProcess.sealantWorkspaceId;
+      // The workspace and the PTY read once as the watcher starts: one sealant does not know
+      // fails here, which the retry below hands over as its end. After that, a failed read is
+      // blindness.
+      yield* sealant.workspaceStatus(workspaceId);
+      yield* sealant.sessionStatus(workspaceId, ptyId);
       let blindPolls = 0;
       for (;;) {
         yield* Effect.sleep("2 seconds");
-        const status = yield* Effect.tryPromise({
-          try: () => pty.status(),
-          catch: (cause) =>
-            new SealantPlatformError({
-              code: "session_status_failed",
-              status: null,
-              message: "session status failed",
-              cause,
-            }),
-        }).pipe(Effect.catchTag("SealantPlatformError", () => Effect.succeed(null)));
+        const status = yield* sealant
+          .sessionStatus(workspaceId, ptyId)
+          .pipe(Effect.catchTag("SealantPlatformError", () => Effect.succeed(null)));
         if (status === null) {
           blindPolls += 1;
           if (blindPolls % 30 === 0) {
-            const workspaceStatus = yield* Effect.tryPromise({
-              try: () => workspace.status(),
-              catch: () => new Error("workspace status failed"),
-            }).pipe(Effect.catch(() => Effect.succeed(null)));
+            const workspaceStatus = yield* sealant
+              .workspaceStatus(workspaceId)
+              .pipe(Effect.catch(() => Effect.succeed(null)));
             if (
               workspaceStatus !== null &&
               workspaceStatus !== "queued" &&
@@ -1893,7 +1891,8 @@ const build = Effect.gen(function* () {
       }),
     startAs: (session, workspace) =>
       startAsPerson(session, workspace, Effect.succeed(session.ownerUserId), "shell"),
-    open: sealant.openSession,
+    open: (workspace, argv, options) => sealant.openSession(workspace.id, argv, options),
+    output: (workspaceId, sessionId) => sealant.sessionOutputStream(workspaceId, sessionId),
     exec: (row, argv) =>
       Effect.gen(function* () {
         const [person] =
@@ -1906,8 +1905,10 @@ const build = Effect.gen(function* () {
             cause: null,
           });
         }
-        const workspace = yield* sealant.getWorkspace(row.sealantWorkspaceId);
-        return yield* sealant.exec(workspace, argv, { user: processUserOf(person) });
+        const workspace = yield* sealant
+          .workspaceStatus(row.sealantWorkspaceId)
+          .pipe(Effect.as<WorkspaceRef>({ id: row.sealantWorkspaceId }));
+        return yield* sealant.exec(workspace.id, argv, { user: processUserOf(person) });
       }),
     close: closeProcessPty,
     markExited: (row, how) => markProcessExited(row.id, how, null),

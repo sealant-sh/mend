@@ -167,8 +167,11 @@ export const watchedPtyStates = (
   const looks = new Map<string, number>();
   const ptyStates = new Map<string, InteractiveSessionStatus>();
   const get = ptyStates.get.bind(ptyStates);
+  // A PTY's first read is the watcher's lookup as it starts; its looks are the 2 s polls after.
+  const lookedUp = new Set<string>();
   ptyStates.get = (id) => {
-    looks.set(id, (looks.get(id) ?? 0) + 1);
+    if (lookedUp.has(id)) looks.set(id, (looks.get(id) ?? 0) + 1);
+    else lookedUp.add(id);
     Queue.offerUnsafe(changes, undefined);
     return get(id);
   };

@@ -1,6 +1,6 @@
 import { SessionsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import { asSealantUser, SealantClient, type WorkspaceRef } from "@mend/sealant";
 import { Effect } from "effect";
 
 /** Resolve the writable workspace shared by resource reads and Add, excluding saved executors. */
@@ -17,8 +17,8 @@ export const resourceWorkspace = Effect.gen(function* () {
       const id = session.sealantWorkspaceId;
       if (id === null || flushed.has(id)) continue;
       const found = yield* Effect.gen(function* () {
-        const workspace = yield* sealant.getWorkspace(id);
-        const status = yield* Effect.tryPromise(() => workspace.status());
+        const status = yield* sealant.workspaceStatus(id);
+        const workspace: WorkspaceRef = { id };
         return status === "queued" || status === "running" || status === "ready"
           ? { workspace, owner: session.ownerUserId }
           : null;

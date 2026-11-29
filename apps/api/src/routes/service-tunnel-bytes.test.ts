@@ -12,7 +12,6 @@ import {
   UpgradeTicketsRepo,
 } from "@mend/db";
 import { tunnelListener } from "@mend/network/tunnel-client";
-import { sealantRequestPriority } from "@mend/sealant";
 import { ServiceHost, ServiceHostLive, SessionEngine, WorkspaceCaller } from "@mend/sessions";
 import {
   adapterLayer,
@@ -63,7 +62,8 @@ const startTunnel = async (script: DialScript) => {
   const world = await createTenancyWorld();
   const tickets = makeUpgradeTicketsMemory();
   const sealant = scriptedSealant(async (destination, signal) => {
-    expect(sealantRequestPriority()).toBe("interactive");
+    // The dial's target was read, as every request of the dial goes, at the person's priority.
+    expect(sealant.ledger.priorities.at(-1)).toBe("interactive");
     return script(destination, signal);
   });
   const adapter = adapterLayer(sealant.layer);

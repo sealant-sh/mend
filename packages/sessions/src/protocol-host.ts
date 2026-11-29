@@ -72,7 +72,7 @@ import {
   forkSealantBackground,
   type PlacedLogin,
   type SealantClient,
-  sealantRequestPriority,
+  currentSealantRequestPriority,
   SealantPlatformError,
   type SealantRequestPriority,
   withSealantRequestPriority,
@@ -1635,7 +1635,7 @@ export const ProtocolHostLive: Layer.Layer<
           .flatMap((turn) => (turn.providerTurnId === null ? [] : [turn.providerTurnId])),
       );
       const initializationPriority =
-        activeTurns.size > 0 ? "interactive" : sealantRequestPriority();
+        activeTurns.size > 0 ? "interactive" : yield* currentSealantRequestPriority;
       let activeEntry: HostedProcess | null = null;
       const progressPriority = (): SealantRequestPriority =>
         abort.signal.aborted

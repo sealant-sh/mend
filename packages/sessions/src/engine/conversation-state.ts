@@ -72,7 +72,12 @@ import {
   type LaunchStart,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantPlatformError, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  SealantClient,
+  PersonLayoutPlatform,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -297,7 +302,9 @@ const build = Effect.gen(function* () {
       const launchId = yield* executorLaunchIdOf(session, agentProcess.sealantWorkspaceId);
       if ((yield* layoutSteps.layoutOfLaunch(launchId)) !== "person") return;
       const workspace = yield* owned(agentProcess.sessionId)(
-        sealant.getWorkspace(agentProcess.sealantWorkspaceId),
+        sealant
+          .workspaceStatus(agentProcess.sealantWorkspaceId)
+          .pipe(Effect.as<WorkspaceRef>({ id: agentProcess.sealantWorkspaceId })),
       );
       yield* layoutSteps.relogin({
         workspace,
@@ -802,8 +809,7 @@ const build = Effect.gen(function* () {
       return false;
     }
     return yield* Effect.gen(function* () {
-      const workspace = yield* sealant.getWorkspace(session.sealantWorkspaceId ?? "");
-      const status = yield* Effect.promise(() => workspace.status());
+      const status = yield* sealant.workspaceStatus(session.sealantWorkspaceId ?? "");
       return workspaceIsLive(status);
     }).pipe(
       Effect.catch(() => Effect.succeed(false)),

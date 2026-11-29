@@ -134,25 +134,30 @@ const conversationWorld = (
     SealantClient,
     Effect.map(SealantClient, (client) => ({
       ...client,
-      getSession: (workspace, id) =>
-        client.getSession(workspace, id).pipe(
-          Effect.map((pty) => ({
-            ...pty,
-            status: async () => {
-              const observed = await pty.status();
-              if (observed.status === "exited") watcherSaw.get(pty.id)?.();
-              return observed;
-            },
-            close: async () => {
-              closes.push(pty.id);
-              if (options.closeRefused === true) throw new Error("the platform did not close it");
-              if (options.closeAnswersOnceTheWatcherSawTheExit !== true) return;
-              const seen = new Promise<void>((resolve) => watcherSaw.set(pty.id, resolve));
-              ptyStates.set(pty.id, { status: "exited", exitCode: 0, outputHighWater: 0n });
-              await seen;
-            },
-          })),
+      sessionStatus: (workspaceId, id) =>
+        client.sessionStatus(workspaceId, id).pipe(
+          Effect.tap((observed) =>
+            Effect.sync(() => {
+              if (observed.status === "exited") watcherSaw.get(id)?.();
+            }),
+          ),
         ),
+      closeSession: (_workspaceId, id) =>
+        Effect.gen(function* () {
+          closes.push(id);
+          if (options.closeRefused === true) {
+            return yield* new SealantPlatformError({
+              code: "pty_close_failed",
+              status: null,
+              message: "the platform did not close it",
+              cause: null,
+            });
+          }
+          if (options.closeAnswersOnceTheWatcherSawTheExit !== true) return;
+          const seen = new Promise<void>((resolve) => watcherSaw.set(id, resolve));
+          ptyStates.set(id, { status: "exited", exitCode: 0, outputHighWater: 0n });
+          yield* Effect.promise(() => seen);
+        }),
     })),
   ).pipe(Layer.provide(base));
   return {

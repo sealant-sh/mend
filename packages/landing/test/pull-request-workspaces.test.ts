@@ -21,11 +21,13 @@ import { ProofArtifact, SessionProcess, describePullRequest } from "@mend/domain
 import {
   SealantClient,
   SealantClients,
+  type CreatedWorkspace,
   type SealantClientShape,
   SealantPlatformError,
+  type WorkspaceExecReading,
 } from "@mend/sealant";
 import { BlobStore, StoreConfig } from "@mend/store";
-import type { CreateOptions, Run, Workspace, WorkspaceExecResult } from "@sealant/sdk";
+import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber, Layer, Result } from "effect";
 import { afterEach, beforeEach } from "vitest";
 
@@ -43,91 +45,10 @@ const ok = (stdout = ""): ExecOutput => ({ exitCode: 0, stdout, stderr: "" });
 
 const SESSION = SessionId.make("11111111-1111-1111-1111-111111111111");
 
-const notInTest = async (): Promise<never> => new Promise(() => undefined);
-
 /** The run an exec was recorded as; the pull request step never reads it. */
-const execRun: Run = {
-  id: "run-exec",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: async () => "" },
-  artifacts: { list: async () => [], get: async () => new Uint8Array() },
-  record: {
-    runId: "run-exec",
-    replay: notInTest,
-    commands: async () => [],
-    transcript: async () => "",
-    stream: async function* () {},
-    timeline: async function* () {},
-    scrollback: async function* () {},
-    loss: notInTest,
-    summary: notInTest,
-    fileTreeAt: notInTest,
-    processTreeAt: notInTest,
-  },
-  wait: async function () {
-    return this;
-  },
-};
+const execRunId = "run-exec";
 
-const fakeWorkspace = (id: string): Workspace => ({
-  id,
-  name: id,
-  status: async () => "ready",
-  runtimeDeadline: async () => null,
-  runtime: async () => null,
-  publication: async () => null,
-  processUser: async () => "supported",
-  sshAsRoot: async () => {},
-  applyNetworkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  revokeAccess: async () => {
-    throw new Error("not in test");
-  },
-  networkPolicy: async () => {
-    throw new Error("not in test");
-  },
-  phase: async () => null,
-  launch: undefined,
-  recover: async () => new Promise(() => undefined),
-  captureDrain: async () => null,
-  ready: async function () {
-    return this;
-  },
-  harness: {
-    run: async () => new Promise(() => undefined),
-    start: async () => new Promise(() => undefined),
-    session: async () => new Promise(() => undefined),
-  },
-  exec: async () => new Promise(() => undefined),
-  execSync: async () => new Promise(() => undefined),
-  bind: async () => [],
-  capture: {
-    flush: async () => new Promise(() => undefined),
-    status: async () => new Promise(() => undefined),
-    replan: async () => new Promise(() => undefined),
-  },
-  sessions: {
-    open: async () => new Promise(() => undefined),
-    get: async () => new Promise(() => undefined),
-    list: async () => [],
-  },
-  events: async function* () {},
-  forward: async () => new Promise(() => undefined),
-  stop: async () => ({ state: "stopped" }),
-  restart: async function () {
-    return this;
-  },
-  expire: async () => undefined,
-  image: async () => null,
-  dotfiles: { apply: async () => new Promise(() => {}) },
-  credentials: {
-    put: async () => new Promise(() => {}),
-    release: async () => new Promise(() => {}),
-    list: async () => [],
-    prune: async () => new Promise(() => {}),
-  },
-});
+const fakeWorkspace = (id: string): CreatedWorkspace => ({ id, name: id });
 
 const process = (overrides: Partial<SessionProcess>): SessionProcess =>
   new SessionProcess({
@@ -181,12 +102,12 @@ const fakePlatform = (options: {
     }).pipe(
       Effect.provide(
         Layer.mock(SealantClient, {
-          getWorkspace: (id) =>
+          workspaceStatus: (id) =>
             Effect.suspend(() => {
               lookups.push(id);
               if (options.lookupFails !== undefined) return Effect.fail(options.lookupFails);
               return known.has(id)
-                ? Effect.succeed(fakeWorkspace(id))
+                ? Effect.succeed("ready" as const)
                 : Effect.fail(
                     new SealantPlatformError({
                       code: "WorkspaceNotFoundError",
@@ -204,23 +125,23 @@ const fakePlatform = (options: {
                 Effect.as(fakeWorkspace("ws-short")),
               );
             }),
-          stopWorkspace: (workspace) =>
+          stopWorkspace: (workspaceId) =>
             Effect.suspend(() => {
-              stopped.push(workspace.id);
+              stopped.push(workspaceId);
               return options.stopFails === undefined
                 ? Effect.succeed({ state: "stopped" as const, retained: null, completion: null })
                 : Effect.fail(options.stopFails);
             }),
-          exec: (workspace, argv) =>
+          exec: (workspaceId, argv) =>
             Effect.sync(() => {
-              execs.push({ workspace: workspace.id, argv });
-              const result: WorkspaceExecResult = {
+              execs.push({ workspace: workspaceId, argv });
+              const result: WorkspaceExecReading = {
                 exitCode: 0,
-                stdout: argv.includes("--help") ? "--attach file" : `ran in ${workspace.id}`,
+                stdout: argv.includes("--help") ? "--attach file" : `ran in ${workspaceId}`,
                 stderr: "",
-                run: execRun,
+                runId: execRunId,
               };
-              return { ...result, ...options.exec?.(workspace.id, argv) };
+              return { ...result, ...options.exec?.(workspaceId, argv) };
             }),
         }),
       ),

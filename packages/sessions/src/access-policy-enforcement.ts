@@ -223,8 +223,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const autoHosts = yield* autoHostsFor(projectId, who.harnesses, who.people);
-        const workspace = yield* sealant.getWorkspace(workspaceId);
-        const answer = yield* sealant.applyNetworkPolicy(workspace, {
+        const answer = yield* sealant.applyNetworkPolicy(workspaceId, {
           networkPolicy: networkPolicyFor({
             policy,
             autoHosts,
@@ -346,8 +345,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
         }
         const running = yield* runningWorkspaces(worktree.worktreeId);
         for (const workspaceId of running.keys()) {
-          const result = yield* sealant.getWorkspace(workspaceId).pipe(
-            Effect.flatMap((workspace) => sealant.revokeAccess(workspace, options)),
+          const result = yield* sealant.revokeAccess(workspaceId, options).pipe(
             Effect.map(
               (answer): WorkspaceEnforcement => ({
                 workspaceId,

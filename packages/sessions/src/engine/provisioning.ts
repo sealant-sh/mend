@@ -125,6 +125,7 @@ import {
   type CaptureOwnerMap,
   SealantClient,
   PersonLayoutPlatform,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import type { DeploymentConfig, MendKeys, AgentBridge } from "@mend/store";
 import {
@@ -146,7 +147,6 @@ import {
 } from "@mend/store";
 import { inOwnTrace } from "@mend/telemetry";
 import {
-  type Workspace,
   type WorkspaceCredentialsOptions,
   type CreateOptions,
   type Harness,
@@ -1060,7 +1060,7 @@ const build = Effect.gen(function* () {
    */
   const forkHarnessWarmup = (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     harness: string,
   ): Effect.Effect<void> => {
     const argv = harnessWarmupArgv(harness);
@@ -1068,7 +1068,7 @@ const build = Effect.gen(function* () {
     return Effect.gen(function* () {
       const started = clock.currentTimeMillisUnsafe();
       const result = yield* sealant
-        .exec(workspace, argv)
+        .exec(workspace.id, argv)
         .pipe(Effect.timeout(drainPolicy.harnessWarmupTimeout));
       yield* Effect.logInfo("session engine: harness warm-up · read · observed").pipe(
         Effect.annotateLogs({
@@ -1109,7 +1109,7 @@ const build = Effect.gen(function* () {
   const prepareExecutor = Effect.fn("SessionEngine.prepareExecutor")(function* (input: {
     readonly sessionId: SessionId;
     readonly purpose?: SessionPurpose | null;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly workspaceImage: WorkspaceImage;
     /** Capture mode: the socket dir is not mounted, so its scripts are written into it. */
     readonly captured: boolean;
@@ -1121,7 +1121,7 @@ const build = Effect.gen(function* () {
     readonly restoredFrom: number | null;
     /** Told why the launch did not start: its words, and the failure itself. */
     readonly onFailure: (message: string, failure?: unknown) => Effect.Effect<void>;
-    readonly abandon?: (workspace: Workspace, message: string) => Effect.Effect<void>;
+    readonly abandon?: (workspace: WorkspaceRef, message: string) => Effect.Effect<void>;
     /**
      * The harness this executor is about to start: its files are read once in the background
      * while the setup runs (`forkHarnessWarmup`). Absent for a standby, which serves any.
@@ -1184,7 +1184,7 @@ const build = Effect.gen(function* () {
           Effect.ignore,
           Effect.andThen(
             input.abandon === undefined
-              ? sealant.stopWorkspace(workspace).pipe(Effect.ignore)
+              ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore)
               : input.abandon(workspace, message),
           ),
         );
@@ -1219,7 +1219,7 @@ const build = Effect.gen(function* () {
     // The session still launches: an agent can work without a remote. It must not be
     // silent, though: that is how a workspace with no git transport went unnoticed.
     const installHelper = sealant
-      .exec(workspace, [
+      .exec(workspace.id, [
         "sh",
         "-c",
         layoutScript === null ? helper : `( ${helper} ); h=$?\n${layoutScript}\nexit $h`,
@@ -1299,7 +1299,7 @@ const build = Effect.gen(function* () {
       for (const command of workspaceImage.setupCommands) {
         const result = yield* sealant
           .exec(
-            workspace,
+            workspace.id,
             withEnvArgv(setupEnv, ["sh", "-lc", command]),
             setupUser === undefined ? undefined : { user: setupUser },
           )
@@ -1500,13 +1500,13 @@ const build = Effect.gen(function* () {
      * The platform accepted the create: from here on an executor exists. Runs before anything
      * executes in it, so the caller can make the executor addressable first.
      */
-    readonly onCreated?: (workspace: Workspace) => Effect.Effect<void>;
+    readonly onCreated?: (workspace: WorkspaceRef) => Effect.Effect<void>;
     /**
      * What a setup command's failure does with the executor; a plain stop unless the caller
      * says. A capture-mode launch drains it instead: a setup command may already have written
      * work only that executor holds.
      */
-    readonly abandon?: (workspace: Workspace, message: string) => Effect.Effect<void>;
+    readonly abandon?: (workspace: WorkspaceRef, message: string) => Effect.Effect<void>;
     /**
      * A capture-mode standby: nothing executes in it until it is claimed (`prepareExecutor`
      * runs at claim instead, after the replan).
@@ -1538,7 +1538,7 @@ const build = Effect.gen(function* () {
      * Watches the create while it gets ready (`SealantClient.createWorkspace`): a launch says
      * on the session line whether the platform builds the image or boots the executor.
      */
-    readonly watchCreate?: (workspace: Workspace) => Effect.Effect<void>;
+    readonly watchCreate?: (workspaceId: string) => Effect.Effect<void>;
     /**
      * The launch's harness layout (docs/adr/0016), decided before this create, which commits
      * to it: a person launch asks for the launcher's logins in their own home.
@@ -2013,7 +2013,7 @@ const build = Effect.gen(function* () {
     const needed = credentialsHome === undefined ? [] : loginNeedOf(shape.starts).required;
     const createWithCredentialFallback = (
       attempts: ReadonlyArray<WorkspaceCredentialsOptions | undefined>,
-    ): Effect.Effect<Workspace, SealantPlatformError> => {
+    ): Effect.Effect<WorkspaceRef, SealantPlatformError> => {
       const [credentials, ...remaining] = attempts;
       /** The ladder's next attempt after sealant refused this one, or the refusal. */
       const afterRefusal = (error: SealantPlatformError) => {
@@ -2135,10 +2135,10 @@ const build = Effect.gen(function* () {
     if (carried !== null) {
       const refuseRevocation = (message: string) =>
         (input.abandon === undefined
-          ? sealant.stopWorkspace(workspace).pipe(Effect.ignore)
+          ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore)
           : input.abandon(workspace, message)
         ).pipe(Effect.andThen(Effect.fail(new DotfilesResolveError({ message }))), report);
-      const answer = yield* sealant.revokeAccess(workspace, carried).pipe(Effect.result);
+      const answer = yield* sealant.revokeAccess(workspace.id, carried).pipe(Effect.result);
       if (Result.isFailure(answer)) {
         return yield* refuseRevocation(
           `The organization's revocations could not be given to this workspace, so it was not used: ${answer.failure.message}`,
@@ -2411,7 +2411,7 @@ const build = Effect.gen(function* () {
    * failed launch — the session's own repository is unaffected.
    */
   const bindLinkedProjects = Effect.fnUntraced(function* (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     project: Project,
     ownerUserId: string | null,
   ) {
@@ -2420,7 +2420,7 @@ const build = Effect.gen(function* () {
       const outcome: Effect.Effect<unknown, Error | SealantPlatformError> =
         worktree === null
           ? Effect.fail(new Error(`${linked.name} has no worktree named ${link.worktreeName}`))
-          : sealant.bindWorkspace(workspace, {
+          : sealant.bindWorkspace(workspace.id, {
               mountPath: linkedProjectMountPath(link.name),
               subpath: worktree.directory,
             });
@@ -2444,9 +2444,9 @@ const build = Effect.gen(function* () {
    * otherwise). An absent file is no declarations; an unreadable one is a typed error.
    */
   const readWorkspaceMendToml = Effect.fn("SessionEngine.readWorkspaceMendToml")(function* (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ) {
-    const result = yield* sealant.exec(workspace, [
+    const result = yield* sealant.exec(workspace.id, [
       "sh",
       "-c",
       WORKSPACE_MEND_TOML_SCRIPT,
@@ -2465,7 +2465,7 @@ const build = Effect.gen(function* () {
    * that could not be read is never written (`workspace-note.ts`, review 2026-09-28 (17) #1).
    */
   const appendWorkspaceNote = Effect.fn("SessionEngine.appendWorkspaceNote")(function* (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     project: Project,
     /** Null for a standby skeleton: no worktree, so no mend.toml, until it is claimed. */
     worktree: string | null,
@@ -2596,9 +2596,9 @@ const build = Effect.gen(function* () {
     for (const target of person === null ? [null] : [null, person]) {
       const write =
         target === null
-          ? sealant.exec(workspace, workspaceNoteExec(note))
+          ? sealant.exec(workspace.id, workspaceNoteExec(note))
           : sealant.exec(
-              workspace,
+              workspace.id,
               [
                 ...personExecPrefix(target.sessionId),
                 ...workspaceNoteExec(note, { HOME: target.user.home, ...target.env }),
@@ -2635,9 +2635,9 @@ const build = Effect.gen(function* () {
    */
   const relocateHarnessHome = Effect.fn("SessionEngine.relocateHarnessHome")(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ) {
-    const result = yield* sealant.exec(workspace, [
+    const result = yield* sealant.exec(workspace.id, [
       "sh",
       "-c",
       relocateHarnessHomeScript(HARNESS_HOME_MOUNT_PATH, {
@@ -2658,7 +2658,7 @@ const build = Effect.gen(function* () {
   /** Stage converted harness files through the mounted worktree into one workspace home. */
   const placeConvertedFiles = (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     worktree: string,
     files: ConvertedNativeSession["files"],
     dirName: string,
@@ -2682,7 +2682,7 @@ const build = Effect.gen(function* () {
         }),
     }).pipe(
       Effect.andThen(
-        sealant.exec(workspace, [
+        sealant.exec(workspace.id, [
           "sh",
           "-c",
           `cp -a "/workspace/repo/${dirName}/." "$HOME"/ && rm -rf "/workspace/repo/${dirName}"`,
@@ -2716,7 +2716,7 @@ const build = Effect.gen(function* () {
    */
   const applyGitAuthor = Effect.fn("SessionEngine.applyGitAuthor")(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     ownerUserId: string,
   ) {
     const author = yield* gitAuthors.resolve(ownerUserId);
@@ -2725,7 +2725,7 @@ const build = Effect.gen(function* () {
       Effect.logWarning("session engine: the git author was not written in the workspace").pipe(
         Effect.annotateLogs({ sessionId, source: author.source, ...detail }),
       );
-    yield* sealant.exec(workspace, gitAuthorConfigArgv(author)).pipe(
+    yield* sealant.exec(workspace.id, gitAuthorConfigArgv(author)).pipe(
       Effect.flatMap((result) =>
         result.exitCode === 0
           ? Effect.void
@@ -2745,7 +2745,7 @@ const build = Effect.gen(function* () {
    */
   const writeWorkspaceFilesBody = Effect.fn("SessionEngine.writeWorkspaceFiles")(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     files: ReadonlyArray<
       WorkspaceFile & {
         readonly replaceWithin?: string;
@@ -2790,7 +2790,7 @@ const build = Effect.gen(function* () {
       ticket,
     );
     const result = yield* (
-      as === undefined ? sealant.exec(workspace, argv) : execAsPerson(workspace, as, argv)
+      as === undefined ? sealant.exec(workspace.id, argv) : execAsPerson(workspace, as, argv)
     ).pipe(
       Effect.ensuring(Effect.sync(() => pickups.discard(ticket))),
       Effect.mapError((error) => new WorkspaceFileError({ path: "", message: error.message })),
@@ -2815,7 +2815,7 @@ const build = Effect.gen(function* () {
    */
   const applyDefaultShellProfile = Effect.fn("SessionEngine.applyDefaultShellProfile")(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     project: Project,
     workspaceImage: WorkspaceImage,
     /** Into a person's own home, as them, after their dotfiles (docs/adr/0016, decision 11). */
@@ -2834,7 +2834,7 @@ const build = Effect.gen(function* () {
           : [...profile, { path: FIRST_PROCESS_DONE, bytes: new TextEncoder().encode("done") }];
       for (const argv of writeAbsentHomeFilesExecs(files)) {
         const result = yield* as === undefined
-          ? sealant.exec(workspace, argv)
+          ? sealant.exec(workspace.id, argv)
           : execAsPerson(workspace, as, argv);
         if (result.exitCode !== 0) {
           return yield* new WorkspaceFileError({
@@ -2870,7 +2870,7 @@ const build = Effect.gen(function* () {
   const deliverSkillsToWorkspace = Effect.fn("SessionEngine.deliverSkillsToWorkspace")(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /**
      * A person's own delivery (docs/adr/0016, Delivery 15): their library into their home
      * `R`, as them, with Mend's manifests and anything kept aside in their saved directory
@@ -2896,7 +2896,7 @@ const build = Effect.gen(function* () {
         : path.posix.join(as.places.saved, PERSON_SKILLS_DIGESTS);
     const readText = (file: string) =>
       sealant
-        .exec(workspace, ["cat", file])
+        .exec(workspace.id, ["cat", file])
         .pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
     const plan = planSkills(
       parseManagedSkills(
@@ -2922,7 +2922,7 @@ const build = Effect.gen(function* () {
           );
     const vacate = vacateSkillsExec(home, kept, plan);
     const prepared = yield* as === undefined
-      ? sealant.exec(workspace, vacate)
+      ? sealant.exec(workspace.id, vacate)
       : execAsPerson(workspace, as, vacate);
     const vacated = parseSkillsVacateOutcomes(prepared.stdout);
     yield* logSkillsVacated(session.id, vacated);
@@ -2961,7 +2961,7 @@ const build = Effect.gen(function* () {
   const deliverPiProfile = Effect.fnUntraced(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /** Whose own MCP servers the profile's `mcp.json` gets (`mcpPersonOf`); null: none. */
     mcpOf: string | null,
     /** A person's own pi profile, into their own home, as them (docs/adr/0016, Delivery 15). */
@@ -2991,7 +2991,7 @@ const build = Effect.gen(function* () {
       plan,
     );
     const prepared = yield* (
-      as === undefined ? sealant.exec(workspace, prepare) : execAsPerson(workspace, as, prepare)
+      as === undefined ? sealant.exec(workspace.id, prepare) : execAsPerson(workspace, as, prepare)
     ).pipe(Effect.mapError((error) => piProfileNotDelivered(error.message)));
     const vacated = parseSkillsVacateOutcomes(prepared.stdout);
     yield* logPiProfileVacated(session.id, vacated);
@@ -3027,7 +3027,7 @@ const build = Effect.gen(function* () {
   const deliverAgentMemory = Effect.fn("SessionEngine.deliverAgentMemory")(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /**
      * A person's own memory, into their own saved directory `P` (where `R`'s memory links lead,
      * and where Codex keeps its summary database), as them (docs/adr/0016, decision 9).
@@ -3062,7 +3062,7 @@ const build = Effect.gen(function* () {
     // Nothing staged where the program cannot run: staged files would stay in the shared home.
     if (nodelessImages.has(image)) return;
     if (stored.length === 0) {
-      const before = yield* sealant.exec(workspace, [
+      const before = yield* sealant.exec(workspace.id, [
         "cat",
         path.posix.join(home, AGENT_MEMORY_DELIVERED),
       ]);
@@ -3077,14 +3077,14 @@ const build = Effect.gen(function* () {
       })),
     );
     const delivered = yield* sealant.exec(
-      workspace,
+      workspace.id,
       deliverAgentMemoryExec(home, plan, session.ownerUserId),
     );
     // `sh` says 127 for a command it cannot find: an image without node. What was staged for
     // the program goes, so this person's memory does not stay in the worktree's home.
     if (delivered.exitCode === 127) {
       yield* sealant
-        .exec(workspace, ["rm", "-rf", path.posix.join(home, ".mend/agent-memory-incoming")])
+        .exec(workspace.id, ["rm", "-rf", path.posix.join(home, ".mend/agent-memory-incoming")])
         .pipe(Effect.ignore);
       if (!nodelessImages.has(image)) {
         nodelessImages.add(image);
@@ -3112,7 +3112,7 @@ const build = Effect.gen(function* () {
   const deliverPersonMemory = Effect.fn("SessionEngine.deliverPersonMemory")(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     as: PersonDelivery,
   ) {
     const stored = yield* agentMemory.forLaunch(as.person.accountId, project.id);
@@ -3192,7 +3192,7 @@ const build = Effect.gen(function* () {
    * the launcher's or all one other person's.
    */
   const handOverAgentMemory = Effect.fnUntraced(
-    function* (session: Session, workspace: Workspace) {
+    function* (session: Session, workspace: WorkspaceRef) {
       if (capture === null) return;
       const owner = session.ownerUserId;
       // Pending until a caught-up flush of this executor places it and its capture is saved.
@@ -3254,7 +3254,7 @@ const build = Effect.gen(function* () {
       }
       const kept = agentMemoryHandoverKeptDir(new Date(clock.currentTimeMillisUnsafe()));
       const result = yield* sealant.exec(
-        workspace,
+        workspace.id,
         handOverAgentMemoryExec(HARNESS_HOME_MOUNT_PATH, kept, owner ?? ""),
       );
       if (result.exitCode !== 0) {
@@ -3317,7 +3317,7 @@ const build = Effect.gen(function* () {
    */
   const withholdCodexThreads = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     argv: ReadonlyArray<string>,
     carried: ReadonlyArray<string>,
   ) {
@@ -3338,7 +3338,7 @@ const build = Effect.gen(function* () {
       ]),
     ];
     const result = yield* sealant
-      .exec(workspace, withholdCodexThreadsExec(HARNESS_HOME_MOUNT_PATH, own))
+      .exec(workspace.id, withholdCodexThreadsExec(HARNESS_HOME_MOUNT_PATH, own))
       .pipe(
         Effect.catch((error) =>
           Effect.succeed({ exitCode: -1, stdout: "", stderr: error.message }),
@@ -3375,10 +3375,10 @@ const build = Effect.gen(function* () {
    */
   const evictReservedSecretFiles = Effect.fn("SessionEngine.evictReservedSecretFiles")(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ) {
     const read = yield* sealant
-      .exec(workspace, secretFilesDeliveredExec)
+      .exec(workspace.id, secretFilesDeliveredExec)
       .pipe(
         Effect.mapError((error) => secretFilesNotSetAside(`the home's record: ${error.message}`)),
       );
@@ -3395,7 +3395,7 @@ const build = Effect.gen(function* () {
     if (reserved.length === 0) return;
     const stamp = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
     const result = yield* sealant
-      .exec(workspace, secretFilesSetAsideExec(reserved, stamp))
+      .exec(workspace.id, secretFilesSetAsideExec(reserved, stamp))
       .pipe(Effect.mapError((error) => secretFilesNotSetAside(error.message)));
     const outcomes = parseSecretFileOutcomes(result.stdout);
     const done = new Map(
@@ -3415,7 +3415,7 @@ const build = Effect.gen(function* () {
         : yield* secretCipher
             .encrypt(encodeSecretFilesRecord({ workspaceId: workspace.id, files: next }))
             .pipe(Effect.orElseSucceed(() => null));
-    yield* sealant.exec(workspace, secretFilesRecordExec(nextRecord)).pipe(Effect.ignore);
+    yield* sealant.exec(workspace.id, secretFilesRecordExec(nextRecord)).pipe(Effect.ignore);
     for (const outcome of done.values()) {
       if (outcome.outcome !== "moved") continue;
       const words = `secret file ~/${outcome.path} · under a directory sessions now save · moved to ${outcome.movedTo ?? `~/${SECRET_FILES_SET_ASIDE}`}`;
@@ -3446,7 +3446,7 @@ const build = Effect.gen(function* () {
    */
   const deliverSecretFiles = Effect.fn("SessionEngine.deliverSecretFiles")(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /**
      * A person's own files, into their own home, as them, through a ticket bound to them
      * (docs/adr/0016, decision 11), with their home's record read by `personRecordsExec`.
@@ -3456,7 +3456,7 @@ const build = Effect.gen(function* () {
     const person = as === undefined ? session.ownerUserId : as.person.accountId;
     if (person === null) return;
     const run = (argv: ReadonlyArray<string>) =>
-      as === undefined ? sealant.exec(workspace, argv) : execAsPerson(workspace, as, argv);
+      as === undefined ? sealant.exec(workspace.id, argv) : execAsPerson(workspace, as, argv);
     const sealed = yield* secretFiles.sealedForLaunch(person);
     // What an earlier delivery wrote into this home (`~/.mend/secret-files`, sealed with the
     // machine key and bound to this workspace, each file with its digest): a file the person
@@ -3464,7 +3464,7 @@ const build = Effect.gen(function* () {
     // that does not unseal, or is another workspace's, is nobody's word and says nothing.
     const recordText =
       as === undefined
-        ? (yield* sealant.exec(workspace, secretFilesDeliveredExec)).stdout.trim()
+        ? (yield* sealant.exec(workspace.id, secretFilesDeliveredExec)).stdout.trim()
         : (as.records.get("secret-files") ?? "").trim();
     const record =
       recordText === ""
@@ -3717,7 +3717,7 @@ const build = Effect.gen(function* () {
    */
   const personalMcpFor = (input: {
     readonly session: Session;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     /** What the process runs: the session's harness. */
     readonly harness: string;
     readonly person: McpPerson;
@@ -3869,7 +3869,7 @@ const build = Effect.gen(function* () {
   const carryCodexConversations = Effect.fnUntraced(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     /**
      * A person's own conversations, into their saved directory `P` (where `R`'s Codex sessions
      * link to), listed in `P/.mend-saved`, as them (docs/adr/0016, decision 9).
@@ -3941,7 +3941,7 @@ const build = Effect.gen(function* () {
     } else {
       const carry = carryConversationsExec(HARNESS_HOME_MOUNT_PATH, files);
       yield* writeWorkspaceFiles(session, workspace, carry.staged);
-      const result = yield* sealant.exec(workspace, carry.argv);
+      const result = yield* sealant.exec(workspace.id, carry.argv);
       outcomes = parseCarryOutcomes(result.stdout);
     }
     const count = (outcome: string) =>
@@ -3982,7 +3982,7 @@ const build = Effect.gen(function* () {
    */
   const scrubOpencodeAs = Effect.fnUntraced(function* (
     sessionId: SessionId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     as: PersonExec,
     when: "before" | "after" | "prepare",
   ) {
@@ -4054,7 +4054,7 @@ const build = Effect.gen(function* () {
    */
   const deliverToPerson = Effect.fn("SessionEngine.deliverToPerson")(function* (input: {
     readonly session: Session;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly home: PersonHome;
     /** An agent of the session starts (everything it needs); else a shell or a Service. */
     readonly agent: boolean;
@@ -4282,7 +4282,7 @@ const build = Effect.gen(function* () {
   const copyPreReleaseConversation = Effect.fnUntraced(
     function* (
       session: Session,
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       as: PersonExec,
       harness: string,
       providerSessionId: string | null,
@@ -4499,7 +4499,7 @@ const build = Effect.gen(function* () {
     key: string,
     entry: DotfilesInFlight,
     exit: Exit.Exit<DotfilesApplied, SealantPlatformError>,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     as: PersonExec,
   ) {
     entry.handled = true;
@@ -4578,7 +4578,7 @@ const build = Effect.gen(function* () {
   const watchDotfilesLanding = (
     key: string,
     entry: DotfilesInFlight,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     as: PersonExec,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -4624,7 +4624,7 @@ const build = Effect.gen(function* () {
   const applyPersonDotfiles = Effect.fnUntraced(function* (
     session: Session,
     project: Project,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     image: WorkspaceImage,
     as: PersonExec,
     resolved:
@@ -4818,7 +4818,7 @@ const build = Effect.gen(function* () {
    */
   const startAsPerson = (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     person: Effect.Effect<string | null>,
     /** What the process runs: the session's harness for its agent, `shell` for anything else. */
     harness: string,
@@ -4993,7 +4993,7 @@ const build = Effect.gen(function* () {
       }>;
     },
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     root: string,
     nativeHome: string,
     childSessionId: string,
@@ -5013,7 +5013,7 @@ const build = Effect.gen(function* () {
           Effect.gen(function* () {
             const argv = nativeSeedProbeArgv(target, refs);
             const result = yield* as === undefined
-              ? sealant.exec(workspace, argv)
+              ? sealant.exec(workspace.id, argv)
               : execAsPerson(workspace, as, argv);
             if (result.exitCode !== 0)
               return yield* nativeBootstrapRefused(
@@ -5072,7 +5072,7 @@ const build = Effect.gen(function* () {
   });
 
   const boundNativePaths = (
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     root: string,
     provider: ConversationHarness,
     providerSessionId: string,
@@ -5080,7 +5080,7 @@ const build = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const execute = (relative?: string) =>
-        sealant.exec(workspace, nativeHistoryReadArgv(root, relative)).pipe(
+        sealant.exec(workspace.id, nativeHistoryReadArgv(root, relative)).pipe(
           Effect.mapError((error) => nativeBootstrapRefused(error.message)),
           Effect.flatMap((result) =>
             result.exitCode === 0
@@ -5156,7 +5156,7 @@ const build = Effect.gen(function* () {
   /** Consume a retained seed only in the child's ordinary, isolated launch home. */
   const prepareNativeFork = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     protocol: boolean,
     conversationOwner: string | null,
     resumePath: string | null,
@@ -5309,7 +5309,7 @@ const build = Effect.gen(function* () {
    */
   const prepareImportedConversation = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     protocol: boolean,
     conversationOwner: string | null,
   ) {
@@ -5436,9 +5436,8 @@ const build = Effect.gen(function* () {
     };
     return (filePath: string, blockedPath: string): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        const workspace = yield* sealant.getWorkspace(process.sealantWorkspaceId);
         const result = yield* sealant.exec(
-          workspace,
+          process.sealantWorkspaceId,
           claudePlanFileArgv(planScope, filePath, blockedPath),
           person === null ? undefined : { user: processUserOf(person) },
         );
@@ -5483,7 +5482,7 @@ const build = Effect.gen(function* () {
 
   const startInConversation = Effect.fn("SessionEngine.startInConversation")(function* (input: {
     readonly session: Session;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string;
     readonly conversation: {
       readonly harness: ConversationHarness;
@@ -5636,7 +5635,7 @@ const build = Effect.gen(function* () {
    */
   const bringRepositoryIn = Effect.fnUntraced(function* (
     session: Session,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
     row: SessionRepositoryRow,
     originUrl: string,
   ) {
@@ -5647,7 +5646,7 @@ const build = Effect.gen(function* () {
       baseSha: row.baseSha,
     });
     const result = yield* sealant
-      .exec(workspace, ["sh", "-c", script])
+      .exec(workspace.id, ["sh", "-c", script])
       .pipe(
         Effect.catch((error) =>
           Effect.succeed({ exitCode: -1, stdout: "", stderr: error.message }),
@@ -5844,14 +5843,17 @@ const build = Effect.gen(function* () {
    * outside the captured root): relink every repository that is there and mark the ones
    * that are not `missing`, so the record says what the workspace holds.
    */
-  const relinkRepositories = Effect.fnUntraced(function* (session: Session, workspace: Workspace) {
+  const relinkRepositories = Effect.fnUntraced(function* (
+    session: Session,
+    workspace: WorkspaceRef,
+  ) {
     // Every row: an add the server did not see end (a restart between the clone and the
     // row's `ready`) is settled by what the workspace holds, never left `adding` for good, and
     // a `failed` row whose files and ready mark are there after all (the clone's answer was
     // lost, not the clone) comes back as `ready`.
     const rows = yield* sessionRepositories.listForSession(session.id);
     if (rows.length === 0) return rows;
-    const result = yield* sealant.exec(workspace, [
+    const result = yield* sealant.exec(workspace.id, [
       "sh",
       "-c",
       repositoryRelinkScript(rows.map((row) => row.name)),
@@ -5994,20 +5996,11 @@ const build = Effect.gen(function* () {
     if (yield* workspaceFinalFlushed(session.worktreeId, workspaceId)) {
       return yield* new SessionNotLiveError({ sessionId: session.id });
     }
-    const workspace = yield* sealant.getWorkspace(workspaceId);
-    const status = yield* Effect.tryPromise({
-      try: () => workspace.status(),
-      catch: (cause) =>
-        new SealantPlatformError({
-          code: "workspace_status_failed",
-          status: null,
-          message: "Could not observe the session workspace status.",
-          cause,
-        }),
-    });
+    const status = yield* sealant.workspaceStatus(workspaceId);
     if (!workspaceIsLive(status)) {
       return yield* new SessionNotLiveError({ sessionId: session.id });
     }
+    const workspace: WorkspaceRef = { id: workspaceId };
     return workspace;
   });
 
@@ -6081,7 +6074,7 @@ const build = Effect.gen(function* () {
    */
   const releaseIdleLogins = (
     workspaceId: SealantWorkspaceId,
-    workspace: Workspace,
+    workspace: WorkspaceRef,
   ): Effect.Effect<void> =>
     layoutSteps.holdsReleasable(workspaceId)
       ? layoutSteps

@@ -8,7 +8,12 @@ import {
   SessionProcessId,
 } from "@mend/domain";
 import { AgentTurn, MessageInput, type SendMessageInput } from "@mend/domain/workbench";
-import { SealantClient, SealantPlatformError, sealantRequestPriority } from "@mend/sealant";
+import {
+  currentSealantRequestPriority,
+  facadeRequestPriority,
+  SealantClient,
+  SealantPlatformError,
+} from "@mend/sealant";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
@@ -33,8 +38,14 @@ const exhausted = () =>
     message: "normal owner allowance exhausted",
     cause: null,
   });
-const reserve = Effect.suspend(() =>
-  sealantRequestPriority() === "interactive" ? Effect.void : Effect.fail(exhausted()),
+/** sealant's reserve: only an interactive request gets through once the normal allowance is spent. */
+const reserve = Effect.flatMap(currentSealantRequestPriority, (priority) =>
+  priority === "interactive" ? Effect.void : Effect.fail(exhausted()),
+);
+
+/** The priority a facade request goes at: its provider asked now, else the level in context. */
+const facadePriorityNow = Effect.map(facadeRequestPriority, (source) =>
+  typeof source === "function" ? source() : (source ?? "normal"),
 );
 
 describe("person workflows with normal owner allowance exhausted", () => {
@@ -52,7 +63,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
               Effect.gen(function* () {
                 for (const [index, gate] of release.entries()) {
                   yield* Deferred.await(gate);
-                  readings.push(sealantRequestPriority());
+                  // The decoded record is read on a facade, which asks the provider each request.
+                  readings.push(yield* facadePriorityNow);
                   const ready = observed[index];
                   if (ready !== undefined) yield* Deferred.succeed(ready, undefined);
                 }
@@ -114,7 +126,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
   );
 
   it.effect(
-    "Stop reaches both lookups and closes the process; concurrent reads remain refused",
+    "Stop closes the process at the person's priority; concurrent reads remain refused",
     () => {
       let spent = false;
       const closed: string[] = [];
@@ -123,22 +135,14 @@ describe("person workflows with normal owner allowance exhausted", () => {
         SealantClient,
         Effect.map(SealantClient, (client) => ({
           ...client,
-          getWorkspace: (id) =>
+          workspaceStatus: (id) =>
             Effect.suspend(() => (spent ? reserve : Effect.void)).pipe(
-              Effect.andThen(client.getWorkspace(id)),
+              Effect.andThen(client.workspaceStatus(id)),
             ),
-          getSession: (workspace, id) =>
+          closeSession: (workspaceId, id) =>
             Effect.suspend(() => (spent ? reserve : Effect.void)).pipe(
-              Effect.andThen(client.getSession(workspace, id)),
-              Effect.map((pty) => ({
-                ...pty,
-                close: async () => {
-                  await Promise.resolve();
-                  if (sealantRequestPriority() !== "interactive") throw exhausted();
-                  await pty.close();
-                  closed.push(id);
-                },
-              })),
+              Effect.andThen(client.closeSession(workspaceId, id)),
+              Effect.tap(() => Effect.sync(() => closed.push(id))),
             ),
         })),
       ).pipe(Layer.provide(base));
@@ -200,19 +204,9 @@ describe("person workflows with normal owner allowance exhausted", () => {
       const opened = Deferred.makeUnsafe<void>();
       const reconnect = Deferred.makeUnsafe<void>();
       const reconnected = Deferred.makeUnsafe<void>();
-      // A retained public facade handle starts its own Promise runtime, as the SDK does.
+      // What reaches the provider goes at the priority of the fiber that sends it.
       const deliver = (words: string) =>
-        Effect.tryPromise({
-          try: () =>
-            Effect.runPromise(
-              Effect.promise(async () => {
-                await Promise.resolve();
-                if (sealantRequestPriority() !== "interactive") throw exhausted();
-                delivered.push(words);
-              }),
-            ),
-          catch: exhausted,
-        });
+        reserve.pipe(Effect.andThen(Effect.sync(() => delivered.push(words))), Effect.asVoid);
       let startRecord: Effect.Effect<void> = Effect.void;
       const host = Layer.effect(
         ProtocolHost,
@@ -260,19 +254,14 @@ describe("person workflows with normal owner allowance exhausted", () => {
             startRecord = engine
               .detach(
                 Stream.runDrain(
-                  Stream.fromAsyncIterable(
-                    {
-                      async *[Symbol.asyncIterator]() {
-                        streamPriorities.push(sealantRequestPriority());
-                        Effect.runSync(Deferred.succeed(opened, undefined));
-                        yield "opened";
-                        await Effect.runPromise(Deferred.await(reconnect));
-                        streamPriorities.push(sealantRequestPriority());
-                        Effect.runSync(Deferred.succeed(reconnected, undefined));
-                        yield "reconnected";
-                      },
-                    },
-                    exhausted,
+                  Stream.fromEffect(
+                    Effect.gen(function* () {
+                      streamPriorities.push(yield* currentSealantRequestPriority);
+                      yield* Deferred.succeed(opened, undefined);
+                      yield* Deferred.await(reconnect);
+                      streamPriorities.push(yield* currentSealantRequestPriority);
+                      yield* Deferred.succeed(reconnected, undefined);
+                    }),
                   ),
                 ),
               )
@@ -309,7 +298,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
 });
 
 const platformRead = (platform: Layer.Layer<SealantClient>) =>
-  Effect.flatMap(SealantClient, (client) => client.getWorkspace("workspace-1")).pipe(
+  Effect.flatMap(SealantClient, (client) => client.workspaceStatus("workspace-1")).pipe(
     Effect.result,
     Effect.provide(platform),
   );

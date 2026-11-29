@@ -4,9 +4,14 @@ import * as path from "node:path";
 import { SessionProcessesRepo } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
-import { SealantClients, type SealantClientShape, type SealantPlatformError } from "@mend/sealant";
+import {
+  SealantClients,
+  type SealantClientShape,
+  type SealantPlatformError,
+  type WorkspaceRef,
+} from "@mend/sealant";
 import { StoreConfig } from "@mend/store";
-import { opencode, type Workspace } from "@sealant/sdk";
+import { opencode } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 
 import { gh } from "./gh.ts";
@@ -71,16 +76,16 @@ export const PullRequestWorkspacesLive: Layer.Layer<
     const config = yield* StoreConfig;
 
     const execIn =
-      (client: SealantClientShape, workspace: Workspace): PullRequestWorkspace["exec"] =>
+      (client: SealantClientShape, workspace: WorkspaceRef): PullRequestWorkspace["exec"] =>
       (argv) =>
-        client.exec(workspace, argv).pipe(
+        client.exec(workspace.id, argv).pipe(
           Effect.map(({ exitCode, stdout, stderr }) => ({ exitCode, stdout, stderr })),
           Effect.mapError(platformFailure("workspace exec")),
         );
 
     const checked = (
       client: SealantClientShape,
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       kind: PullRequestWorkspace["kind"],
     ) =>
       Effect.gen(function* () {
@@ -113,15 +118,16 @@ export const PullRequestWorkspacesLive: Layer.Layer<
           .toSorted((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
           .at(-1);
         if (live === undefined) return null;
-        return yield* client
-          .getWorkspace(live.sealantWorkspaceId)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logInfo(
-                "landing: the session's workspace could not be reached · using a short-lived one",
-              ).pipe(Effect.annotateLogs({ sessionId, error: error.message }), Effect.as(null)),
-            ),
-          );
+        // Read as the change owner: a workspace that is not theirs is one sealant does not know.
+        const workspace: WorkspaceRef = { id: live.sealantWorkspaceId };
+        return yield* client.workspaceStatus(live.sealantWorkspaceId).pipe(
+          Effect.as(workspace),
+          Effect.catch((error) =>
+            Effect.logInfo(
+              "landing: the session's workspace could not be reached · using a short-lived one",
+            ).pipe(Effect.annotateLogs({ sessionId, error: error.message }), Effect.as(null)),
+          ),
+        );
       });
 
     const shortLived = <A, E>(
@@ -150,7 +156,7 @@ export const PullRequestWorkspacesLive: Layer.Layer<
               .pipe(Effect.mapError(createFailure)),
             (created) =>
               client
-                .stopWorkspace(created)
+                .stopWorkspace(created.id)
                 .pipe(
                   Effect.catch((error) =>
                     Effect.logWarning(

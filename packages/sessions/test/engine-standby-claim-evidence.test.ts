@@ -1,9 +1,9 @@
 import { type SessionId } from "@mend/domain";
 import { HotWorkspace, Project } from "@mend/domain/workbench";
-import { SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, Workspace, WorkspaceCaptureStatus } from "@sealant/sdk";
+import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Clock, Duration, Effect, Queue } from "effect";
 import { describe, expect } from "vitest";
 
@@ -136,7 +136,7 @@ const run = (scenario: Scenario) =>
         before,
       );
     });
-    const replan = (_workspace: Workspace) =>
+    const replan = (_workspace: WorkspaceRef) =>
       Effect.gen(function* () {
         if (executor === null) throw new Error("no executor to replan");
         if (scenario.read === "before-replan") yield* readStatus;

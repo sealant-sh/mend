@@ -1390,15 +1390,9 @@ describe("SessionEngine", () => {
       SealantClient,
       Effect.map(SealantClient, (client) => ({
         ...client,
-        getSession: (workspace, ptyId) =>
-          client.getSession(workspace, ptyId).pipe(
-            Effect.map((pty) => ({
-              ...pty,
-              close: () => {
-                log.push(`close ${pty.id}`);
-                return pty.close();
-              },
-            })),
+        closeSession: (workspaceId, ptyId) =>
+          Effect.sync(() => log.push(`close ${ptyId}`)).pipe(
+            Effect.andThen(client.closeSession(workspaceId, ptyId)),
           ),
       })),
     ).pipe(Layer.provide(sealantLaunchLayer(created)));
@@ -1574,12 +1568,10 @@ describe("SessionEngine", () => {
               .pipe(
                 Effect.map((workspace) => ({ ...workspace, id: `workspace-${++nextWorkspace}` })),
               ),
-          getWorkspace: (id) =>
-            platform.getWorkspace(id).pipe(Effect.map((workspace) => ({ ...workspace, id }))),
-          openSession: (workspace, argv, options) =>
+          openSession: (workspaceId, argv, options) =>
             platform
-              .openSession(workspace, argv, options)
-              .pipe(Effect.map((session) => ({ ...session, workspaceId: workspace.id }))),
+              .openSession(workspaceId, argv, options)
+              .pipe(Effect.map((session) => ({ ...session, workspaceId }))),
         })),
       ).pipe(Layer.provide(sealantLaunchLayer(created)));
       await withEngine(
@@ -1741,9 +1733,9 @@ describe("SessionEngine", () => {
           SealantClient,
           Effect.map(SealantClient, (inner) => ({
             ...inner,
-            getSession: (workspace, ptyId) =>
+            sessionStatus: (workspaceId, ptyId) =>
               Effect.suspend(() => {
-                if (!servicePty(ptyId)) return inner.getSession(workspace, ptyId);
+                if (!servicePty(ptyId)) return inner.sessionStatus(workspaceId, ptyId);
                 const refused = serviceLookups.length === 0;
                 serviceLookups.push(refused ? "refused" : "answered");
                 return refused
@@ -1755,7 +1747,7 @@ describe("SessionEngine", () => {
                         cause: null,
                       }),
                     )
-                  : inner.getSession(workspace, ptyId);
+                  : inner.sessionStatus(workspaceId, ptyId);
               }),
           })),
         ).pipe(Layer.provide(layer));

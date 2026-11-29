@@ -5,7 +5,6 @@ import type * as Scope from "effect/Scope";
 import { toPlatformError } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import type { SealantPlatformError } from "./errors.ts";
-import { sealantRequestPriority } from "./request-priority.ts";
 
 /** Caller-only services deliberately have no workspace-link capability. */
 export interface CallerService {
@@ -45,7 +44,6 @@ const make: Effect.Effect<CallerServices["Service"], never, SealantEnv | Scope.S
         () =>
           new Sealant({
             baseUrl: env.baseUrl,
-            requestPriority: sealantRequestPriority,
             ...Option.match(env.serviceKey, {
               onNone: () => ({}),
               onSome: (key) => ({ apiKey: Redacted.value(key) }),

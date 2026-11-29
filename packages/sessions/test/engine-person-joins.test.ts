@@ -181,7 +181,7 @@ const joinByAnotherPersonEffect = (
             Effect.tap(() =>
               Effect.sync(() => {
                 // A wrong lease decision must still acknowledge and reach the original state assertions.
-                if (workspace.id === joinedWorkspace)
+                if (workspace === joinedWorkspace)
                   for (const sessionId of tails.keys()) noteDecision(sessionId);
                 Queue.offerUnsafe(changed, undefined);
               }),
@@ -391,20 +391,19 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
       Effect.gen(function* () {
         const agent = joinedAgentOf(world, join.joined);
         expected = agent.ptyId;
-        // apps/api/src/routes/tty.ts: the workspace, then the PTY, as the session's owner (the
-        // joiner); the client asks as the workspace's creator.
-        const pty = yield* join.platform.getWorkspace(agent.workspaceId).pipe(
-          Effect.flatMap((workspace) => join.platform.getSession(workspace, agent.ptyId)),
-          asSealantUser(MARIA),
-        );
-        attached = pty.id;
+        // apps/api/src/routes/tty.ts: the PTY by its id in its workspace, as the session's owner
+        // (the joiner); the client asks as the workspace's creator.
+        const pty = yield* join.platform
+          .sessionStatus(agent.workspaceId, agent.ptyId)
+          .pipe(asSealantUser(MARIA));
+        attached = pty.sessionId;
       }),
     );
     expect(run.failure).toBeNull();
     expect(attached).not.toBeNull();
     expect(attached).toBe(expected);
     expect(run.seen).not.toContain(`${MARIA}:404`);
-    expect(run.calls).toContain("getSession user-fixture:found");
+    expect(run.calls).toContain("sessionStatus user-fixture:found");
   });
 
   it("a Service the joiner runs starts in the executor, and stops there", async () => {
@@ -558,14 +557,9 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
       Effect.gen(function* () {
         const agent = joinedAgentOf(world, join.joined);
         const exec = (as: string) =>
-          tell(
-            join.platform.getWorkspace(agent.workspaceId).pipe(
-              Effect.flatMap((workspace) => join.platform.exec(workspace, ["true"])),
-              asSealantUser(as),
-            ),
-          );
+          tell(join.platform.exec(agent.workspaceId, ["true"]).pipe(asSealantUser(as)));
         const lookup = (as: string) =>
-          tell(join.platform.getWorkspace(agent.workspaceId).pipe(asSealantUser(as)));
+          tell(join.platform.workspaceStatus(agent.workspaceId).pipe(asSealantUser(as)));
         // Removed from the organization: nothing more runs for her there.
         world.members.delete(MARIA);
         outcomes["shell"] = yield* engine

@@ -578,7 +578,7 @@ const openRecord = (id: RunId) =>
     const run = yield* runs.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
     if (run.sealantRunId === null) return { run, sdkRun: null };
     const sdkRun = yield* sealant
-      .getRun(run.sealantRunId)
+      .readRun(run.sealantRunId)
       .pipe(Effect.mapError(() => new NotFound({ id })));
     return { run, sdkRun };
   });
@@ -617,24 +617,8 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
           }
 
           // The SDK read surface backs the view; a read failure is shown, not hidden.
-          const record = yield* sealant.getRun(run.sealantRunId).pipe(
-            Effect.flatMap((sdkRun) =>
-              Effect.all({
-                commands: Effect.tryPromise({
-                  try: () => sdkRun.record.commands(),
-                  catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-                }),
-                transcript: Effect.tryPromise({
-                  try: () => sdkRun.record.transcript(),
-                  catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-                }),
-                loss: Effect.tryPromise({
-                  try: () => sdkRun.record.loss(),
-                  catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-                }),
-              }),
-            ),
-            Effect.mapError((error) => (typeof error === "string" ? error : error.message)),
+          const record = yield* sealant.recordAudit(run.sealantRunId).pipe(
+            Effect.mapError((error) => error.message),
             Effect.map(({ commands, transcript, loss }) => ({
               commands: commands.map(
                 (command) =>
@@ -682,7 +666,7 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
           if (sdkRun === null) return new TracePage({ entries: [], nextFrom: null });
 
           const from = query.from === undefined ? 0n : BigInt(query.from);
-          const entries = yield* sealant.recordTimeline(sdkRun, { from }).pipe(
+          const entries = yield* sealant.recordTimeline(sdkRun.id, { from }).pipe(
             Stream.take(TRACE_PAGE_SIZE + 1),
             Stream.runCollect,
             Effect.mapError(() => new NotFound({ id: params.id })),
@@ -715,7 +699,7 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
           const { sdkRun } = yield* openRecord(params.id);
           if (sdkRun === null) return [];
 
-          const events = yield* sealant.recordTimeline(sdkRun).pipe(
+          const events = yield* sealant.recordTimeline(sdkRun.id).pipe(
             Stream.take(SOURCE_SCAN_LIMIT),
             Stream.filter((entry) => SOURCE_KINDS.has(entry.kind)),
             Stream.runCollect,

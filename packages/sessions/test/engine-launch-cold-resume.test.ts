@@ -8,12 +8,12 @@ import * as path from "node:path";
 
 import { SessionId } from "@mend/domain";
 import { Project, Session, SkillWithFiles } from "@mend/domain/workbench";
-import { SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
 import { SessionEngine, secretFilesDeliveredExec } from "@mend/sessions";
 import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, Workspace, WorkspaceCaptureReplanned } from "@sealant/sdk";
+import type { CreateOptions, WorkspaceCaptureReplanned } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
@@ -241,7 +241,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
           let executor: SessionId | null = null;
           // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
           const flush = () => Effect.succeed(captureAnswer({ epoch: 2 }));
-          const replan = (workspace: Workspace) =>
+          const replan = (workspace: WorkspaceRef) =>
             Effect.gen(function* () {
               if (executor === null) throw new Error("no executor to replan");
               order.push("replan");

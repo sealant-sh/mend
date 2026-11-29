@@ -5,13 +5,19 @@ import {
   type WritableStreamDefaultController,
 } from "node:stream/web";
 
-import type { ForwardDestination } from "@mend/sealant";
-import { openBoundedForward, SealantClient, toPlatformError } from "@mend/sealant";
 import type {
-  BoundedWorkspaceForward,
-  BoundedWorkspaceForwardClose,
-  Workspace,
-} from "@sealant/sdk";
+  ForwardDestination,
+  SealantRequestPriority,
+  WorkspaceForwardTarget,
+  WorkspaceRef,
+} from "@mend/sealant";
+import {
+  currentSealantRequestPriority,
+  openBoundedForward,
+  SealantClient,
+  toPlatformError,
+} from "@mend/sealant";
+import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sealant/sdk";
 import { ForwardDialError, ForwardResetError } from "@sealant/sdk";
 import { Effect, Layer, Logger, References } from "effect";
 
@@ -206,31 +212,42 @@ export type DialScript = (
 /** Tallies of what the scripted SDK was asked. */
 export interface DialLedger {
   readonly lookups: number;
+  /** The priority each dial's target was read at: what every request of that dial goes at. */
+  readonly priorities: ReadonlyArray<SealantRequestPriority>;
   readonly dials: ReadonlyArray<ForwardDestination>;
 }
 
 /** A SealantClient whose forwards are scripted, through Mend's real seam (`openBoundedForward`). */
 export const scriptedSealant = (
   script: DialScript,
-  lookup: () => Effect.Effect<Workspace, ReturnType<typeof toPlatformError>> = () =>
+  lookup: () => Effect.Effect<WorkspaceRef, ReturnType<typeof toPlatformError>> = () =>
     Effect.succeed(fakeWorkspace("ws-1")),
 ) => {
   const dials: ForwardDestination[] = [];
-  const ledger = { lookups: 0, dials };
+  const priorities: SealantRequestPriority[] = [];
+  const ledger = { lookups: 0, dials, priorities };
   const layer = Layer.mock(SealantClient)({
-    getWorkspace: () =>
-      Effect.suspend(() => {
+    // The dial's one read of the workspace, then each forward it opens there.
+    forwardTarget: (workspaceId) =>
+      Effect.flatMap(currentSealantRequestPriority, (priority) => {
         ledger.lookups += 1;
+        priorities.push(priority);
         return lookup();
-      }),
-    openForward: (_workspace, _port, destination, options) =>
-      openBoundedForward(
-        (signal) => {
-          dials.push(destination);
-          return script(destination, signal);
-        },
-        options.signal,
-        toPlatformError,
+      }).pipe(
+        Effect.map(
+          (): WorkspaceForwardTarget => ({
+            workspaceId,
+            open: (_port, destination, options) =>
+              openBoundedForward(
+                (signal) => {
+                  dials.push(destination);
+                  return script(destination, signal);
+                },
+                options.signal,
+                toPlatformError,
+              ),
+          }),
+        ),
       ),
   });
   const read: DialLedger = ledger;

@@ -20,11 +20,12 @@ import {
   PersonLayoutPlatform,
   type PersonSessionOptions,
   SealantPlatformError,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, Workspace } from "@sealant/sdk";
+import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
@@ -952,7 +953,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               Effect.map(PersonLayoutPlatform, (inner) => ({
                 ...inner,
                 postCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.postCredentials>[1],
                 ) => {
                   posts.push({ onBehalfOf: input.onBehalfOf, logins: input.logins });
@@ -993,7 +994,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
                   Effect.map(PersonLayoutPlatform, (inner) => ({
                     ...inner,
                     postCredentials: (
-                      workspace: Workspace,
+                      workspace: WorkspaceRef,
                       input: Parameters<typeof inner.postCredentials>[1],
                     ) => {
                       posts.push({
@@ -1052,7 +1053,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               Effect.map(PersonLayoutPlatform, (inner) => ({
                 ...inner,
                 applyDotfiles: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.applyDotfiles>[1],
                 ) =>
                   input.user.name === JOINER
@@ -1154,7 +1155,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             Effect.map(PersonLayoutPlatform, (inner) => ({
               ...inner,
               deleteCredentials: (
-                workspace: Workspace,
+                workspace: WorkspaceRef,
                 input: Parameters<typeof inner.deleteCredentials>[1],
               ) =>
                 inner
@@ -1201,7 +1202,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               Effect.map(PersonLayoutPlatform, (inner) => ({
                 ...inner,
                 postCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.postCredentials>[1],
                 ) =>
                   input.onBehalfOf === MARIA
@@ -1210,7 +1211,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
                         .pipe(Effect.tap(() => Effect.sleep("400 millis")))
                     : inner.postCredentials(workspace, input),
                 deleteCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.deleteCredentials>[1],
                 ) =>
                   inner
@@ -1403,7 +1404,10 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         PersonLayoutPlatform,
         Effect.map(PersonLayoutPlatform, (inner) => ({
           ...inner,
-          applyDotfiles: (workspace: Workspace, input: Parameters<typeof inner.applyDotfiles>[1]) =>
+          applyDotfiles: (
+            workspace: WorkspaceRef,
+            input: Parameters<typeof inner.applyDotfiles>[1],
+          ) =>
             Effect.sync(() => applies.push(input.user.name)).pipe(
               Effect.andThen(Queue.offer(asked, undefined)),
               Effect.andThen(input.user.name === who ? Effect.sleep(delay) : Effect.void),
@@ -1531,7 +1535,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
                 ...inner,
                 // Her first write is answered late and leaves Claude out: that start is refused.
                 postCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.postCredentials>[1],
                 ) =>
                   input.onBehalfOf === MARIA && posts++ === 0
@@ -1669,7 +1673,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               Effect.map(PersonLayoutPlatform, (inner) => ({
                 ...inner,
                 postCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.postCredentials>[1],
                 ) =>
                   inner.postCredentials(workspace, input).pipe(

@@ -68,20 +68,17 @@ const principalPlatform = (
               return workspace;
             }),
           ),
-        getWorkspace: (workspaceId) =>
+        workspaceStatus: (workspaceId) =>
           asSomeone(
-            client.getWorkspace(workspaceId).pipe(
-              Effect.map((workspace) => ({
-                ...workspace,
-                status: async () => (control.stopped ? "stopped" : workspace.status()),
-              })),
-            ),
+            client
+              .workspaceStatus(workspaceId)
+              .pipe(Effect.map((status) => (control.stopped ? "stopped" : status))),
           ),
-        openSession: (workspace, argv, options) =>
+        openSession: (workspaceId, argv, options) =>
           asSomeone(
             Effect.andThen(
               Effect.sync(() => opened.push(argv)),
-              client.openSession(workspace, argv, options),
+              client.openSession(workspaceId, argv, options),
             ),
           ),
       };

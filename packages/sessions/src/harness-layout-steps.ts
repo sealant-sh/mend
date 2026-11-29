@@ -32,8 +32,9 @@ import {
   SealantPlatformError,
   type SealantClientShape,
   workspaceProcessUserObstacleOf,
+  type WorkspaceRef,
 } from "@mend/sealant";
-import type { Harness, Workspace, WorkspaceCredentialsOptions } from "@sealant/sdk";
+import type { Harness, WorkspaceCredentialsOptions } from "@sealant/sdk";
 import {
   Clock,
   Config,
@@ -655,7 +656,7 @@ export interface HarnessLayoutSteps {
     readonly layout: LaunchLayout;
     readonly launchId: string;
     readonly worktreeId: WorktreeId;
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly stdout: string;
     readonly fallback: {
       /**
@@ -723,7 +724,7 @@ export interface HarnessLayoutSteps {
    * as before.
    */
   readonly processAs: (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string | null;
     readonly accountId: string;
     /** The session the process belongs to: what its shim and helper name (`MEND_SESSION_ID`). */
@@ -772,7 +773,7 @@ export interface HarnessLayoutSteps {
    * Null in a shared executor; refused where `processAs` refuses.
    */
   readonly homeForWrite: (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string | null;
     readonly accountId: string;
     readonly sessionId: string;
@@ -800,7 +801,7 @@ export interface HarnessLayoutSteps {
    */
   readonly releaseIdle: (input: {
     readonly workspaceId: string;
-    readonly workspace: Effect.Effect<Workspace, SealantPlatformError>;
+    readonly workspace: Effect.Effect<WorkspaceRef, SealantPlatformError>;
     readonly live: Effect.Effect<ReadonlySet<string>>;
     /** Whose launch made the executor: their create-time home is never released. Null: unknown. */
     readonly launcher: Effect.Effect<string | null>;
@@ -811,7 +812,7 @@ export interface HarnessLayoutSteps {
    * fails.
    */
   readonly relogin: (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string | null;
     readonly accountId: string;
     readonly harness: string;
@@ -824,7 +825,7 @@ export interface HarnessLayoutSteps {
    * there is released, the launcher's create-time home excepted. Never fails.
    */
   readonly reconcileLogins: (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string;
     readonly launcher: string;
     /** Who has a live process there, read after sealant's homes are listed. */
@@ -1462,7 +1463,7 @@ export const makeHarnessLayoutSteps = (deps: {
   const sshResets = new Map<
     string,
     {
-      readonly workspace: Workspace;
+      readonly workspace: WorkspaceRef;
       readonly notify: (resolved: boolean) => Effect.Effect<void>;
       running: boolean;
       told: boolean;
@@ -1855,7 +1856,7 @@ export const makeHarnessLayoutSteps = (deps: {
    * the person's user and home exist (`processAs`).
    */
   const writeLogins = Effect.fn("HarnessLayoutSteps.writeLogins")(function* (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string | null;
     readonly identity: LinuxIdentity;
     readonly need: LoginNeed;
@@ -1970,7 +1971,7 @@ export const makeHarnessLayoutSteps = (deps: {
     // changes nothing in a home already made, and the token written into root's own directory.
     // Nothing of the person's is written by root.
     const result = yield* lockOf(homeKey(workspaceId, linuxHomeOf(identity))).withPermit(
-      sealant.exec(input.workspace, [
+      sealant.exec(input.workspace.id, [
         "sh",
         "-c",
         homeForWriteScript(identity, ticket, tokenFile, { harnessHome: deps.harnessHome }),
@@ -2062,7 +2063,7 @@ export const makeHarnessLayoutSteps = (deps: {
           /** One exec as root, confirmed only by its exit. */
           const homeExec = (script: string) =>
             Effect.gen(function* () {
-              const result = yield* sealant.exec(input.workspace, ["sh", "-c", script]);
+              const result = yield* sealant.exec(input.workspace.id, ["sh", "-c", script]);
               if (result.exitCode !== 0) {
                 return yield* new SealantPlatformError({
                   code: "person_user_not_made",
@@ -2160,7 +2161,7 @@ export const makeHarnessLayoutSteps = (deps: {
         // Another person's process starts in the worktree: what earlier processes left without
         // group write is repaired, off the critical path.
         yield* deps.fork(
-          sealant.exec(input.workspace, ["sh", "-c", worktreeRepairScript()]).pipe(
+          sealant.exec(input.workspace.id, ["sh", "-c", worktreeRepairScript()]).pipe(
             Effect.tap((result) =>
               Effect.logInfo("session engine: worktree repair · observed").pipe(
                 Effect.annotateLogs({
@@ -2207,7 +2208,7 @@ export const makeHarnessLayoutSteps = (deps: {
    * them, which sealant writes and removes, sealant#336), and their token.
    */
   const releaseHome = Effect.fnUntraced(function* (input: {
-    readonly workspace: Workspace;
+    readonly workspace: WorkspaceRef;
     readonly launchId: string | null;
     readonly home: string;
     readonly identity: LinuxIdentity | null;

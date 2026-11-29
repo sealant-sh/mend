@@ -738,19 +738,15 @@ const build = Effect.gen(function* () {
         const alive =
           workspaceId === null
             ? false
-            : yield* sealant.getWorkspace(workspaceId).pipe(
-                Effect.flatMap((workspace) =>
-                  Effect.promise(() => workspace.status()).pipe(
-                    Effect.tap((status) =>
-                      workspaceIsLive(status)
-                        ? sealant
-                            .expireWorkspace(workspace.id, WORKSPACE_TTL_SECONDS)
-                            .pipe(Effect.ignore)
-                        : Effect.void,
-                    ),
-                    Effect.map(workspaceIsLive),
-                  ),
+            : yield* sealant.workspaceStatus(workspaceId).pipe(
+                Effect.tap((status) =>
+                  workspaceIsLive(status)
+                    ? sealant
+                        .expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS)
+                        .pipe(Effect.ignore)
+                    : Effect.void,
                 ),
+                Effect.map(workspaceIsLive),
                 Effect.catch(() => Effect.succeed(false)),
                 Effect.catchDefect(() => Effect.succeed(false)),
                 asSealantUser(owner),
@@ -1086,8 +1082,7 @@ const build = Effect.gen(function* () {
     yield* Effect.forEach(
       [...held.entries()],
       ([workspaceId, ownerUserId]) =>
-        sealant.getWorkspace(workspaceId).pipe(
-          Effect.flatMap((workspace) => bindExecutorScope(workspace, "reported")),
+        bindExecutorScope({ id: workspaceId }, "reported").pipe(
           Effect.ignore,
           asSealantUser(ownerUserId),
         ),

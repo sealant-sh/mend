@@ -14,11 +14,12 @@ import {
   SealantClient,
   SealantPlatformError,
   SealantPrincipal,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, Workspace } from "@sealant/sdk";
+import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
@@ -513,7 +514,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       Effect.map(PersonLayoutPlatform, (inner) => ({
         ...inner,
         postCredentials: (
-          workspace: Workspace,
+          workspace: WorkspaceRef,
           input: Parameters<typeof inner.postCredentials>[1],
         ) =>
           input.onBehalfOf === MARIA

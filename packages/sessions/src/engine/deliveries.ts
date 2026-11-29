@@ -85,6 +85,7 @@ import {
   SealantPlatformError,
   SealantClient,
   PersonLayoutPlatform,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -95,7 +96,6 @@ import type {
   SecretCipher,
 } from "@mend/store";
 import { worktreePathOf, makeFsBlobStore } from "@mend/store";
-import { type Workspace } from "@sealant/sdk";
 import { Effect, Result, Schema, Duration, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../access-policy.ts";
@@ -542,7 +542,7 @@ const build = Effect.gen(function* () {
     operate: (
       execute: WorktreeGitExec,
       worktree: Worktree,
-      workspace: { readonly session: Session; readonly workspace: Workspace },
+      workspace: { readonly session: Session; readonly workspace: WorkspaceRef },
     ) => Effect.Effect<A, WorktreeGitRefused>,
   ): Effect.Effect<A, WorktreeGitRefused> =>
     Effect.gen(function* () {
@@ -602,7 +602,7 @@ const build = Effect.gen(function* () {
               (argv) =>
                 sealant
                   .exec(
-                    workspace,
+                    workspace.id,
                     withEnvArgv(person?.env ?? {}, argv),
                     person === null ? {} : { user: person.user },
                   )
@@ -758,7 +758,7 @@ const build = Effect.gen(function* () {
           Effect.ensuring(
             pack === null
               ? Effect.void
-              : sealant.exec(live.workspace, ["rm", "-f", pack]).pipe(Effect.ignore),
+              : sealant.exec(live.workspace.id, ["rm", "-f", pack]).pipe(Effect.ignore),
           ),
         );
         if (ran.exitCode !== 0)
@@ -919,7 +919,7 @@ const build = Effect.gen(function* () {
                   nativePaths: [...sourcePaths],
                   target: targetBoundary?.checkpointSha ?? null,
                   blobs,
-                  execute: (argv) => check().pipe(Effect.andThen(sealant.exec(workspace, argv))),
+                  execute: (argv) => check().pipe(Effect.andThen(sealant.exec(workspace.id, argv))),
                   placeRecovery: (files) =>
                     writeWorkspaceFiles(
                       session,
@@ -950,7 +950,7 @@ const build = Effect.gen(function* () {
                           "Mend has not observed this conversation's process exit. No replacement was published.",
                         );
                     }
-                    const observed = yield* sealant.exec(workspace, [
+                    const observed = yield* sealant.exec(workspace.id, [
                       "sh",
                       "-c",
                       conversationQuiescenceScript({
@@ -1244,7 +1244,7 @@ const build = Effect.gen(function* () {
                         bootstrap,
                       );
                       yield* check();
-                      const pipe = yield* sealant.openSession(workspace, argv, {
+                      const pipe = yield* sealant.openSession(workspace.id, argv, {
                         mode: "pipe",
                         cwd: "/workspace/repo",
                         ...(as === null ? {} : { user: as.user }),
@@ -1553,7 +1553,7 @@ const build = Effect.gen(function* () {
             }
             yield* recheck;
             const options = yield* stopOptionsFor(session.id, lookup.workspace);
-            const stopped = yield* sealant.stopWorkspace(lookup.workspace, options);
+            const stopped = yield* sealant.stopWorkspace(lookup.workspace.id, options);
             if (stopped.state !== "stopped")
               return yield* rollbackRefused(
                 "authority_uncertain",

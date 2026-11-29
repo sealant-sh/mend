@@ -178,7 +178,13 @@ import {
   type WorkspaceCreateFence,
   type LaunchedRuntime,
   type WorkspaceStopOptions,
+  type CreatedWorkspace,
+  type OpenedSession,
+  type PlatformRun,
+  type WorkspaceCaptureDrainReading,
+  type WorkspaceRef,
 } from "@mend/sealant";
+import { deadSealantClient } from "@mend/sealant/test-client";
 import {
   CaptureChannel,
   CaptureChannelLive,
@@ -241,10 +247,8 @@ import type {
   CreateOptions,
   InteractiveSession,
   InteractiveSessionStatus,
-  Run,
   SessionOptions,
   TimelineEntry,
-  Workspace,
   WorkspaceCaptureDrain,
   WorkspaceCaptureOwnerMap,
   WorkspaceCaptureReplanned,
@@ -308,48 +312,19 @@ export const networkConfigLayer = Layer.succeed(
 );
 
 export const sealantDeadLayer = Layer.succeed(SealantClient, {
-  createWorkspace: () => Effect.die("not in test"),
-  getWorkspace: () => Effect.die("not in test"),
+  ...deadSealantClient,
   // Some lifecycle tests only need supervision to remain attached while they inspect the index.
-  getRun: () => Effect.never,
-  recordCommands: () => Effect.die("not in test"),
-  recordScrollback: () => Effect.die("not in test"),
-  runHarness: () => Effect.die("not in test"),
-  startHarness: () => Effect.die("not in test"),
-  startHarnessInWorkspace: () => Effect.die("not in test"),
-  waitRun: () => Effect.die("not in test"),
-  openSession: () => Effect.die("not in test"),
-  forwardUdp: () => Effect.die("not in test"),
-  openForward: () => Effect.die("not in test"),
-  stopWorkspace: () => Effect.die("not in test"),
-  captureFlush: () => Effect.die("not in test"),
+  readRun: () => Effect.never,
   captureStatus: () => Effect.succeed(null),
   runtimeDeadline: () => Effect.succeed(null),
   bootedImage: () => Effect.succeed(null),
   runtimeResourceId: () => Effect.succeed(null),
   launchedRuntime: () => Effect.succeed("unknown" as const),
+  executorScope: () => Effect.succeed(null),
+  captureDrain: () => Effect.succeed({ kind: "none" as const }),
   findWorkspaceByKey: () => Effect.succeed({ kind: "unsupported" as const }),
   fenceWorkspaceCreate: () => Effect.succeed({ kind: "unsupported" as const }),
-  captureReplan: () => Effect.die("not in test"),
-  applyNetworkPolicy: () => Effect.die("not in test"),
-  revokeAccess: () => Effect.die("not in test"),
-  expireWorkspace: () => Effect.die("not in test"),
-  getSession: () => Effect.die("not in test"),
-  sessionOutput: () => Effect.die("not in test"),
-  sessionStatus: () => Effect.die("not in test"),
-  attachSession: () => Effect.die("not in test"),
-  sessionOutputStream: () => Stream.die("not in test"),
-  closeSession: () => Effect.die("not in test"),
-  execSync: () => Effect.die("not in test"),
-  exec: () => Effect.die("not in test"),
   bindWorkspace: () => Effect.succeed([]),
-  diffCommits: () => Effect.die("not in test"),
-  inferenceRespond: () => Effect.die("not in test"),
-  recordStream: () => Stream.fromEffect(Effect.die("not in test")),
-  recordTimeline: () => Stream.fromEffect(Effect.die("not in test")),
-  runChanges: () => Effect.die("not in test"),
-  connectionCheck: () => Effect.die("not in test"),
-  resolveWorkspacePackage: () => Effect.die("not in test"),
 });
 
 export const sessionPagesLayerOf = (
@@ -428,38 +403,12 @@ export const settingsLayer = (workspaceImage: WorkspaceImage = imageWithoutScree
     modify: () => Effect.die("not in test"),
   });
 
-/** The evidence side of a recorded exec — inert, only there to satisfy the SDK shape. */
-export const fakeExecRun: Run = {
+/** The run a recorded exec answers with: completed, exit 0. */
+export const fakeExecRun: PlatformRun = {
   id: "run-exec",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: async () => "" },
-  artifacts: { list: async () => [], get: async () => new Uint8Array() },
-  record: {
-    runId: "run-exec",
-    replay: async () => {
-      throw new Error("not in test");
-    },
-    commands: async () => [],
-    transcript: async () => "",
-    stream: async function* () {},
-    timeline: async function* () {},
-    scrollback: async function* () {},
-    loss: async () => {
-      throw new Error("not in test");
-    },
-    summary: async () => {
-      throw new Error("not in test");
-    },
-    fileTreeAt: async () => {
-      throw new Error("not in test");
-    },
-    processTreeAt: async () => {
-      throw new Error("not in test");
-    },
-  },
-  wait: async function () {
-    return this;
-  },
+  status: "completed",
+  exitCode: 0,
+  errorMessage: null,
 };
 
 /** Shared sealantLaunchLayer fixture for engine scenarios. */
@@ -489,7 +438,7 @@ export const sealantLaunchLayer = (
   openedOptions?: Array<SessionOptions | PersonSessionOptions>,
   createWorkspaceOverride?: (
     options: CreateOptions,
-  ) => Effect.Effect<Workspace, SealantPlatformError>,
+  ) => Effect.Effect<CreatedWorkspace, SealantPlatformError>,
   /** When provided, workspace execs succeed (exit 0, empty output) and land here. */
   execCalls?: ReadonlyArray<string>[],
   /** Every `bindWorkspace` subpath, so a test can assert capture mode binds nothing. */
@@ -544,7 +493,11 @@ export const sealantLaunchLayer = (
     /** What a running workspace's egress proxy answers `applyNetworkPolicy`; `enforced` unless said. */
     readonly networkPolicyEnforcement?: "enforced" | "pending" | "next-start";
     /** What `workspace.runtime()` answers: the executor's control scope and launch, say. */
-    readonly runtimeInfo?: () => Awaited<ReturnType<Workspace["runtime"]>>;
+    readonly runtimeInfo?: () => {
+      readonly controlScope?: string;
+      readonly launchId?: string;
+      readonly status?: string;
+    } | null;
     /** A faithful process hook: the harness writes through HOME after relocation. */
     readonly beforeOpen?: (argv: ReadonlyArray<string>) => void;
     /**
@@ -600,17 +553,17 @@ export const sealantLaunchLayer = (
     readonly closed?: Array<ReadonlyArray<string>>;
     /** Stands in for the executor's flush itself — what it ships and registers before answering. */
     readonly flush?: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
     ) => Effect.Effect<WorkspaceCaptureStatus, SealantPlatformError>;
     /**
      * Stands in for `capture.status()` (sealant's next SDK); absent answers null, as SDK 0.37.2's
      * seam does.
      */
     readonly captureStatus?: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
     ) => Effect.Effect<WorkspaceCaptureStatus | null, SealantPlatformError>;
     readonly replan?: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       options?: { readonly expectedOwnerMap: WorkspaceCaptureOwnerMap | null },
     ) => Effect.Effect<WorkspaceCaptureReplanned, SealantPlatformError>;
     /** The image digest the workspace booted; absent: the platform cannot say. */
@@ -640,7 +593,7 @@ export const sealantLaunchLayer = (
     /** A workspace lookup by id as an effect, asked first: undefined falls through. */
     readonly getWorkspaceEffect?: (
       id: string,
-    ) => Effect.Effect<Workspace, SealantPlatformError> | undefined;
+    ) => Effect.Effect<WorkspaceRef, SealantPlatformError> | undefined;
     readonly execEffect?: (
       argv: ReadonlyArray<string>,
       options?: PersonExecOptions,
@@ -656,7 +609,7 @@ export const sealantLaunchLayer = (
      */
     readonly record?: () => Stream.Stream<TimelineEntry, SealantPlatformError>;
     /** The run as the platform settles it once its record ends. */
-    readonly waitRun?: () => Effect.Effect<Run, SealantPlatformError>;
+    readonly waitRun?: () => Effect.Effect<PlatformRun, SealantPlatformError>;
     /** sealant's launch phase while the create gets ready (sealant#342); null: none reported. */
     readonly phase?: () => WorkspacePhase | null;
     /**
@@ -704,87 +657,40 @@ export const sealantLaunchLayer = (
   const initialPty = openPty();
   /** Stopped until the next create: the platform reports what it terminated. */
   let terminated = false;
-  const workspace: Workspace = {
-    id: "workspace-1",
-    name: "test workspace",
-    status: async () => captureOps?.status?.(terminated) ?? (terminated ? "stopped" : "ready"),
-    // The engine reads the deadline, the executor and the drain through the fake client below.
-    runtimeDeadline: async () => null,
-    runtime: async () => captureOps?.runtimeInfo?.() ?? null,
-    publication: async () => null,
-    processUser: async () => "supported",
-    sshAsRoot: async () => {},
-    applyNetworkPolicy: async () => {
-      throw new Error("not in test");
-    },
-    revokeAccess: async () => {
-      throw new Error("not in test");
-    },
-    networkPolicy: async () => {
-      throw new Error("not in test");
-    },
-    phase: async () => captureOps?.phase?.() ?? null,
-    launch: undefined,
-    recover: async () => {
-      throw new Error("not in test");
-    },
-    captureDrain: async () => captureOps?.captureDrain?.() ?? null,
-    ready: async function () {
-      return this;
-    },
-    harness: {
-      run: async () => new Promise(() => undefined),
-      start: async () => new Promise(() => undefined),
-      session: async () => initialPty,
-    },
-    exec: async () => new Promise(() => undefined),
-    execSync: async () => new Promise(() => undefined),
-    bind: async () => [],
-    capture: {
-      flush: async () => {
-        throw new Error("not in test");
-      },
-      status: async () => {
-        throw new Error("not in test");
-      },
-      replan: async () => {
-        throw new Error("not in test");
-      },
-    },
-    sessions: {
-      open: async (_argv, options) => {
-        if (options !== undefined) openedOptions?.push(options);
-        return openPty(options?.mode ?? "pty");
-      },
-      get: async (id) => ptys.get(id) ?? initialPty,
-      list: async () => [...ptys.values()],
-    },
-    events: async function* () {},
-    forward: async () => {
-      throw new Error("not in test");
-    },
-    // The engine stops through `stopWorkspace` below; the handle's own stop is not in test.
-    stop: async () => ({ state: "stopped" }),
-    restart: async function () {
-      return this;
-    },
-    expire: async () => undefined,
-    image: async () => null,
-    dotfiles: { apply: async () => new Promise(() => {}) },
-    credentials: {
-      put: async () => {
-        throw new Error("not in test");
-      },
-      release: async () => {
-        throw new Error("not in test");
-      },
-      list: async () => [],
-      prune: async () => {
-        throw new Error("not in test");
-      },
-    },
+  const workspace = { id: "workspace-1", name: "test workspace" } as const;
+  /** What the platform reports of the workspace now. */
+  const statusNow = (): WorkspaceStatus =>
+    captureOps?.status?.(terminated) ?? (terminated ? "stopped" : "ready");
+  /** A lookup by id, as sealant answers one: gone (404), unreachable (503), or the workspace. */
+  const lookUp = (id: string): Effect.Effect<WorkspaceRef, SealantPlatformError> =>
+    captureOps?.getWorkspaceEffect?.(id) ??
+    (rejectWorkspaceLookup()
+      ? Effect.fail(
+          new SealantPlatformError({
+            code: "WorkspaceNotFoundError",
+            status: 404,
+            message: "workspace not found",
+            cause: null,
+          }),
+        )
+      : captureOps?.unreachablePlatform?.() === true
+        ? Effect.fail(
+            new SealantPlatformError({
+              code: "control_plane_unavailable",
+              status: 503,
+              message: "the control plane did not answer",
+              cause: null,
+            }),
+          )
+        : Effect.succeed(workspace));
+  const drainReading = (): WorkspaceCaptureDrainReading => {
+    const drain = captureOps?.captureDrain?.() ?? null;
+    return drain === null
+      ? { kind: "none" }
+      : { kind: "drain", state: drain.state, retained: drain.retained !== undefined };
   };
   return Layer.succeed(SealantClient, {
+    ...deadSealantClient,
     createWorkspace: (options, launch) =>
       Effect.suspend(() => {
         created.push(options);
@@ -819,7 +725,7 @@ export const sealantLaunchLayer = (
             createWorkspaceOverride === undefined
               ? Effect.suspend(() => {
                   const rejected = rejectCredentials(options.credentials);
-                  if (rejected === false) return Effect.succeed(workspace);
+                  if (rejected === false) return Effect.succeed<CreatedWorkspace>(workspace);
                   return Effect.fail(
                     rejected === true
                       ? new SealantPlatformError({
@@ -835,35 +741,35 @@ export const sealantLaunchLayer = (
           ),
         );
       }),
-    bindWorkspace: (_workspace, options) =>
+    bindWorkspace: (_workspaceId, options) =>
       Effect.sync(() => {
         binds?.push(options.subpath);
         return [];
       }),
     // A rejected lookup is the platform positively saying the workspace is gone (404): what a
     // dead executor reads as. A sealant that does not answer at all is `unreachablePlatform` below.
-    getWorkspace: (id) =>
-      captureOps?.getWorkspaceEffect?.(id) ??
-      (rejectWorkspaceLookup()
-        ? Effect.fail(
-            new SealantPlatformError({
-              code: "WorkspaceNotFoundError",
-              status: 404,
-              message: "workspace not found",
-              cause: null,
-            }),
-          )
-        : captureOps?.unreachablePlatform?.() === true
-          ? Effect.fail(
-              new SealantPlatformError({
-                code: "control_plane_unavailable",
-                status: 503,
-                message: "the control plane did not answer",
-                cause: null,
-              }),
-            )
-          : Effect.succeed(workspace)),
-    getRun: (runId) =>
+    workspaceStatus: (id) => lookUp(id).pipe(Effect.map(statusNow)),
+    launchProgress: (id) =>
+      lookUp(id).pipe(
+        Effect.map(() => ({
+          phase: captureOps?.phase?.() ?? null,
+          runtimeReported: (captureOps?.runtimeInfo?.() ?? null) !== null,
+        })),
+      ),
+    workspaceProcessUser: () => Effect.succeed("supported" as const),
+    executorScope: () =>
+      Effect.sync(() => {
+        const runtime = captureOps?.runtimeInfo?.() ?? null;
+        return runtime?.controlScope === undefined || runtime.launchId === undefined
+          ? null
+          : {
+              controlScope: runtime.controlScope,
+              launchId: runtime.launchId,
+              retained: runtime.status === "retained",
+            };
+      }),
+    captureDrain: () => Effect.sync(drainReading),
+    readRun: (runId) =>
       captureOps?.timeline !== undefined
         ? Effect.succeed({ ...fakeExecRun, id: runId })
         : captureOps?.record === undefined
@@ -881,6 +787,7 @@ export const sealantLaunchLayer = (
           runId: pty.runId,
           ownerUserId: "usr_fixture",
           status: status.status,
+          ...(status.exitCode === undefined ? {} : { exitCode: status.exitCode }),
           argv: [],
           cols: 80,
           rows: 24,
@@ -892,16 +799,23 @@ export const sealantLaunchLayer = (
     // sequence asked for, writes sent to it.
     attachSession: (_workspaceId, id, options) =>
       pipeOf(ptys.get(id) ?? initialPty).attach(options?.fromSequence ?? 0n),
-    sessionOutputStream: () => Stream.die("not in test"),
+    // What the fake PTY printed, from its first line, as sealant's journal replays it.
+    sessionOutputStream: (_workspaceId, id) =>
+      Stream.fromAsyncIterable((ptys.get(id) ?? initialPty).output(), (cause) =>
+        cause instanceof SealantPlatformError
+          ? cause
+          : new SealantPlatformError({
+              code: "session_output_failed",
+              status: null,
+              message: String(cause),
+              cause,
+            }),
+      ),
+    writeSession: (_workspaceId, id, data) =>
+      Effect.promise(() => (ptys.get(id) ?? initialPty).send(data)),
     closeSession: (_workspaceId, id) => Effect.promise(() => (ptys.get(id) ?? initialPty).close()),
-    execSync: () => Effect.die("not in test"),
-    recordCommands: () => Effect.die("not in test"),
-    recordScrollback: () => Effect.die("not in test"),
-    runHarness: () => Effect.die("not in test"),
-    startHarness: () => Effect.die("not in test"),
-    startHarnessInWorkspace: () => Effect.die("not in test"),
     waitRun: () => captureOps?.waitRun?.() ?? Effect.die("not in test"),
-    openSession: (_workspace, argv, options) =>
+    openSession: (_workspaceId, argv, options) =>
       (captureOps?.aroundOpen?.(argv, options) ?? Effect.void).pipe(
         Effect.andThen(
           Effect.suspend(() =>
@@ -925,24 +839,28 @@ export const sealantLaunchLayer = (
                     captureOps?.ptyKeepsRunning?.(argv) === true,
                   );
                   argvOfPty.set(pty.id, argv);
-                  return pty;
+                  return {
+                    id: pty.id,
+                    workspaceId: pty.workspaceId,
+                    runId: pty.runId,
+                    mode: pty.mode,
+                  } satisfies OpenedSession;
                 }),
           ),
         ),
       ),
     forwardUdp: () => Effect.die("not in test"),
-    openForward: () => Effect.die("not in test"),
-    stopWorkspace: (target, options) =>
+    stopWorkspace: (targetId, options) =>
       (captureOps?.aroundStop?.() ?? Effect.void).pipe(
         Effect.andThen(
           Effect.sync(() => {
-            stopped?.push(target.id);
+            stopped?.push(targetId);
             captureOps?.stops?.push(options?.discardUnsaved === true ? "discard" : "drain");
             captureOps?.stopOptions?.push(options);
             const answer =
               captureOps?.stopAnswer?.(options?.discardUnsaved === true) ?? "requested";
             // A platform that keeps the workspace (its drain did not move) terminates nothing.
-            if (target.id === workspace.id && answer !== "kept") terminated = true;
+            if (targetId === workspace.id && answer !== "kept") terminated = true;
             // SDK 0.37.2: the stop is accepted and nothing more is said; the status says the rest.
             const retained = captureOps?.retained?.() ?? null;
             return {
@@ -956,8 +874,9 @@ export const sealantLaunchLayer = (
           }),
         ),
       ),
-    captureFlush: (target, kind) =>
+    captureFlush: (targetId, kind) =>
       Effect.gen(function* () {
+        const target = { id: targetId };
         captureOps?.flushed?.push(`flush:${target.id}`);
         captureOps?.flushKinds?.push(kind);
         const answer: WorkspaceCaptureStatus =
@@ -965,10 +884,10 @@ export const sealantLaunchLayer = (
         if (kind !== "final" || captureOps?.finalCompletion === "unreported") return answer;
         return { ...answer, ...finalCompletionOf(answer) };
       }),
-    captureStatus: (target) =>
+    captureStatus: (targetId) =>
       captureOps?.captureStatus === undefined
         ? Effect.succeed(null)
-        : captureOps.captureStatus(target),
+        : captureOps.captureStatus({ id: targetId }),
     runtimeDeadline: () => Effect.sync(() => captureOps?.runtimeDeadline?.() ?? null),
     bootedImage: () => Effect.sync(() => captureOps?.bootedImage?.() ?? null),
     runtimeResourceId: () => Effect.sync(() => captureOps?.resourceId?.() ?? null),
@@ -977,46 +896,45 @@ export const sealantLaunchLayer = (
       Effect.sync(() => captureOps?.findByKey?.(key) ?? { kind: "unsupported" as const }),
     fenceWorkspaceCreate: (key) =>
       Effect.sync(() => captureOps?.fenceCreate?.(key) ?? { kind: "unsupported" as const }),
-    captureReplan: (target, options) =>
+    captureReplan: (targetId, options) =>
       captureOps?.replan === undefined
         ? Effect.die("capture.replan not in this test world")
-        : captureOps.replan(target, options),
+        : captureOps.replan({ id: targetId }, options),
     expireWorkspace: renewWorkspace,
-    applyNetworkPolicy: (target, options) =>
+    applyNetworkPolicy: (targetId, options) =>
       Effect.sync(() => {
-        captureOps?.networkPolicyApplies?.push({ workspaceId: target.id, options });
+        captureOps?.networkPolicyApplies?.push({ workspaceId: targetId, options });
         return {
           policyHash: options.networkPolicy.policyHash,
           revocationWatermark: 0,
           enforcement: captureOps?.networkPolicyEnforcement ?? ("enforced" as const),
         };
       }),
-    revokeAccess: (target, options) =>
+    revokeAccess: (targetId, options) =>
       Effect.sync(() => {
-        captureOps?.accessRevokes?.push({ workspaceId: target.id, options });
+        captureOps?.accessRevokes?.push({ workspaceId: targetId, options });
         return {
           revocationWatermark: captureOps?.accessRevokes?.length ?? 1,
           enforcement: "enforced" as const,
         };
       }),
-    getSession: (_workspace, id) => Effect.succeed(ptys.get(id) ?? initialPty),
     // Typed failure, not a defect: the settle-path harvest must degrade
     // quietly and still reach the workspace reap.
-    exec: (_workspace, argv, options) =>
+    exec: (_workspaceId, argv, options) =>
       Effect.suspend(() => {
         execCalls?.push(argv);
         captureOps?.execUsers?.push(options?.user?.name ?? null);
         const effect = captureOps?.execEffect?.(argv, options);
         if (effect !== undefined) {
-          return effect.pipe(Effect.map((answer) => ({ ...answer, run: fakeExecRun })));
+          return effect.pipe(Effect.map((answer) => ({ ...answer, runId: fakeExecRun.id })));
         }
         const answered = captureOps?.exec?.(argv);
-        if (answered !== undefined) return Effect.succeed({ ...answered, run: fakeExecRun });
+        if (answered !== undefined) return Effect.succeed({ ...answered, runId: fakeExecRun.id });
         const script = argv[0] === "sh" && argv[1] === "-c" ? argv[2] : undefined;
         const relocation = captureOps?.relocation;
         if (script !== undefined && script.includes(HARNESS_HOME_MOUNT_PATH)) {
           if (relocation === undefined) {
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", run: fakeExecRun });
+            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", runId: fakeExecRun.id });
           }
           const request = created.at(-1);
           const source = request?.source;
@@ -1043,7 +961,7 @@ export const sealantLaunchLayer = (
               exitCode: result.status ?? 1,
               stdout: result.stdout,
               stderr: result.stderr,
-              run: fakeExecRun,
+              runId: fakeExecRun.id,
             };
           });
         }
@@ -1057,25 +975,25 @@ export const sealantLaunchLayer = (
           ).pipe(
             Effect.map((answer) => {
               pickedUpWrites.set(argv, answer.files);
-              return { exitCode: 0, stdout: "", stderr: "", run: fakeExecRun };
+              return { exitCode: 0, stdout: "", stderr: "", runId: fakeExecRun.id };
             }),
             Effect.catch((error) =>
               Effect.succeed({
                 exitCode: 3,
                 stdout: "",
                 stderr: `mend-write: ${error.message}\n`,
-                run: fakeExecRun,
+                runId: fakeExecRun.id,
               }),
             ),
           );
         }
         if (execCalls !== undefined) {
-          return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", run: fakeExecRun });
+          return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", runId: fakeExecRun.id });
         }
         // A test executor's home holds no record of delivered secret files: the read every launch
         // makes before the harness home relocation (`evictReservedSecretFiles`) finds none.
         if (argv.join(" ") === secretFilesDeliveredExec.join(" ")) {
-          return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", run: fakeExecRun });
+          return Effect.succeed({ exitCode: 0, stdout: "", stderr: "", runId: fakeExecRun.id });
         }
         return Effect.fail(
           new SealantPlatformError({
@@ -1089,10 +1007,10 @@ export const sealantLaunchLayer = (
     diffCommits: () => Effect.die("not in test"),
     inferenceRespond: () => Effect.die("not in test"),
     recordStream: () => captureOps?.record?.() ?? Stream.fromEffect(Effect.never),
-    recordTimeline: (run) =>
+    recordTimeline: (runId) =>
       captureOps?.timeline === undefined
         ? Stream.fromEffect(Effect.never)
-        : Stream.fromIterable(captureOps.timeline(run.id)),
+        : Stream.fromIterable(captureOps.timeline(runId)),
     runChanges: () => Effect.die("not in test"),
     connectionCheck: () => Effect.die("not in test"),
     resolveWorkspacePackage: () => Effect.die("not in test"),
@@ -4804,14 +4722,14 @@ const stampedAnswers = (
             const lease = [...memory.leases.values()].find(
               (held) =>
                 held.executorId !== null &&
-                (world.sessions.get(held.executorId)?.sealantWorkspaceId === target.id ||
-                  world.executorLaunches.get(held.executorId)?.workspaceId === target.id),
+                (world.sessions.get(held.executorId)?.sealantWorkspaceId === target ||
+                  world.executorLaunches.get(held.executorId)?.workspaceId === target),
             );
             // The launch the lease is bound to, else the one Mend recorded with this workspace.
             const launch =
               lease?.launchId ??
               [...world.executorLaunches.values()].find(
-                (recorded) => recorded.workspaceId === target.id,
+                (recorded) => recorded.workspaceId === target,
               )?.launchId ??
               null;
             if (lease === undefined || launch === null) return answer;

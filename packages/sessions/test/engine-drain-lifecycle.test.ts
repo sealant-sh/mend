@@ -23,7 +23,7 @@ import {
   WorkspaceHostUserNamespaces,
 } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, InteractiveSession, InteractiveSessionStatus } from "@sealant/sdk";
+import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Exit, Fiber, Layer, Logger, Queue } from "effect";
 import { describe, expect } from "vitest";
 
@@ -1185,31 +1185,26 @@ const slowCloses = (
       SealantClient,
       (client): SealantClientShape => ({
         ...client,
-        getSession: (workspace, sessionId) =>
-          client.getSession(workspace, sessionId).pipe(
-            Effect.map(
-              (pty): InteractiveSession => ({
-                ...pty,
-                close: async () => {
-                  await held();
-                  if (refused()) {
-                    throw new SealantPlatformError({
+        closeSession: (workspaceId, sessionId) =>
+          Effect.promise(held).pipe(
+            Effect.andThen(() =>
+              refused()
+                ? Effect.fail(
+                    new SealantPlatformError({
                       code: "control_plane_unavailable",
                       status: 503,
                       message: "the control plane did not answer",
                       cause: null,
-                    });
-                  }
-                  await pty.close();
-                },
-              }),
+                    }),
+                  )
+                : client.closeSession(workspaceId, sessionId),
             ),
           ),
       }),
     ),
   ).pipe(Layer.provide(inner));
 
-/** `inner`, whose PTY lookups pass `step` first: a close asked of the platform starts with one. */
+/** `inner`, whose PTY closes pass `step` first: a close asked of the platform starts there. */
 const heldPtyLookups = (
   inner: Layer.Layer<SealantClient>,
   step: Effect.Effect<void>,
@@ -1220,8 +1215,8 @@ const heldPtyLookups = (
       SealantClient,
       (client): SealantClientShape => ({
         ...client,
-        getSession: (workspace, sessionId) =>
-          step.pipe(Effect.andThen(client.getSession(workspace, sessionId))),
+        closeSession: (workspaceId, sessionId) =>
+          step.pipe(Effect.andThen(client.closeSession(workspaceId, sessionId))),
       }),
     ),
   ).pipe(Layer.provide(inner));

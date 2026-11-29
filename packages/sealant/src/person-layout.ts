@@ -3,7 +3,6 @@ import type {
   CreateOptions,
   Harness,
   SessionOptions,
-  Workspace,
   WorkspaceCaptureOwnerMap,
   WorkspaceCredentialPlacementReceipt,
   WorkspaceCredentialSkip,
@@ -14,6 +13,7 @@ import type {
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
+import type { WorkspaceRef } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
 
 /**
@@ -214,14 +214,14 @@ export class PersonLayoutPlatform extends Context.Service<
      * caller retries. Until then the gateway refuses the launcher's SSH sessions, never runs them
      * as root.
      */
-    readonly sshAsRoot: (workspace: Workspace) => Effect.Effect<boolean>;
+    readonly sshAsRoot: (workspace: WorkspaceRef) => Effect.Effect<boolean>;
     /**
      * The workspace's own answer to whether its processes can start as a person
      * (`workspace.processUser()`, sealant#343): `supported` only when the sealantd of the image it
      * booted reports `exec.user`. A person launch runs only on `supported` (decision 1).
      */
     readonly workspaceProcessUser: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
     ) => Effect.Effect<WorkspaceProcessUserCapability>;
     /**
      * `applyDotfiles` works: a person's dotfiles can be applied as them into their home. Where it
@@ -257,7 +257,7 @@ export class PersonLayoutPlatform extends Context.Service<
      * provider, from sealant's receipts (docs/adr/0018).
      */
     readonly postCredentials: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       input: {
         readonly onBehalfOf: string;
         readonly home: string;
@@ -271,7 +271,7 @@ export class PersonLayoutPlatform extends Context.Service<
     >;
     /** `DELETE /v1/workspaces/:id/credentials { home }`: the files and the record removed. */
     readonly deleteCredentials: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       input: { readonly home: string },
     ) => Effect.Effect<void, SealantPlatformError>;
     readonly loginOf: (accountId: string, provider: LoginProvider) => Effect.Effect<PersonLogin>;
@@ -285,7 +285,7 @@ export class PersonLayoutPlatform extends Context.Service<
     readonly sealantUserOf: (accountId: string) => Effect.Effect<string, SealantPlatformError>;
     /** `GET /v1/workspaces/:id/credentials`: the homes of the running executor. */
     readonly listCredentials: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
     ) => Effect.Effect<ReadonlyArray<HeldHome>, SealantPlatformError>;
     /**
      * sealantd's dotfiles applier through sealant's verb (`workspace.dotfiles.apply`, decision 11):
@@ -297,7 +297,7 @@ export class PersonLayoutPlatform extends Context.Service<
      * `workspace-not-running`, or `dotfiles_failed` with the daemon's words).
      */
     readonly applyDotfiles: (
-      workspace: Workspace,
+      workspace: WorkspaceRef,
       input: {
         /** The Mend account whose dotfiles these are. */
         readonly onBehalfOf: string;

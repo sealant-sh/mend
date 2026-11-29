@@ -35,6 +35,7 @@ import {
   type PersonSessionOptions,
   SealantClient,
   SealantPlatformError,
+  type WorkspaceRef,
 } from "@mend/sealant";
 import {
   NoLiveAgent,
@@ -46,7 +47,7 @@ import {
   WorkspaceHostUserNamespaces,
 } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, SessionOptions, Workspace } from "@sealant/sdk";
+import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Queue, Schema } from "effect";
 import { describe, expect } from "vitest";
 
@@ -946,14 +947,14 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       SealantClient,
       Effect.map(SealantClient, (client) => ({
         ...client,
-        getSession: (workspace, id) =>
-          client.getSession(workspace, id).pipe(
-            Effect.map((pty) => ({
-              ...pty,
-              close: async () => {
-                throw new Error("the platform did not close it");
-              },
-            })),
+        closeSession: () =>
+          Effect.fail(
+            new SealantPlatformError({
+              code: "pty_close_failed",
+              status: null,
+              message: "the platform did not close it",
+              cause: null,
+            }),
           ),
       })),
     ).pipe(Layer.provide(base));
@@ -1494,7 +1495,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             Effect.map(PersonLayoutPlatform, (inner) => ({
               ...inner,
               postCredentials: (
-                workspace: Workspace,
+                workspace: WorkspaceRef,
                 input: Parameters<typeof inner.postCredentials>[1],
               ) => {
                 posts.push({
@@ -1841,7 +1842,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
                 ...inner,
                 // Maria's login goes into the conversation's home once Alice's process has ended.
                 postCredentials: (
-                  workspace: Workspace,
+                  workspace: WorkspaceRef,
                   input: Parameters<typeof inner.postCredentials>[1],
                 ) =>
                   input.onBehalfOf === MARIA && input.home.startsWith("/run/mend/conv/")

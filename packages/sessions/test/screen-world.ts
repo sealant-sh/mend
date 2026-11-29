@@ -5,11 +5,14 @@ import { WritableStream } from "node:stream/web";
 import { ScreensRepo } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import {
+  currentSealantRequestPriority,
   type ForwardDestination,
   openBoundedForward,
   SealantClient,
   SealantPrincipal,
   type SealantPrincipalValue,
+  type SealantRequestPriority,
+  type WorkspaceForwardTarget,
   toPlatformError,
 } from "@mend/sealant";
 import type { BoundedWorkspaceForward } from "@sealant/sdk";
@@ -17,7 +20,6 @@ import { Effect, Layer, Redacted } from "effect";
 
 import { type ScreenPasswords, makeScreenPasswords } from "../src/screen/passwords.ts";
 import { ScreenHost } from "../src/screen/screen-host.ts";
-import { fakeWorkspace } from "./fake-workspace.ts";
 import { XVNC_PASSWORD } from "./xvnc.ts";
 
 export const OWNER = "alice";
@@ -43,6 +45,8 @@ export interface Dial {
   readonly port: number;
   readonly destination: ForwardDestination;
   readonly as: SealantPrincipalValue;
+  /** The priority the dial's requests go at. */
+  readonly priority: SealantRequestPriority;
 }
 
 /** One connection to Xvnc, and where its dial asked to go. */
@@ -144,20 +148,24 @@ const tcpForward = (world: ScreenWorld, destination: ForwardDestination) =>
 /** The fake SDK: every forward is a TCP connection to the test's Xvnc. */
 export const screenSealantLayer = (world: ScreenWorld) =>
   Layer.mock(SealantClient)({
-    getWorkspace: () => Effect.succeed(fakeWorkspace("ws-1")),
-    openForward: (_workspace, port, destination, options) =>
+    forwardTarget: (workspaceId) =>
       Effect.gen(function* () {
         const as = yield* SealantPrincipal;
-        return yield* openBoundedForward(
-          () => {
-            const dial = { port, destination, as };
-            world.dials.push(dial);
-            world.onDial?.(dial);
-            return tcpForward(world, destination);
-          },
-          options.signal,
-          toPlatformError,
-        );
+        const priority = yield* currentSealantRequestPriority;
+        return {
+          workspaceId,
+          open: (port, destination, options) =>
+            openBoundedForward(
+              () => {
+                const dial = { port, destination, as, priority };
+                world.dials.push(dial);
+                world.onDial?.(dial);
+                return tcpForward(world, destination);
+              },
+              options.signal,
+              toPlatformError,
+            ),
+        } satisfies WorkspaceForwardTarget;
       }),
   });
 

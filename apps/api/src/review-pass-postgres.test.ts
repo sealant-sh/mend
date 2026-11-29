@@ -15,10 +15,9 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { ChangeId } from "@mend/domain";
 import { InferenceProvider, TourComposer } from "@mend/inference";
-import { SealantClient } from "@mend/sealant";
+import { type PlatformRun, SealantClient } from "@mend/sealant";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type { Run as SdkRun } from "@sealant/sdk";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Redacted, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect } from "vitest";
@@ -62,34 +61,11 @@ const withInference = (
     ),
   );
 
-const unused = async (): Promise<never> => {
-  throw new Error("unexpected SDK operation");
-};
-const recordedRun: SdkRun = {
-  id: "tour-run",
-  result: { status: "completed", outcome: "completed", exitCode: 0 },
-  changes: { files: [], diff: unused },
-  artifacts: { list: unused, get: unused },
-  wait: unused,
-  record: {
-    runId: "tour-run",
-    replay: unused,
-    commands: unused,
-    transcript: unused,
-    timeline: () => {
-      throw new Error("use the SealantClient boundary");
-    },
-    stream: () => {
-      throw new Error("use the SealantClient boundary");
-    },
-    scrollback: () => {
-      throw new Error("use the SealantClient boundary");
-    },
-    loss: unused,
-    summary: unused,
-    fileTreeAt: unused,
-    processTreeAt: unused,
-  },
+const recordedRun: PlatformRun = {
+  id: "sealant-run-review",
+  status: "completed",
+  exitCode: 0,
+  errorMessage: null,
 };
 
 describe.skipIf(postgres.skip)("a tour through the worker and Postgres", () => {
@@ -182,7 +158,7 @@ describe.skipIf(postgres.skip)("a tour through the worker and Postgres", () => {
             };
           }).pipe(Effect.orDie),
         Layer.mock(SealantClient, {
-          getRun: () => Effect.succeed(recordedRun),
+          readRun: () => Effect.succeed(recordedRun),
           recordTimeline: () =>
             Stream.make({
               sequence: 17n,

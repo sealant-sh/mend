@@ -9,9 +9,8 @@ import {
   type IssueId,
   type Run,
 } from "@mend/domain";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import { asSealantUser, type PlatformRun, SealantClient } from "@mend/sealant";
 import { untraced } from "@mend/telemetry";
-import type { Run as SdkRun } from "@sealant/sdk";
 import { opencode } from "@sealant/sdk";
 import { Effect, Layer, Option, Stream } from "effect";
 
@@ -280,10 +279,10 @@ export const runStarterLayer = Layer.effect(
     const supervise = Effect.fnUntraced(function* (
       run: Run,
       issue: Issue,
-      sdkRun: SdkRun,
+      sdkRun: PlatformRun,
       from: bigint,
     ) {
-      yield* sealant.recordStream(sdkRun, { from }).pipe(
+      yield* sealant.recordStream(sdkRun.id, { from }).pipe(
         Stream.tap((entry) =>
           Effect.gen(function* () {
             yield* runs.saveLastSeenSequence(run.id, entry.sequence);
@@ -308,18 +307,14 @@ export const runStarterLayer = Layer.effect(
       );
 
       // Polls the run until it ends: untraced.
-      const settled = yield* sealant.waitRun(sdkRun).pipe(untraced);
-      if (settled.result.outcome === "completed") {
-        yield* runs.settle(run.id, "completed", settled.result.summary ?? null);
+      const settled = yield* sealant.waitRun(sdkRun.id).pipe(untraced);
+      if (settled.status === "completed") {
+        yield* runs.settle(run.id, "completed", null);
         yield* issues.markReview(issue.id).pipe(Effect.ignore);
         yield* afterCompleted(run, issue);
         return;
       }
-      yield* failRun(
-        run,
-        issue.id,
-        settled.result.summary ?? `harness exited with code ${settled.result.exitCode}`,
-      );
+      yield* failRun(run, issue.id, `harness exited with code ${settled.exitCode ?? -1}`);
     });
 
     /**
@@ -342,7 +337,7 @@ export const runStarterLayer = Layer.effect(
       const work = Effect.gen(function* () {
         // The creating handle is gone — start by workspace id (the re-fetched
         // facade handle carries no harness; see PLATFORM-FEEDBACK.md).
-        const sdkRun = yield* sealant.startHarnessInWorkspace(
+        const sdkRun = yield* sealant.startHarness(
           workspaceId,
           opencode(),
           verificationPrompt(issue),
@@ -365,12 +360,13 @@ export const runStarterLayer = Layer.effect(
 
     const launch = Effect.fnUntraced(function* (run: Run, issue: Issue) {
       const work = Effect.gen(function* () {
+        const harness = opencode();
         const workspace = yield* sealant.createWorkspace({
           repository: issue.repository,
-          harness: opencode(),
+          harness,
           name: `mend-${issue.id.slice(0, 8)}`,
         });
-        const sdkRun = yield* sealant.startHarness(workspace, initialPrompt(issue), {
+        const sdkRun = yield* sealant.startHarness(workspace.id, harness, initialPrompt(issue), {
           idempotencyKey: run.id,
         });
         yield* runs.setSealantIds(
@@ -402,7 +398,7 @@ export const runStarterLayer = Layer.effect(
         }
         const sealantRunId = run.sealantRunId;
         const work = Effect.gen(function* () {
-          const sdkRun = yield* sealant.getRun(sealantRunId);
+          const sdkRun = yield* sealant.readRun(sealantRunId);
           yield* supervise(run, issue.value, sdkRun, run.lastSeenSequence);
         }).pipe(
           Effect.catchTag("SealantPlatformError", (error) =>
@@ -460,7 +456,7 @@ export const runStarterLayer = Layer.effect(
       const promptText =
         kind === "follow-up" ? followUpPrompt(instruction) : routedVerificationPrompt(instruction);
       const work = Effect.gen(function* () {
-        const sdkRun = yield* sealant.startHarnessInWorkspace(workspaceId, opencode(), promptText);
+        const sdkRun = yield* sealant.startHarness(workspaceId, opencode(), promptText);
         yield* runs.setSealantIds(
           run.id,
           SealantRunId.make(sdkRun.id),

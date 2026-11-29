@@ -136,7 +136,7 @@ const make: Effect.Effect<
       const live = mount === undefined ? yield* liveWorkspace(worktreeId) : null;
       if (live === null) return yield* readWorktreeTables(reads, projectId, worktreeId);
       const read = yield* sealant
-        .exec(live.workspace, [
+        .exec(live.workspace.id, [
           "sh",
           "-c",
           WORKSPACE_RESOURCE_TABLE_SCRIPT,

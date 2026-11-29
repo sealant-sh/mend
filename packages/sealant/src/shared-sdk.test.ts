@@ -85,6 +85,28 @@ beforeAll(async () => {
       if (request.method === "POST" && url.pathname === "/v1/workspaces/ws-1/exec-sync") {
         return answer(200, execSyncWire(owner ?? "", `hello ${owner ?? ""}`));
       }
+      const run = /^\/v1\/runs\/([^/]+)(\/timeline)?$/.exec(url.pathname);
+      if (request.method === "GET" && run !== null && owner !== null) {
+        const runId = run[1] ?? "";
+        if (run[2] === undefined) return answer(200, { ...execSyncWire(owner, "").run, runId });
+        return answer(200, {
+          runId,
+          items: [
+            {
+              eventId: "ev-1",
+              sequence: "1",
+              captureMethod: 1,
+              confidence: 1,
+              occurredAt: at,
+              summary: "started",
+              kind: "processStarted",
+              processId: "p-1",
+              ref: { executable: "git", argCount: 1, args: [] },
+            },
+          ],
+          nextCursor: null,
+        });
+      }
       answer(404, { _tag: "WorkspaceNotFoundError", message: "not in test" });
     });
   });
@@ -155,6 +177,43 @@ describe("one shared SDK layer for every person", () => {
         "su-maria interactive /v1/workspaces/ws-1/exec-sync",
       ]);
     }).pipe(Effect.provide(platform())),
+  );
+
+  it.effect(
+    "builds a facade for each call it needs one for, as that call's owner and priority",
+    () =>
+      Effect.gen(function* () {
+        const sealant = yield* SealantClient;
+        // The decoded record is composed on the SDK's facade alone: one facade per call, never one
+        // kept per person, so whoever asks next is not answered as whoever asked first.
+        const commands = (userId: string, priority: "normal" | "interactive") =>
+          sealant
+            .recordCommands(`run-${userId}`)
+            .pipe(withSealantRequestPriority(priority), asSealantUser(userId));
+
+        const [maria, joao, mariaAgain] = yield* Effect.all(
+          [
+            commands("maria", "interactive"),
+            commands("joao", "normal"),
+            commands("maria", "normal"),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        for (const read of [maria, joao, mariaAgain]) {
+          expect(read.map((command) => command.executable)).toEqual(["git"]);
+        }
+        expect(
+          seen.map(({ path, owner, priority }) => `${owner} ${priority} ${path}`).toSorted(),
+        ).toEqual([
+          "su-joao normal /v1/runs/run-joao",
+          "su-joao normal /v1/runs/run-joao/timeline",
+          "su-maria interactive /v1/runs/run-maria",
+          "su-maria interactive /v1/runs/run-maria/timeline",
+          "su-maria normal /v1/runs/run-maria",
+          "su-maria normal /v1/runs/run-maria/timeline",
+        ]);
+      }).pipe(Effect.provide(platform())),
   );
 
   it.effect("refuses a call made for nobody before anything is sent", () =>

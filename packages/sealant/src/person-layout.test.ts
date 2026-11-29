@@ -17,7 +17,7 @@ import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
 import { ConnectedAccount } from "./accounts.ts";
-import { SealantClients } from "./client.ts";
+import { type PlatformRun, SealantClient, SealantClients, toPlatformError } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
 import {
   CONTROL_PLANE_UNREADABLE,
@@ -34,6 +34,7 @@ import {
   UNKNOWN_IMAGE_REPORT,
   withProcessUser,
 } from "./person-layout.ts";
+import { deadSealantClient } from "./test-client.ts";
 
 const user = {
   name: "m3kq7xj2a",
@@ -49,6 +50,69 @@ const unused = () => Effect.die("not in test");
 const never = async (): Promise<never> => {
   throw new Error("not in test");
 };
+
+/**
+ * What sealant answers for each workspace, by id: the fake handle a test last gave the platform
+ * (`held`). The platform reaches a workspace by its id alone, through `SealantClient`.
+ */
+const handles = new Map<string, Workspace>();
+/** The bootstraps a dotfiles apply started, by the run that records them. */
+const bootstraps = new Map<string, () => Promise<{ readonly exitCode: number }>>();
+
+const held = <W extends Workspace>(workspace: W): W => {
+  handles.set(workspace.id, workspace);
+  return workspace;
+};
+
+const handleOf = (workspaceId: string) =>
+  Effect.suspend(() => {
+    const workspace = handles.get(workspaceId);
+    return workspace === undefined
+      ? Effect.die(`no workspace ${workspaceId} in this test`)
+      : Effect.succeed(workspace);
+  });
+
+const answeredBy = <A>(workspaceId: string, run: (workspace: Workspace) => Promise<A>) =>
+  Effect.flatMap(handleOf(workspaceId), (workspace) =>
+    Effect.tryPromise({ try: () => run(workspace), catch: toPlatformError }),
+  );
+
+/** `SealantClient` answering each workspace verb from its held handle. */
+const handleClient = Layer.succeed(SealantClient, {
+  ...deadSealantClient,
+  sshAsRoot: (id) => answeredBy(id, (workspace) => workspace.sshAsRoot()),
+  workspaceProcessUser: (id) => answeredBy(id, (workspace) => workspace.processUser()),
+  putCredentials: (id, options) =>
+    answeredBy(id, (workspace) => workspace.credentials.put(options)),
+  releaseCredentials: (id, home) =>
+    answeredBy(id, (workspace) => workspace.credentials.release(home)),
+  listCredentials: (id) => answeredBy(id, (workspace) => workspace.credentials.list()),
+  applyDotfiles: (id, options) =>
+    answeredBy(id, async (workspace) => {
+      const applied = await workspace.dotfiles.apply(options);
+      const bootstrap = applied.bootstrap;
+      if (bootstrap !== null) bootstraps.set(applied.runId, () => bootstrap.wait());
+      return {
+        runId: applied.runId,
+        bootstrap: bootstrap === null ? null : { processId: bootstrap.processId },
+      };
+    }),
+  // The bootstrap's run settles when the bootstrap ends: completed with its exit code.
+  waitRun: (runId) =>
+    Effect.tryPromise({
+      try: async (): Promise<PlatformRun> => {
+        const wait = bootstraps.get(runId);
+        if (wait === undefined) throw new Error(`no bootstrap in run ${runId}`);
+        const ended = await wait();
+        return { id: runId, status: "completed", exitCode: ended.exitCode, errorMessage: null };
+      },
+      catch: toPlatformError,
+    }),
+});
+
+/** The live platform over `clients`, reaching workspaces through `handleClient`. */
+const liveOver = (clients: Layer.Layer<SealantClients>): Layer.Layer<PersonLayoutPlatform> =>
+  PersonLayoutPlatformLive.pipe(Layer.provide(Layer.merge(clients, handleClient)));
 
 /** A workspace whose credentials and dotfiles APIs record what they were asked. */
 const workspaceRecording = (
@@ -249,13 +313,13 @@ const put = (layer: Layer.Layer<SealantClients>, workspace: Workspace) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const platform = yield* PersonLayoutPlatform;
-      return yield* platform.postCredentials(workspace, {
+      return yield* platform.postCredentials(held(workspace), {
         onBehalfOf: "maria",
         home: "/home/mxyz2345a",
         logins: { claude: true, codex: true },
         partial: true,
       });
-    }).pipe(Effect.provide(PersonLayoutPlatformLive.pipe(Layer.provide(layer)))),
+    }).pipe(Effect.provide(liveOver(layer))),
   );
 
 /** One of Maria's Claude accounts, chosen or not. */
@@ -275,14 +339,12 @@ const account = (id: string, isDefault: boolean) =>
 
 describe("the live platform (sealant 0.39)", () => {
   it("runs processes as a user, and writes, releases and lists a person's logins per home", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+    const platform = await platformWith(liveOver(clientsLayer([])));
     const calls: Array<string> = [];
     const puts: Array<WorkspaceCredentialsPutOptions> = [];
     const workspace = workspaceRecording(calls, puts);
     const whole = await Effect.runPromise(
-      platform.postCredentials(workspace, {
+      platform.postCredentials(held(workspace), {
         onBehalfOf: "maria",
         home: "/home/mxyz2345a",
         owner: { uid: 40_002, gid: 40_000 },
@@ -301,8 +363,10 @@ describe("the live platform (sealant 0.39)", () => {
         github: null,
       },
     ]);
-    await Effect.runPromise(platform.deleteCredentials(workspace, { home: "/home/mxyz2345a" }));
-    const homes = await Effect.runPromise(platform.listCredentials(workspace));
+    await Effect.runPromise(
+      platform.deleteCredentials(held(workspace), { home: "/home/mxyz2345a" }),
+    );
+    const homes = await Effect.runPromise(platform.listCredentials(held(workspace)));
     expect(homes).toEqual([
       { home: "/home/m3kq7xj2a", onBehalfOf: "su-alice", providers: ["claude"], placed: {} },
       {
@@ -316,12 +380,10 @@ describe("the live platform (sealant 0.39)", () => {
   });
 
   it("puts a join's logins in one partial call, pi's and opencode's ChatGPT logins included, and answers what sealant left out (sealant#336, #337)", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+    const platform = await platformWith(liveOver(clientsLayer([])));
     const puts: Array<WorkspaceCredentialsPutOptions> = [];
     const written = await Effect.runPromise(
-      platform.postCredentials(workspaceRecording([], puts), {
+      platform.postCredentials(held(workspaceRecording([], puts)), {
         onBehalfOf: "maria",
         home: "/home/mxyz2345a",
         owner: { uid: 40_002, gid: 40_000 },
@@ -467,8 +529,8 @@ describe("the live platform (sealant 0.39)", () => {
       const homes = await Effect.runPromise(
         Effect.gen(function* () {
           const platform = yield* PersonLayoutPlatform;
-          return yield* platform.listCredentials(answering([claudeKey]));
-        }).pipe(Effect.provide(PersonLayoutPlatformLive.pipe(Layer.provide(withAccounts([], []))))),
+          return yield* platform.listCredentials(held(answering([claudeKey])));
+        }).pipe(Effect.provide(liveOver(withAccounts([], [])))),
       );
       expect(homes).toEqual([
         {
@@ -482,9 +544,7 @@ describe("the live platform (sealant 0.39)", () => {
   });
 
   it("applies a person's dotfiles as their user into their home, and waits for install.sh once (sealant#334)", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+    const platform = await platformWith(liveOver(clientsLayer([])));
     expect(platform.dotfilesUser).toBe(true);
     const calls: Array<string> = [];
     const applies: Array<WorkspaceDotfilesApplyOptions> = [];
@@ -513,7 +573,7 @@ describe("the live platform (sealant 0.39)", () => {
       { data: "c25hcA==", manager: "copy" as const, bootstrap: false },
     ];
     const applied = await Effect.runPromise(
-      platform.applyDotfiles(workspace, {
+      platform.applyDotfiles(held(workspace), {
         onBehalfOf: "user-alice",
         user,
         home: user.home,
@@ -535,9 +595,7 @@ describe("the live platform (sealant 0.39)", () => {
   });
 
   it("fails a refused dotfiles apply with sealant's stable code, and a failed one with dotfiles_failed", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+    const platform = await platformWith(liveOver(clientsLayer([])));
     const base = workspaceRecording([], []);
     const refusing = (error: Error): Workspace => ({
       ...base,
@@ -549,7 +607,7 @@ describe("the live platform (sealant 0.39)", () => {
     });
     const codeOf = async (error: Error) => {
       const exit = await Effect.runPromiseExit(
-        platform.applyDotfiles(refusing(error), {
+        platform.applyDotfiles(held(refusing(error)), {
           onBehalfOf: "user-alice",
           user,
           home: user.home,
@@ -575,9 +633,7 @@ describe("the live platform (sealant 0.39)", () => {
   });
 
   it("puts a person launch's owner map on its capture source, and leaves any other create as it is", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+    const platform = await platformWith(liveOver(clientsLayer([])));
     const map = { gid: 40_000, worktreeUid: 40_001, people: [{ id: "alice", uid: 40_001 }] };
     const capture: CreateOptions = {
       harness: claudeCode(),
@@ -597,9 +653,7 @@ describe("the live platform (sealant 0.39)", () => {
   it("asks sealant about an image once per key while the answer lasts, as the launcher", async () => {
     const asked: Array<CreateOptions> = [];
     const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(
-        Layer.provide(clientsLayer(asked, inspection("unsupported", ["setuid-sudo", "acl"]))),
-      ),
+      liveOver(clientsLayer(asked, inspection("unsupported", ["setuid-sudo", "acl"]))),
     );
     const input = { ownerUserId: "alice", image: defaultWorkspaceImage, harness: claudeCode() };
     const first = await Effect.runPromise(platform.imageReport(input));
@@ -618,28 +672,26 @@ describe("the live platform (sealant 0.39)", () => {
   it("reads an image question the SDK refuses as unknown, and asks sealant nothing", async () => {
     const asked: Array<CreateOptions> = [];
     const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(
-        Layer.provide(
-          Layer.mock(SealantClients, {
-            controlPlaneFeatures: () => Effect.succeed(EVERY_FEATURE),
-            connectedAccounts: () => ({ list: unused, connect: unused, disconnect: unused }),
-            sshKeys: () => ({ ensure: unused, list: unused, remove: unused }),
-            imageKey: () =>
-              Effect.fail(
-                new SealantPlatformError({
-                  code: "invalid_create_options",
-                  status: null,
-                  message: "workspaces.create requires exactly one of `repository` or `source`.",
-                  cause: null,
-                }),
-              ),
-            inspectImage: (_userId, options) =>
-              Effect.sync(() => {
-                asked.push(options);
-                return inspection("supported");
+      liveOver(
+        Layer.mock(SealantClients, {
+          controlPlaneFeatures: () => Effect.succeed(EVERY_FEATURE),
+          connectedAccounts: () => ({ list: unused, connect: unused, disconnect: unused }),
+          sshKeys: () => ({ ensure: unused, list: unused, remove: unused }),
+          imageKey: () =>
+            Effect.fail(
+              new SealantPlatformError({
+                code: "invalid_create_options",
+                status: null,
+                message: "workspaces.create requires exactly one of `repository` or `source`.",
+                cause: null,
               }),
-          }),
-        ),
+            ),
+          inspectImage: (_userId, options) =>
+            Effect.sync(() => {
+              asked.push(options);
+              return inspection("supported");
+            }),
+        }),
       ),
     );
     const report = await Effect.runPromise(
@@ -686,11 +738,7 @@ describe("what the control plane says it can do (review of mend#569, P3-4)", () 
               : Effect.succeed(answer);
           });
         const platform = yield* PersonLayoutPlatform.pipe(
-          Effect.provide(
-            PersonLayoutPlatformLive.pipe(
-              Layer.provide(clientsLayer([], inspection("supported"), features)),
-            ),
-          ),
+          Effect.provide(liveOver(clientsLayer([], inspection("supported"), features))),
         );
         const older = controlPlaneObstacleOf(NO_FEATURE);
         expect(yield* platform.controlPlaneObstacle).toBe(older);
@@ -724,37 +772,24 @@ describe("the features the person layout needs, and the workspace's own answer (
     expect(controlPlaneObstacleOf({ ...EVERY_FEATURE, kubernetesPersonLayout: false })).toBe(older);
   });
 
-  it("reads the workspace's answer from its launch, else asks sealant, and reads a failure as unknown", async () => {
-    const platform = await platformWith(
-      PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))),
-    );
+  it("asks sealant for the workspace's answer by its id, and reads a failure as unknown", async () => {
+    const platform = await platformWith(liveOver(clientsLayer([])));
     const base = workspaceRecording([], []);
-    let asked = 0;
-    const launched: Workspace = {
-      ...base,
-      launch: { replayed: false, processUser: "supported" },
-      processUser: async () => {
-        asked++;
-        return "unsupported";
-      },
-    };
-    expect(await Effect.runPromise(platform.workspaceProcessUser(launched))).toBe("supported");
-    expect(asked).toBe(0);
-    const fetched: Workspace = {
-      ...base,
-      processUser: async () => {
-        asked++;
-        return "unsupported";
-      },
-    };
-    expect(await Effect.runPromise(platform.workspaceProcessUser(fetched))).toBe("unsupported");
+    const supported: Workspace = { ...base, processUser: async () => "supported" };
+    expect(await Effect.runPromise(platform.workspaceProcessUser(held(supported)))).toBe(
+      "supported",
+    );
+    const fetched: Workspace = { ...base, processUser: async () => "unsupported" };
+    expect(await Effect.runPromise(platform.workspaceProcessUser(held(fetched)))).toBe(
+      "unsupported",
+    );
     const failing: Workspace = {
       ...base,
       processUser: async () => {
         throw new Error("down");
       },
     };
-    expect(await Effect.runPromise(platform.workspaceProcessUser(failing))).toBe("unknown");
+    expect(await Effect.runPromise(platform.workspaceProcessUser(held(failing)))).toBe("unknown");
   });
 
   it("says why a process was refused as a person, by sealant's reason, never running it as anyone else", () => {
@@ -811,10 +846,14 @@ describe("a credentials call sealant never answers (review 2 of mend#564, P3-5)"
           },
         };
         const writing = yield* platform
-          .postCredentials(hung, { onBehalfOf: "maria", home: "/home/m", logins: { claude: true } })
+          .postCredentials(held(hung), {
+            onBehalfOf: "maria",
+            home: "/home/m",
+            logins: { claude: true },
+          })
           .pipe(Effect.flip, Effect.forkChild);
         const releasing = yield* platform
-          .deleteCredentials(hung, { home: "/home/m" })
+          .deleteCredentials(held(hung), { home: "/home/m" })
           .pipe(Effect.flip, Effect.forkChild);
         yield* TestClock.adjust("31 seconds");
         const written = yield* Fiber.join(writing);
@@ -822,7 +861,7 @@ describe("a credentials call sealant never answers (review 2 of mend#564, P3-5)"
         expect(written.code).toBe("credentials_timeout");
         expect(written.message).toContain("within 30 s");
         expect(released.code).toBe("credentials_timeout");
-      }).pipe(Effect.provide(PersonLayoutPlatformLive.pipe(Layer.provide(clientsLayer([]))))),
+      }).pipe(Effect.provide(liveOver(clientsLayer([])))),
   );
 });
 
@@ -843,10 +882,10 @@ describe("a platform with none of the person layout", () => {
     ).toEqual(UNKNOWN_IMAGE_REPORT);
     const workspace = workspaceRecording([], []);
     for (const call of [
-      platform.postCredentials(workspace, { onBehalfOf: "a", home: "/root", logins: {} }),
-      platform.deleteCredentials(workspace, { home: "/root" }),
-      platform.listCredentials(workspace),
-      platform.applyDotfiles(workspace, {
+      platform.postCredentials(held(workspace), { onBehalfOf: "a", home: "/root", logins: {} }),
+      platform.deleteCredentials(held(workspace), { home: "/root" }),
+      platform.listCredentials(held(workspace)),
+      platform.applyDotfiles(held(workspace), {
         onBehalfOf: "user-alice",
         user,
         home: user.home,
@@ -863,9 +902,7 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
   const reporting = { ...EVERY_FEATURE, workspaceSshUser: true };
   const platformReporting = (features: SealantFeatures) =>
     platformWith(
-      PersonLayoutPlatformLive.pipe(
-        Layer.provide(clientsLayer([], inspection("supported"), () => Effect.succeed(features))),
-      ),
+      liveOver(clientsLayer([], inspection("supported"), () => Effect.succeed(features))),
     );
 
   it("is named only where sealant says its gateway runs SSH sessions as one", async () => {
@@ -883,13 +920,13 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
         asked.push(null);
       },
     };
-    expect(await Effect.runPromise((await platformReporting(reporting)).sshAsRoot(settable))).toBe(
-      true,
-    );
+    expect(
+      await Effect.runPromise((await platformReporting(reporting)).sshAsRoot(held(settable))),
+    ).toBe(true);
     expect(asked).toEqual([null]);
     // A control plane that does not take it is not asked: there is nothing to set.
     expect(
-      await Effect.runPromise((await platformReporting(EVERY_FEATURE)).sshAsRoot(settable)),
+      await Effect.runPromise((await platformReporting(EVERY_FEATURE)).sshAsRoot(held(settable))),
     ).toBe(true);
     expect(asked).toEqual([null]);
     // A refusal is an answer of no, for the caller to try again; never a failure.
@@ -900,25 +937,21 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
       },
     };
     const platform = await platformReporting(reporting);
-    expect(await Effect.runPromise(platform.sshAsRoot(failing))).toBe(false);
+    expect(await Effect.runPromise(platform.sshAsRoot(held(failing)))).toBe(false);
   });
 
   effectIt.effect("gives up on an attempt sealant does not answer within 5 s, as a no", () =>
     Effect.gen(function* () {
       const platform = yield* PersonLayoutPlatform.pipe(
         Effect.provide(
-          PersonLayoutPlatformLive.pipe(
-            Layer.provide(
-              clientsLayer([], inspection("supported"), () => Effect.succeed(reporting)),
-            ),
-          ),
+          liveOver(clientsLayer([], inspection("supported"), () => Effect.succeed(reporting))),
         ),
       );
       const silent = {
         ...workspaceRecording([], []),
         sshAsRoot: () => new Promise<void>(() => {}),
       };
-      const fiber = yield* Effect.forkChild(platform.sshAsRoot(silent));
+      const fiber = yield* Effect.forkChild(platform.sshAsRoot(held(silent)));
       yield* TestClock.adjust("5 seconds");
       expect(yield* Fiber.join(fiber)).toBe(false);
     }),
@@ -937,11 +970,7 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
                 new SealantPlatformError({ code: "x", status: 503, message: "down", cause: null }),
               );
         const platform = yield* PersonLayoutPlatform.pipe(
-          Effect.provide(
-            PersonLayoutPlatformLive.pipe(
-              Layer.provide(clientsLayer([], inspection("supported"), features)),
-            ),
-          ),
+          Effect.provide(liveOver(clientsLayer([], inspection("supported"), features))),
         );
         const handle = {
           ...workspaceRecording([], []),
@@ -950,10 +979,10 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
             throw new Error("down");
           },
         };
-        expect(yield* platform.sshAsRoot(handle)).toBe(false);
+        expect(yield* platform.sshAsRoot(held(handle))).toBe(false);
         // The kept answer runs out, and sealant cannot be asked: still tried, still not done.
         yield* TestClock.adjust("6 minutes");
-        expect(yield* platform.sshAsRoot(handle)).toBe(false);
+        expect(yield* platform.sshAsRoot(held(handle))).toBe(false);
         expect({ resets, reads }).toEqual({ resets: 2, reads: 2 });
       }),
   );
@@ -965,20 +994,18 @@ describe("the workspace's SSH user (docs/adr/0016 decision 10, sealant#348)", ()
       bind: () => Effect.Effect<"bound" | "refused", SealantPlatformError>,
       calls: Array<string>,
     ) =>
-      PersonLayoutPlatformLive.pipe(
-        Layer.provide(
-          Layer.mock(SealantClients, {
-            controlPlaneFeatures: () => Effect.succeed(features),
-            connectedAccounts: () => ({ list: unused, connect: unused, disconnect: unused }),
-            sshKeys: () => ({ ensure: unused, list: unused, remove: unused }),
-            sealantUserId: (userId) => Effect.succeed(`su-${userId}`),
-            bindPerson: (userId, person) =>
-              Effect.suspend(() => {
-                calls.push(`${userId}:${person.id}:${String(person.uid)}:${person.home}`);
-                return bind();
-              }),
-          }),
-        ),
+      liveOver(
+        Layer.mock(SealantClients, {
+          controlPlaneFeatures: () => Effect.succeed(features),
+          connectedAccounts: () => ({ list: unused, connect: unused, disconnect: unused }),
+          sshKeys: () => ({ ensure: unused, list: unused, remove: unused }),
+          sealantUserId: (userId) => Effect.succeed(`su-${userId}`),
+          bindPerson: (userId, person) =>
+            Effect.suspend(() => {
+              calls.push(`${userId}:${person.id}:${String(person.uid)}:${person.home}`);
+              return bind();
+            }),
+        }),
       );
     const binding = { ...reporting, personBinding: true };
 

@@ -9,7 +9,6 @@ import {
   type SealantPrincipalValue,
 } from "@mend/sealant";
 import { MendKeys } from "@mend/store";
-import type { InteractiveSession } from "@sealant/sdk";
 import { Deferred, Effect, Layer, Stream } from "effect";
 
 // ─── per-person harness homes (docs/adr/0016) ─────────────────────────────
@@ -149,9 +148,8 @@ const userOf = (principal: SealantPrincipalValue) =>
  * The platform as sealant serves it to more than one person (`MEND_TENANCY=multi`, each Mend user its
  * own Sealant user): a workspace, its interactive sessions and their runs belong to the Sealant
  * user who created the workspace, and every call about them by anyone else is a 404, as
- * `GET /v1/workspaces/<id>` answered the joiner on alpha. Stricter than sealant in one way, so no
- * path can hide behind a handle: a call through a workspace handle is judged by the principal it
- * is made under, not by whose client fetched the handle. Every judged call lands in `seen` as
+ * `GET /v1/workspaces/<id>` answered the joiner on alpha. Every call is judged by the principal it is
+ * made under, as sealant judges a call by the owner it names. Every judged call lands in `seen` as
  * `<user>:<found|404>`, and in `calls` as `<method> <user>:<found|404>`.
  */
 export const workspacesPerOwner = (
@@ -223,28 +221,39 @@ export const workspacesPerOwner = (
           ),
         findWorkspaceByKey: (key) => client.findWorkspaceByKey(key),
         fenceWorkspaceCreate: (key) => client.fenceWorkspaceCreate(key),
-        getWorkspace: (id) =>
-          guarded("getWorkspace", ofWorkspace(id), () => client.getWorkspace(id)),
-        getRun: (runId) => guarded("getRun", ofRun(runId), () => client.getRun(runId)),
-        runHarness: (workspace, prompt, options) =>
-          guarded("runHarness", ofWorkspace(workspace.id), () =>
-            client.runHarness(workspace, prompt, options),
+        workspaceStatus: (id) =>
+          guarded("workspaceStatus", ofWorkspace(id), () => client.workspaceStatus(id)),
+        restartWorkspace: (id) =>
+          guarded("restartWorkspace", ofWorkspace(id), () => client.restartWorkspace(id)),
+        launchProgress: (id) =>
+          guarded("launchProgress", ofWorkspace(id), () => client.launchProgress(id)),
+        workspaceProcessUser: (id) =>
+          guarded("workspaceProcessUser", ofWorkspace(id), () => client.workspaceProcessUser(id)),
+        sshAsRoot: (id) => guarded("sshAsRoot", ofWorkspace(id), () => client.sshAsRoot(id)),
+        putCredentials: (id, options) =>
+          guarded("putCredentials", ofWorkspace(id), () => client.putCredentials(id, options)),
+        releaseCredentials: (id, home) =>
+          guarded("releaseCredentials", ofWorkspace(id), () => client.releaseCredentials(id, home)),
+        listCredentials: (id) =>
+          guarded("listCredentials", ofWorkspace(id), () => client.listCredentials(id)),
+        applyDotfiles: (id, options) =>
+          guarded("applyDotfiles", ofWorkspace(id), () => client.applyDotfiles(id, options)),
+        readRun: (runId) => guarded("readRun", ofRun(runId), () => client.readRun(runId)),
+        runHarness: (workspaceId, harness, prompt, options) =>
+          guarded("runHarness", ofWorkspace(workspaceId), () =>
+            client.runHarness(workspaceId, harness, prompt, options),
           ),
-        startHarness: (workspace, prompt, options) =>
-          guarded("startHarness", ofWorkspace(workspace.id), () =>
-            client.startHarness(workspace, prompt, options),
+        startHarness: (workspaceId, harness, prompt, options) =>
+          guarded("startHarness", ofWorkspace(workspaceId), () =>
+            client.startHarness(workspaceId, harness, prompt, options),
           ),
-        startHarnessInWorkspace: (workspaceId, harness, prompt) =>
-          guarded("startHarnessInWorkspace", ofWorkspace(workspaceId), () =>
-            client.startHarnessInWorkspace(workspaceId, harness, prompt),
-          ),
-        waitRun: (run) => guarded("waitRun", ofRun(run.id), () => client.waitRun(run)),
-        openSession: (workspace, argv, options) =>
-          guarded("openSession", ofWorkspace(workspace.id), () =>
-            client.openSession(workspace, argv, options).pipe(
+        waitRun: (runId) => guarded("waitRun", ofRun(runId), () => client.waitRun(runId)),
+        openSession: (workspaceId, argv, options) =>
+          guarded("openSession", ofWorkspace(workspaceId), () =>
+            client.openSession(workspaceId, argv, options).pipe(
               Effect.tap((pty) =>
                 Effect.sync(() => {
-                  const owner = owners.get(workspace.id);
+                  const owner = owners.get(workspaceId);
                   if (owner === undefined) return;
                   runOwners.set(pty.runId, owner);
                   ptyOwners.set(pty.id, owner);
@@ -252,75 +261,57 @@ export const workspacesPerOwner = (
               ),
             ),
           ),
-        forwardUdp: (workspace, port, host) =>
-          guarded("forwardUdp", ofWorkspace(workspace.id), () =>
-            client.forwardUdp(workspace, port, host),
+        forwardUdp: (workspaceId, port, host) =>
+          guarded("forwardUdp", ofWorkspace(workspaceId), () =>
+            client.forwardUdp(workspaceId, port, host),
           ),
-        openForward: (workspace, port, destination, options) =>
-          guarded("openForward", ofWorkspace(workspace.id), () =>
-            client.openForward(workspace, port, destination, options),
+        forwardTarget: (workspaceId) =>
+          guarded("forwardTarget", ofWorkspace(workspaceId), () =>
+            client.forwardTarget(workspaceId),
           ),
-        stopWorkspace: (workspace, options) =>
-          guarded("stopWorkspace", ofWorkspace(workspace.id), () =>
-            client.stopWorkspace(workspace, options),
+        stopWorkspace: (workspaceId, options) =>
+          guarded("stopWorkspace", ofWorkspace(workspaceId), () =>
+            client.stopWorkspace(workspaceId, options),
           ),
-        launchedRuntime: (workspace) =>
-          guarded("launchedRuntime", ofWorkspace(workspace.id), () =>
-            client.launchedRuntime(workspace),
+        launchedRuntime: (workspaceId) =>
+          guarded("launchedRuntime", ofWorkspace(workspaceId), () =>
+            client.launchedRuntime(workspaceId),
           ),
-        runtimeResourceId: (workspace, launchId) =>
-          guarded("runtimeResourceId", ofWorkspace(workspace.id), () =>
-            client.runtimeResourceId(workspace, launchId),
+        runtimeResourceId: (workspaceId, launchId) =>
+          guarded("runtimeResourceId", ofWorkspace(workspaceId), () =>
+            client.runtimeResourceId(workspaceId, launchId),
           ),
-        captureFlush: (workspace, kind) =>
-          guarded("captureFlush", ofWorkspace(workspace.id), () =>
-            client.captureFlush(workspace, kind),
+        executorScope: (workspaceId) =>
+          guarded("executorScope", ofWorkspace(workspaceId), () =>
+            client.executorScope(workspaceId),
           ),
-        captureStatus: (workspace) =>
-          guarded("captureStatus", ofWorkspace(workspace.id), () =>
-            client.captureStatus(workspace),
+        captureDrain: (workspaceId) =>
+          guarded("captureDrain", ofWorkspace(workspaceId), () => client.captureDrain(workspaceId)),
+        captureFlush: (workspaceId, kind) =>
+          guarded("captureFlush", ofWorkspace(workspaceId), () =>
+            client.captureFlush(workspaceId, kind),
           ),
-        captureReplan: (workspace) =>
-          guarded("captureReplan", ofWorkspace(workspace.id), () =>
-            client.captureReplan(workspace),
+        captureStatus: (workspaceId) =>
+          guarded("captureStatus", ofWorkspace(workspaceId), () =>
+            client.captureStatus(workspaceId),
           ),
-        runtimeDeadline: (workspace) =>
-          guarded("runtimeDeadline", ofWorkspace(workspace.id), () =>
-            client.runtimeDeadline(workspace),
+        captureReplan: (workspaceId, options) =>
+          guarded("captureReplan", ofWorkspace(workspaceId), () =>
+            client.captureReplan(workspaceId, options),
           ),
-        bootedImage: (workspace) =>
-          guarded("bootedImage", ofWorkspace(workspace.id), () => client.bootedImage(workspace)),
+        runtimeDeadline: (workspaceId) =>
+          guarded("runtimeDeadline", ofWorkspace(workspaceId), () =>
+            client.runtimeDeadline(workspaceId),
+          ),
+        bootedImage: (workspaceId) =>
+          guarded("bootedImage", ofWorkspace(workspaceId), () => client.bootedImage(workspaceId)),
         expireWorkspace: (workspaceId, ttlSeconds) =>
           guarded("expireWorkspace", ofWorkspace(workspaceId), () =>
             client.expireWorkspace(workspaceId, ttlSeconds),
           ),
-        applyNetworkPolicy: (workspace, options) => client.applyNetworkPolicy(workspace, options),
-        revokeAccess: (workspace, options) => client.revokeAccess(workspace, options),
-        getSession: (workspace, sessionId) =>
-          guarded("getSession", ofWorkspace(workspace.id), () =>
-            (ptys.getSessionDefect?.(sessionId) === true
-              ? Effect.die("injected process lookup defect")
-              : client.getSession(workspace, sessionId)
-            ).pipe(
-              Effect.map(
-                (pty): InteractiveSession => ({
-                  ...pty,
-                  close: async () => {
-                    if (ptys.closeFails?.() === true) {
-                      throw new SealantPlatformError({
-                        code: "control_plane_unavailable",
-                        status: 503,
-                        message: "the control plane did not answer",
-                        cause: null,
-                      });
-                    }
-                    ptys.closed?.add(pty.id);
-                    await pty.close();
-                  },
-                }),
-              ),
-            ),
-          ),
+        applyNetworkPolicy: (workspaceId, options) =>
+          client.applyNetworkPolicy(workspaceId, options),
+        revokeAccess: (workspaceId, options) => client.revokeAccess(workspaceId, options),
         sessionOutput: (sessionId, options) =>
           guarded(
             "sessionOutput",
@@ -345,36 +336,59 @@ export const workspacesPerOwner = (
                 : Stream.fail(notFound),
             ),
           ),
+        writeSession: (workspaceId, sessionId, data) =>
+          guarded("writeSession", ofWorkspace(workspaceId), () =>
+            client.writeSession(workspaceId, sessionId, data),
+          ),
+        // sealant's close of a process: refused while `closeFails`, a defect when the test injects
+        // one, else recorded and passed on.
         closeSession: (workspaceId, sessionId) =>
           guarded("closeSession", ofWorkspace(workspaceId), () =>
-            client.closeSession(workspaceId, sessionId),
+            ptys.getSessionDefect?.(sessionId) === true
+              ? Effect.die("injected process lookup defect")
+              : ptys.closeFails?.() === true
+                ? Effect.fail(
+                    new SealantPlatformError({
+                      code: "control_plane_unavailable",
+                      status: 503,
+                      message: "the control plane did not answer",
+                      cause: null,
+                    }),
+                  )
+                : Effect.sync(() => ptys.closed?.add(sessionId)).pipe(
+                    Effect.andThen(client.closeSession(workspaceId, sessionId)),
+                  ),
           ),
-        exec: (workspace, argv, options) =>
-          guarded("exec", ofWorkspace(workspace.id), () => client.exec(workspace, argv, options)),
+        exec: (workspaceId, argv, options) =>
+          guarded("exec", ofWorkspace(workspaceId), () => client.exec(workspaceId, argv, options)),
         execSync: (workspaceId, argv, options) =>
           guarded("execSync", ofWorkspace(workspaceId), () =>
             client.execSync(workspaceId, argv, options),
           ),
-        bindWorkspace: (workspace, options) =>
-          guarded("bindWorkspace", ofWorkspace(workspace.id), () =>
-            client.bindWorkspace(workspace, options),
+        bindWorkspace: (workspaceId, options) =>
+          guarded("bindWorkspace", ofWorkspace(workspaceId), () =>
+            client.bindWorkspace(workspaceId, options),
           ),
         diffCommits: (workspaceId, base, head) =>
           guarded("diffCommits", ofWorkspace(workspaceId), () =>
             client.diffCommits(workspaceId, base, head),
           ),
         inferenceRespond: (options) => client.inferenceRespond(options),
-        recordStream: (run, options) =>
-          guardedStream("recordStream", ofRun(run.id), () => client.recordStream(run, options)),
-        recordTimeline: (run, options) =>
-          guardedStream("recordTimeline", ofRun(run.id), () => client.recordTimeline(run, options)),
-        recordCommands: (run) =>
-          guarded("recordCommands", ofRun(run.id), () => client.recordCommands(run)),
-        recordScrollback: (run, processId, stream) =>
-          guarded("recordScrollback", ofRun(run.id), () =>
-            client.recordScrollback(run, processId, stream),
+        recordStream: (runId, options) =>
+          guardedStream("recordStream", ofRun(runId), () => client.recordStream(runId, options)),
+        recordTimeline: (runId, options) =>
+          guardedStream("recordTimeline", ofRun(runId), () =>
+            client.recordTimeline(runId, options),
           ),
-        runChanges: (run) => guarded("runChanges", ofRun(run.id), () => client.runChanges(run)),
+        recordCommands: (runId) =>
+          guarded("recordCommands", ofRun(runId), () => client.recordCommands(runId)),
+        recordAudit: (runId) =>
+          guarded("recordAudit", ofRun(runId), () => client.recordAudit(runId)),
+        recordScrollback: (runId, processId, stream) =>
+          guarded("recordScrollback", ofRun(runId), () =>
+            client.recordScrollback(runId, processId, stream),
+          ),
+        runChanges: (runId) => guarded("runChanges", ofRun(runId), () => client.runChanges(runId)),
         connectionCheck: () => client.connectionCheck(),
         resolveWorkspacePackage: (packageName, targetOs) =>
           client.resolveWorkspacePackage(packageName, targetOs),

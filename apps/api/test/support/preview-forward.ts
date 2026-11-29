@@ -13,7 +13,7 @@ import {
   toPlatformError,
 } from "@mend/sealant";
 import { ForwardAdapter, type ForwardDialRecord } from "@mend/sessions";
-import { adapterLayer, dialLog, fakeWorkspace, refusal } from "@mend/sessions/testing";
+import { adapterLayer, dialLog, refusal } from "@mend/sessions/testing";
 import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sealant/sdk";
 import { ForwardResetError } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -249,20 +249,23 @@ export const localForwards = (
   const unbounded = options.unbounded === true;
 
   const sealant = Layer.mock(SealantClient)({
-    getWorkspace: (id) => Effect.succeed(fakeWorkspace(id)),
-    openForward: (workspace, port, destination, open) =>
-      openBoundedForward(
-        (signal) => {
-          opens.push({ workspaceId: workspace.id, port, destination });
-          if (destination.route === "docker") return Promise.reject(refusal("name-unresolved"));
-          const entry = table.get(routeKey(workspace.id, port));
-          if (entry === undefined) return Promise.reject(refusal("connection-refused"));
-          if (entry.kind === "refused") return Promise.reject(refusal(entry.reason));
-          return dialLocal(entry.localPort, destination.binding, signal, unbounded);
-        },
-        open.signal,
-        toPlatformError,
-      ),
+    forwardTarget: (workspaceId) =>
+      Effect.succeed({
+        workspaceId,
+        open: (port, destination, open) =>
+          openBoundedForward(
+            (signal) => {
+              opens.push({ workspaceId, port, destination });
+              if (destination.route === "docker") return Promise.reject(refusal("name-unresolved"));
+              const entry = table.get(routeKey(workspaceId, port));
+              if (entry === undefined) return Promise.reject(refusal("connection-refused"));
+              if (entry.kind === "refused") return Promise.reject(refusal(entry.reason));
+              return dialLocal(entry.localPort, destination.binding, signal, unbounded);
+            },
+            open.signal,
+            toPlatformError,
+          ),
+      }),
   });
   const log = dialLog();
   return {
