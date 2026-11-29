@@ -257,7 +257,7 @@ export const openMachine = (
         if (event._tag === "opened") heardWhilePaired(true);
       },
       onMessage: (message) => onMessage(message.data),
-    }).done.then(() => {
+    }).done.finally(() => {
       ended.removeEventListener("abort", stop);
       onEnd?.();
     });

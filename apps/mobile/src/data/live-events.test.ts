@@ -55,6 +55,8 @@ describe("what a machine's event reads again on the phone", () => {
   });
 });
 
+const unused = () => Promise.reject(new Error("only the machine's streams are followed here"));
+
 /** A machine whose streams the test speaks on, by route. */
 const fakeMachine = () => {
   const listeners = new Map<string, (data: unknown) => void>();
@@ -69,7 +71,6 @@ const fakeMachine = () => {
       ends.delete(route);
     };
   };
-  const unused = () => Promise.reject(new Error("only the machine's streams are followed here"));
   const machine: Machine = {
     key: pairingKeyOf({ url: "https://a.example", token: "t" }),
     connection: { url: "https://a.example", token: "t" },
