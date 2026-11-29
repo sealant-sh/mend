@@ -284,7 +284,16 @@
 # retire check, not HotWorkspacesRepo.retire. No hot-pool, claim, retire, drain, discard or
 # session-process call is added, removed or reordered, so no action changes. Full tlx run at
 # 6a20859b16: every row as expected.
-sync 6a20859b1682878b6b1b494fd2d8e331ba3e255f
+# 444838538871ba33d2da6beed13d8dda3d434eeb (refactor/split-capture-channel-and-scoped-fibers) splits
+# capture-channel.ts into one module per route under packages/sessions/src/capture-channel/ and
+# runs the channel's background work (a seal's checks and recorder, a register's pack warm-up) in
+# a FiberSet the layer's scope owns. standbyApiFor moved statement for statement into
+# capture-channel/standby.ts (makeStandbyApi), which joins the covered paths: its plan.get answers
+# the base plan, and upload.urls, upload.complete, capture.register and change.summary still refuse
+# as lease-lost, so a workspace with no session under its id still uploads nothing. No hot-pool,
+# claim, retire, drain, discard or session-process call is added, removed or reordered, so no
+# action changes. Full tlx run at 444838538871: every row as expected.
+sync 444838538871ba33d2da6beed13d8dda3d434eeb
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
