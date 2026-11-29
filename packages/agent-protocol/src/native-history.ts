@@ -6,20 +6,50 @@ import {
   NativeSeedId,
   type NativeHistoryObservation,
 } from "@mend/domain/workbench";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
+import { type NativeHistoryFile, NativeHistoryError, linesOf, refuse } from "./native-records.ts";
 import {
-  type JsonObject,
-  type NativeHistoryFile,
-  NativeHistoryError,
   field,
-  isObject,
-  linesOf,
-  object,
-  refuse,
-} from "./native-records.ts";
+  isJsonObject,
+  isString,
+  isUnknownArray,
+  type JsonObject,
+  objectField,
+  objectOf,
+  stringField,
+  tolerant,
+} from "./wire.ts";
 
 export { NativeHistoryError, type NativeHistoryFile } from "./native-records.ts";
+
+/**
+ * `history_base` of a Codex rollout's `session_meta`: the ancestor thread this rollout continues,
+ * and where its retained prefix ends, by byte and by record ordinal.
+ */
+const CodexAncestorBoundary = Schema.Struct({
+  thread_id: Schema.String,
+  end_byte_offset: Schema.Int.check(Schema.isGreaterThan(0)),
+  end_ordinal_exclusive: Schema.Int,
+});
+const decodeAncestorBoundary = Schema.decodeUnknownOption(CodexAncestorBoundary);
+
+/** The task fields of a Claude `toolUseResult`: what a task tool created, listed or changed. */
+const ClaudeTaskToolResult = Schema.Struct({
+  task: tolerant(Schema.Struct({ id: Schema.String })),
+  tasks: tolerant(Schema.Array(Schema.Unknown)),
+  taskId: tolerant(Schema.String),
+  success: tolerant(Schema.Boolean),
+  statusChange: tolerant(Schema.Struct({ to: Schema.String })),
+});
+const decodeTaskToolResult = Schema.decodeUnknownOption(ClaudeTaskToolResult);
+
+/** A Claude attachment that allocates a plan file not written yet. */
+const PlanAllocation = Schema.Struct({
+  planExists: Schema.Literal(false),
+  planFilePath: Schema.String,
+});
+const decodePlanAllocation = Schema.decodeUnknownOption(PlanAllocation);
 
 const digest = (content: string): string => createHash("sha256").update(content).digest("hex");
 
@@ -27,19 +57,24 @@ const auxiliaryTools = {
   claude: new Set(["Task", "Agent", "TaskOutput", "TaskStop", "ListAgents", "SendMessage"]),
   codex: new Set(["spawn_agent", "send_input", "resume_agent", "close_agent"]),
 };
+/** The content blocks of a Claude record's message; null when it has none. */
+const contentOf = (value: JsonObject): ReadonlyArray<unknown> | null => {
+  const blocks = field(value["message"], "content");
+  return isUnknownArray(blocks) ? blocks : null;
+};
+
 /** Native subagents need a separate identity and state contract. */
 const usesAuxiliaryState = (value: unknown, provider: "claude" | "codex"): boolean => {
-  if (Array.isArray(value)) return value.some((entry) => usesAuxiliaryState(entry, provider));
-  if (!isObject(value)) return false;
-  const name = value["name"];
+  if (isUnknownArray(value)) return value.some((entry) => usesAuxiliaryState(entry, provider));
+  if (!isJsonObject(value)) return false;
+  const name = stringField(value, "name");
   if (
-    typeof name === "string" &&
+    name !== null &&
     auxiliaryTools[provider].has(name) &&
     (provider === "codex" || value["type"] === "tool_use")
   )
     return true;
-  const type = value["type"];
-  if (provider === "codex" && typeof type === "string" && type.startsWith("collab_agent_"))
+  if (provider === "codex" && stringField(value, "type")?.startsWith("collab_agent_") === true)
     return true;
   return Object.values(value).some((entry) => usesAuxiliaryState(entry, provider));
 };
@@ -49,15 +84,15 @@ const validFilePath = (relativePath: string): boolean =>
   Schema.is(NativeFileRef)({ relativePath, sha256: "0".repeat(64), byteLength: 0 });
 
 const stringsOf = (value: unknown): ReadonlyArray<string> => {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap(stringsOf);
-  return isObject(value) ? Object.values(value).flatMap(stringsOf) : [];
+  if (isString(value)) return [value];
+  if (isUnknownArray(value)) return value.flatMap(stringsOf);
+  return isJsonObject(value) ? Object.values(value).flatMap(stringsOf) : [];
 };
 
 const usesTool = (value: unknown, name: string): boolean => {
-  if (Array.isArray(value)) return value.some((entry) => usesTool(entry, name));
+  if (isUnknownArray(value)) return value.some((entry) => usesTool(entry, name));
   return (
-    isObject(value) &&
+    isJsonObject(value) &&
     ((value["type"] === "tool_use" && value["name"] === name) ||
       Object.values(value).some((entry) => usesTool(entry, name)))
   );
@@ -73,10 +108,9 @@ const claudeState = (values: ReadonlyArray<JsonObject>): ReadonlyArray<JsonObjec
           taskListId: value["taskListId"],
         },
       ];
-    const attachment = object(value["attachment"]);
+    const attachment = objectOf(value["attachment"]);
     return value["type"] === "attachment" &&
-      typeof attachment?.["type"] === "string" &&
-      attachment["type"].startsWith("plan_")
+      stringField(attachment, "type")?.startsWith("plan_") === true
       ? [{ attachment }]
       : [];
   });
@@ -141,63 +175,52 @@ const claudeClosure = (
     required.add(watermark);
   const taskIds = new Set<string>();
   let deletedTaskId = 0;
-  const creations = values.flatMap((value) => {
-    const blocks = field(value["message"], "content");
-    return Array.isArray(blocks)
-      ? blocks.filter(
-          (block) => field(block, "type") === "tool_use" && field(block, "name") === "TaskCreate",
-        )
-      : [];
-  });
+  const creations = values.flatMap(
+    (value) =>
+      contentOf(value)?.filter(
+        (block) => field(block, "type") === "tool_use" && field(block, "name") === "TaskCreate",
+      ) ?? [],
+  );
   for (const creation of creations) {
     if (
-      !values.some((value) => {
-        const blocks = field(value["message"], "content");
-        return (
-          Array.isArray(blocks) &&
-          blocks.some(
+      !values.some(
+        (value) =>
+          contentOf(value)?.some(
             (block) =>
               field(block, "type") === "tool_result" &&
               field(block, "tool_use_id") === field(creation, "id"),
-          )
-        );
-      })
+          ) === true,
+      )
     )
       return refuse("Claude task creation has no persisted result.");
   }
   for (const value of values) {
-    const result = object(value["toolUseResult"]);
-    const taskId = field(result?.["task"], "id");
-    if (typeof taskId === "string") taskIds.add(taskId);
-    if (Array.isArray(result?.["tasks"])) {
-      for (const task of result["tasks"]) {
-        const id = field(task, "id");
-        if (typeof id !== "string")
-          return refuse("Claude task list contains an unsupported identity.");
-        taskIds.add(id);
-      }
+    const result = Option.getOrNull(decodeTaskToolResult(value["toolUseResult"]));
+    if (result?.task !== undefined) taskIds.add(result.task.id);
+    for (const task of result?.tasks ?? []) {
+      const id = stringField(task, "id");
+      if (id === null) return refuse("Claude task list contains an unsupported identity.");
+      taskIds.add(id);
     }
-    const updatedId = result?.["taskId"];
-    if (typeof updatedId === "string" && result?.["success"] === true) taskIds.add(updatedId);
-    const deleted = result?.["statusChange"];
-    if (field(deleted, "to") === "deleted" && typeof result?.["taskId"] === "string") {
-      taskIds.delete(result["taskId"]);
-      deletedTaskId = Math.max(deletedTaskId, Number(result["taskId"]));
+    if (result?.taskId !== undefined && result.success === true) taskIds.add(result.taskId);
+    if (result?.statusChange?.to === "deleted" && result.taskId !== undefined) {
+      taskIds.delete(result.taskId);
+      deletedTaskId = Math.max(deletedTaskId, Number(result.taskId));
     }
     // planExists:false records a native plan allocation, not a file that existed yet.
-    const attachment = object(value["attachment"]);
-    if (attachment?.["planExists"] === false && typeof attachment["planFilePath"] === "string") {
-      const ref = claudeReferences([attachment["planFilePath"]])[0];
+    const allocation = Option.getOrNull(decodePlanAllocation(value["attachment"]));
+    if (allocation !== null) {
+      const ref = claudeReferences([allocation.planFilePath])[0];
       if (
         ref !== undefined &&
         !paths.includes(ref.relativePath) &&
         !values.some((entry) => {
-          const observed = object(entry["toolUseResult"]);
+          const observed = objectOf(entry["toolUseResult"]);
           return (
             (observed?.["filePath"] === ref.path &&
-              (typeof observed["plan"] === "string" ||
-                typeof observed["content"] === "string" ||
-                typeof observed["newString"] === "string")) ||
+              (isString(observed["plan"]) ||
+                isString(observed["content"]) ||
+                isString(observed["newString"]))) ||
             field(observed?.["file"], "filePath") === ref.path
           );
         })
@@ -318,21 +341,23 @@ export const nativeHistoryPaths = (input: {
             return refuse("The bound Codex transcript has a different native identity.");
           const base = field(meta["payload"], "history_base");
           if (base == null) return { paths: [], ancestor: null };
-          const ancestor = field(base, "thread_id");
-          const bytes = field(base, "end_byte_offset");
-          const ordinal = field(base, "end_ordinal_exclusive");
+          const ancestry = Option.getOrNull(decodeAncestorBoundary(base));
           if (
             field(meta["payload"], "history_mode") !== "paginated" ||
-            typeof ancestor !== "string" ||
-            typeof bytes !== "number" ||
-            !Number.isSafeInteger(bytes) ||
-            bytes <= 0 ||
-            typeof ordinal !== "number" ||
-            !Number.isSafeInteger(ordinal) ||
-            ordinal <= 0
+            ancestry === null ||
+            ancestry.end_ordinal_exclusive <= 0
           )
             return refuse("Codex history has an unsupported ancestor boundary.");
-          return { paths: [], ancestor: { id: ancestor, boundary: { bytes, ordinal } } };
+          return {
+            paths: [],
+            ancestor: {
+              id: ancestry.thread_id,
+              boundary: {
+                bytes: ancestry.end_byte_offset,
+                ordinal: ancestry.end_ordinal_exclusive,
+              },
+            },
+          };
         },
         catch: (cause) =>
           cause instanceof NativeHistoryError
@@ -407,7 +432,7 @@ export const sealNativeHistory = (input: {
         const byId = new Map<string, JsonObject>();
         for (const { value } of prefix) {
           const uuid = value["uuid"];
-          if (typeof uuid === "string") {
+          if (isString(uuid)) {
             if (byId.has(uuid))
               return refuse("Claude history contains an ambiguous message identity.");
             byId.set(uuid, value);
@@ -417,12 +442,12 @@ export const sealNativeHistory = (input: {
         const visited = new Set<string>();
         while (current !== undefined) {
           const uuid = current["uuid"];
-          if (typeof uuid !== "string" || visited.has(uuid))
+          if (!isString(uuid) || visited.has(uuid))
             return refuse("Claude history contains an invalid parent chain.");
           visited.add(uuid);
           const parent = current["parentUuid"];
           if (parent === null) break;
-          if (typeof parent !== "string" || !byId.has(parent))
+          if (!isString(parent) || !byId.has(parent))
             return refuse("Claude history is missing a retained parent message.");
           current = byId.get(parent);
         }
@@ -446,8 +471,8 @@ export const sealNativeHistory = (input: {
           const file = input.files.find((candidate) => candidate.relativePath === at);
           if (file !== undefined) {
             if (/\.claude\/tasks\/[^/]+\/[0-9]+\.json$/.test(at)) {
-              const task = object(JSON.parse(file.content));
-              if (typeof task?.["id"] !== "string" || !at.endsWith(`/${task["id"]}.json`))
+              const taskId = stringField(JSON.parse(file.content), "id");
+              if (taskId === null || !at.endsWith(`/${taskId}.json`))
                 return refuse("Claude saved task identity differs from its native file.");
             }
             if (at.endsWith("/.highwatermark") && !/^[0-9]+\s*$/.test(file.content))
@@ -491,18 +516,14 @@ export const sealNativeHistory = (input: {
           if (base == null) return;
           if (cutoff.historyMode !== "paginated")
             return refuse("Legacy Codex history unexpectedly has a paginated ancestor.");
-          const id = field(base, "thread_id");
-          const bytes = field(base, "end_byte_offset");
-          const ordinal = field(base, "end_ordinal_exclusive");
-          if (
-            typeof id !== "string" ||
-            typeof bytes !== "number" ||
-            !Number.isSafeInteger(bytes) ||
-            bytes <= 0 ||
-            typeof ordinal !== "number" ||
-            !Number.isSafeInteger(ordinal)
-          )
+          const ancestry = Option.getOrNull(decodeAncestorBoundary(base));
+          if (ancestry === null)
             return refuse("Codex history has an unsupported ancestor boundary.");
+          const {
+            thread_id: id,
+            end_byte_offset: bytes,
+            end_ordinal_exclusive: ordinal,
+          } = ancestry;
           const ancestors = input.files.filter(
             (candidate) =>
               candidate.relativePath.startsWith(".codex/") &&
@@ -631,11 +652,14 @@ export const readNativeHistorySeed = (input: {
       files.push({ relativePath, content });
       const ancestor = yield* Effect.try({
         try: () =>
-          field(field(field(linesOf(content)[0]?.value, "payload"), "history_base"), "thread_id"),
+          stringField(
+            objectField(objectField(linesOf(content)[0]?.value, "payload"), "history_base"),
+            "thread_id",
+          ),
         catch: () =>
           new NativeHistoryError({ message: "The native ancestor could not be decoded." }),
       });
-      next = cutoff.provider === "codex" && typeof ancestor === "string" ? ancestor : null;
+      next = cutoff.provider === "codex" ? ancestor : null;
     }
     if (cutoff.provider === "claude") {
       const auxiliary = yield* Effect.try({
@@ -730,14 +754,14 @@ export const prepareNativeHistorySeed = (input: {
           const source = input.files.find((file) => file.relativePath.endsWith(`-${id}.jsonl`));
           if (source === undefined) return refuse("The retained Codex ancestor is missing.");
           const meta = linesOf(source.content)[0];
-          const payload = object(meta?.value["payload"]);
+          const payload = objectOf(meta?.value["payload"]);
           if (meta === undefined || payload === null || payload["id"] !== id)
             return refuse("The retained Codex metadata differs from its identity.");
-          const base = object(payload["history_base"]);
-          const ancestorId = base?.["thread_id"];
-          if (base !== null && typeof ancestorId !== "string")
+          const base = objectOf(payload["history_base"]);
+          const ancestorId = stringField(base, "thread_id");
+          if (base !== null && ancestorId === null)
             return refuse("The retained Codex ancestor has no identity.");
-          const ancestor = typeof ancestorId === "string" ? rebind(ancestorId) : null;
+          const ancestor = ancestorId === null ? null : rebind(ancestorId);
           const alias = aliasOf(id);
           const file = {
             relativePath: source.relativePath.replace(`-${id}.jsonl`, `-${alias}.jsonl`),
@@ -748,7 +772,7 @@ export const prepareNativeHistorySeed = (input: {
                   ...payload,
                   id: alias,
                   ...(payload["session_id"] === id ? { session_id: alias } : {}),
-                  ...(ancestor === null || typeof ancestorId !== "string"
+                  ...(ancestor === null || ancestorId === null
                     ? {}
                     : {
                         history_base: {
@@ -806,7 +830,7 @@ export const prepareNativeHistorySeed = (input: {
                 .map(
                   (line) =>
                     JSON.stringify(line.value, (_key, value: unknown) => {
-                      if (typeof value !== "string") return value;
+                      if (!isString(value)) return value;
                       return value.replace(
                         /(?:\/[^\s"'<>`]*|~\/)?\.claude\/(?:plans|tasks|todos|projects)\/[^\s"'<>`]+/g,
                         (at) => {

@@ -503,6 +503,61 @@ describe("CodexAdapter", () => {
     ),
   );
 
+  it.effect("keeps the questions Codex wrote well when others beside them are malformed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fake = yield* codexTransport;
+        const session = yield* CodexAdapter.start(fake.transport, {
+          cwd: "/workspace/repo",
+          permissionMode: "ask",
+        });
+        yield* session.sendTurn("ask me");
+        const openedFiber = yield* firstEvent(session.events, "request.opened").pipe(
+          Effect.forkChild,
+        );
+        fake.push({
+          id: "input-2",
+          method: "item/tool/requestUserInput",
+          params: {
+            turnId: "turn-1",
+            itemId: "item-1",
+            questions: [
+              "not a question",
+              { question: "No id, so no answer can name it" },
+              { id: "no-text", options: [] },
+              {
+                id: "scope",
+                header: 7,
+                question: "Which files?",
+                multiSelect: "yes",
+                futureField: { nested: true },
+                options: [
+                  { label: "All", description: 3 },
+                  { description: "no label" },
+                  null,
+                  { label: "Changed", description: "Only changed files" },
+                ],
+              },
+            ],
+          },
+        });
+        const opened = Option.getOrThrow(yield* Fiber.join(openedFiber));
+        expect(opened.request.questions).toEqual([
+          {
+            id: "scope",
+            header: null,
+            question: "Which files?",
+            options: [
+              { label: "All", description: null },
+              { label: "Changed", description: "Only changed files" },
+            ],
+            multiSelect: false,
+          },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("projects complete lines before acknowledging their output cursor", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -745,6 +800,49 @@ describe("ClaudeAdapter", () => {
             },
           },
         });
+      }),
+    ),
+  );
+
+  it.effect("names an AskUserQuestion question without an id by its place in the list", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fake = yield* makeTransport(() => undefined);
+        const session = yield* ClaudeAdapter.start(fake.transport, {
+          cwd: "/workspace/repo",
+          providerSessionId: "11111111-1111-4111-8111-111111111111",
+          permissionMode: "ask",
+        });
+        yield* session.sendTurn("ask me");
+        const openedFiber = yield* firstEvent(session.events, "request.opened").pipe(
+          Effect.forkChild,
+        );
+        fake.push({
+          type: "control_request",
+          request_id: "question-2",
+          request: {
+            subtype: "can_use_tool",
+            tool_name: "AskUserQuestion",
+            input: {
+              questions: [
+                { header: "Dropped", question: 1 },
+                { question: "Which files?", multiSelect: true, options: "All" },
+                { id: 5, question: "Which branch?", options: [{ label: "main", extra: 1 }] },
+              ],
+            },
+          },
+        });
+        const opened = Option.getOrThrow(yield* Fiber.join(openedFiber));
+        expect(opened.request.questions).toEqual([
+          { id: "1", header: null, question: "Which files?", options: [], multiSelect: true },
+          {
+            id: "2",
+            header: null,
+            question: "Which branch?",
+            options: [{ label: "main", description: null }],
+            multiSelect: false,
+          },
+        ]);
       }),
     ),
   );

@@ -11,7 +11,7 @@ import type {
   AgentTurnUsage,
   UnreachableCause,
 } from "@mend/domain/workbench";
-import { PubSub, Deferred, Effect, Stream } from "effect";
+import { PubSub, Deferred, Effect, Schema, Stream } from "effect";
 
 import { withClaudeCommandResult } from "./claude-command.ts";
 import { makeClaudeControls } from "./claude-controls.ts";
@@ -38,6 +38,7 @@ import type {
   ClaudeUserMessage,
 } from "./claude-wire.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
+import { inputQuestionsOf } from "./input-questions.ts";
 import {
   compactMendPageCall,
   requestInputWithoutPageHtml,
@@ -63,8 +64,17 @@ import {
   type AgentStartOptions,
   type AgentTransport,
 } from "./types.ts";
-
-type JsonObject = Readonly<Record<string, unknown>>;
+import {
+  arrayField,
+  countField,
+  decodeEach,
+  isJsonObject,
+  isString,
+  type JsonObject,
+  objectField,
+  stringField,
+  tolerant,
+} from "./wire.ts";
 
 interface PendingControl {
   readonly providerTurnId: string | null;
@@ -74,27 +84,6 @@ interface PendingControl {
   readonly kind: "approval" | "input";
   readonly subAgent: boolean;
 }
-
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const objectField = (value: unknown, key: string): JsonObject | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return isObject(field) ? field : null;
-};
-
-const stringField = (value: unknown, key: string): string | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "string" ? field : null;
-};
-
-const integerField = (value: unknown, key: string): number | null => {
-  if (!isObject(value)) return null;
-  const field = value[key];
-  return typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : null;
-};
 
 const protocolError = (operation: string, message: string, cause: unknown): AgentProtocolError =>
   new AgentProtocolError({ adapter: "claude", operation, message, cause });
@@ -124,44 +113,16 @@ const CLAUDE_IDLE_WAIT_MS = 5_000;
 const encodeLine = (value: unknown): Uint8Array =>
   new TextEncoder().encode(`${JSON.stringify(value)}\n`);
 
-const questionsFrom = (input: JsonObject): ReadonlyArray<AgentInputQuestion> | null => {
-  const questions = input["questions"];
-  if (!Array.isArray(questions)) return null;
-  return questions.flatMap((question, index): ReadonlyArray<AgentInputQuestion> => {
-    if (!isObject(question)) return [];
-    const text = stringField(question, "question");
-    if (text === null) return [];
-    const rawOptions = question["options"];
-    const options = Array.isArray(rawOptions)
-      ? rawOptions.flatMap(
-          (option): ReadonlyArray<{ label: string; description: string | null }> => {
-            if (!isObject(option)) return [];
-            const label = stringField(option, "label");
-            return label === null
-              ? []
-              : [{ label, description: stringField(option, "description") }];
-          },
-        )
-      : [];
-    return [
-      {
-        id: stringField(question, "id") ?? String(index),
-        header: stringField(question, "header"),
-        question: text,
-        options,
-        multiSelect: question["multiSelect"] === true,
-      },
-    ];
-  });
-};
+const questionsFrom = (input: JsonObject): ReadonlyArray<AgentInputQuestion> | null =>
+  inputQuestionsOf(input["questions"], (id, index) => id ?? String(index));
 
 const usageFrom = (value: unknown): AgentTurnUsage | null => {
-  if (!isObject(value)) return null;
-  const inputTokens = integerField(value, "input_tokens");
-  const outputTokens = integerField(value, "output_tokens");
+  if (!isJsonObject(value)) return null;
+  const inputTokens = countField(value, "input_tokens");
+  const outputTokens = countField(value, "output_tokens");
   const cachedInputTokens =
-    (integerField(value, "cache_read_input_tokens") ?? 0) +
-    (integerField(value, "cache_creation_input_tokens") ?? 0);
+    (countField(value, "cache_read_input_tokens") ?? 0) +
+    (countField(value, "cache_creation_input_tokens") ?? 0);
   if (inputTokens === null && outputTokens === null && cachedInputTokens === 0) return null;
   return {
     inputTokens,
@@ -181,7 +142,7 @@ const sessionPermissionUpdates = (
 ): ReadonlyArray<JsonObject> => {
   const scoped = suggestions.flatMap(
     (suggestion): ReadonlyArray<JsonObject> =>
-      isObject(suggestion) ? [{ ...suggestion, destination: "session" }] : [],
+      isJsonObject(suggestion) ? [{ ...suggestion, destination: "session" }] : [],
   );
   return scoped.length > 0
     ? scoped
@@ -229,12 +190,17 @@ const connectionFailureOf = (message: JsonObject): UnreachableCause | null => {
   return CLAUDE_CONNECTION_FAILURES.find(([pattern]) => pattern.test(words))?.[1] ?? null;
 };
 
-const resultError = (message: JsonObject): string | null => {
-  const errors = message["errors"];
-  return Array.isArray(errors)
-    ? (errors.find((candidate): candidate is string => typeof candidate === "string") ?? null)
-    : null;
-};
+const resultError = (message: JsonObject): string | null =>
+  arrayField(message, "errors")?.find(isString) ?? null;
+
+/** One task in `background_tasks_changed`; one without a task id is skipped. */
+const BackgroundTaskWire = Schema.Struct({
+  task_id: Schema.String,
+  task_type: tolerant(Schema.String),
+  description: tolerant(Schema.String),
+  ambient: tolerant(Schema.Boolean),
+});
+const backgroundTasksOf = decodeEach(Schema.decodeUnknownOption(BackgroundTaskWire));
 
 /** Claude Code private stream-json adapter pinned by CLAUDE_CODE_PROTOCOL_VERSION. */
 export const ClaudeAdapter: AgentAdapter = {
@@ -379,8 +345,8 @@ export const ClaudeAdapter: AgentAdapter = {
                 ? "failed"
                 : "declined";
         const metadata = objectField(message, "compact_metadata");
-        const beforeTokenCount = integerField(metadata, "pre_tokens");
-        const afterTokenCount = integerField(metadata, "post_tokens");
+        const beforeTokenCount = countField(metadata, "pre_tokens");
+        const afterTokenCount = countField(metadata, "post_tokens");
         const item: AgentEventItem = {
           providerItemId:
             compaction?.providerItemId ??
@@ -414,13 +380,13 @@ export const ClaudeAdapter: AgentAdapter = {
         const currentTurnId = activeTurnId();
         if (currentTurnId === null) return Effect.void;
         const message = objectField(envelope, "message");
-        const content = message?.["content"];
-        if (!Array.isArray(content)) return Effect.void;
+        const content = arrayField(message, "content");
+        if (content === null) return Effect.void;
         const messageId = stringField(message, "id");
         return Effect.forEach(
           content,
           (block, position) => {
-            if (!isObject(block)) return Effect.void;
+            if (!isJsonObject(block)) return Effect.void;
             const type = stringField(block, "type");
             const streamIndex = (() => {
               if (messageId === null) return position;
@@ -475,7 +441,7 @@ export const ClaudeAdapter: AgentAdapter = {
           streamingMessageId = stringField(objectField(event, "message"), "id");
           return Effect.void;
         }
-        const index = integerField(event, "index") ?? 0;
+        const index = countField(event, "index") ?? 0;
         const fallbackId = `${currentTurnId}:m${messageOrdinal}:block:${index}`;
         if (eventType === "content_block_start") {
           const block = objectField(event, "content_block");
@@ -553,8 +519,7 @@ export const ClaudeAdapter: AgentAdapter = {
         }
         const toolName = stringField(request, "tool_name") ?? "tool";
         const input = objectField(request, "input") ?? {};
-        const rawSuggestions = request["permission_suggestions"];
-        const suggestions = Array.isArray(rawSuggestions) ? rawSuggestions : [];
+        const suggestions = arrayField(request, "permission_suggestions") ?? [];
         const kind = toolName === "AskUserQuestion" ? "input" : "approval";
         const currentTurnId = activeTurnId();
         const root =
@@ -833,7 +798,7 @@ export const ClaudeAdapter: AgentAdapter = {
               : {
                   ...usage,
                   contextTokens: context.tokens,
-                  contextWindow: integerField(
+                  contextWindow: countField(
                     objectField(objectField(message, "modelUsage"), context.model ?? ""),
                     "contextWindow",
                   ),
@@ -845,8 +810,8 @@ export const ClaudeAdapter: AgentAdapter = {
 
       /** The tools whose results say what wakes the conversation later: by tool use id. */
       const noteToolUses = (envelope: JsonObject): void => {
-        const content = objectField(envelope, "message")?.["content"];
-        if (!Array.isArray(content)) return;
+        const content = arrayField(objectField(envelope, "message"), "content");
+        if (content === null) return;
         for (const block of content) {
           if (stringField(block, "type") !== "tool_use") continue;
           const id = stringField(block, "id");
@@ -869,8 +834,8 @@ export const ClaudeAdapter: AgentAdapter = {
        * worktree, not in the session, and is not waited for here.
        */
       const noteToolResults = (envelope: JsonObject): void => {
-        const content = objectField(envelope, "message")?.["content"];
-        if (!Array.isArray(content)) return;
+        const content = arrayField(objectField(envelope, "message"), "content");
+        if (content === null) return;
         const result = objectField(envelope, "tool_use_result");
         const now = Date.now();
         for (const block of content) {
@@ -884,7 +849,7 @@ export const ClaudeAdapter: AgentAdapter = {
           if (name === "Monitor") {
             const taskId = stringField(result, "taskId");
             if (taskId === null) continue;
-            const timeout = integerField(result, "timeoutMs") ?? MONITOR_MAX_MS;
+            const timeout = countField(result, "timeoutMs") ?? MONITOR_MAX_MS;
             monitors.set(taskId, {
               description: background.get(taskId)?.description ?? "a monitor",
               until:
@@ -897,7 +862,7 @@ export const ClaudeAdapter: AgentAdapter = {
               wakeups.clear();
               continue;
             }
-            const at = integerField(result, "scheduledFor");
+            const at = countField(result, "scheduledFor");
             wakeups.set(id, Math.min(at ?? now + WAKEUP_MAX_MS, now + WAKEUP_MAX_MS));
           } else if (name === "CronCreate") {
             const cronId = stringField(result, "id");
@@ -910,8 +875,8 @@ export const ClaudeAdapter: AgentAdapter = {
       };
 
       const notePageResults = (envelope: JsonObject): Effect.Effect<void> => {
-        const content = objectField(envelope, "message")?.["content"];
-        if (!Array.isArray(content)) return Effect.void;
+        const content = arrayField(objectField(envelope, "message"), "content");
+        if (content === null) return Effect.void;
         const structured =
           content.filter((block) => stringField(block, "type") === "tool_result").length === 1
             ? envelope["tool_use_result"]
@@ -921,8 +886,8 @@ export const ClaudeAdapter: AgentAdapter = {
           (block) => {
             if (stringField(block, "type") !== "tool_result") return Effect.void;
             const call = items.get(stringField(block, "tool_use_id") ?? "");
-            const output = isObject(block) ? block["content"] : null;
-            const failed = isObject(block) && block["is_error"] === true;
+            const output = isJsonObject(block) ? block["content"] : null;
+            const failed = isJsonObject(block) && block["is_error"] === true;
             const answered =
               call === undefined
                 ? null
@@ -939,7 +904,7 @@ export const ClaudeAdapter: AgentAdapter = {
       };
 
       const handleMessage = (value: unknown): Effect.Effect<void> => {
-        if (!isObject(value)) {
+        if (!isJsonObject(value)) {
           return publish({ _tag: "runtime.warning", message: "Claude emitted a non-object line." });
         }
         const type = stringField(value, "type");
@@ -975,18 +940,13 @@ export const ClaudeAdapter: AgentAdapter = {
                 : ready;
             }
             if (subtype === "background_tasks_changed") {
-              const listed = value["tasks"];
               background.clear();
-              if (Array.isArray(listed)) {
-                for (const entry of listed) {
-                  const taskId = stringField(entry, "task_id");
-                  if (taskId === null) continue;
-                  background.set(taskId, {
-                    type: stringField(entry, "task_type"),
-                    description: stringField(entry, "description") ?? "",
-                    ambient: isObject(entry) && entry["ambient"] === true,
-                  });
-                }
+              for (const entry of backgroundTasksOf(value["tasks"])) {
+                background.set(entry.task_id, {
+                  type: entry.task_type ?? null,
+                  description: entry.description ?? "",
+                  ambient: entry.ambient === true,
+                });
               }
               return ready;
             }

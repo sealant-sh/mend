@@ -7,7 +7,12 @@ import {
 } from "@mend/domain/workbench";
 import { Option, Schema } from "effect";
 
-import { CODEX_TIMING, TOOL_INPUT_ENVELOPE, toolIdentityOf } from "./mend-page-call.ts";
+import {
+  CODEX_TIMING,
+  isToolInputEnvelope,
+  TOOL_INPUT_ENVELOPE,
+  toolIdentityOf,
+} from "./mend-page-call.ts";
 import {
   MEND_SCREEN_CALL_FIELD,
   MendScreenCall,
@@ -17,18 +22,14 @@ import {
   ScreenLookParams,
   ScreenToolText,
 } from "./mend-screen-tools.ts";
+import { isJsonObject, isString, isUnknownArray, type JsonObject } from "./wire.ts";
 
 // A stored screen call keeps no frame and no typed text (ADR 0020, "Compaction and typed text"):
 // its arguments only as its tool's schema rebuilds them, and its answer only the `mendScreenCall`
 // marker. Arguments the schema does not decode are dropped whole, never salvaged.
 
-type JsonObject = Readonly<Record<string, unknown>>;
-
 /** Set beside arguments stored as null because they did not decode against their tool's schema. */
 export const MEND_SCREEN_ARGUMENTS_DROPPED = "mendScreenArgumentsDropped";
-
-const isObject = (value: unknown): value is JsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const parsed = (raw: string): unknown => {
   try {
@@ -43,12 +44,10 @@ const MAX_ENCODINGS = 8;
 /** `args` read out of the JSON strings and Mend's envelopes around it, up to `MAX_ENCODINGS`. */
 const unwrapped = (args: unknown, depth = 0): unknown => {
   if (depth === MAX_ENCODINGS) return args;
-  if (typeof args === "string") return unwrapped(parsed(args), depth + 1);
+  if (isString(args)) return unwrapped(parsed(args), depth + 1);
   const envelope =
-    isObject(args) && Object.keys(args).length === 1 ? args[TOOL_INPUT_ENVELOPE] : undefined;
-  return isObject(envelope) && typeof envelope["value"] === "string"
-    ? unwrapped(envelope["value"], depth + 1)
-    : args;
+    isJsonObject(args) && Object.keys(args).length === 1 ? args[TOOL_INPUT_ENVELOPE] : undefined;
+  return isToolInputEnvelope(envelope) ? unwrapped(envelope.value, depth + 1) : args;
 };
 
 /** A batch as Mend stores it, so a stored call compacts again to itself. */
@@ -93,15 +92,15 @@ const isScreenText = Schema.is(ScreenToolText);
 
 /** The tool's text in a result as a harness keeps it: its blocks, its JSON, or Codex's rollout. */
 export const screenToolTextIn = (output: unknown): ScreenToolText | null => {
-  if (typeof output === "string") return screenToolTextIn(parsed(output.replace(CODEX_TIMING, "")));
-  if (Array.isArray(output)) {
+  if (isString(output)) return screenToolTextIn(parsed(output.replace(CODEX_TIMING, "")));
+  if (isUnknownArray(output)) {
     for (const part of output) {
       const found = screenToolTextIn(part);
       if (found !== null) return found;
     }
     return null;
   }
-  if (!isObject(output)) return null;
+  if (!isJsonObject(output)) return null;
   if (isScreenText(output)) return output;
   return (
     screenToolTextIn(output["structuredContent"]) ??
@@ -125,7 +124,7 @@ const screenCallOf = (
   item: AgentEventItem,
 ): { readonly data: JsonObject; readonly tool: MendScreenTool } | null => {
   const data = item.data;
-  if (item.kind !== "tool-call" || !isObject(data)) return null;
+  if (item.kind !== "tool-call" || !isJsonObject(data)) return null;
   const identity = toolIdentityOf(data);
   const tool = identity === null ? null : mendScreenToolOf(identity);
   return tool === null ? null : { data, tool };
@@ -148,7 +147,7 @@ const compacted = (
     ...rest
   } = data;
   const marker =
-    answered !== undefined || isObject(result) || isObject(error)
+    answered !== undefined || isJsonObject(result) || isJsonObject(error)
       ? markerOf(answered ?? result)
       : isMarker(kept)
         ? kept

@@ -1,4 +1,11 @@
 import type { AgentEventItem, AgentItemKind } from "@mend/domain/workbench";
+import { Option, Schema } from "effect";
+
+import { isJsonObject, isString, stringField } from "./wire.ts";
+
+/** What `ExitPlanMode` is called with: the plan, as markdown. */
+const ExitPlanModeInput = Schema.Struct({ plan: Schema.String });
+const decodeExitPlanModeInput = Schema.decodeUnknownOption(ExitPlanModeInput);
 
 /** Claude's synchronous delegation tools, including the older CLI name. */
 export const isClaudeSubAgent = (name: string | null): boolean =>
@@ -9,8 +16,8 @@ export const claudeBlockData = (
   block: Readonly<Record<string, unknown>>,
   envelope: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> => {
-  const parent = envelope["parent_tool_use_id"];
-  return typeof parent === "string" ? { ...block, parentToolUseId: parent } : block;
+  const parent = stringField(envelope, "parent_tool_use_id");
+  return parent === null ? block : { ...block, parentToolUseId: parent };
 };
 
 /** Normalize root ExitPlanMode content identically for callbacks, blocks and transcript replay. */
@@ -20,15 +27,9 @@ export function claudeProposedPlan(
   input: unknown,
   parent: unknown,
 ): AgentEventItem | null {
-  if (
-    typeof parent === "string" ||
-    typeof input !== "object" ||
-    input === null ||
-    !("plan" in input)
-  )
-    return null;
-  const markdown = input.plan;
-  if (typeof markdown !== "string" || !markdown.trim()) return null;
+  if (isString(parent)) return null;
+  const markdown = Option.getOrNull(decodeExitPlanModeInput(input))?.plan ?? null;
+  if (markdown === null || !markdown.trim()) return null;
   return {
     providerItemId: `proposed-plan:${toolUseId}`,
     providerTurnId,
@@ -48,7 +49,7 @@ export const withClaudeSubAgentResult = (
 ): AgentEventItem | null => {
   if (!isClaudeSubAgent(item.title)) return null;
   const data = item.data;
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+  if (!isJsonObject(data)) return null;
   return { ...item, status: failed ? "failed" : "completed", data: { ...data, result: output } };
 };
 

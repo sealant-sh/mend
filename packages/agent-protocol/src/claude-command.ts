@@ -1,6 +1,8 @@
 import type { AgentEventItem } from "@mend/domain/workbench";
 import { Option, Schema } from "effect";
 
+import { isString } from "./wire.ts";
+
 const Streams = Schema.Struct({
   stdout: Schema.optionalKey(Schema.String),
   stderr: Schema.optionalKey(Schema.String),
@@ -13,7 +15,7 @@ const TextBlocks = Schema.Array(
 const blocksOf = Schema.decodeUnknownOption(TextBlocks);
 
 const textOf = (output: unknown): string => {
-  if (typeof output === "string") return output;
+  if (isString(output)) return output;
   const blocks = blocksOf(output);
   return Option.isNone(blocks)
     ? ""

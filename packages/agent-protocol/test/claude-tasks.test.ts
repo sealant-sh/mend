@@ -160,6 +160,78 @@ const isTaskData = (data: unknown): data is AgentTaskData =>
   typeof data === "object" && data !== null && "taskId" in data;
 
 describe("ClaudeAdapter background tasks", () => {
+  it.effect("reads a workflow snapshot whose entries a newer Claude changed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fake = yield* makeTransport();
+        const seen = collect();
+        const session = yield* ClaudeAdapter.start(fake.transport, {
+          cwd: "/workspace/repo",
+          providerSessionId: SESS,
+          permissionMode: "bypass",
+          onEvent: seen.onEvent,
+        });
+        yield* session.sendTurn("run the workflow");
+        const [init, assistant, started] = startingTurn;
+        for (const wire of [init, assistant, started]) fake.push(wire);
+        fake.push({
+          type: "system",
+          subtype: "task_progress",
+          task_id: "wf1",
+          usage: { total_tokens: "many", tool_uses: 2, duration_ms: -1 },
+          workflow_progress: [
+            { type: "workflow_phase", index: 2, title: "Check" },
+            { type: "workflow_phase", index: 1 },
+            { type: "workflow_agent", label: "no index" },
+            agent(1, "progress", { tokens: "lots", toolCalls: 3, lastToolName: 9 }),
+            "not an entry",
+            { type: "workflow_phase", index: 1, title: "Say", colour: "blue" },
+          ],
+          session_id: SESS,
+        });
+        fake.push({
+          type: "system",
+          subtype: "task_updated",
+          task_id: "wf1",
+          patch: { status: "paused", description: 42 },
+          session_id: SESS,
+        });
+        fake.push({ type: "result", subtype: "success", session_id: SESS });
+        yield* settle(seen.events, 1);
+
+        const last = items(seen.events)
+          .filter((item) => item.kind === "task")
+          .at(-1);
+        if (!isTaskData(last?.data)) throw new Error("expected task data");
+        expect(last.data).toMatchObject({
+          description: "two tiny agents",
+          status: "paused",
+          phases: [
+            { index: 1, title: "Say" },
+            { index: 2, title: "Check" },
+          ],
+          totalTokens: null,
+          toolUses: 2,
+          durationMs: null,
+        });
+        expect(last.data.agents).toEqual([
+          {
+            index: 1,
+            label: "a",
+            phaseIndex: 1,
+            state: "running",
+            model: "claude-haiku-4-5-20251001",
+            tokens: null,
+            toolCalls: 3,
+            durationMs: null,
+            lastTool: null,
+            preview: null,
+          },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("records a workflow on the turn that started it, after that turn ended", () =>
     Effect.scoped(
       Effect.gen(function* () {
