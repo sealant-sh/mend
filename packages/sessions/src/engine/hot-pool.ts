@@ -45,6 +45,7 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   ServiceForwardsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ProjectId, type OrganizationId } from "@mend/domain";
 import {
@@ -167,6 +168,7 @@ type HotPoolRequirementsNoDeps =
   | SessionLaunches;
 /** The infrastructure the composition root provides. */
 type HotPoolRequirements =
+  | EventPublisher
   | SealantClient
   | DeploymentConfig
   | SessionsRepo

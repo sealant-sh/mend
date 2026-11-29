@@ -85,29 +85,13 @@ export const useTerminalFacts = (place: ViewPlace): ViewFacts => {
   return fact === undefined ? {} : { fact };
 };
 
-/** Who holds a screen's input has no event of its own, so a screen that runs is read often. */
-const SCREEN_READ_MS = 3_000;
-
-/** The workspace's screen as Mend reads it: its tab's fact and its body read the same query. */
+/**
+ * The workspace's screen as Mend reads it: its tab's fact and its body read the same query, read
+ * again on each `screen` event (it started or ended, or its input changed hands).
+ */
 export const useScreenRead = (sessionId: string) => {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.screens.read.queryOptions(
-      { id: sessionId },
-      {
-        retry: false,
-        // Only a screen that runs (or starts) changes hands; an ended one waits for the session
-        // events that say it woke.
-        refetchInterval: (query) => {
-          const read = query.state.data;
-          return read?._tag === "Screen" &&
-            (read.life._tag === "Live" || read.life._tag === "Starting")
-            ? SCREEN_READ_MS
-            : false;
-        },
-      },
-    ),
-  );
+  return useQuery(trpc.screens.read.queryOptions({ id: sessionId }, { retry: false }));
 };
 
 /** The Screen tab's and its "+" item's fact: "live" while the workspace's screen runs. */

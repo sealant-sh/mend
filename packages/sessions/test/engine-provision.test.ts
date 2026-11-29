@@ -12,6 +12,7 @@ import {
   ScreensRepo,
   RemovalFencesRepo,
   SessionAdmissionId,
+  makeEventPublisherMemory,
 } from "@mend/db";
 import {
   ProjectId,
@@ -1140,6 +1141,7 @@ describe("SessionEngine", () => {
       Layer.provide(
         Layer.mergeAll(
           makeHistoryMemory().layer,
+          makeEventPublisherMemory().layer,
           makeImportedConversationsMemory().layer,
           harnessLayoutsRepoMemory(),
           PersonLayoutPlatformNone,

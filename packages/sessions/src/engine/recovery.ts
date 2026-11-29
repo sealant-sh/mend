@@ -54,6 +54,7 @@ import {
   ServiceForwardsRepo,
   WorktreesRepo,
   ScreensRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   SessionId,
@@ -359,6 +360,7 @@ type RecoveryRequirementsNoDeps =
   | ServicesAndPreviews;
 /** The infrastructure the composition root provides. */
 type RecoveryRequirements =
+  | EventPublisher
   | SessionScopeRegistry
   | SealantClient
   | AuditEventsRepo

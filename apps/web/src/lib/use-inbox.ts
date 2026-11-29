@@ -35,17 +35,12 @@ export const useMinute = (): Date => {
 export const inboxMarksQuery = (trpc: ReturnType<typeof useTRPC>) =>
   trpc.sessions.inboxMarks.queryOptions(undefined, { staleTime: 60_000 });
 
-/** How often queued sessions are read while one waits: no event says when one moves. */
-const QUEUED_MS = 2_000;
-
-/** The caller's queued sessions, read again every two seconds while one waits or starts. */
+/**
+ * The caller's queued sessions, read again on each `queued-session` event (one was queued,
+ * started, failed or cancelled) and each `adoption` event (the clone it waits on moved).
+ */
 export const queuedSessionsQuery = (trpc: ReturnType<typeof useTRPC>) =>
-  trpc.queuedSessions.list.queryOptions(undefined, {
-    refetchInterval: (query) =>
-      query.state.data?.some((row) => row.state === "waiting" || row.state === "starting") === true
-        ? QUEUED_MS
-        : false,
-  });
+  trpc.queuedSessions.list.queryOptions();
 
 /** The inbox as the sidebar and the phone screen show it, once its reads are in. */
 export interface InboxView {

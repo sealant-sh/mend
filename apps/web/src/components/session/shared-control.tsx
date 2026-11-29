@@ -688,7 +688,7 @@ export function WaitingLine({ facts }: { readonly facts: SessionFacts }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { session } = facts;
-  const reading = waitingLineQuery(session, facts.agentLive);
+  const reading = waitingLineQuery(session);
   const wait = useQuery(
     trpc.sessions.conversationWait.queryOptions({ id: session.id }, { ...reading, retry: false }),
   );

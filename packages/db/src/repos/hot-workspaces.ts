@@ -1,3 +1,4 @@
+import { PgClient } from "@effect/sql-pg";
 import {
   WorkspaceImage,
   type ProjectId,
@@ -20,6 +21,7 @@ import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
+import { notifyEvent } from "../events.ts";
 import { hotWorkspaces } from "../schema/workbench.ts";
 
 export interface NewHotWorkspace {
@@ -99,14 +101,32 @@ const toHotWorkspace = (row: typeof hotWorkspaces.$inferSelect): HotWorkspace =>
     environment: row.environment === null ? null : decodeEnvironment(row.environment),
   });
 
-export const HotWorkspacesRepoLive: Layer.Layer<HotWorkspacesRepo, never, MendDB> = Layer.effect(
+export const HotWorkspacesRepoLive: Layer.Layer<
+  HotWorkspacesRepo,
+  never,
+  MendDB | PgClient.PgClient
+> = Layer.effect(
   HotWorkspacesRepo,
   Effect.gen(function* () {
     const db = yield* MendDB;
+    const pg = yield* PgClient.PgClient;
+
+    /**
+     * The project's ready workspaces moved: one was warmed, became ready, failed, was claimed or
+     * dropped. What each person is shown is read again, their own only.
+     */
+    const announce = (rows: ReadonlyArray<{ readonly projectId: ProjectId }>) =>
+      Effect.forEach(
+        new Set(rows.map((row) => row.projectId)),
+        (projectId) => notifyEvent(pg, { type: "hot-workspaces", projectId }),
+        { discard: true },
+      );
+    const moved = { projectId: hotWorkspaces.projectId };
 
     const create = Effect.fnUntraced(function* (entry: NewHotWorkspace) {
       const [row] = yield* db.insert(hotWorkspaces).values(entry).returning().pipe(Effect.orDie);
       if (row === undefined) return yield* Effect.die("hot workspace insert returned no row");
+      yield* announce([row]);
       return toHotWorkspace(row);
     });
 
@@ -140,11 +160,13 @@ export const HotWorkspacesRepoLive: Layer.Layer<HotWorkspacesRepo, never, MendDB
     });
 
     const setReady = Effect.fnUntraced(function* (id: SessionId, stamps: HotWorkspaceStamps) {
-      yield* db
+      const rows = yield* db
         .update(hotWorkspaces)
         .set({ ...stamps, status: "ready", error: null, updatedAt: yield* DateTime.nowAsDate })
         .where(eq(hotWorkspaces.id, id))
+        .returning(moved)
         .pipe(Effect.orDie);
+      yield* announce(rows);
     });
 
     const setBaseSha = Effect.fnUntraced(function* (id: SessionId, baseSha: Sha) {
@@ -156,11 +178,13 @@ export const HotWorkspacesRepoLive: Layer.Layer<HotWorkspacesRepo, never, MendDB
     });
 
     const setFailed = Effect.fnUntraced(function* (id: SessionId, error: string) {
-      yield* db
+      const rows = yield* db
         .update(hotWorkspaces)
         .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
         .where(eq(hotWorkspaces.id, id))
+        .returning(moved)
         .pipe(Effect.orDie);
+      yield* announce(rows);
     });
 
     const retire = Effect.fnUntraced(function* (id: SessionId, error: string) {
@@ -168,8 +192,9 @@ export const HotWorkspacesRepoLive: Layer.Layer<HotWorkspacesRepo, never, MendDB
         .update(hotWorkspaces)
         .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
         .where(and(eq(hotWorkspaces.id, id), ne(hotWorkspaces.status, "claimed")))
-        .returning({ id: hotWorkspaces.id })
+        .returning(moved)
         .pipe(Effect.orDie);
+      yield* announce(rows);
       return rows.length > 0;
     });
 
@@ -200,11 +225,18 @@ export const HotWorkspacesRepoLive: Layer.Layer<HotWorkspacesRepo, never, MendDB
         .where(inArray(hotWorkspaces.id, oldestReady))
         .returning()
         .pipe(Effect.orDie);
-      return row === undefined ? null : toHotWorkspace(row);
+      if (row === undefined) return null;
+      yield* announce([row]);
+      return toHotWorkspace(row);
     });
 
     const remove = Effect.fnUntraced(function* (id: SessionId) {
-      yield* db.delete(hotWorkspaces).where(eq(hotWorkspaces.id, id)).pipe(Effect.orDie);
+      const rows = yield* db
+        .delete(hotWorkspaces)
+        .where(eq(hotWorkspaces.id, id))
+        .returning(moved)
+        .pipe(Effect.orDie);
+      yield* announce(rows);
     });
 
     return {

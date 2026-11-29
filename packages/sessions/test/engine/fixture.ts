@@ -80,6 +80,7 @@ import {
   RemovalFenced,
   RemovalFencesRepo,
   SessionAdmissionId,
+  makeEventPublisherMemory,
 } from "@mend/db";
 import { defaultWorkspaceImage, type WorkspaceImage } from "@mend/domain";
 import {
@@ -4625,6 +4626,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.previewUrls ?? PreviewUrlsNone,
           networkConfigLayer,
           Layer.succeed(ScreensRepo, world.screens),
+          makeEventPublisherMemory().layer,
         ),
       ),
       Layer.provide(

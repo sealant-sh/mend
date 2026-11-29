@@ -58,18 +58,12 @@ import { SettingRow, SettingSection } from "./setting-row.tsx";
 import { settingsLink } from "./settings-links.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 
-/** How often the page reads the key again while a full check runs. */
-const FULL_CHECK_POLL_MS = 3_000;
-
 /** A control's size: 32px beside a row on the desk, a 44px touch target on a phone. */
 const touch = (phone: boolean) => (phone ? "touch" : "default");
 
-/** The status query, read again every few seconds while a full check runs. */
+/** The status query, read again on each `boat-key` event: a full check started or ended. */
 export const boatKeyStatusOptions = (trpc: ReturnType<typeof useTRPC>) =>
-  trpc.boatKey.status.queryOptions(undefined, {
-    refetchInterval: (query) =>
-      query.state.data?.details?.fullCheck.runningSince ? FULL_CHECK_POLL_MS : false,
-  });
+  trpc.boatKey.status.queryOptions();
 
 /**
  * The key's reads and changes. `connect` takes the key as `Redacted` and wipes it once the call

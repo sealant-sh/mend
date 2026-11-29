@@ -1,5 +1,7 @@
+import { makeEventPublisherMemory } from "@mend/db";
 import { OrganizationId, ProjectId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
+import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +27,26 @@ const adopted = new Project(
 );
 
 const runWith = <A, E>(effect: Effect.Effect<A, E, Adoptions>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(Layer.fresh(AdoptionsLive)), Effect.scoped));
+  Effect.runPromise(
+    effect.pipe(
+      Effect.provide(AdoptionsLive.pipe(Layer.provide(makeEventPublisherMemory().layer))),
+      Effect.scoped,
+    ),
+  );
+
+const receiving = (percent: number) =>
+  ({
+    _tag: "Cloning",
+    git: {
+      step: "Receiving objects",
+      remote: false,
+      percent,
+      done: percent,
+      total: 100,
+      received: null,
+      rate: null,
+    },
+  }) as const;
 
 describe("adoptions as they run", () => {
   it("reads how far the clone got, in git's own words, while it runs", async () => {
@@ -135,6 +156,52 @@ describe("adoptions as they run", () => {
       }),
     );
   });
+
+  effectIt.effect(
+    "tells its owner it moved: at its start and end at once, and at most once a second as git reports",
+    () => {
+      const publisher = makeEventPublisherMemory();
+      return Effect.gen(function* () {
+        const adoptions = yield* Adoptions;
+        const firstBurst = yield* Deferred.make<void>();
+        const secondBurstNext = yield* Deferred.make<void>();
+        const secondBurst = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const pointer = { type: "adoption", adoptionId: ID, userId: "alice" };
+        const request = yield* adoptions
+          .run(
+            start,
+            (report) =>
+              Effect.gen(function* () {
+                for (const percent of [10, 20, 30]) report.store(receiving(percent));
+                yield* Deferred.succeed(firstBurst, undefined);
+                yield* Deferred.await(secondBurstNext);
+                for (const percent of [40, 50, 60]) report.store(receiving(percent));
+                report.store({ _tag: "Checking" });
+                yield* Deferred.succeed(secondBurst, undefined);
+                yield* Deferred.await(finish);
+                return adopted;
+              }),
+            () => ({ failure: "never", gitSaid: null }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(firstBurst);
+        yield* Effect.yieldNow;
+        // The start, and the first of git's three reports; the other two wait out the second.
+        expect(publisher.published).toEqual([pointer, pointer]);
+        yield* Deferred.succeed(secondBurstNext, undefined);
+        yield* Deferred.await(secondBurst);
+        yield* Effect.yieldNow;
+        expect(publisher.published).toHaveLength(2);
+        yield* TestClock.adjust("1 second");
+        // Everything reported within that second, as one.
+        expect(publisher.published).toHaveLength(3);
+        yield* Deferred.succeed(finish, undefined);
+        yield* Fiber.join(request);
+        expect(publisher.published).toEqual([pointer, pointer, pointer, pointer]);
+      }).pipe(Effect.provide(AdoptionsLive.pipe(Layer.provide(publisher.layer))));
+    },
+  );
 
   it("tells whoever waits on an adoption how it ended, even after the end", async () => {
     await runWith(

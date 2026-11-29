@@ -31,6 +31,7 @@ import {
   UserGitAuthorRepoLive,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
+  EventPublisherLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
@@ -178,7 +179,7 @@ const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
     Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
     ProjectAccessLive,
     ProjectCreationLive,
-    AdoptionsLive,
+    AdoptionsLive.pipe(Layer.provide(EventPublisherLive)),
   ).pipe(
     Layer.provideMerge(
       Layer.mergeAll(

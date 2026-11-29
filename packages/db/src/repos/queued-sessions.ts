@@ -1,9 +1,11 @@
+import { PgClient } from "@effect/sql-pg";
 import type { OrganizationId, ProjectId, QueuedSessionId, SessionId } from "@mend/domain";
 import { and, eq, inArray, lt, ne } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
+import { notifyEvent } from "../events.ts";
 import { queuedSessions } from "../schema/workbench.ts";
 
 export type QueuedSessionState = "waiting" | "starting" | "started" | "failed";
@@ -127,10 +129,19 @@ const columnsOf = (change: QueuedSessionChange) => {
   }
 };
 
-export const QueuedSessionsRepoLive: Layer.Layer<QueuedSessionsRepo, never, MendDB> = Layer.effect(
+export const QueuedSessionsRepoLive: Layer.Layer<
+  QueuedSessionsRepo,
+  never,
+  MendDB | PgClient.PgClient
+> = Layer.effect(
   QueuedSessionsRepo,
   Effect.gen(function* () {
     const db = yield* MendDB;
+    const pg = yield* PgClient.PgClient;
+
+    /** The row moved on: its owner's queue is read again. Only the owner ever lists it. */
+    const announce = (row: QueuedSessionRow) =>
+      notifyEvent(pg, { type: "queued-session", queuedSessionId: row.id, userId: row.ownerUserId });
 
     const byId = Effect.fnUntraced(function* (id: QueuedSessionId) {
       const [row] = yield* db
@@ -148,7 +159,10 @@ export const QueuedSessionsRepoLive: Layer.Layer<QueuedSessionsRepo, never, Mend
         .onConflictDoNothing({ target: queuedSessions.id })
         .returning()
         .pipe(Effect.orDie);
-      if (row !== undefined) return { row, inserted: true };
+      if (row !== undefined) {
+        yield* announce(row);
+        return { row, inserted: true };
+      }
       const stored = yield* byId(session.id);
       if (stored === null) return yield* Effect.die("queued session vanished after its insert");
       return { row: stored, inserted: false };
@@ -197,7 +211,9 @@ export const QueuedSessionsRepoLive: Layer.Layer<QueuedSessionsRepo, never, Mend
         .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
         .returning()
         .pipe(Effect.orDie);
-      return row ?? null;
+      if (row === undefined) return null;
+      yield* announce(row);
+      return row;
     });
 
     const remove = Effect.fnUntraced(function* (
@@ -209,7 +225,9 @@ export const QueuedSessionsRepoLive: Layer.Layer<QueuedSessionsRepo, never, Mend
         .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
         .returning()
         .pipe(Effect.orDie);
-      return row ?? null;
+      if (row === undefined) return null;
+      yield* announce(row);
+      return row;
     });
 
     const forgetStarted = Effect.fnUntraced(function* (before: Date) {

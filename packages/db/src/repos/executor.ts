@@ -87,6 +87,25 @@ export const ExecutorRepoLive: Layer.Layer<ExecutorRepo, never, MendDB | PgClien
     Effect.gen(function* () {
       const db = yield* MendDB;
       const pg = yield* PgClient.PgClient;
+      /**
+       * A call of one session moved on: its conversation shows the answer, and its list of calls
+       * the call. The project is the session's, read again since a call row carries none.
+       */
+      const announce = Effect.fnUntraced(function* (
+        sessionId: SessionId,
+        conversation: "conversation" | "calls",
+      ) {
+        const [session] = yield* db
+          .select({ projectId: agentSessions.projectId })
+          .from(agentSessions)
+          .where(eq(agentSessions.id, sessionId))
+          .pipe(Effect.orDie);
+        if (session === undefined) return;
+        const { projectId } = session;
+        if (conversation === "conversation")
+          yield* notifyEvent(pg, { type: "agent-conversation", sessionId, projectId });
+        yield* notifyEvent(pg, { type: "executor-call", sessionId, projectId });
+      });
       const configuration = (organizationId: OrganizationId) =>
         db
           .select()
@@ -271,35 +290,40 @@ export const ExecutorRepoLive: Layer.Layer<ExecutorRepo, never, MendDB | PgClien
             .pipe(Effect.orDie, Effect.asVoid),
         call,
         claimCall: (row) =>
-          db
-            .insert(executorCalls)
-            .values(row)
-            .onConflictDoNothing()
-            .returning({ id: executorCalls.id })
-            .pipe(
-              Effect.orDie,
-              Effect.map((rows) => rows.length === 1),
-            ),
+          Effect.gen(function* () {
+            const claimed = yield* db
+              .insert(executorCalls)
+              .values(row)
+              .onConflictDoNothing()
+              .returning({ id: executorCalls.id })
+              .pipe(Effect.orDie);
+            if (claimed.length !== 1) return false;
+            yield* announce(row.sessionId, "calls");
+            return true;
+          }),
         claimApproval: (id, actorId) =>
-          db
-            .update(executorCalls)
-            .set({ outcome: "answering", observedAt: new Date() })
-            .where(
-              and(
-                eq(executorCalls.id, id),
-                eq(executorCalls.approverId, actorId),
-                eq(executorCalls.outcome, "held"),
-                gt(executorCalls.expiresAt, new Date()),
-              ),
-            )
-            .returning({ id: executorCalls.id })
-            .pipe(
-              Effect.orDie,
-              Effect.map((rows) => rows.length === 1),
-            ),
+          Effect.gen(function* () {
+            const [claimed] = yield* db
+              .update(executorCalls)
+              .set({ outcome: "answering", observedAt: new Date() })
+              .where(
+                and(
+                  eq(executorCalls.id, id),
+                  eq(executorCalls.approverId, actorId),
+                  eq(executorCalls.outcome, "held"),
+                  gt(executorCalls.expiresAt, new Date()),
+                ),
+              )
+              .returning({ sessionId: executorCalls.sessionId })
+              .pipe(Effect.orDie);
+            if (claimed === undefined) return false;
+            yield* announce(claimed.sessionId, "calls");
+            return true;
+          }),
         calls: (sessionId, before) =>
           Effect.gen(function* () {
-            yield* db
+            // A held call past its time expires as it is read: nothing else is watching the clock.
+            const expired = yield* db
               .update(executorCalls)
               .set({
                 outcome: "expired",
@@ -314,7 +338,9 @@ export const ExecutorRepoLive: Layer.Layer<ExecutorRepo, never, MendDB | PgClien
                   lt(executorCalls.expiresAt, new Date()),
                 ),
               )
+              .returning({ id: executorCalls.id })
               .pipe(Effect.orDie);
+            if (expired.length > 0) yield* announce(sessionId, "conversation");
             const anchor = before === undefined ? null : yield* call(before);
             const rows = yield* db
               .select()
@@ -349,17 +375,7 @@ export const ExecutorRepoLive: Layer.Layer<ExecutorRepo, never, MendDB | PgClien
               .values(row)
               .onConflictDoUpdate({ target: executorCalls.id, set: row })
               .pipe(Effect.orDie);
-            const [session] = yield* db
-              .select({ projectId: agentSessions.projectId })
-              .from(agentSessions)
-              .where(eq(agentSessions.id, row.sessionId))
-              .pipe(Effect.orDie);
-            if (session !== undefined)
-              yield* notifyEvent(pg, {
-                type: "agent-conversation",
-                sessionId: row.sessionId,
-                projectId: session.projectId,
-              });
+            yield* announce(row.sessionId, "conversation");
             return executorCallView(row);
           }),
         withLock,

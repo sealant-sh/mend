@@ -17,35 +17,17 @@ import { workspaceRuns } from "#/lib/workspace-shells";
 import type { ViewPlace } from "../views.tsx";
 import { useWorkspaceShells } from "./use-workspace-shells.ts";
 
-/** How often the list is read again while a Service runs that Mend hasn't seen answer yet. */
-const UNSETTLED_POLL_MS = 3_000;
-
 /**
  * The workspace's Services, the recipes its `.mend/mend.toml` declares, and its previews. Each read
  * is a cached query: the workbench events read the list and the previews again when a Service's
- * process starts, binds its port or ends, so the tab, its "+" item and the view share them.
+ * process starts, binds its port, is observed answering or ends, so the tab, its "+" item and the
+ * view share them.
  */
 export const useWorkspaceServices = (place: ViewPlace) => {
   const trpc = useTRPC();
   const workspace = useWorkspaceShells(place);
   const sessionIds = new Set(workspace.sessions.map((session) => session.id));
-  const list = useQuery(
-    trpc.services.list.queryOptions(
-      { all: true },
-      {
-        // An observation (the port answering) comes with no event of its own.
-        refetchInterval: (query) =>
-          (query.state.data ?? []).some(
-            (view) =>
-              sessionIds.has(view.service.sessionId) &&
-              view.currentForward?.state === "bound" &&
-              view.latestObservation?.state !== "reachable",
-          )
-            ? UNSETTLED_POLL_MS
-            : false,
-      },
-    ),
-  );
+  const list = useQuery(trpc.services.list.queryOptions({ all: true }));
   const recipes = useQuery(trpc.sessions.recipes.queryOptions({ id: place.sessionId }));
   const previews = useWorktreePreviews(WorktreeId.make(place.worktreeId));
   const services = list.isPending || list.isError ? [] : workspaceServices(list.data, sessionIds);

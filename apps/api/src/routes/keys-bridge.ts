@@ -1,5 +1,5 @@
 import { Auth } from "@mend/auth";
-import { OrganizationsRepo, UpgradeTicketsRepo } from "@mend/db";
+import { OrganizationsRepo, UpgradeTicketsRepo, UserEvents } from "@mend/db";
 import { requestOpened } from "@mend/network/http-observation";
 import { AgentBridge } from "@mend/store";
 import { Effect } from "effect";
@@ -30,6 +30,7 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
     const urlBearers = yield* UrlBearers;
     const budgets = yield* Budgets;
     const bridge = yield* AgentBridge;
+    const userEvents = yield* UserEvents;
 
     yield* router.add("GET", "/api/keys/bridge/ws", (request) =>
       Effect.gen(function* () {
@@ -89,7 +90,12 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
                 Effect.runFork(write(frame).pipe(Effect.ignore));
               },
             });
-            yield* Effect.addFinalizer(() => Effect.sync(() => handle.detach()));
+            // Git access says whether the computer is connected: its page hears it connect and go.
+            const connectedMoved = userEvents.changed(caller.userId, "git-access");
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => handle.detach()).pipe(Effect.andThen(connectedMoved)),
+            );
+            yield* connectedMoved;
 
             yield* forEachFrame(socket, (data) => {
               if (guard.revoked()) return Effect.void;

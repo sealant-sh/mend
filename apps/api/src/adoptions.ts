@@ -1,8 +1,20 @@
 import { AdoptionGitProgress, AdoptionProgress } from "@mend/api-contracts";
+import { EventPublisher } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import type { Project } from "@mend/domain/workbench";
 import type { AdoptProgress } from "@mend/store";
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
+import {
+  Cause,
+  Context,
+  Deferred,
+  type Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+} from "effect";
 
 /** One adoption as its request starts it: whose it is, and what it clones. */
 export interface AdoptionStart {
@@ -72,6 +84,12 @@ export class Adoptions extends Context.Service<
 /** How long an ended adoption stays readable. */
 const KEPT_MS = 15 * 60_000;
 
+/**
+ * At most one `adoption` pointer this often while git reports progress, which it does many times
+ * a second; the last change always gets one. A start and an end are announced at once.
+ */
+const PROGRESS_EVERY: Duration.Input = "1 second";
+
 interface Entry {
   readonly ownerUserId: string;
   readonly projectId: ProjectId;
@@ -88,10 +106,11 @@ const change = (entry: Entry, fields: Partial<AdoptionProgress>) => {
   });
 };
 
-export const AdoptionsLive: Layer.Layer<Adoptions> = Layer.effect(
+export const AdoptionsLive: Layer.Layer<Adoptions, never, EventPublisher> = Layer.effect(
   Adoptions,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const publisher = yield* EventPublisher;
     const entries = new Map<string, Entry>();
 
     const forgetEnded = (now: number) => {
@@ -103,18 +122,24 @@ export const AdoptionsLive: Layer.Layer<Adoptions> = Layer.effect(
           entries.delete(id);
     };
 
-    const reporterOf = (entry: Entry): AdoptionReporter => ({
-      store: (progress) =>
-        progress._tag === "Checking"
-          ? change(entry, { phase: "checking" })
-          : change(entry, {
-              phase: "cloning",
-              git:
-                progress.git === null
-                  ? entry.progress.git
-                  : new AdoptionGitProgress({ ...progress.git }),
-            }),
-      recording: () => change(entry, { phase: "recording" }),
+    /** `moved` runs after each change: git's output stream calls these, outside any fiber. */
+    const reporterOf = (entry: Entry, moved: () => void): AdoptionReporter => ({
+      store: (progress) => {
+        if (progress._tag === "Checking") change(entry, { phase: "checking" });
+        else
+          change(entry, {
+            phase: "cloning",
+            git:
+              progress.git === null
+                ? entry.progress.git
+                : new AdoptionGitProgress({ ...progress.git }),
+          });
+        moved();
+      },
+      recording: () => {
+        change(entry, { phase: "recording" });
+        moved();
+      },
     });
 
     const run = <E, R>(
@@ -148,6 +173,25 @@ export const AdoptionsLive: Layer.Layer<Adoptions> = Layer.effect(
           }),
         };
         entries.set(start.id, entry);
+        // Only the owner is told, and only that it moved: the client reads how far through `read`.
+        // A pointer that can't be sent leaves the dialog a step behind; it never fails the clone.
+        const announce = publisher
+          .publish({ type: "adoption", adoptionId: start.id, userId: start.ownerUserId })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("adoptions: a progress pointer was not sent").pipe(
+                Effect.annotateLogs({ adoptionId: start.id, cause: Cause.pretty(cause) }),
+              ),
+            ),
+          );
+        const moved = yield* Queue.sliding<void>(1);
+        const announcer = yield* Queue.take(moved).pipe(
+          Effect.andThen(announce),
+          Effect.andThen(Effect.sleep(PROGRESS_EVERY)),
+          Effect.forever,
+          Effect.forkIn(scope),
+        );
+        yield* announce;
         const settle = (exit: Exit.Exit<Project, E>) =>
           Effect.sync((): AdoptionEnd => {
             if (Exit.isSuccess(exit)) {
@@ -165,8 +209,13 @@ export const AdoptionsLive: Layer.Layer<Adoptions> = Layer.effect(
                 };
             change(entry, { state: "failed", ...failed });
             return { _tag: "Failed", failure: failed.failure };
-          }).pipe(Effect.flatMap((end) => Deferred.succeed(entry.ended, end)));
-        const fiber = yield* work(reporterOf(entry)).pipe(
+          }).pipe(
+            Effect.flatMap((end) => Deferred.succeed(entry.ended, end)),
+            Effect.andThen(Fiber.interrupt(announcer)),
+            Effect.andThen(announce),
+          );
+        const report = () => void Queue.offerUnsafe(moved, undefined);
+        const fiber = yield* work(reporterOf(entry, report)).pipe(
           Effect.onExit(settle),
           Effect.forkIn(scope),
         );

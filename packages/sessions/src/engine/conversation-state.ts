@@ -37,6 +37,7 @@ import type {
   ProjectServiceRecipesRepo,
 } from "@mend/db";
 import {
+  EventPublisher,
   SessionsRepo,
   AgentConversationRepo,
   ProjectsRepo,
@@ -144,6 +145,7 @@ const isWorkbenchShell = (row: SessionProcess): boolean =>
 type ConversationStateRequirementsNoDeps =
   | SessionScopeRegistry
   | SealantClient
+  | EventPublisher
   | AgentConversationRepo
   | ProtocolHost
   | SessionsRepo
@@ -166,6 +168,7 @@ type ConversationStateRequirementsNoDeps =
 type ConversationStateRequirements =
   | SessionScopeRegistry
   | SealantClient
+  | EventPublisher
   | AgentConversationRepo
   | ProtocolHost
   | SessionsRepo
@@ -354,6 +357,17 @@ const build = Effect.gen(function* () {
    * and the line comes back with its first look.
    */
   const conversationWaits = new Map<SessionId, ConversationWait>();
+  const publisher = yield* EventPublisher;
+
+  /** Both people's pages read the line again: it changed, or the turn stopped waiting. */
+  const announceWait = Effect.fnUntraced(function* (sessionId: SessionId) {
+    const session = yield* sessions.byId(sessionId);
+    yield* publisher.publish({
+      type: "conversation-wait",
+      sessionId,
+      projectId: session.projectId,
+    });
+  });
 
   /** People's names in a session's organization, for the lines both of them read. */
   const namesFor = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -373,7 +387,7 @@ const build = Effect.gen(function* () {
   const recordConversationWait = (wait: HostedConversationWait | null, sessionId: SessionId) =>
     Effect.gen(function* () {
       if (wait === null) {
-        conversationWaits.delete(sessionId);
+        if (conversationWaits.delete(sessionId)) yield* announceWait(sessionId);
         return;
       }
       const before = conversationWaits.get(sessionId);
@@ -410,6 +424,7 @@ const build = Effect.gen(function* () {
               : new Date(clock.currentTimeMillisUnsafe()),
         }),
       );
+      yield* announceWait(sessionId);
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("session engine: the waiting line was not said").pipe(

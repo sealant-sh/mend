@@ -48,6 +48,7 @@ import {
   SessionProcessesRepo,
   AgentConversationRepo,
   MessageSettingsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import {
   type SessionId,
@@ -178,6 +179,7 @@ type ConversationsRequirementsNoDeps =
   | SessionLaunches;
 /** The infrastructure the composition root provides. */
 type ConversationsRequirements =
+  | EventPublisher
   | SessionScopeRegistry
   | AgentConversationRepo
   | MessageSettingsRepo

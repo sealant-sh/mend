@@ -7,6 +7,7 @@ import {
   type BusSignal,
   EventBus,
   makeEventBus,
+  EventPublisher,
 } from "@mend/db";
 import { ExecutorRepo } from "@mend/db";
 import { ProofArtifactsRepo } from "@mend/db";
@@ -509,6 +510,7 @@ export const createTenancyApi = async (
       readonly dopplerApi?: Layer.PartialEffectful<DopplerApi["Service"]>;
       readonly githubLogins?: Layer.PartialEffectful<GithubLoginsRepo["Service"]>;
       readonly userEvents?: Layer.PartialEffectful<UserEvents["Service"]>;
+      readonly eventPublisher?: Layer.PartialEffectful<EventPublisher["Service"]>;
       readonly githubApi?: Layer.PartialEffectful<GithubApi["Service"]>;
       readonly secretFiles?: Layer.PartialEffectful<SecretFilesRepo["Service"]>;
       readonly savedLayouts?: Layer.PartialEffectful<SavedLayoutsRepo["Service"]>;
@@ -998,6 +1000,12 @@ export const createTenancyApi = async (
         calls,
       ),
       recording(UserEvents, "userEvents", options.implement?.userEvents ?? {}, calls),
+      recording(
+        EventPublisher,
+        "eventPublisher",
+        { publish: () => Effect.void, ...options.implement?.eventPublisher },
+        calls,
+      ),
       recording(UserGitAccessRepo, "gitAccess", options.implement?.gitAccess ?? {}, calls),
       recording(UserGitAuthorRepo, "gitAuthor", options.implement?.gitAuthor ?? {}, calls),
       recording(
