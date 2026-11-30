@@ -108,6 +108,7 @@ import {
 } from "./command-result.ts";
 import { connectExecutor, openExecutorConsent } from "./connect-executor.ts";
 import { configuredGitAuth } from "./dashboard-adoption.ts";
+import { liveShellOf, type SessionProcessDto as ProcessRowDto } from "./dashboard-model.ts";
 import { bundleCollectors, pathOf } from "./doctor-bundle-collectors.ts";
 import { doctorBundleCommand, redact } from "./doctor-bundle.ts";
 import { doctorCommand, formatCheck, onPath, runChecks } from "./doctor.ts";
@@ -448,8 +449,11 @@ interface SessionAnnotationDto {
 interface SessionDetailLiteDto extends TerminalControlFacts {
   readonly session: SessionDto & { readonly ownerUserId?: string | null };
   readonly currentAgent: (AgentProcessLike & AgentStartingProcess) | null;
-  /** Every process the session has held, oldest first; read for the starting line's facts. */
-  readonly processes?: ReadonlyArray<AgentStartingProcess>;
+  /**
+   * Every process the session has held, oldest first; read for the starting line's facts, and for
+   * the open shell an attach rejoins once the agent has ended.
+   */
+  readonly processes?: ReadonlyArray<ProcessRowDto & AgentStartingProcess>;
   /** Services that keep the workspace up; absent on older servers. */
   readonly liveServices?: number;
 }
@@ -1949,6 +1953,19 @@ const attachPicked = async (
       await attachOrExit(config, session.id, session.harness, "background", tunnels);
       return exitAfterSessionEnd(config, session.id);
     }
+    // The agent ended and a shell still holds the workspace open (SLNT-1445): get the person
+    // back into that shell, as the dashboard's `a` does, rather than say the attach failed.
+    const shell = liveShellOf(detail.processes ?? []);
+    if (shell !== null) {
+      sayRawModeRefusal(attached.rawModeRefusal);
+      say(`no live terminal · rejoining the open shell`);
+      say("");
+      return finishShell(
+        config,
+        session.id,
+        await attachTty(config, session.id, "shell", 0n, shell.id, { handleSignals: true }),
+      );
+    }
   }
   await finishAttach(config, session.id, attached);
   return exitAfterSessionEnd(config, session.id);
@@ -2176,16 +2193,19 @@ const shellCommand = async (config: CliConfig, args: ReadonlyArray<string>) => {
     api<SessionProcessDto>(config, "POST", `/sessions/${session.id}/shell`),
   );
   say("");
-  const { outcome, rawModeRefusal } = await attachTty(
+  return finishShell(
     config,
     session.id,
-    "shell",
-    0n,
-    shellProcess.id,
-    {
-      handleSignals: true,
-    },
+    await attachTty(config, session.id, "shell", 0n, shellProcess.id, { handleSignals: true }),
   );
+};
+
+/** What an attach to a shell came to: `mend shell`, and `mend attach` rejoining one. */
+const finishShell = (
+  config: CliConfig,
+  sessionId: string,
+  { outcome, rawModeRefusal }: AttachResult,
+): never => {
   // A shell stops nothing on its way out, so the refusal to leave raw mode, if any, is said at once.
   sayRawModeRefusal(rawModeRefusal);
   if (outcome === "unavailable") {
@@ -2193,7 +2213,7 @@ const shellCommand = async (config: CliConfig, args: ReadonlyArray<string>) => {
   }
   say("");
   if (outcome === "no-answer") {
-    say(noAnswerLine(config, session.id.slice(0, 8)));
+    say(noAnswerLine(config, sessionId.slice(0, 8)));
     process.exit(1);
   }
   if (outcome === "detached" || outcome === "interrupted" || outcome === "dropped") {

@@ -434,6 +434,59 @@ describe("Mend CLI session lifecycle", spawning, () => {
   });
 });
 
+describe("mend attach on a session whose agent ended (SLNT-1445)", spawning, () => {
+  it("rejoins the shell that holds the workspace open instead of saying the attach failed", async () => {
+    const idle = { ...session, harness: "run", status: "idle" };
+    const agent = {
+      id: "process-agent",
+      kind: "agent-pty",
+      harness: "run",
+      label: "run",
+      status: "exited",
+      exitCode: 0,
+      exitedAt: new Date(1000).toISOString(),
+      sealantSessionId: "pty-agent",
+    };
+    const shell = {
+      id: "process-shell",
+      kind: "shell",
+      harness: null,
+      label: "shell 1",
+      status: "running",
+      exitedAt: null,
+    };
+    const fake = await startFakeMend(
+      (request, response) => {
+        if (request.url === "/api/sessions") json(response, [idle]);
+        else if (request.url === `/api/sessions/${session.id}`)
+          json(response, { session: idle, currentAgent: agent, processes: [agent, shell] });
+        else response.writeHead(404).end();
+      },
+      "end",
+      true,
+      // Mend refuses the ended agent's terminal; the shell's opens.
+      (url) => (url.searchParams.has("session") ? 409 : null),
+    );
+    const cli = startCli(fake.url, ["attach", "session-"]);
+
+    try {
+      await expectExit(cli.exited, () => cli.stdout() + cli.stderr());
+      expect(
+        fake.upgradeUrls().map((url) => {
+          const params = new URL(url, "http://fake").searchParams;
+          return params.get("session") ?? `process ${params.get("process")}`;
+        }),
+      ).toEqual([session.id, "process process-shell"]);
+      expect(cli.stdout()).toContain("no live terminal · rejoining the open shell");
+      expect(cli.stdout()).toContain("shell ended");
+      expect(cli.stderr()).not.toContain("tty attach unavailable");
+    } finally {
+      cli.child.kill("SIGKILL");
+      await fake.close();
+    }
+  });
+});
+
 describe("a long launch", spawning, () => {
   it("follows the session when the launch request is cut, and never says the server cannot be reached", async () => {
     let reads = 0;
