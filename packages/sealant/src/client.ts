@@ -1220,8 +1220,8 @@ const makeClient = (
     // Only the facade turns `CreateOptions` into a create request, so the create and its wait run
     // on a facade made for them. `create({ wait: false })` then `ready()` on its handle, whose
     // readiness bound still stops an abandoned launch: split so `POST /v1/workspaces` carries the
-    // launch trace into sealant's build and boot while the readiness reads stay untraced
-    // (SLNT-1438), and so `watch` can say how the launch is going as it boots.
+    // launch trace into sealant's build and boot while both `ready()` and the `watch` progress
+    // poller stay untraced (SLNT-1438).
     return onFacade((sealant) =>
       wrap(() => sealant.workspaces.create({ ...keyed, wait: false })).pipe(
         Effect.flatMap((workspace) => {
@@ -1230,7 +1230,7 @@ const makeClient = (
           if (watch === undefined) return Effect.as(waitReady, created);
           return Effect.gen(function* () {
             const watcher = yield* Effect.forkChild(
-              watch(workspace.id).pipe(withSealantRequestPriority("normal")),
+              watch(workspace.id).pipe(withSealantRequestPriority("normal"), untraced),
             );
             yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
             return created;

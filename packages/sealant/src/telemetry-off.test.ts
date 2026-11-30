@@ -189,13 +189,27 @@ describe("a Mend server with telemetry on", () => {
       ),
     );
 
+    let watchPolled = false;
     await Effect.runPromise(
       Effect.gen(function* () {
         const client = yield* SealantClient;
-        const workspace = yield* client.createWorkspace({
-          repository: "https://example.test/org/repo.git",
-          harness: codex(),
-        });
+        const workspace = yield* client.createWorkspace(
+          {
+            repository: "https://example.test/org/repo.git",
+            harness: codex(),
+          },
+          undefined,
+          (workspaceId) =>
+            client.launchProgress(workspaceId).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  watchPolled = true;
+                }),
+              ),
+              Effect.asVoid,
+              Effect.ignore,
+            ),
+        );
         yield* client.exec(workspace.id, ["true"]);
       }).pipe(
         asSealantUser("user-1"),
@@ -204,6 +218,7 @@ describe("a Mend server with telemetry on", () => {
         Effect.scoped,
       ),
     );
+    expect(watchPolled).toBe(true);
 
     const create = sealant.seen.find(
       (request) => request.method === "POST" && request.path === "/v1/workspaces",
