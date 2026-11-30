@@ -1,3 +1,4 @@
+import { unwatchFile, watchFile } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -191,6 +192,23 @@ const xdg = process.env["XDG_CONFIG_HOME"];
 const cliSignsIn = (url: string): Promise<void> =>
   writeFile(join(home, "mend", "cli.json"), JSON.stringify({ url, token: "dana-token" }));
 
+/**
+ * Resolves once the CLI file's watcher has taken its first reading of a `cli.json` that does not
+ * exist yet. Node keeps one watcher per file, so this is the reading the `ConnectionStore`'s
+ * watcher compares every later one against: a file written before it is in that baseline, and is
+ * never reported as a change.
+ */
+const cliWatchStarted = (): Promise<void> => {
+  const file = join(home, "mend", "cli.json");
+  const read = Promise.withResolvers<void>();
+  const first = (): void => {
+    unwatchFile(file, first);
+    read.resolve();
+  };
+  watchFile(file, { persistent: false }, first);
+  return read.promise;
+};
+
 const withoutCliSignIn = async (): Promise<void> => {
   home = await mkdtemp(join(tmpdir(), "mend-send-connection-"));
   await mkdir(join(home, "mend"));
@@ -365,8 +383,11 @@ describe("Dana runs mend login to another server while the paste asks Mend wheth
 describe("Dana runs mend login", () => {
   it("tells VS Code's views that the CLI's sign-in changed", async () => {
     const connections = new ConnectionStore({ secrets: secretStorage() });
+    const watching = cliWatchStarted();
     const heard = vi.fn();
     connections.onDidChangeCli(heard);
+    await watching;
+    expect(heard).not.toHaveBeenCalled();
     await cliSignsIn(OTHER);
     await vi.waitFor(() => expect(heard).toHaveBeenCalled(), { timeout: 5_000 });
     connections.dispose();
