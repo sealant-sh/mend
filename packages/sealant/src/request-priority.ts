@@ -1,4 +1,4 @@
-import { detachTrace } from "@mend/telemetry";
+import { detachTrace, logFailureByName } from "@mend/telemetry";
 import { RequestPriority, type RequestPriorityLevel } from "@sealant/sdk/effect";
 import { Effect, Fiber, Scope } from "effect";
 import * as Context from "effect/Context";
@@ -86,6 +86,12 @@ export const withInteractiveSealant = <A, E, R>(
  * the trace it was forked in (SLNT-1404): maintenance outlives the request or the launch that
  * forked it, often by the session's whole life, and would hold that trace open for as long. Each
  * trace it starts is linked to the span it was forked from instead (`detachTrace`).
+ *
+ * Nobody joins most of these fibers, so a failure or defect is logged here (audit A24): a
+ * maintenance fiber that died would otherwise look like one with nothing to do. It is named and
+ * placed, never quoted: a query error's message carries its parameters, a person's words among
+ * them. Interruption is how its scope stops it, never logged. A fiber whose work handles its own
+ * failure logs nothing more.
  */
 export const forkSealantBackground: typeof Effect.forkIn = dual(
   (args) => Effect.isEffect(args[0]),
@@ -93,7 +99,16 @@ export const forkSealantBackground: typeof Effect.forkIn = dual(
     self: Effect.Effect<A, E, R>,
     scope: Scope.Scope,
     options?: Parameters<typeof Effect.forkIn>[2],
-  ) => Effect.forkIn(self.pipe(withSealantRequestPriority("normal"), detachTrace), scope, options),
+  ) =>
+    Effect.forkIn(
+      self.pipe(
+        logFailureByName("background work failed"),
+        withSealantRequestPriority("normal"),
+        detachTrace,
+      ),
+      scope,
+      options,
+    ),
 );
 
 /**

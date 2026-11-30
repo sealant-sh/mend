@@ -23,7 +23,7 @@ import {
 } from "@mend/domain/workbench";
 import { CaptureRuntime, WorktreeReads } from "@mend/sessions";
 import type { GitError } from "@mend/store";
-import { quietWhenIdle } from "@mend/telemetry";
+import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Duration, Effect, FiberMap, Layer, Stream } from "effect";
 
 import { JobRunner } from "./job-runner.ts";
@@ -527,6 +527,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
       ),
       // An event that prepares nothing leaves no trace (SLNT-1404).
       quietWhenIdle,
+      logFailureByName("review prep: stopped reading events"),
       Effect.forkScoped,
     );
   });

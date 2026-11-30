@@ -209,6 +209,7 @@ import { ServicesAndPreviews } from "./services-and-previews.ts";
 import { SessionProvisioning } from "./session-provisioning.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { DISCARD_OVERTAKEN_SUMMARY, SessionWords } from "./session-words.ts";
+import { failureWords, onFailureOrDefect } from "./unrecorded.ts";
 import { refusalWordsIn, WorkspaceServices } from "./workspace-services.ts";
 
 /** A planned launch's opening prompt no process accepted yet: its plan stays. */
@@ -3180,9 +3181,9 @@ const build = Effect.gen(function* () {
               times: 4,
               schedule: Schedule.exponential("500 millis"),
             }),
-            Effect.tapError((error) =>
+            onFailureOrDefect((cause) =>
               serviceForwards
-                .markFailed(forward.id, error.message)
+                .markFailed(forward.id, failureWords(cause))
                 .pipe(
                   Effect.andThen(
                     services.compareAndSetCurrentForward(service.id, forward.id, null),
@@ -3205,9 +3206,9 @@ const build = Effect.gen(function* () {
               : yield* serviceHost
                   .bindAddresses()
                   .pipe(
-                    Effect.tapError((error) =>
+                    onFailureOrDefect((cause) =>
                       serviceForwards
-                        .markFailed(forward.id, error.message)
+                        .markFailed(forward.id, failureWords(cause))
                         .pipe(
                           Effect.andThen(
                             services.compareAndSetCurrentForward(service.id, forward.id, null),
@@ -3234,9 +3235,9 @@ const build = Effect.gen(function* () {
                 : { preferredHostPort: forward.preferredHostPort }),
             })
             .pipe(
-              Effect.tapError((error) =>
+              onFailureOrDefect((cause) =>
                 serviceForwards
-                  .markFailed(forward.id, error.message)
+                  .markFailed(forward.id, failureWords(cause))
                   .pipe(
                     Effect.andThen(
                       services.compareAndSetCurrentForward(service.id, forward.id, null),

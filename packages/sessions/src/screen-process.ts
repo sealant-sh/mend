@@ -24,10 +24,11 @@ import type {
   WorkspaceRef,
 } from "@mend/sealant";
 import { untraced } from "@mend/telemetry";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Cause, Effect, Option, Schema, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
 import { type EngineRefusal, type LaunchRefusedError } from "./engine/refusals.ts";
+import { onFailureOrDefect } from "./engine/unrecorded.ts";
 import type { ScreenPasswordsHeld } from "./screen/passwords.ts";
 import {
   SCREEN_REKEYED,
@@ -270,10 +271,17 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
             reap ? openWithFreshPasswords : Effect.fail(lost),
           ),
         ),
-        Effect.tapError((error) =>
+        // A start that died ends as a refused one does; an interruption (a shutdown) leaves the
+        // screen for the next boot to start over.
+        onFailureOrDefect((cause) =>
           Effect.gen(function* () {
             passwords.forget(sessionId);
-            if (lostAnswer(error) && !(yield* reaped(row, screen.display))) {
+            const error = Cause.findErrorOption(cause);
+            if (
+              Option.isSome(error) &&
+              lostAnswer(error.value) &&
+              !(yield* reaped(row, screen.display))
+            ) {
               return yield* deps.notStopped(row);
             }
             yield* deps.markExited(row, "exited");

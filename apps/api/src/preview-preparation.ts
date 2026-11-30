@@ -21,7 +21,7 @@ import {
 } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { SessionEngine, WorktreeReads } from "@mend/sessions";
-import { quietWhenIdle } from "@mend/telemetry";
+import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import {
   Cause,
   Clock,
@@ -171,7 +171,13 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
       claim: PreviewPreparationClaim,
     ) {
       const lost = yield* Deferred.make<void>();
-      yield* Effect.forkScoped(holdClaim(claim, lost));
+      yield* Effect.forkScoped(
+        holdClaim(claim, lost).pipe(
+          logFailureByName("preview preparation: the claim stopped being held", {
+            sessionId: session.id,
+          }),
+        ),
+      );
       const hold: PreviewPreparationHold = {
         report: (starting) =>
           preparations.progress(claim, { ...starting, startId: previewTurnStartId(turn.id) }).pipe(

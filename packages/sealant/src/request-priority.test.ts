@@ -1,6 +1,6 @@
 import { it } from "@mend/test-ci/effect-vitest";
 import { RequestPriority } from "@sealant/sdk/effect";
-import { Context, Deferred, Effect, Fiber, Stream } from "effect";
+import { Context, Deferred, Effect, Exit, Fiber, Logger, Scope, Stream } from "effect";
 import { describe, expect } from "vitest";
 
 import {
@@ -123,7 +123,7 @@ describe("Sealant workflow allowance", () => {
 
   it.effect("preserves services and joins cancellation finalizers before returning", () =>
     Effect.gen(function* () {
-      const Value = Context.Service<string>("priority-test/value");
+      const Value = Context.Service<string>("@mend/sealant/request-priority.test/Value");
       const entered = yield* Deferred.make<void>();
       const finalizing = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
@@ -154,6 +154,27 @@ describe("Sealant workflow allowance", () => {
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(interrupting);
       expect(finished).toBe(true);
+    }),
+  );
+
+  it.effect("a background fiber that dies or fails is logged, and one interrupted is not", () =>
+    Effect.gen(function* () {
+      const lines: Array<string> = [];
+      const logger = Logger.make((options) => {
+        const [message] = Array.isArray(options.message) ? options.message : [options.message];
+        lines.push(`${options.logLevel} ${String(message)}`);
+      });
+      const scope = yield* Scope.make();
+      const forked = (work: Effect.Effect<void, string>) =>
+        forkSealantBackground(work, scope).pipe(
+          Effect.flatMap(Fiber.await),
+          Effect.provide(Logger.layer([logger])),
+        );
+      yield* forked(Effect.die(new Error("boom")));
+      yield* forked(Effect.fail("refused"));
+      yield* forked(Effect.interrupt);
+      yield* Scope.close(scope, Exit.void);
+      expect(lines).toEqual(["Error background work failed", "Warn background work failed"]);
     }),
   );
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 import type { MendTurn } from "../mend-workbench.ts";
 import { compileQuestionAnswers } from "../message-context.ts";
@@ -216,14 +217,18 @@ export const makeQueueCommands = (
         const failure = failures.find((error) => error !== undefined);
         if (failure !== undefined) return yield* Effect.fail(failure);
       }).pipe(
-        Effect.tapError(() =>
-          locked(
-            Effect.gen(function* () {
-              stoppedTurns.delete(target.turn.id);
-              queueOf(command.threadId).held = target.wasHeld;
-              yield* publishAll;
-            }),
-          ),
+        // Refused, died or abandoned by its caller: the stop did not finish, so the turn is not
+        // marked stopped and the queue holds as it did.
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.void
+            : locked(
+                Effect.gen(function* () {
+                  stoppedTurns.delete(target.turn.id);
+                  queueOf(command.threadId).held = target.wasHeld;
+                  yield* publishAll;
+                }),
+              ),
         ),
       );
       yield* requestRefresh(`conversation:${command.threadId}`);

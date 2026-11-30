@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Logger } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { logFailure, survivePass } from "./forks.ts";
+import { logFailure, logFailureByName, survivePass } from "./forks.ts";
 
 /** Runs `self`, answering its exit and each line it logged as `level message`. */
 const run = <A, E>(self: Effect.Effect<A, E>) => {
@@ -29,6 +29,27 @@ describe("a forked effect's failure", () => {
     const { exit, lines } = await run(Effect.interrupt.pipe(logFailure("the read failed")));
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     expect(lines).toEqual([]);
+  });
+});
+
+describe("a forked effect's failure, by name", () => {
+  it("names the failure and never quotes its message, which may carry a person's words", async () => {
+    const quoted: Array<string> = [];
+    const logger = Logger.make((options) => {
+      quoted.push(JSON.stringify(options.message));
+    });
+    const exit = await Effect.runPromise(
+      Effect.exit(
+        Effect.die(new TypeError("query failed · params: my private words")).pipe(
+          logFailureByName("the write failed"),
+        ),
+      ).pipe(Effect.provide(Logger.layer([logger]))),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0]).toContain("the write failed");
+    expect(quoted[0]).toContain("TypeError");
+    expect(quoted[0]).not.toContain("my private words");
   });
 });
 

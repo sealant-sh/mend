@@ -21,10 +21,11 @@ import {
   screenActionNote,
 } from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
-import { detachTrace, inOwnTrace } from "@mend/telemetry";
+import { detachTrace, inOwnTrace, logFailureByName } from "@mend/telemetry";
 import { Clock, Deferred, Effect, Fiber, Layer, Scope } from "effect";
 import * as Context from "effect/Context";
 
+import { onAnyFailure } from "../engine/unrecorded.ts";
 import { ForwardAdapter } from "../forward.ts";
 import type { Caller } from "../mend-mcp/caller.ts";
 import { readFrame, storeFrame } from "./frames.ts";
@@ -374,7 +375,7 @@ export const ScreensLive: Layer.Layer<
               // A screen still booting is signed for again first, never started over.
               yield* control.booted(reserved.id);
               const screen = yield* started(reserved).pipe(
-                Effect.tapError(() => settle(reserved, who, "refused", null)),
+                onAnyFailure(() => settle(reserved, who, "refused", null)),
               );
               // The start moved the session to another workspace's screen: the call is its own there.
               if (screen.id !== reserved.id) {
@@ -460,6 +461,8 @@ export const ScreensLive: Layer.Layer<
             // boot's wait, and the screen it starts outlasts both (SLNT-1404).
             const restart = yield* Effect.forkIn(
               restarted(screen).pipe(
+                // Awaited only so long: a start over that fails later says so itself.
+                logFailureByName("screen: not started over", { screenId: screen.id }),
                 inOwnTrace("mend.screen.start_over", {
                   attributes: { "mend.screen_id": screen.id },
                 }),

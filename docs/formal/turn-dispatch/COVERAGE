@@ -172,7 +172,15 @@
 # transient storage failure. codex.ts and antigravity.ts log the NDJSON lines their decoder
 # dropped. No claim, bind, put-back, completion, cancel or interrupt is added, removed or
 # reordered, so no action changes. Full tlx run at a95f758c21: every row as expected.
-sync a95f758c2162624c2be7805454f86de2f977b708
+# 1cdf9c842569aab0d5e13907c735973dc8dc749a (ypanagidis/h3-m3-cleanup-ownership, audit A23): codex.ts's and antigravity.ts's request
+# drop their pending call when the write dies or is interrupted, not only when it fails, and
+# antigravity's sendTurn closes the turn it opened the same way: a write that ends without an answer
+# is DWrite's `uncertain` either way. protocol-host.ts's respondRequest fails its request response on
+# any end of the send (requests write no turn status), and an MCP app capture's fiber logs its
+# failure. No claim, bind, put-back, completion, cancel or interrupt is added, removed or reordered,
+# so no action changes. Full tlx run at 1cdf9c8425: every row as expected. c42b798af3 only logs
+# those fibers' failures by name (logFailureByName); full tlx run there: every row as expected.
+sync c42b798af3e15b2701589eb6f06c9853544da7b4
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

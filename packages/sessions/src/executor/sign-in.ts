@@ -122,7 +122,8 @@ export const executorSession = (target: ExecutorTarget) => {
         });
       const tool = yield* grant("tool");
       const service = yield* grant("service").pipe(
-        Effect.tapError(() => transport.revoke(target, registration, tool).pipe(Effect.ignore)),
+        // However the second grant ended, the first is revoked: nothing else holds it.
+        Effect.onError(() => transport.revoke(target, registration, tool).pipe(Effect.ignore)),
       );
       if (tool.subject !== service.subject) {
         yield* transport.revoke(target, registration, tool).pipe(Effect.ignore);

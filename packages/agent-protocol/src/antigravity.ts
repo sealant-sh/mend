@@ -412,7 +412,9 @@ export const AntigravityAdapter: AgentAdapter = {
           return yield* new AcpNotSent({ error: swept });
         }
         yield* send({ id, method, params }).pipe(
-          Effect.tapError(() => Effect.sync(() => pendingRpc.delete(requestKey(id)))),
+          // However the send ended, nothing awaits this answer now: an entry left would wait
+          // for good.
+          Effect.onError(() => Effect.sync(() => pendingRpc.delete(requestKey(id)))),
           Effect.mapError((error) => new AcpMaybeSent({ error })),
         );
         return yield* Deferred.await(deferred).pipe(
@@ -939,7 +941,8 @@ export const AntigravityAdapter: AgentAdapter = {
           method: "session/prompt",
           params: { sessionId, prompt: [{ type: "text", text: input }] },
         }).pipe(
-          Effect.tapError(() =>
+          // A send that died or was interrupted opened no turn either.
+          Effect.onError(() =>
             Effect.sync(() => {
               openTurns.splice(openTurns.indexOf(turnId), 1);
               permissionOfTurn.delete(turnId);

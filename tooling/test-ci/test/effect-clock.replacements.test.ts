@@ -27,7 +27,7 @@ for (const { name, registration } of [
   {
     name: "internally supplied shared-layer clock",
     registration: `
-    class Sleeper extends Context.Service()("guard/ReplacementSleeper") {}
+    class Sleeper extends Context.Service()("@mend/test-ci/guard/ReplacementSleeper") {}
     const sleeperLayer = Layer.effect(Sleeper, TestClock.testClockWith(clock => Effect.succeed({
       sleep: clock.sleep(Duration.seconds(10)),
       advance: clock.adjust("10 seconds"),
@@ -57,8 +57,8 @@ for (const { name, registration } of [
 void test("shares one replacement clock across consumers of the same layer", async () => {
   const result = await runGuard({
     source: `${preamble}
-      class First extends Context.Service()("guard/First") {}
-      class Second extends Context.Service()("guard/Second") {}
+      class First extends Context.Service()("@mend/test-ci/guard/First") {}
+      class Second extends Context.Service()("@mend/test-ci/guard/Second") {}
       const clockLayer = TestClock.layer();
       const firstLayer = Layer.effect(First, Clock.clockWith(Effect.succeed)).pipe(Layer.provide(clockLayer));
       const secondLayer = Layer.effect(Second, Clock.clockWith(Effect.succeed)).pipe(Layer.provide(clockLayer));

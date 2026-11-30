@@ -1,7 +1,8 @@
 import { SCREEN_LIMITS, type ScreenActionResult } from "@mend/domain/workbench";
 import { withSealantRequestPriority } from "@mend/sealant";
 import type { ForwardBytes } from "@mend/sealant";
-import { Clock, Data, Deferred, Duration, Effect, Queue, Redacted, Semaphore } from "effect";
+import { logFailureByName } from "@mend/telemetry";
+import { Cause, Clock, Data, Deferred, Duration, Effect, Queue, Redacted, Semaphore } from "effect";
 
 import type { Step } from "./hand-steps.ts";
 import {
@@ -141,13 +142,16 @@ export const openHand = Effect.fnUntraced(function* (options: HandOptions) {
       return send(inputs.map(encodeInput));
     });
   /**
-   * Runs `effect` only while the hand is open. The hand's ending interrupts it, and its failure ends
-   * the hand. `end` races first, so a hand already ended never starts `effect`.
+   * Runs `effect` only while the hand is open. The hand's ending interrupts it, and its failure or
+   * defect ends the hand: a reader that died must not leave it open with nobody reading. `end`
+   * races first, so a hand already ended never starts `effect`.
    */
   const whileOpen = <A>(effect: Effect.Effect<A, HandEnded>) =>
     Deferred.await(end).pipe(
       Effect.raceFirst(effect),
-      Effect.tapError((error) => Deferred.fail(end, error)),
+      Effect.onError((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : Deferred.failCause(end, cause),
+      ),
     );
   const current = (epoch: number) => Effect.map(currentEpoch, (now) => now === epoch);
   const sleepUntil = (until: () => number, epoch: number | undefined) =>
@@ -270,7 +274,12 @@ export const openHand = Effect.fnUntraced(function* (options: HandOptions) {
     }
   });
 
-  yield* Effect.forkScoped(Effect.forever(nextTask).pipe(withSealantRequestPriority("normal")));
+  yield* Effect.forkScoped(
+    Effect.forever(nextTask).pipe(
+      logFailureByName("screen hand: the task loop stopped"),
+      withSealantRequestPriority("normal"),
+    ),
+  );
   yield* Effect.forkScoped(whileOpen(reader).pipe(withSealantRequestPriority("normal")));
   yield* Effect.forkScoped(
     whileOpen(decoder.stopped.pipe(Effect.mapError(decoderEnded))).pipe(

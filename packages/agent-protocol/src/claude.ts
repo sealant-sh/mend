@@ -1165,7 +1165,8 @@ export const ClaudeAdapter: AgentAdapter = {
         lastTurnId = providerTurnId;
         idleSinceTurn = false;
         yield* send(userMessage(input)).pipe(
-          Effect.tapError(() => {
+          // A send that died or was interrupted leaves the turn unsent all the same.
+          Effect.onError(() => {
             planTurns.delete(providerTurnId);
             return fold({ _tag: "TurnNotSent", turnId: providerTurnId });
           }),

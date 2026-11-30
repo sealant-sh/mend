@@ -3,7 +3,7 @@ import { type SessionId, type OrganizationId, sessionRuntimeFor } from "@mend/do
 import { NetworkConfig } from "@mend/network";
 import { withSealantRequestPriority, asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { sessionRuntimeOfferOf, DeploymentConfig } from "@mend/store";
-import { detachTrace } from "@mend/telemetry";
+import { detachTrace, logFailureByName } from "@mend/telemetry";
 import { Effect, Option, Context, Layer, Scope } from "effect";
 
 import { CaptureRuntime } from "../capture-runtime.ts";
@@ -36,7 +36,10 @@ const build = Effect.gen(function* () {
 
   const sessions = yield* SessionsRepo;
 
-  /** Maintenance of one session: in its own scope, at normal priority, in a trace of its own. */
+  /**
+   * Maintenance of one session: in its own scope, at normal priority, in a trace of its own. Its
+   * failure or defect is logged (audit A24): nobody joins it.
+   */
   const forkSessionBackground = <A, E, R>(
     sessionId: SessionId,
     name: string,
@@ -45,7 +48,11 @@ const build = Effect.gen(function* () {
     sessionScopes.forkIfMissing(
       sessionId,
       name,
-      effect.pipe(withSealantRequestPriority("normal"), detachTrace),
+      effect.pipe(
+        logFailureByName("session engine: session background work failed", { sessionId, name }),
+        withSealantRequestPriority("normal"),
+        detachTrace,
+      ),
     );
 
   const helperStagedIn = new Set<string>();

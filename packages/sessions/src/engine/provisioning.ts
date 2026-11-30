@@ -417,6 +417,7 @@ import {
   SETUP_SKIPPED_PREFIX,
   SessionWords,
 } from "./session-words.ts";
+import { failureWords, onFailureOrDefect } from "./unrecorded.ts";
 
 /** A launch that carries none of a person's MCP servers, and what its session line says. */
 const noPersonalMcp = (why: string, words: string | null = null) =>
@@ -1261,7 +1262,7 @@ const build = Effect.gen(function* () {
               fallback: input.layout.fallback,
               onSshReset: remoteSshResetLine(sessionId),
             })
-            .pipe(Effect.tapError((error) => stop(error.message)));
+            .pipe(onFailureOrDefect((cause) => stop(failureWords(cause))));
     // In the person layout the people exist before the setup commands, which run as the
     // launcher (docs/adr/0016, decision 1); otherwise the setup runs first, as before.
     const person = launchLayout.layout === "person";
@@ -1310,7 +1311,11 @@ const build = Effect.gen(function* () {
             setupUser === undefined ? undefined : { user: setupUser },
           )
           .pipe(
-            Effect.tapError((error) => input.onFailure(error.message, error).pipe(Effect.ignore)),
+            onFailureOrDefect((cause) =>
+              input
+                .onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause)))
+                .pipe(Effect.ignore),
+            ),
           );
         if (result.exitCode !== 0) {
           const message = `setup command failed (exit ${result.exitCode}): ${command}`;
@@ -1581,7 +1586,11 @@ const build = Effect.gen(function* () {
       effect: Effect.Effect<A, E>,
     ): Effect.Effect<A, E> =>
       effect.pipe(
-        Effect.tapError((error) => input.onFailure(error.message, error).pipe(Effect.ignore)),
+        onFailureOrDefect((cause) =>
+          input
+            .onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause)))
+            .pipe(Effect.ignore),
+        ),
       );
     // Before anything is read for the mounts: what they would hold passes the gate first.
     yield* refuseWorkspaceRepositories(project, ownerUserId).pipe(report);
@@ -2058,9 +2067,9 @@ const build = Effect.gen(function* () {
         ? shape.credentialAttempts
         : personCreateAttempts(shape.credentialAttempts, shape.starts),
     ).pipe(
-      // No executor exists to dial them: the scope's sockets close with the create.
-      Effect.tapError(() => unbindScope),
-      Effect.onInterrupt(() => unbindScope),
+      // No executor exists to dial them: the scope's sockets close with the create, however it
+      // ended.
+      Effect.onError(() => unbindScope),
       Effect.mapError((error) =>
         credentialsHome === undefined
           ? (sharedHomeKeyRefusal(error, shape.starts) ?? error)

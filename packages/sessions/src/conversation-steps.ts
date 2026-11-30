@@ -30,6 +30,7 @@ import {
   stageConversationHomeScript,
 } from "./conversation-home.ts";
 import { type EngineRefusal, HandOverFailedError } from "./engine/refusals.ts";
+import { onAnyFailure } from "./engine/unrecorded.ts";
 import { loginRefusal, loginRefused, refusedAccountOf } from "./harness-layout-steps.ts";
 
 /** The provider whose login a conversation home holds: the harness's own, and nothing else. */
@@ -255,7 +256,7 @@ export const makeConversationSteps = (deps: {
             );
           }
           return yield* handTo(input, state, report, fence);
-        }).pipe(Effect.tapError(() => untake));
+        }).pipe(onAnyFailure(() => untake));
       }),
     );
   });
@@ -311,9 +312,9 @@ export const makeConversationSteps = (deps: {
           logins: { [provider]: true },
         })
         .pipe(
-          Effect.tapError(() =>
+          // Died or interrupted too: sealant may have written it, and a release reaches it.
+          Effect.onError(() =>
             Effect.sync(() => {
-              // sealant may have written it: a release reaches it.
               state.holder = "unknown";
             }),
           ),

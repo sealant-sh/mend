@@ -39,7 +39,7 @@ for (const capture of ["test console", "private logger"]) {
 void test("fails on a real warning from a clock captured during shared-layer construction", async () => {
   const result = await runGuard({
     source: `${preamble}
-      class Sleeper extends Context.Service()("guard/Sleeper") {}
+      class Sleeper extends Context.Service()("@mend/test-ci/guard/Sleeper") {}
       const sleeperLayer = Layer.effect(Sleeper, Clock.clockWith(clock =>
         Effect.succeed({ sleep: clock.sleep(Duration.seconds(10)) })));
       effectIt.layer(sleeperLayer)("shared", it => {

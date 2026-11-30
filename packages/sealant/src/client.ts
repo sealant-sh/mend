@@ -1421,7 +1421,8 @@ const makeClient = (
             forward.closed.then(close, close);
           }),
         ),
-        Effect.tapError(() => Effect.sync(close)),
+        // Refused, died or abandoned by its caller: no forward holds the facade, so it closes.
+        Effect.onError(() => Effect.sync(close)),
       );
     });
 

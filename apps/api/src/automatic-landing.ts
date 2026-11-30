@@ -37,7 +37,7 @@ import {
 import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { SessionEngine, WorkspaceGitHooks, WorktreeReads } from "@mend/sessions";
-import { quietWhenIdle } from "@mend/telemetry";
+import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
 
 import { OwnerLanding } from "./owner-landing.ts";
@@ -515,7 +515,11 @@ export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
           Effect.asVoid,
         );
       });
-    yield* Effect.forkScoped(lander.sweep().pipe(quietWhenIdle));
+    yield* Effect.forkScoped(
+      lander
+        .sweep()
+        .pipe(quietWhenIdle, logFailureByName("automatic landing: the start-up sweep failed")),
+    );
 
     yield* signals.pipe(
       Stream.runForEach((signal) =>

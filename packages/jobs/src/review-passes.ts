@@ -1,7 +1,7 @@
 import { ChangePassesRepo } from "@mend/db";
 import type { ChangeId } from "@mend/domain";
 import type { PassKind } from "@mend/domain/workbench";
-import { Effect } from "effect";
+import { Cause, Effect, Exit, Option } from "effect";
 
 import { JobRunner } from "./job-runner.ts";
 
@@ -45,8 +45,15 @@ export const queueReviewPass = Effect.fnUntraced(function* (
       idempotencyKey: reviewPassKey(kind, changeId),
     })
     .pipe(
-      Effect.tapError((error) =>
-        passes.fail(changeId, kind, `the pass could not be queued: ${String(error.cause)}`),
-      ),
+      // Died or interrupted too: a pass left `queued` with no job would never run or end.
+      Effect.onExit((exit) => {
+        if (Exit.isSuccess(exit)) return Effect.void;
+        const error = Cause.findErrorOption(exit.cause);
+        return passes.fail(
+          changeId,
+          kind,
+          `the pass could not be queued: ${String(Option.isSome(error) ? error.value.cause : Cause.squash(exit.cause))}`,
+        );
+      }),
     );
 });

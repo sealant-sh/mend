@@ -157,6 +157,7 @@ import { WorkspaceProvisioning } from "./provisioning.ts";
 import { type EngineRefusal } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
+import { failureWords, onFailureOrDefect } from "./unrecorded.ts";
 
 /**
  * Every report that changes nothing spends from this bound instead. It is read only once a report
@@ -622,9 +623,9 @@ const build = Effect.gen(function* () {
           : { preferredHostPort: forward.preferredHostPort }),
       })
       .pipe(
-        Effect.tapError((error) =>
+        onFailureOrDefect((cause) =>
           serviceForwards
-            .markFailed(forward.id, error.message)
+            .markFailed(forward.id, failureWords(cause))
             .pipe(
               Effect.andThen(services.compareAndSetCurrentForward(serviceId, forward.id, null)),
             ),

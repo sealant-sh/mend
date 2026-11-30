@@ -79,7 +79,7 @@ import {
   type SealantRequestPriority,
   withSealantRequestPriority,
 } from "@mend/sealant";
-import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
+import { currentOrigin, inOwnTrace, logFailureByName, traced, untraced } from "@mend/telemetry";
 import {
   type AttachedSession,
   type SessionAttachError,
@@ -106,6 +106,7 @@ import * as Semaphore from "effect/Semaphore";
 import type { ConversationLiveEvent } from "./engine/conversation-feed.ts";
 import { type EngineRefusal, isHandOverNotNow, ProtocolProcessError } from "./engine/refusals.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
+import { onAnyFailure } from "./engine/unrecorded.ts";
 import { captureMcpApp } from "./mcp-app-capture.ts";
 import { McpAppConnections } from "./mcp-app-connections.ts";
 import {
@@ -1589,6 +1590,7 @@ export const ProtocolHostLive: Layer.Layer<
             capturing.add(item.id);
             yield* captureMcpApp(apps, item, entry.adapter.mcpApps).pipe(
               Effect.ensuring(Effect.sync(() => capturing.delete(item.id))),
+              logFailureByName("protocol host: an MCP app was not captured", { itemId: item.id }),
               Effect.forkIn(scope),
             );
           }
@@ -2444,7 +2446,8 @@ export const ProtocolHostLive: Layer.Layer<
           : entry.adapter.respondInput(request.providerRequestId, response.answers);
       yield* sendResponse.pipe(
         Effect.mapError(() => new ProtocolHostNotLiveError({ processId: request.processId })),
-        Effect.tapError(() =>
+        // A send that died, or a caller gone mid-send, leaves the row `sending` just the same.
+        onAnyFailure(() =>
           Effect.gen(function* () {
             yield* conversations.failRequestResponse(request.id);
             // The turn may have completed while the send was in flight; its cancel sweep

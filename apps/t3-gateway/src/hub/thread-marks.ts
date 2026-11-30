@@ -83,7 +83,8 @@ export const makeThreadMarks = (
             });
           }
           yield* state.setArchived(keeper.id, sessionId, at).pipe(
-            Effect.tapError(() =>
+            // However the write ended without keeping the archive, the queue holds as it did.
+            Effect.onError(() =>
               at === null
                 ? Effect.void
                 : changeKept(sessionId, (queue) => {

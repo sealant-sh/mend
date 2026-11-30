@@ -214,7 +214,7 @@ const isolatedPacks = <A, E>(
           os.tmpdir(),
         ).pipe(
           Effect.mapError(isolation),
-          Effect.tapError(() =>
+          Effect.onError(() =>
             Effect.sync(() => fs.rmSync(repo, { recursive: true, force: true })),
           ),
         );

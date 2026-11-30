@@ -1,5 +1,6 @@
 import type { SessionId } from "@mend/domain";
 import { MEND_MCP_SERVER } from "@mend/domain/workbench";
+import { survivePass } from "@mend/telemetry";
 import { Duration, Effect, Layer, Schedule } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
@@ -123,7 +124,11 @@ export const mendMcpLayer = <R>(
         );
       });
       yield* Effect.forkScoped(
-        sweep.pipe(Effect.repeat(Schedule.spaced(Duration.min(idle, Duration.minutes(1))))),
+        sweep.pipe(
+          // A pass that fails or dies is logged, and the next still ends idle sessions.
+          survivePass("mend mcp: idle session sweep failed"),
+          Effect.repeat(Schedule.spaced(Duration.min(idle, Duration.minutes(1)))),
+        ),
       );
 
       const server = { handle, endSession };

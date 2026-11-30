@@ -17,6 +17,7 @@ import {
   SealantPlatformError,
 } from "@mend/sealant";
 import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import { logFailureByName } from "@mend/telemetry";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -433,7 +434,10 @@ export const TtyRoutes = HttpRouter.use((router) =>
               const now = yield* Clock.currentTimeMillis;
               if (now - touchedForTypingAt < TERMINAL_TYPING_TOUCH_EVERY_MS) return;
               touchedForTypingAt = now;
-              yield* Effect.forkIn(touch, scope);
+              yield* Effect.forkIn(
+                touch.pipe(logFailureByName("terminal: the session was not touched for typing")),
+                scope,
+              );
             });
             const keystrokeClear =
               agentProcessId === null

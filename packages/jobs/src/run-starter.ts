@@ -10,7 +10,7 @@ import {
   type Run,
 } from "@mend/domain";
 import { asSealantUser, type PlatformRun, SealantClient } from "@mend/sealant";
-import { untraced } from "@mend/telemetry";
+import { logFailureByName, untraced } from "@mend/telemetry";
 import { opencode } from "@sealant/sdk";
 import { Effect, Layer, Option, Stream } from "effect";
 
@@ -355,7 +355,10 @@ export const runStarterLayer = Layer.effect(
           failRun(run, issue.id, `run supervision died: ${String(defect)}`),
         ),
       );
-      yield* Effect.forkIn(work, scope);
+      yield* Effect.forkIn(
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
+        scope,
+      );
     });
 
     const launch = Effect.fnUntraced(function* (run: Run, issue: Issue) {
@@ -382,7 +385,10 @@ export const runStarterLayer = Layer.effect(
           failRun(run, issue.id, `run supervision died: ${String(defect)}`),
         ),
       );
-      yield* Effect.forkIn(work, scope);
+      yield* Effect.forkIn(
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
+        scope,
+      );
     });
 
     /** Re-attach to runs that were live when the last process died. */
@@ -408,7 +414,10 @@ export const runStarterLayer = Layer.effect(
             failRun(run, run.issueId, `run supervision died: ${String(defect)}`),
           ),
         );
-        yield* Effect.forkIn(work, scope);
+        yield* Effect.forkIn(
+          work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
+          scope,
+        );
         yield* Effect.logInfo("run supervisor: re-attached").pipe(
           Effect.annotateLogs({ runId: run.id, from: String(run.lastSeenSequence) }),
         );
@@ -470,7 +479,10 @@ export const runStarterLayer = Layer.effect(
           failRun(run, issue.id, `run supervision died: ${String(defect)}`),
         ),
       );
-      yield* Effect.forkIn(work, scope);
+      yield* Effect.forkIn(
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
+        scope,
+      );
       return run.id;
     });
 
