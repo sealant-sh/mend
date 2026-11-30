@@ -1083,8 +1083,8 @@ const build = Effect.gen(function* () {
       admissionOf(plan),
     ).pipe(
       // A start that died ends its plan's step as a failed one does, never left `starting`.
-      onFailureOrDefect((cause) =>
-        stepTo(plan, target.name, plan.stopped ? "stopped" : "failed", failureWords(cause)).pipe(
+      onFailureOrDefect((failure) =>
+        stepTo(plan, target.name, plan.stopped ? "stopped" : "failed", failureWords(failure)).pipe(
           Effect.andThen(
             Effect.suspend(() =>
               progressTo(
@@ -1092,7 +1092,7 @@ const build = Effect.gen(function* () {
                 new ServiceStartProgress({
                   ...plan.progress,
                   state: plan.stopped ? "stopped" : "failed",
-                  message: failureWords(cause),
+                  message: failureWords(failure),
                 }),
               ),
             ),

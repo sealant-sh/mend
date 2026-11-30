@@ -10,7 +10,7 @@ import {
   type Run,
 } from "@mend/domain";
 import { asSealantUser, type PlatformRun, SealantClient } from "@mend/sealant";
-import { logFailure, untraced } from "@mend/telemetry";
+import { logFailureByName, untraced } from "@mend/telemetry";
 import { opencode } from "@sealant/sdk";
 import { Effect, Layer, Option, Stream } from "effect";
 
@@ -356,7 +356,7 @@ export const runStarterLayer = Layer.effect(
         ),
       );
       yield* Effect.forkIn(
-        work.pipe(logFailure("run supervisor: supervision failed", { runId: run.id })),
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
         scope,
       );
     });
@@ -386,7 +386,7 @@ export const runStarterLayer = Layer.effect(
         ),
       );
       yield* Effect.forkIn(
-        work.pipe(logFailure("run supervisor: supervision failed", { runId: run.id })),
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
         scope,
       );
     });
@@ -415,7 +415,7 @@ export const runStarterLayer = Layer.effect(
           ),
         );
         yield* Effect.forkIn(
-          work.pipe(logFailure("run supervisor: supervision failed", { runId: run.id })),
+          work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
           scope,
         );
         yield* Effect.logInfo("run supervisor: re-attached").pipe(
@@ -480,7 +480,7 @@ export const runStarterLayer = Layer.effect(
         ),
       );
       yield* Effect.forkIn(
-        work.pipe(logFailure("run supervisor: supervision failed", { runId: run.id })),
+        work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
         scope,
       );
       return run.id;

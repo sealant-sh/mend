@@ -3,7 +3,7 @@ import { EventPublisher } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import type { Project } from "@mend/domain/workbench";
 import type { AdoptProgress } from "@mend/store";
-import { logFailure } from "@mend/telemetry";
+import { logFailureByName } from "@mend/telemetry";
 import {
   Cause,
   Context,
@@ -190,7 +190,7 @@ export const AdoptionsLive: Layer.Layer<Adoptions, never, EventPublisher> = Laye
           Effect.andThen(announce),
           Effect.andThen(Effect.sleep(PROGRESS_EVERY)),
           Effect.forever,
-          logFailure("adoption: progress stopped being announced"),
+          logFailureByName("adoption: progress stopped being announced"),
           Effect.forkIn(scope),
         );
         yield* announce;

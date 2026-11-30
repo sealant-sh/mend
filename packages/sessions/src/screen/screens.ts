@@ -21,7 +21,7 @@ import {
   screenActionNote,
 } from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
-import { detachTrace, inOwnTrace, logFailure } from "@mend/telemetry";
+import { detachTrace, inOwnTrace, logFailureByName } from "@mend/telemetry";
 import { Clock, Deferred, Effect, Fiber, Layer, Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -462,7 +462,7 @@ export const ScreensLive: Layer.Layer<
             const restart = yield* Effect.forkIn(
               restarted(screen).pipe(
                 // Awaited only so long: a start over that fails later says so itself.
-                logFailure("screen: not started over", { screenId: screen.id }),
+                logFailureByName("screen: not started over", { screenId: screen.id }),
                 inOwnTrace("mend.screen.start_over", {
                   attributes: { "mend.screen_id": screen.id },
                 }),

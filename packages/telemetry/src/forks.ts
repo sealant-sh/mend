@@ -23,6 +23,44 @@ export const logFailure =
       Cause.hasInterruptsOnly(cause) ? Effect.void : logCause(message, context, cause),
     );
 
+/** A failure named for a log: its tag, or its class's name, never its message. */
+const failureNameOf = (cause: Cause.Cause<unknown>): string => {
+  const failure = Cause.squash(cause);
+  if (typeof failure !== "object" || failure === null) return typeof failure;
+  if ("_tag" in failure && typeof failure._tag === "string") return failure._tag;
+  if ("name" in failure && typeof failure.name === "string") return failure.name;
+  return "unknown";
+};
+
+/** Where it failed: the first frames of its stack, which hold no message. */
+const framesOf = (cause: Cause.Cause<unknown>): string => {
+  const failure = Cause.squash(cause);
+  if (!(failure instanceof Error) || failure.stack === undefined) return "";
+  return failure.stack
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("at "))
+    .slice(0, 5)
+    .join(" < ");
+};
+
+/**
+ * `logFailure` for work whose failure may carry a person's words (a query error quotes its
+ * parameters, a refusal its input): the failure is named and placed, never quoted.
+ */
+export const logFailureByName =
+  (message: string, context: Context = {}) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.tapCause(self, (cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)(message, {
+            ...context,
+            failure: failureNameOf(cause),
+            at: framesOf(cause),
+          }),
+    );
+
 /**
  * One pass of a loop that runs again on its schedule: a pass that fails or dies is logged as
  * `logFailure` logs it and ends there, so the next pass still runs.

@@ -79,7 +79,7 @@ import {
   type SealantRequestPriority,
   withSealantRequestPriority,
 } from "@mend/sealant";
-import { currentOrigin, inOwnTrace, logFailure, traced, untraced } from "@mend/telemetry";
+import { currentOrigin, inOwnTrace, logFailureByName, traced, untraced } from "@mend/telemetry";
 import {
   type AttachedSession,
   type SessionAttachError,
@@ -1590,7 +1590,7 @@ export const ProtocolHostLive: Layer.Layer<
             capturing.add(item.id);
             yield* captureMcpApp(apps, item, entry.adapter.mcpApps).pipe(
               Effect.ensuring(Effect.sync(() => capturing.delete(item.id))),
-              logFailure("protocol host: an MCP app was not captured", { itemId: item.id }),
+              logFailureByName("protocol host: an MCP app was not captured", { itemId: item.id }),
               Effect.forkIn(scope),
             );
           }

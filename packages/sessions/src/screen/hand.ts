@@ -1,7 +1,7 @@
 import { SCREEN_LIMITS, type ScreenActionResult } from "@mend/domain/workbench";
 import { withSealantRequestPriority } from "@mend/sealant";
 import type { ForwardBytes } from "@mend/sealant";
-import { logFailure } from "@mend/telemetry";
+import { logFailureByName } from "@mend/telemetry";
 import { Cause, Clock, Data, Deferred, Duration, Effect, Queue, Redacted, Semaphore } from "effect";
 
 import type { Step } from "./hand-steps.ts";
@@ -276,7 +276,7 @@ export const openHand = Effect.fnUntraced(function* (options: HandOptions) {
 
   yield* Effect.forkScoped(
     Effect.forever(nextTask).pipe(
-      logFailure("screen hand: the task loop stopped"),
+      logFailureByName("screen hand: the task loop stopped"),
       withSealantRequestPriority("normal"),
     ),
   );

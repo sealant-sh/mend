@@ -309,7 +309,7 @@ import {
   sessionRuntimeOfferOf,
   SourcePolicyLive,
 } from "@mend/store";
-import { logFailure } from "@mend/telemetry";
+import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpServerError } from "effect/http";
@@ -894,7 +894,7 @@ const WorkerLive = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const dispatcher = yield* Dispatcher;
-      yield* Effect.forkScoped(dispatcher.run().pipe(logFailure("dispatcher: stopped")));
+      yield* Effect.forkScoped(dispatcher.run().pipe(logFailureByName("dispatcher: stopped")));
     }),
   ),
   Layer.effectDiscard(

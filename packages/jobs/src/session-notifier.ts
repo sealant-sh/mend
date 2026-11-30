@@ -31,7 +31,7 @@ import {
 } from "@mend/domain/workbench";
 import { mayRunIn } from "@mend/sessions";
 import { slackThreadReach } from "@mend/slack";
-import { logFailure, quietWhenIdle } from "@mend/telemetry";
+import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Effect, Layer, Redacted, Stream } from "effect";
 
 import { notificationRecipients } from "./notification-recipients.ts";
@@ -512,7 +512,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
       ),
       // An event that notifies nobody leaves no trace (SLNT-1404).
       quietWhenIdle,
-      logFailure("session notifier: stopped reading events"),
+      logFailureByName("session notifier: stopped reading events"),
       Effect.forkScoped,
     );
   });

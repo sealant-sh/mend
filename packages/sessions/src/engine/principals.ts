@@ -3,7 +3,7 @@ import { type SessionId, type OrganizationId, sessionRuntimeFor } from "@mend/do
 import { NetworkConfig } from "@mend/network";
 import { withSealantRequestPriority, asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { sessionRuntimeOfferOf, DeploymentConfig } from "@mend/store";
-import { detachTrace, logFailure } from "@mend/telemetry";
+import { detachTrace, logFailureByName } from "@mend/telemetry";
 import { Effect, Option, Context, Layer, Scope } from "effect";
 
 import { CaptureRuntime } from "../capture-runtime.ts";
@@ -49,7 +49,7 @@ const build = Effect.gen(function* () {
       sessionId,
       name,
       effect.pipe(
-        logFailure("session engine: session background work failed", { sessionId, name }),
+        logFailureByName("session engine: session background work failed", { sessionId, name }),
         withSealantRequestPriority("normal"),
         detachTrace,
       ),

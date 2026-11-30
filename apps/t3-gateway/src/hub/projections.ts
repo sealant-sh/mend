@@ -1,4 +1,4 @@
-import { detachTrace, inOwnTrace, logFailure } from "@mend/telemetry";
+import { detachTrace, inOwnTrace, logFailureByName } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -225,7 +225,7 @@ export const ProjectionsLive: Layer.Layer<
       ),
     );
     yield* Effect.forkScoped(
-      restoreQueues.pipe(logFailure("t3 gateway could not restore its kept queues")),
+      restoreQueues.pipe(logFailureByName("t3 gateway could not restore its kept queues")),
     );
 
     const refuseDevice = (userId: string, deviceToken: string) =>
@@ -274,7 +274,9 @@ export const ProjectionsLive: Layer.Layer<
       ),
     );
     yield* Effect.forkScoped(
-      reconcileDevices.pipe(logFailure("t3 gateway could not check its paired devices with Mend")),
+      reconcileDevices.pipe(
+        logFailureByName("t3 gateway could not check its paired devices with Mend"),
+      ),
     );
 
     return { hub, refuseDevice, isDeviceRefused: isRefused };
