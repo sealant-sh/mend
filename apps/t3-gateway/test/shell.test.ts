@@ -396,3 +396,54 @@ describe("Mend's pointers", () => {
     assert.isNull(refreshKeyOf({ type: "session-progress", sessionId: "s", projectId: "p" }));
   });
 });
+
+describe("the hub's background fibers", () => {
+  it.live("logs a pointer's handling that dies, and reads Mend's events again", () => {
+    const logs: Array<string> = [];
+    let dieOnNext = false;
+    // Set by the hub's own event reading, which the loop below waits on.
+    const seen = { afterDeath: false };
+    const ignored = { type: "user", userId: "user-1", facet: "git-access" } as const;
+    return withGateway(
+      (mend) =>
+        Effect.gen(function* () {
+          const { workbench } = mend;
+          workbench.addProject("project-1", "mend");
+          const { rpc } = yield* pairAndConnect(mend, "DIESONCE");
+          const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+          yield* shell.next(isKind("snapshot"));
+          yield* Effect.promise(() => workbench.waitForEventStream());
+
+          dieOnNext = true;
+          workbench.emit(ignored);
+          yield* Effect.gen(function* () {
+            while (!logs.some((line) => line.includes("reading of Mend's event stream failed")))
+              yield* Effect.sleep("50 millis");
+          }).pipe(Effect.timeout("5 seconds"));
+          assert.isTrue(logs.some((line) => line.includes("A pointer's handling died")));
+
+          // The hub subscribes again after its backoff, and handles what Mend sends it.
+          yield* Effect.gen(function* () {
+            while (!seen.afterDeath) {
+              workbench.emit(ignored);
+              yield* Effect.sleep("100 millis");
+            }
+          }).pipe(Effect.timeout("5 seconds"));
+        }),
+      {
+        logs,
+        eventConsumed: (pointer) =>
+          pointer.type === "user" && pointer.facet === "git-access"
+            ? Effect.suspend(() => {
+                if (!dieOnNext) {
+                  seen.afterDeath = true;
+                  return Effect.void;
+                }
+                dieOnNext = false;
+                return Effect.die(new Error("A pointer's handling died"));
+              })
+            : Effect.void,
+      },
+    );
+  });
+});

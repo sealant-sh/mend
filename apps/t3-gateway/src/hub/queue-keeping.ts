@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 
 import type { PlanningAdmission, PlanImplementation } from "../planning.ts";
@@ -27,6 +28,8 @@ export const makeQueueKeeping = (
     mend,
     nativeHistories,
     queues,
+    queuesLoaded,
+    requireQueuesLoaded,
     sourceOf,
   } = h;
   const queueOf = (sessionId: string): Queueing.ThreadQueue => {
@@ -96,6 +99,7 @@ export const makeQueueKeeping = (
     },
   ) =>
     Effect.gen(function* () {
+      yield* requireQueuesLoaded;
       const queue = queueOf(sessionId);
       const held = queue.held;
       const steers = queue.steers;
@@ -118,7 +122,8 @@ export const makeQueueKeeping = (
   const keeping = new Set<string>();
   const keepUntilKept = (sessionId: string) =>
     Effect.suspend(() => {
-      if (keeping.has(sessionId)) return Effect.void;
+      // Nothing is written while the kept queues are unread; retrying would never end.
+      if (!queuesLoaded || keeping.has(sessionId)) return Effect.void;
       keeping.add(sessionId);
       return Effect.gen(function* () {
         for (
@@ -128,6 +133,7 @@ export const makeQueueKeeping = (
         )
           yield* Effect.sleep(wait);
       }).pipe(
+        logFailure("t3 gateway stopped trying to keep a queue", { sessionId }),
         Effect.ensuring(Effect.sync(() => keeping.delete(sessionId))),
         Effect.forkIn(hubScope),
         Effect.asVoid,

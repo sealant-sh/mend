@@ -10,7 +10,7 @@ import { JobRunner } from "@mend/jobs";
 import { SLACK_TOKEN_REFUSALS } from "@mend/slack/client";
 import { SlackSocket } from "@mend/slack/socket";
 import { SecretCipher } from "@mend/store";
-import { quietWhenIdle } from "@mend/telemetry";
+import { logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Effect, Exit, FiberMap, Layer, Schedule, Schema, Stream } from "effect";
 
 import { SlackRunner } from "./slack-runner.ts";
@@ -120,6 +120,9 @@ export const makeSlackSockets = Effect.gen(function* () {
         install.organizationId,
         // A supervisor that ends for any reason is opened again on the next reconcile.
         supervise(install).pipe(
+          logFailure("slack socket: a connection's supervisor failed", {
+            organizationId: install.organizationId,
+          }),
           Effect.ensuring(
             Effect.sync(() => {
               if (opened.get(install.organizationId) === print)
@@ -177,6 +180,9 @@ export const SlackSocketsLive: Layer.Layer<
     );
     yield* Clock.currentTimeMillis.pipe(
       Effect.flatMap((now) => claims.sweep(new Date(now - SLACK_EVENT_CLAIM_RETENTION_MS))),
+      // The sweep's database errors are defects (`orDie`): one that fails a pass is logged and
+      // the next pass runs on schedule, never killing the sweep.
+      survivePass("slack socket: the event claim sweep failed"),
       Effect.repeat(Schedule.spaced(SLACK_CLAIM_SWEEP_INTERVAL)),
       quietWhenIdle,
       Effect.forkScoped,

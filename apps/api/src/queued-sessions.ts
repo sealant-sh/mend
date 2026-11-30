@@ -17,6 +17,7 @@ import {
   type SignIn,
 } from "@mend/db";
 import type { QueuedSessionId } from "@mend/domain";
+import { logFailure } from "@mend/telemetry";
 import { Cause, Context, DateTime, Duration, Effect, Layer, Result, Schema, Scope } from "effect";
 
 import { type ProjectRefusal, type Actor, ProjectAccess } from "./access.ts";
@@ -31,6 +32,12 @@ const decodeRequest = Schema.decodeUnknownEffect(QueuedRequest);
 
 /** A started row is kept this long, so a client that was away reads which session it became. */
 const STARTED_KEPT = Duration.days(7);
+
+/** A start forked past its request: one whose own failure handling fails is still logged. */
+const startLogged = (row: QueuedSessionRow) =>
+  logFailure("queued session: a start failed and its row could not be marked failed", {
+    queuedSessionId: row.id,
+  });
 
 /** The words a restart leaves on what it interrupted. */
 export const CLONE_STOPPED_BY_RESTART =
@@ -200,6 +207,9 @@ const make: Effect.Effect<
   const awaitClone = (row: QueuedSessionRow, watched: WatchedAdoption) =>
     watched.ended.pipe(
       Effect.flatMap((end) => settle(row, end)),
+      logFailure("queued session: settling a row by its clone's end failed", {
+        queuedSessionId: row.id,
+      }),
       Effect.forkIn(scope),
       Effect.asVoid,
     );
@@ -274,7 +284,7 @@ const make: Effect.Effect<
       projectId: target.projectId,
     });
     if (claimed === null) return yield* movedOn(yield* ownRow(caller, id));
-    yield* startClaimed(claimed).pipe(Effect.forkIn(scope));
+    yield* startClaimed(claimed).pipe(startLogged(claimed), Effect.forkIn(scope));
     return yield* viewOf(claimed);
   });
 
@@ -318,7 +328,8 @@ const make: Effect.Effect<
         _tag: "Starting",
         projectId: row.projectId,
       });
-      if (claimed !== null) yield* startClaimed(claimed).pipe(Effect.forkIn(scope));
+      if (claimed !== null)
+        yield* startClaimed(claimed).pipe(startLogged(claimed), Effect.forkIn(scope));
     }
     yield* repo.forgetStarted(new Date(bootedAt.getTime() - Duration.toMillis(STARTED_KEPT)));
   }).pipe(

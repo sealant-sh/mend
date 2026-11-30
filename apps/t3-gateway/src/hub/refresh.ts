@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
@@ -75,6 +76,11 @@ export const makeRefresh = (
     watches,
     withAdopted,
   } = h;
+  /** A stopped session's worktree setup, cancelled in the background. */
+  const cancelSetup = (sessionId: string) =>
+    setups
+      .cancel(launched.get(sessionId)?.threadId ?? sessionId)
+      .pipe(logFailure("t3 gateway could not cancel a stopped session's setup", { sessionId }));
   /** Everything again: every project the person sees, and every thread's turns and requests. */
   const refreshAll: Effect.Effect<void, HubReadError> = Effect.gen(function* () {
     const started = projectReadOrder.begin();
@@ -165,10 +171,7 @@ export const makeRefresh = (
         for (const entry of entries) {
           for (const session of entry.sessions) {
             if (sessionStopped(session, previousSessions.get(session.id)))
-              yield* Effect.forkIn(
-                setups.cancel(launched.get(session.id)?.threadId ?? session.id),
-                hubScope,
-              );
+              yield* Effect.forkIn(cancelSetup(session.id), hubScope);
             sawSession(session.id);
           }
         }
@@ -286,10 +289,7 @@ export const makeRefresh = (
                 previous?.sessions.find((known) => known.id === session.id),
               )
             )
-              yield* Effect.forkIn(
-                setups.cancel(launched.get(session.id)?.threadId ?? session.id),
-                hubScope,
-              );
+              yield* Effect.forkIn(cancelSetup(session.id), hubScope);
             sawSession(session.id);
           }
           applied();
@@ -428,6 +428,8 @@ export const makeRefresh = (
           cause: error.message,
         }),
       ),
+      // Every caller forks it: a read that dies is logged here, not lost with its fiber.
+      logFailure("t3 gateway's read of a thread's checkpoints failed", { sessionId }),
     );
   return { readTurnCheckpoints, refreshAll, refreshConversation, refreshProject };
 };

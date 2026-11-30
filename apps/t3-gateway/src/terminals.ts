@@ -15,6 +15,7 @@ import {
   type TerminalSessionSnapshot,
   type TerminalSummary,
 } from "@mend/t3-contracts";
+import { logFailure } from "@mend/telemetry";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -314,6 +315,7 @@ export const makeTerminals = (host: TerminalHost): Terminals => {
         ),
       ).pipe(
         Effect.catch(() => ended(terminal)),
+        logFailure("t3 gateway's reading of a terminal failed"),
         Effect.forkIn(scope),
       );
       if (size.cols !== undefined && size.rows !== undefined) {

@@ -1,4 +1,4 @@
-import { currentOrigin, inOwnTrace } from "@mend/telemetry";
+import { currentOrigin, inOwnTrace, logFailure, survivePass } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
@@ -102,6 +102,7 @@ export const makeShellViews = (
         Effect.flatMap(currentOrigin, (origin) =>
           refreshPullRequests.pipe(
             inOwnTrace("mend.gateway.refresh_pull_requests", { origin }),
+            logFailure("t3 gateway's refresh of pull requests failed"),
             Effect.forkIn(hubScope),
           ),
         ),
@@ -157,12 +158,16 @@ export const makeShellViews = (
         ),
       );
       yield* Effect.forkIn(
-        pruneDrafts.pipe(Effect.repeat(Schedule.spaced(IMAGE_PRUNE_INTERVAL))),
+        pruneDrafts.pipe(
+          survivePass("t3 gateway's sweep of unsent images failed"),
+          Effect.repeat(Schedule.spaced(IMAGE_PRUNE_INTERVAL)),
+        ),
         hubScope,
       );
       yield* Effect.forkIn(
         // A hub nothing has read yet has no threads to settle: its first read settles them.
         Effect.suspend(() => (cells.loaded ? readQuietWork({ onTimer: true }) : Effect.void)).pipe(
+          survivePass("t3 gateway's sweep of quiet threads failed"),
           Effect.repeat(Schedule.spaced(AUTO_SETTLE_SWEEP_INTERVAL)),
         ),
         hubScope,
@@ -170,7 +175,10 @@ export const makeShellViews = (
     }
     if (keeper !== null)
       yield* Effect.forkIn(
-        refreshPullRequests.pipe(Effect.repeat(Schedule.spaced("1 minute"))),
+        refreshPullRequests.pipe(
+          survivePass("t3 gateway's refresh of pull requests failed"),
+          Effect.repeat(Schedule.spaced("1 minute")),
+        ),
         hubScope,
       );
     return { archivedShell, shellSnapshot, subscribeArchivedShell, subscribeShell };

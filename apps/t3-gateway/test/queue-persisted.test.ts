@@ -742,3 +742,56 @@ describe("a startup Stop kept across refresh and restart", () => {
     }),
   );
 });
+
+describe("a queue the gateway could not read at start", () => {
+  it.live("refuses a new message and leaves the kept queue in the state file as it was", () => {
+    const statePath = freshStatePath();
+    const keptTexts = () => {
+      const database = new DatabaseSync(statePath);
+      try {
+        return database
+          .prepare("SELECT text FROM queued_messages ORDER BY position")
+          .all()
+          .map((row) => row["text"]);
+      } finally {
+        database.close();
+      }
+    };
+    const setState = (state: string) => {
+      const database = new DatabaseSync(statePath);
+      try {
+        database.prepare("UPDATE queued_messages SET state = ?").run(state);
+      } finally {
+        database.close();
+      }
+    };
+    return Effect.gen(function* () {
+      const mend = yield* startFakeMend;
+      mend.workbench.addProject("project-1", "mend");
+      mend.workbench.addSession({ id: "session-1", projectId: "project-1" });
+      mend.workbench.addTurn("session-1", "A long job");
+      yield* queueBehind(mend, statePath, message("message-original", "original"));
+      assert.deepStrictEqual(keptTexts(), ["original"]);
+
+      // A row the gateway cannot decode makes its start-up read of the queues fail.
+      setState("unreadable");
+      const logs: Array<string> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { rpc } = yield* pairAndConnect(mend, "UNREAD");
+          const sent = yield* rpc[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+            message("message-new", "new"),
+          ).pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(sent));
+          if (Exit.isFailure(sent))
+            assert.include(Cause.pretty(sent.cause), "could not read its kept queues");
+        }),
+      ).pipe(Effect.provide(gatewayTestLayer(mend.url, statePath, { logs })));
+      assert.isTrue(logs.some((line) => line.includes("could not read its kept queues")));
+      assert.strictEqual(turnPosts(mend).length, 0);
+
+      setState("queued");
+      assert.deepStrictEqual(keptTexts(), ["original"]);
+    });
+  });
+});

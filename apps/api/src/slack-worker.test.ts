@@ -1,14 +1,19 @@
-import { SlackInstallsRepo, type SealedSlackInstall } from "@mend/db";
+import { SlackEventClaimsRepo, SlackInstallsRepo, type SealedSlackInstall } from "@mend/db";
 import { OrganizationId } from "@mend/domain";
 import { SlackApiError } from "@mend/slack/client";
 import { SlackSocket, type SlackEnvelope } from "@mend/slack/socket";
 import { SecretCipher } from "@mend/store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
-import { type Cause, Clock, Duration, Effect, Layer, Queue, Stream } from "effect";
+import { type Cause, Clock, Duration, Effect, Layer, Logger, Queue, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { SlackRunner } from "./slack-runner.ts";
-import { makeSlackSockets, reconnectDelayMs } from "./slack-worker.ts";
+import {
+  makeSlackSockets,
+  reconnectDelayMs,
+  SLACK_CLAIM_SWEEP_INTERVAL,
+  SlackSocketsLive,
+} from "./slack-worker.ts";
 
 const NOW = new Date("2026-09-23T10:00:00.000Z");
 
@@ -268,6 +273,46 @@ describe("the worker's Slack sockets", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     );
     expect(remaining).toEqual([]);
+  });
+
+  it("keeps sweeping event claims after a pass whose database call dies, and logs it", async () => {
+    const swept: Array<Date> = [];
+    const logs: Array<string> = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const world = yield* sockets;
+        // The repo turns a database error into a defect (`orDie`): the first pass dies so.
+        const claims = Layer.mock(SlackEventClaimsRepo, {
+          sweep: (before) =>
+            Effect.suspend(() => {
+              swept.push(before);
+              return swept.length === 1
+                ? Effect.die(new Error("Connection terminated unexpectedly"))
+                : Effect.succeed(0);
+            }),
+        });
+        yield* Effect.gen(function* () {
+          yield* Layer.build(
+            SlackSocketsLive.pipe(Layer.provide(Layer.merge(world.layer, claims))),
+          );
+          yield* TestClock.adjust(0);
+          expect(swept).toHaveLength(1);
+          expect(logs.some((line) => line.includes("the event claim sweep failed"))).toBe(true);
+          expect(logs.some((line) => line.includes("Connection terminated unexpectedly"))).toBe(
+            true,
+          );
+          yield* TestClock.adjust(SLACK_CLAIM_SWEEP_INTERVAL);
+          expect(swept).toHaveLength(2);
+          yield* TestClock.adjust(SLACK_CLAIM_SWEEP_INTERVAL);
+          expect(swept).toHaveLength(3);
+        }).pipe(Effect.scoped);
+      }).pipe(
+        Effect.provide(TestClock.layer()),
+        Effect.provide(
+          Logger.layer([Logger.make((options) => void logs.push(Logger.formatJson.log(options)))]),
+        ),
+      ),
+    );
   });
 
   it("backs off doubling to five minutes, and waits longest on a refused token", () => {
