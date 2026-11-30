@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as Queueing from "../queue.ts";
-import type { HubBase } from "./context.ts";
+import type { HubBase, HubHooks } from "./context.ts";
 import type { HubState } from "./hub-state.ts";
 import type { KeptChoices } from "./kept-choices.ts";
 import type { KeptQueues } from "./kept-queues.ts";
@@ -20,9 +20,9 @@ import type { ThreadSources } from "./thread-sources.ts";
 import type { TurnDelivery } from "./turn-delivery.ts";
 
 /**
- * Moves each thread's queue on after a read (`HubHooks.settleQueues`), and fails what was queued
- * once every device of the person is revoked (`HubHooks.onTeardown`). A queue whose retry or
- * deadline comes before any read is woken for it.
+ * Moves each thread's queue on after a read (`settleQueues`), and fails what was queued once every
+ * device of the person is revoked (`onTeardown`); the queue's owner installs both as `HubHooks`
+ * (`person-hub.ts`). A queue whose retry or deadline comes before any read is woken for it.
  */
 export const makeQueueSettle = (
   h: HubBase &
@@ -39,7 +39,6 @@ export const makeQueueSettle = (
     Preparations,
 ) => {
   const {
-    hooks,
     cells,
     archived,
     carryOutSteer,
@@ -99,7 +98,7 @@ export const makeQueueSettle = (
       );
     });
   /** Each thread's next step, after any read (`queue.ts` decides; this carries it out). */
-  hooks.settleQueues = Effect.suspend(() =>
+  const settleQueues: HubHooks["settleQueues"] = Effect.suspend(() =>
     Effect.forEach(
       Array.from(queues),
       ([sessionId, queue]) => {
@@ -193,7 +192,7 @@ export const makeQueueSettle = (
     ),
   );
   /** Every device of the person was revoked: what was queued for them fails, the lease goes. */
-  hooks.onTeardown = locked(
+  const onTeardown: HubHooks["onTeardown"] = locked(
     Effect.gen(function* () {
       for (const queue of queues.values()) {
         Queueing.failAll(queue, "Every device of this person was revoked in Mend.");
@@ -205,4 +204,5 @@ export const makeQueueSettle = (
       yield* retain(false);
     }),
   );
+  return { settleQueues, onTeardown };
 };

@@ -355,58 +355,60 @@ export const withoutSkipped = (read: AgentMemoryRead): Readonly<Record<string, s
  * read-back. Links are not read; anything over the per-file limit is skipped.
  */
 export const readAgentMemoryFromHome = (harnessHomePath: string): Effect.Effect<AgentMemoryRead> =>
-  Effect.promise(async () => {
-    const files: Array<MemoryFile> = [];
-    const skipped: Array<string> = [];
-    const walk = async (relative: string): Promise<void> => {
-      let entries;
-      try {
-        entries = await fs.readdir(path.join(harnessHomePath, relative), { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const at = path.posix.join(relative, entry.name);
-        if (entry.isDirectory()) await walk(at);
-        else if (entry.isFile()) {
-          const abs = path.join(harnessHomePath, at);
-          const stat = await fs.stat(abs);
-          if (stat.size > agentMemoryMaxFileBytes(at)) {
-            skipped.push(at);
-            continue;
-          }
-          files.push(asMemoryFile(at, await fs.readFile(abs)));
+  Effect.flatMap(Effect.context(), (context) =>
+    Effect.promise(async () => {
+      const files: Array<MemoryFile> = [];
+      const skipped: Array<string> = [];
+      const walk = async (relative: string): Promise<void> => {
+        let entries;
+        try {
+          entries = await fs.readdir(path.join(harnessHomePath, relative), { withFileTypes: true });
+        } catch {
+          return;
         }
-      }
-    };
-    for (const { root } of AGENT_MEMORY_ROOTS) await walk(root);
-    const delivered = parseAgentMemoryDelivered(
-      await fs.readFile(path.join(harnessHomePath, AGENT_MEMORY_DELIVERED), "utf8").then(
-        (raw) => raw,
-        () => null,
-      ),
-    );
-    for (const { path: file } of AGENT_MEMORY_FILES) {
-      const abs = path.join(harnessHomePath, file);
-      const stat = await fs.lstat(abs).catch(() => null);
-      if (stat === null || !stat.isFile()) continue;
-      if (stat.size > agentMemoryMaxFileBytes(file)) {
-        skipped.push(file);
-        continue;
-      }
-      // A SQLite file is read with its write-ahead log and stored as one consolidated file.
-      const wal = await fs.readFile(`${abs}-wal`).catch(() => null);
-      const consolidated = await Effect.runPromise(
-        codexDatabaseAsRead(await fs.readFile(abs), wal, delivered[file] ?? null),
+        for (const entry of entries) {
+          const at = path.posix.join(relative, entry.name);
+          if (entry.isDirectory()) await walk(at);
+          else if (entry.isFile()) {
+            const abs = path.join(harnessHomePath, at);
+            const stat = await fs.stat(abs);
+            if (stat.size > agentMemoryMaxFileBytes(at)) {
+              skipped.push(at);
+              continue;
+            }
+            files.push(asMemoryFile(at, await fs.readFile(abs)));
+          }
+        }
+      };
+      for (const { root } of AGENT_MEMORY_ROOTS) await walk(root);
+      const delivered = parseAgentMemoryDelivered(
+        await fs.readFile(path.join(harnessHomePath, AGENT_MEMORY_DELIVERED), "utf8").then(
+          (raw) => raw,
+          () => null,
+        ),
       );
-      if (consolidated === null || consolidated.byteLength > agentMemoryMaxFileBytes(file)) {
-        skipped.push(file);
-        continue;
+      for (const { path: file } of AGENT_MEMORY_FILES) {
+        const abs = path.join(harnessHomePath, file);
+        const stat = await fs.lstat(abs).catch(() => null);
+        if (stat === null || !stat.isFile()) continue;
+        if (stat.size > agentMemoryMaxFileBytes(file)) {
+          skipped.push(file);
+          continue;
+        }
+        // A SQLite file is read with its write-ahead log and stored as one consolidated file.
+        const wal = await fs.readFile(`${abs}-wal`).catch(() => null);
+        const consolidated = await Effect.runPromiseWith(context)(
+          codexDatabaseAsRead(await fs.readFile(abs), wal, delivered[file] ?? null),
+        );
+        if (consolidated === null || consolidated.byteLength > agentMemoryMaxFileBytes(file)) {
+          skipped.push(file);
+          continue;
+        }
+        files.push(asMemoryFile(file, consolidated));
       }
-      files.push(asMemoryFile(file, consolidated));
-    }
-    return { delivered, files, skipped };
-  });
+      return { delivered, files, skipped };
+    }),
+  );
 
 /**
  * Three versions of a text file merged as `git merge-file --union` does: both sides' changes, with

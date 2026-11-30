@@ -137,7 +137,8 @@ import {
   ServiceStartError,
 } from "./errors.ts";
 import { Executors } from "./executors.ts";
-import { interactiveShellArgv, SessionLaunches } from "./launches.ts";
+import { SessionLaunches } from "./launches.ts";
+import { interactiveShellArgv } from "./launches/launch-plan.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import { WorkspaceRetiringError } from "./refusals.ts";

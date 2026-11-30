@@ -48,12 +48,16 @@ export class ForwardResetSocketError extends Error {
 
 type Callback = (error?: Error | null) => void;
 
+/** How a socket runs its byte operations: with the context it was dialled in (`forwardSockets`). */
+type RunPromise = <A>(effect: Effect.Effect<A>) => Promise<A>;
+
 /** Runs one byte operation; its typed failure is the result, a defect fails it as an io failure. */
 const settle = <A>(
+  run: RunPromise,
   operation: Effect.Effect<A, ForwardIoFailure>,
   then: (result: Result.Result<A, ForwardIoFailure>) => void,
 ): void => {
-  void Effect.runPromise(
+  void run(
     Effect.result(operation).pipe(
       Effect.catchCause((cause) =>
         Effect.succeed(
@@ -90,9 +94,11 @@ export class ForwardSocket extends Duplex {
   #timeoutMs = 0;
   #timer: NodeJS.Timeout | null = null;
   readonly #observe: ForwardDialObserver | undefined;
+  readonly #run: RunPromise;
 
-  constructor(observe?: ForwardDialObserver) {
+  constructor(run: RunPromise, observe?: ForwardDialObserver) {
     super({ allowHalfOpen: true });
+    this.#run = run;
     this.#observe = observe;
   }
 
@@ -142,7 +148,7 @@ export class ForwardSocket extends Duplex {
       return;
     }
     this.#wantsRead = false;
-    settle(bytes.read(), (result) => {
+    settle(this.#run, bytes.read(), (result) => {
       if (this.destroyed) return;
       if (result._tag === "Failure") {
         this.destroy(new ForwardResetSocketError(result.failure));
@@ -180,7 +186,7 @@ export class ForwardSocket extends Duplex {
     this.#touch();
     const bytes = this.#bytes;
     if (bytes === null) return callback(new Error("the forward is not open"));
-    settle(bytes.write(chunk), (result) =>
+    settle(this.#run, bytes.write(chunk), (result) =>
       callback(result._tag === "Failure" ? new ForwardResetSocketError(result.failure) : null),
     );
   }
@@ -188,7 +194,7 @@ export class ForwardSocket extends Duplex {
   #finish(callback: Callback): void {
     const bytes = this.#bytes;
     if (bytes === null) return callback(new Error("the forward is not open"));
-    settle(bytes.finish(), (result) =>
+    settle(this.#run, bytes.finish(), (result) =>
       callback(result._tag === "Failure" ? new ForwardResetSocketError(result.failure) : null),
     );
   }
@@ -259,8 +265,9 @@ export const forwardSockets: Effect.Effect<ForwardSocketConnect, never, ForwardA
     const adapter = yield* ForwardAdapter;
     const context = yield* Effect.context();
     const fork = Effect.runForkWith(context);
+    const run = Effect.runPromiseWith(context);
     return (target, options) => {
-      const socket = new ForwardSocket(options.observe);
+      const socket = new ForwardSocket(run, options.observe);
       // A dial goes at the priority of the fiber that asked for it, when one did (maintenance
       // stays normal); one a person's connection asks for from outside any fiber is interactive.
       const asked = callerSealantRequestPriority();

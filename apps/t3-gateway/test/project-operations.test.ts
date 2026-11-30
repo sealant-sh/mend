@@ -5,7 +5,7 @@ import {
   SourceControlProviderKind,
   WS_METHODS,
 } from "@mend/t3-contracts";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, PubSub, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe, expect, it } from "vitest";
@@ -163,6 +163,7 @@ const fixture = Effect.gen(function* () {
         open: () => Effect.die("unused"),
       },
       clientAppVersion: "0.1.2",
+      vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
     });
   return {
     hub,

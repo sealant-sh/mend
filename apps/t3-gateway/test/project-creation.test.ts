@@ -8,7 +8,7 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@mend/t3-contracts";
-import { Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
+import { Effect, Exit, Fiber, Layer, PubSub, Result, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe, expect, it } from "vitest";
@@ -58,6 +58,7 @@ const handlers = (hub: PersonHub, session = testBearerSession) =>
     session,
     hub,
     clientAppVersion: "0.1.2",
+    vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
   });
 const fixture = () =>
   Effect.gen(function* () {

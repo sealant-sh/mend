@@ -119,14 +119,10 @@ import { ConversationState } from "./conversation-state.ts";
 import { CaptureDrains } from "./drains.ts";
 import { SteererLogin, SessionTurnRefusedError, LegacyBenchReadOnlyError } from "./errors.ts";
 import { type PersonExec, Executors } from "./executors.ts";
-import {
-  promptArgv,
-  agentLaunch,
-  launchEndWords,
-  TERMINAL_TRANSCRIPT_HARNESSES,
-  type LaunchPlan,
-  SessionLaunches,
-} from "./launches.ts";
+import { SessionLaunches } from "./launches.ts";
+import { launchEndWords } from "./launches/fresh-launch.ts";
+import { promptArgv, agentLaunch, type LaunchPlan } from "./launches/launch-plan.ts";
+import { TERMINAL_TRANSCRIPT_HARNESSES } from "./launches/mode-switch.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import {

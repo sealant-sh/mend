@@ -208,11 +208,12 @@ export const makeVcsHandlers = (input: {
   readonly hub: PersonHub;
   readonly mend: GatedMend;
   readonly session: BearerSession;
+  /** This socket's nudges: a VCS call that moved a worktree tells its status streams. */
+  readonly nudges: PubSub.PubSub<string>;
 }) => {
-  const { hub, mend, session } = input;
+  const { hub, mend, session, nudges } = input;
   const reads = makeFanout<StatusRead>();
   const readers = new Map<string, Reader>();
-  const nudges = Effect.runSync(PubSub.unbounded<string>());
   const nudge = (cwd: string) => PubSub.publish(nudges, cwd).pipe(Effect.asVoid);
 
   /** When this socket last asked GitHub about each landing's pull request, by landing id. */

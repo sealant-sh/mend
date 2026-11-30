@@ -95,8 +95,12 @@ export interface PreviewPools {
 
 class ForwardCeilingReached extends Error {}
 
-const refusedSocket = (error: Error): ForwardSocket => {
-  const socket = new ForwardSocket();
+/** A socket refused before its dial: destroyed at once, it never runs a byte operation. */
+const refusedSocket = (
+  run: ConstructorParameters<typeof ForwardSocket>[0],
+  error: Error,
+): ForwardSocket => {
+  const socket = new ForwardSocket(run);
   setImmediate(() => socket.destroy(error));
   return socket;
 };
@@ -113,6 +117,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const targets = yield* PreviewTargets;
     const caller = yield* WorkspaceCaller;
     const forwarding = yield* Effect.context<ForwardAdapter>();
+    const runForwarding = Effect.runPromiseWith(forwarding);
     const entries = new Map<PreviewId, Entry>();
     let openForwards = 0;
 
@@ -140,9 +145,10 @@ export const makePreviewPools = (forwardCeiling: number) =>
     };
 
     const dial = (pool: Pool, connect: ForwardSocketConnect, target: ForwardTarget) => {
-      if (pool.closed) return refusedSocket(new Error("the preview's attempt changed"));
+      if (pool.closed)
+        return refusedSocket(runForwarding, new Error("the preview's attempt changed"));
       if (overCeiling(openForwards, forwardCeiling)) {
-        return refusedSocket(new ForwardCeilingReached());
+        return refusedSocket(runForwarding, new ForwardCeilingReached());
       }
       openForwards += 1;
       const socket = connect(target, { purpose: "preview" });

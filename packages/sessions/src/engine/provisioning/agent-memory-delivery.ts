@@ -1,0 +1,394 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+
+import { SessionsRepo, AgentMemoryRepo } from "@mend/db";
+import { type SessionId, SealantWorkspaceId } from "@mend/domain";
+import { type Project, type Session } from "@mend/domain/workbench";
+import { forkSealantBackground, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { harnessHomePathOf } from "@mend/store";
+import { Effect, Cause, Clock } from "effect";
+
+import {
+  planAgentMemory,
+  AGENT_MEMORY_DELIVERED,
+  materializeAgentMemory,
+  deliverAgentMemoryExec,
+  parseAgentMemoryOutcomes,
+  mapAgentMemoryPlan,
+  agentMemoryHandoverKeptDir,
+  handOverAgentMemoryExec,
+} from "../../agent-memory.ts";
+import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
+import { personSavedPathOf, personMemoryInPlace } from "../../person-deliveries.ts";
+import { WorkspaceFileError } from "../../workspace-files.ts";
+import { CHECKPOINT_FLUSH_TIMEOUT, CaptureEvidence } from "../capture.ts";
+import { Executors } from "../executors.ts";
+import { SessionPrincipals } from "../principals.ts";
+import { LaunchStepFailedError } from "../refusals.ts";
+import { type PersonDelivery } from "./person-in-executor.ts";
+import type { WorkspaceFiles } from "./workspace-files.ts";
+
+/** What one memory delivery did, counted; a file it could not place is said by name. */
+const logAgentMemoryDelivered = (
+  sessionId: SessionId,
+  outcomes: ReadonlyArray<{ readonly outcome: string; readonly path: string }>,
+) => {
+  const count = (outcome: string) => outcomes.filter((item) => item.outcome === outcome).length;
+  return outcomes.length === 0
+    ? Effect.void
+    : Effect.logInfo("session engine: agent memory · delivered").pipe(
+        Effect.annotateLogs({
+          sessionId,
+          written: count("written"),
+          unchanged: count("unchanged"),
+          leftAsTheSessionHasIt: count("left"),
+          keptAside: count("kept"),
+          errors: outcomes
+            .filter((item) => item.outcome === "error")
+            .map((item) => item.path)
+            .join(", "),
+        }),
+      );
+};
+
+/** A hand-over that could not finish: the launch fails rather than start on another's memory. */
+const notHandedOver = (message: string, cause: unknown) =>
+  new LaunchStepFailedError({
+    reason: "agent-memory-not-handed-over",
+    message: message,
+    cause: cause,
+  });
+
+export type AgentMemoryDeliveryDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+
+/**
+ * Agent memory: delivered into a workspace for its agents, and handed over from an executor before
+ * it ends.
+ */
+export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
+  Effect.gen(function* () {
+    const { writeWorkspaceFiles } = deps;
+
+    // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
+    // Epoch milliseconds remain comparable with persisted records and platform timestamps.
+    const clock = yield* Clock.Clock;
+
+    const scope = yield* Effect.scope;
+
+    const sealant = yield* SealantClient;
+
+    const sessions = yield* SessionsRepo;
+
+    const agentMemory = yield* AgentMemoryRepo;
+
+    const { capture } = yield* SessionPrincipals;
+
+    const { nodelessImages, workspaceFinalFlushed, observeCaptureFlush, memoryHandovers } =
+      yield* CaptureEvidence;
+
+    const {
+      execAsPerson,
+      recordedHomeOf,
+      latestExecutorOf,
+      inOneReadPass,
+      agentMemoryFromCapture,
+      creditAgentMemory,
+    } = yield* Executors;
+
+    /**
+     * The owner's agent memory for the project (`agent-memory.ts`, docs/adr/0009), into the
+     * session's harness home after the relocation: host-side in the co-located store, through
+     * exec in capture mode. Best-effort: an agent without it still starts.
+     *
+     * In capture mode another person's memory never reaches it: `handOverAgentMemory` has
+     * already moved it aside. An image without node cannot run the program; that is said once
+     * per image, and its later launches stage nothing.
+     */
+    const deliverAgentMemory = Effect.fn("SessionEngine.deliverAgentMemory")(function* (
+      session: Session,
+      project: Project,
+      workspace: WorkspaceRef,
+      /**
+       * A person's own memory, into their own saved directory `P` (where `R`'s memory links lead,
+       * and where Codex keeps its summary database), as them (docs/adr/0016, decision 9).
+       */
+      as?: PersonDelivery,
+    ) {
+      if (as !== undefined) return yield* deliverPersonMemory(session, project, workspace, as);
+      if (session.ownerUserId === null) return;
+      const stored = yield* agentMemory.forLaunch(session.ownerUserId, project.id);
+      const plan = planAgentMemory(stored, new Date(clock.currentTimeMillisUnsafe()));
+      if (capture === null) {
+        const home = harnessHomePathOf(project.storePath, session.id);
+        // Nothing stored and nothing delivered before: nothing to write, not even a record.
+        const deliveredBefore = yield* Effect.promise(() =>
+          fs.access(path.join(home, AGENT_MEMORY_DELIVERED)).then(
+            () => true,
+            () => false,
+          ),
+        );
+        if (stored.length === 0 && !deliveredBefore) return;
+        yield* logAgentMemoryDelivered(
+          session.id,
+          yield* materializeAgentMemory(home, plan, session.ownerUserId),
+        );
+        return;
+      }
+      const home = HARNESS_HOME_MOUNT_PATH;
+      const image =
+        session.workspaceImage === null
+          ? "the default image"
+          : JSON.stringify(session.workspaceImage);
+      // Nothing staged where the program cannot run: staged files would stay in the shared home.
+      if (nodelessImages.has(image)) return;
+      if (stored.length === 0) {
+        const before = yield* sealant.exec(workspace.id, [
+          "cat",
+          path.posix.join(home, AGENT_MEMORY_DELIVERED),
+        ]);
+        if (before.exitCode !== 0) return;
+      }
+      yield* writeWorkspaceFiles(
+        session,
+        workspace,
+        plan.staged.map((file) => ({
+          path: path.posix.join(home, file.path),
+          bytes: file.bytes,
+        })),
+      );
+      const delivered = yield* sealant.exec(
+        workspace.id,
+        deliverAgentMemoryExec(home, plan, session.ownerUserId),
+      );
+      // `sh` says 127 for a command it cannot find: an image without node. What was staged for
+      // the program goes, so this person's memory does not stay in the worktree's home.
+      if (delivered.exitCode === 127) {
+        yield* sealant
+          .exec(workspace.id, ["rm", "-rf", path.posix.join(home, ".mend/agent-memory-incoming")])
+          .pipe(Effect.ignore);
+        if (!nodelessImages.has(image)) {
+          nodelessImages.add(image);
+          yield* Effect.logInfo(
+            "session engine: agent memory not delivered · the image has no node · said once per image",
+          ).pipe(Effect.annotateLogs({ sessionId: session.id, image }));
+        }
+        return;
+      }
+      yield* logAgentMemoryDelivered(session.id, parseAgentMemoryOutcomes(delivered.stdout));
+      if (delivered.exitCode !== 0) {
+        return yield* new WorkspaceFileError({
+          path: home,
+          message: `exit ${delivered.exitCode}: ${delivered.stderr.trim()}`,
+        });
+      }
+    });
+
+    /**
+     * A person's memory for the project into their saved directory `P` (docs/adr/0016, decision
+     * 9): Claude's and Codex's memory folders where `R` links to them, Codex's summary database
+     * in `P/codex-db` (`CODEX_SQLITE_HOME`), Mend's record and kept files in `P/.mend-saved`
+     * (`personSavedPathOf`), as the person. No hand-over and no owner record: `P` is theirs.
+     */
+    const deliverPersonMemory = Effect.fn("SessionEngine.deliverPersonMemory")(function* (
+      session: Session,
+      project: Project,
+      workspace: WorkspaceRef,
+      as: PersonDelivery,
+    ) {
+      const stored = yield* agentMemory.forLaunch(as.person.accountId, project.id);
+      // Nothing stored and nothing delivered before: nothing to write, not even a record.
+      if (stored.length === 0 && (as.records.get("memory-delivered") ?? null) === null) return;
+      const plan = mapAgentMemoryPlan(
+        planAgentMemory(stored, new Date(clock.currentTimeMillisUnsafe())),
+        personSavedPathOf,
+      );
+      // Already in `P` as stored, from their earlier start in this executor: nothing to stage or
+      // run (a same-person join of a live executor).
+      if (personMemoryInPlace(plan.list, as.records)) {
+        return yield* Effect.logInfo("session engine: agent memory · already in place").pipe(
+          Effect.annotateLogs({ sessionId: session.id, files: stored.length }),
+        );
+      }
+      const home = as.places.saved;
+      yield* writeWorkspaceFiles(
+        session,
+        workspace,
+        plan.staged.map((file) => ({
+          path: path.posix.join(home, file.path),
+          bytes: file.bytes,
+        })),
+        "workspace-files",
+        as,
+      );
+      const delivered = yield* execAsPerson(
+        workspace,
+        as,
+        deliverAgentMemoryExec(home, plan, "", {
+          incoming: plan.incoming,
+          record: personSavedPathOf(AGENT_MEMORY_DELIVERED),
+        }),
+      );
+      // `sh` says 127 for a command it cannot find: an image without node. What was staged goes.
+      if (delivered.exitCode === 127) {
+        yield* execAsPerson(workspace, as, [
+          "rm",
+          "-rf",
+          path.posix.join(home, plan.incoming),
+        ]).pipe(Effect.ignore);
+        yield* Effect.logInfo(
+          "session engine: agent memory not delivered · the image has no node",
+        ).pipe(Effect.annotateLogs({ sessionId: session.id, person: as.person.name }));
+        return;
+      }
+      yield* logAgentMemoryDelivered(session.id, parseAgentMemoryOutcomes(delivered.stdout));
+      if (delivered.exitCode !== 0) {
+        return yield* new WorkspaceFileError({
+          path: home,
+          message: `exit ${delivered.exitCode}: ${delivered.stderr.trim()}`,
+        });
+      }
+    });
+
+    /**
+     * Capture mode: the worktree's home is handed to the person launching this executor before
+     * any of their memory goes in (docs/adr/0009). The home holds whatever the worktree's last
+     * executor left: the memory of the person the server recorded for it (`agent_memory_homes`,
+     * which outlives the session rows). The launcher's own home costs a few database reads and
+     * one write, and nothing in the executor. When it was someone else's, or nobody's the server
+     * can name:
+     * - the home is first read back into the previous person's memory, so what they learned and
+     *   had not saved yet reaches them. Nobody the server cannot name is credited;
+     * - then every memory path moves to `.mend/agent-memory-kept/<stamp>-handover-…`, never
+     *   deleted, and the owner record names the new person, written even when the home held
+     *   nothing;
+     * - then the server records the home as the launcher's, pending, before any delivery step
+     *   that can fail, and forces a capture of the moved home off the launch path. The record
+     *   counts once this executor's first caught-up flush after the move has placed it and a
+     *   capture of its epoch at that position is on the chain (`recordedHomeOf`). An executor
+     *   lost before that leaves the previous home recorded, as the restored head holds it.
+     *
+     * Load-bearing, as pi's profile is: a hand-over that cannot finish fails the launch rather
+     * than start an agent on another person's memory. A join waits while it runs
+     * (`awaitWorktreeHolder`). A worktree the server recorded nothing for (executors launched
+     * before the record): its latest executor that ran a process, else its other sessions, all
+     * the launcher's or all one other person's.
+     */
+    const handOverAgentMemory = Effect.fn("SessionEngine.handOverAgentMemory")(
+      function* (session: Session, workspace: WorkspaceRef) {
+        if (capture === null) return;
+        const owner = session.ownerUserId;
+        // Pending until a caught-up flush of this executor places it and its capture is saved.
+        const epoch = (yield* capture.repo.leaseOf(session.worktreeId))?.epoch ?? null;
+        const recordHome =
+          epoch === null
+            ? Effect.logWarning(
+                "session engine: agent memory · the hand-over was not recorded · no lease",
+              ).pipe(Effect.annotateLogs({ sessionId: session.id }))
+            : agentMemory.recordPendingHome(
+                session.worktreeId,
+                { userId: owner, sessionId: session.id, workspaceId: workspace.id },
+                epoch,
+              );
+        const recorded = yield* recordedHomeOf(session.worktreeId);
+        let from: { readonly userId: string | null; readonly sessionId: string | null } | null =
+          recorded?.settled ??
+          (yield* latestExecutorOf(session.worktreeId, recorded?.pendingWorkspaceId ?? null));
+        if (from === null) {
+          const others = (yield* sessions.listForWorktree(session.worktreeId)).filter(
+            (member) => member.id !== session.id,
+          );
+          const owners = new Set(others.map((member) => member.ownerUserId));
+          const [only] = others;
+          from =
+            owners.size === 0
+              ? { userId: owner, sessionId: session.id }
+              : owners.size === 1 && only !== undefined
+                ? { userId: only.ownerUserId, sessionId: only.id }
+                : null;
+        }
+        if (owner !== null && from?.userId === owner) return yield* recordHome;
+        let credited: string | null = null;
+        if (from !== null && from.userId !== null) {
+          const read = yield* inOneReadPass(agentMemoryFromCapture(session)).pipe(
+            Effect.mapError((error) =>
+              notHandedOver(
+                `the previous person's memory in this worktree could not be read: ${error.message}`,
+                error,
+              ),
+            ),
+          );
+          if (read !== null) {
+            yield* creditAgentMemory(
+              from.userId,
+              from.sessionId ?? `handover:${session.id}`,
+              session.projectId,
+              read,
+            ).pipe(
+              Effect.mapError((error) =>
+                notHandedOver(
+                  `the previous person's memory in this worktree could not be saved for them: ${String(error)}`,
+                  error,
+                ),
+              ),
+            );
+            credited = from.userId;
+          }
+        }
+        const kept = agentMemoryHandoverKeptDir(new Date(clock.currentTimeMillisUnsafe()));
+        const result = yield* sealant.exec(
+          workspace.id,
+          handOverAgentMemoryExec(HARNESS_HOME_MOUNT_PATH, kept, owner ?? ""),
+        );
+        if (result.exitCode !== 0) {
+          return yield* notHandedOver(
+            `another person's memory in this worktree could not be moved aside: exit ${result.exitCode}: ${result.stderr.trim()}`,
+            null,
+          );
+        }
+        yield* recordHome;
+        // A capture of the moved home, forced off the launch path: its caught-up answer places
+        // the record (`observeCaptureFlushFenced`), and so does any later one of this executor.
+        // Never a capture staged before the move.
+        yield* forkSealantBackground(
+          workspaceFinalFlushed(session.worktreeId, SealantWorkspaceId.make(workspace.id)).pipe(
+            Effect.flatMap((ending) =>
+              // An executor sent its final flush admits no other; that final places the record.
+              ending
+                ? Effect.void
+                : observeCaptureFlush(
+                    session,
+                    workspace,
+                    "agent memory hand-over",
+                    CHECKPOINT_FLUSH_TIMEOUT,
+                    "suspend",
+                  ),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("session engine: agent memory · forced capture failed").pipe(
+                Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
+              ),
+            ),
+          ),
+          scope,
+        );
+        yield* Effect.logInfo("session engine: agent memory · handed over").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            credited: credited === null ? "nobody" : "the previous person",
+            kept,
+            moved: result.stdout.split("\n").filter((line) => line.startsWith("memory moved"))
+              .length,
+          }),
+        );
+      },
+      (effect, session) =>
+        Effect.suspend(() => {
+          memoryHandovers.add(session.worktreeId);
+          return effect;
+        }).pipe(Effect.ensuring(Effect.sync(() => memoryHandovers.delete(session.worktreeId)))),
+    );
+
+    return { handOverAgentMemory, deliverAgentMemory };
+  });
+
+export type AgentMemoryDelivery = Effect.Success<ReturnType<typeof makeAgentMemoryDelivery>>;

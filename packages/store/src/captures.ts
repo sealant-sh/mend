@@ -2056,6 +2056,8 @@ export const readCaptureFile = (
       });
     }
     const source = yield* passChunkSource(section);
+    // The stream pulls each chunk with the reader's context: its logger, tracer and clock.
+    const runPromise = Effect.runPromiseWith(yield* Effect.context());
     const chunks = [...(holder.chunks ?? [])];
     let at = 0;
     let read = 0;
@@ -2076,7 +2078,7 @@ export const readCaptureFile = (
           return;
         }
         at += 1;
-        Effect.runPromise(source.chunk(hash)).then(
+        runPromise(source.chunk(hash)).then(
           (bytes) => {
             read += bytes.byteLength;
             return this.push(Buffer.from(bytes));

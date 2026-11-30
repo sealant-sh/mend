@@ -309,7 +309,15 @@
 # its order. recovery.ts marks a forward failed on a defect too. No hot-pool, claim, retire, drain,
 # discard or session-process call is added, removed or reordered, so no action changes. Full tlx
 # run at 1cdf9c8425: every row as expected (`code` 129,386,795 states).
-sync 1cdf9c842569aab0d5e13907c735973dc8dc749a
+# 4f7305d029 is the H4-M4 branch on main at 582ee3a9d9 (whose covered files are byte for byte
+# those of 1cdf9c8425). It splits launches.ts's make into modules under engine/launches/, each
+# closure-level function moved verbatim (launchSession's launchInternalBody to fresh-launch.ts,
+# stop to stop.ts), with the functions it calls passed in by name; hot-pool.ts and recovery.ts
+# change only import lines. Every path that came out of launches.ts is listed above. No
+# hot-pool, claim, retire, drain, discard, stop or session-process call is added, removed or
+# reordered, so no action changes. Full tlx run at 4f7305d029: every row as expected (`code`
+# 129,386,795 states, 222 s on four workers).
+sync 4f7305d029639bc45e2531f2290dbf2e7ad06348
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
@@ -321,6 +329,17 @@ path packages/sessions/src/engine/capture.ts
 path packages/sessions/src/engine/drains.ts
 path packages/sessions/src/engine/hot-pool.ts
 path packages/sessions/src/engine/launches.ts
+path packages/sessions/src/engine/launches/executor-create.ts
+path packages/sessions/src/engine/launches/fresh-launch.ts
+path packages/sessions/src/engine/launches/gate.ts
+path packages/sessions/src/engine/launches/hand-over.ts
+path packages/sessions/src/engine/launches/launch-plan.ts
+path packages/sessions/src/engine/launches/mode-switch.ts
+path packages/sessions/src/engine/launches/protocol-launch.ts
+path packages/sessions/src/engine/launches/retained-launch.ts
+path packages/sessions/src/engine/launches/socket-api.ts
+path packages/sessions/src/engine/launches/stop.ts
+path packages/sessions/src/engine/launches/supervision.ts
 path packages/sessions/src/engine/recovery.ts
 path packages/sessions/src/engine/standbys.ts
 path packages/sessions/src/engine/session-scope-registry.ts

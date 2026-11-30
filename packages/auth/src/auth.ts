@@ -14,7 +14,7 @@ import {
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { APIError } from "better-auth/api";
 import { bearer } from "better-auth/plugins";
-import { Config, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Config, Effect, FiberSet, Layer, Option, Redacted, Schema } from "effect";
 import * as Context from "effect/Context";
 import { Pool } from "pg";
 
@@ -86,10 +86,14 @@ export interface AuthHandlerOptions {
   /** The production database, omitted to use Better Auth's in-memory adapter. */
   readonly database?: BetterAuthOptions["database"];
   /**
-   * Who may register. Omitted only by tests that exercise Better Auth itself; the server always
+   * Who may register, and how Better Auth's registration hooks run its answers (with the
+   * caller's context). Omitted only by tests that exercise Better Auth itself; the server always
    * supplies one through `AuthLive`.
    */
-  readonly registration?: RegistrationPolicy["Service"];
+  readonly registration?: {
+    readonly policy: RegistrationPolicy["Service"];
+    readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
+  };
 }
 
 const invitationTokenOf = (
@@ -99,14 +103,17 @@ const invitationTokenOf = (
   return token === "" ? null : token;
 };
 
-const registrationHooks = (policy: RegistrationPolicy["Service"]) => ({
+const registrationHooks = ({
+  policy,
+  runPromise,
+}: NonNullable<AuthHandlerOptions["registration"]>) => ({
   user: {
     create: {
       before: async (
         user: { readonly email: string },
         context: { readonly headers?: Headers | undefined } | null,
       ) => {
-        const decision = await Effect.runPromise(
+        const decision = await runPromise(
           policy.decide({ email: user.email, invitationToken: invitationTokenOf(context) }),
         );
         if (decision.kind === "refused") {
@@ -117,7 +124,7 @@ const registrationHooks = (policy: RegistrationPolicy["Service"]) => ({
         user: { readonly id: string; readonly email: string },
         context: { readonly headers?: Headers | undefined } | null,
       ) => {
-        await Effect.runPromise(
+        await runPromise(
           policy.registered({ id: user.id, email: user.email }, invitationTokenOf(context)),
         );
       },
@@ -290,6 +297,10 @@ export const AuthLive: Layer.Layer<Auth, Config.ConfigError, NetworkConfig | Reg
       );
       const network = yield* NetworkConfig;
       const registration = yield* RegistrationPolicy;
+      // Better Auth's hooks and the pool's listener run their effects with this layer's logger
+      // and tracer, and end with its scope.
+      const runPromise = yield* FiberSet.makeRuntimePromise();
+      const runFork = yield* FiberSet.makeRuntime();
 
       const poolMax = yield* Config.Int("MEND_AUTH_DATABASE_POOL_MAX").pipe(Config.withDefault(3));
       const pool = yield* Effect.acquireRelease(
@@ -302,7 +313,7 @@ export const AuthLive: Layer.Layer<Auth, Config.ConfigError, NetworkConfig | Reg
           // An idle client that loses its connection emits `error` on the pool; with no listener
           // Node exits the process. The pool drops that client and opens another on next use.
           created.on("error", (error) => {
-            Effect.runFork(
+            runFork(
               Effect.logError("auth: database pool error").pipe(
                 Effect.annotateLogs({ error: error.message }),
               ),
@@ -318,7 +329,7 @@ export const AuthLive: Layer.Layer<Auth, Config.ConfigError, NetworkConfig | Reg
         database: pool,
         secret: Redacted.value(secret),
         network,
-        registration,
+        registration: { policy: registration, runPromise },
       });
       const handle = refusingResetLinkCallback(auth.handler);
 

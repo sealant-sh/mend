@@ -9,10 +9,10 @@ import {
   currentSealantRequestPriority,
   withSealantRequestPriority,
 } from "@mend/sealant";
-import { Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ForwardTarget } from "../src/forward.ts";
+import { ForwardAdapter, type ForwardTarget } from "../src/forward.ts";
 import {
   ForwardAgent,
   type ForwardDialRecord,
@@ -461,5 +461,44 @@ describe("ForwardAgent", () => {
     await until(() => dials.length === 3, "three dials");
     agent.destroy();
     await until(() => dials.every((dial) => dial.aborted), "every dial to be given up");
+  });
+});
+
+describe("forwardSockets", () => {
+  it("runs a socket's writes with the context it was dialled in", async () => {
+    // What the socket's byte operations see of the fiber that built `connect`: its services,
+    // logger and principal, not an empty context.
+    const Dialler = Context.Reference<string>("test/Dialler", { defaultValue: () => "nobody" });
+    const seen: string[] = [];
+    const seeing = Layer.effect(
+      ForwardAdapter,
+      Effect.gen(function* () {
+        const adapter = yield* ForwardAdapter;
+        return {
+          ...adapter,
+          open: (to: ForwardTarget, options: Parameters<typeof adapter.open>[1]) =>
+            adapter.open(to, options).pipe(
+              Effect.map((connection) => ({
+                ...connection,
+                bytes: {
+                  ...connection.bytes,
+                  write: (chunk: Uint8Array) =>
+                    Effect.gen(function* () {
+                      seen.push(yield* Dialler);
+                      return yield* connection.bytes.write(chunk);
+                    }),
+                },
+              })),
+            ),
+        };
+      }),
+    ).pipe(Layer.provide(adapterLayer(scriptedSealant(openEcho).layer)));
+    const connect = await Effect.runPromise(
+      forwardSockets.pipe(Effect.provideService(Dialler, "alice"), Effect.provide(seeing)),
+    );
+    const result = await exchange(await relayListener(connect), Buffer.from("hello"));
+    expect(result.received.toString()).toBe("hello");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(["alice"]));
   });
 });

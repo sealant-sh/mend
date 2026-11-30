@@ -2,7 +2,7 @@ import { Auth } from "@mend/auth";
 import { OrganizationsRepo, UpgradeTicketsRepo, UserEvents } from "@mend/db";
 import { requestOpened } from "@mend/network/http-observation";
 import { AgentBridge } from "@mend/store";
-import { Effect } from "effect";
+import { Effect, FiberSet } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { Budgets } from "../budgets.ts";
@@ -82,12 +82,14 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
 
             // The bridge speaks through a plain callback; each frame rides
             // its own forked fiber (writes are tiny and ordered enough — the
-            // agent protocol above serializes at one in-flight request).
+            // agent protocol above serializes at one in-flight request), run with this
+            // socket's context and ended with its scope.
             // The share serves this account's own bridge; it never signs for anyone else.
+            const runFork = yield* FiberSet.makeRuntime();
             const handle = yield* bridge.attach(caller.userId, {
               name: clientName,
               send: (frame) => {
-                Effect.runFork(write(frame).pipe(Effect.ignore));
+                runFork(write(frame).pipe(Effect.ignore));
               },
             });
             // Git access says whether the computer is connected: its page hears it connect and go.

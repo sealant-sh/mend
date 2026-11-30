@@ -1,0 +1,444 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+
+import {
+  SessionProcessesRepo,
+  SessionsRepo,
+  SessionHistoryRepo,
+  AgentConversationRepo,
+} from "@mend/db";
+import { SessionId } from "@mend/domain";
+import {
+  type LaunchStart,
+  isLiveAgentProcess,
+  currentAgentProcess,
+  lastPermissionMode,
+  composeProtocolArgv,
+  ProtocolHarnessUnsupportedError,
+  resumesOwnHarness,
+  noResumeLine,
+  PROMPTABLE_HARNESSES,
+  nextTerminalLaunch,
+  type PermissionMode,
+} from "@mend/domain/workbench";
+import { Effect, Clock } from "effect";
+
+import { layoutRefused } from "../../harness-layout-steps.ts";
+import {
+  HarnessStateIOError,
+  HarnessStateInvalidError,
+  extractTranscript,
+  distillOpeningPrompt,
+  nativeResumeArgv,
+  type LocatedHarnessState,
+} from "../../harness-state.ts";
+import { convertNativeSession, type ConvertedNativeSession } from "../../native-convert.ts";
+import { ConversationState } from "../conversation-state.ts";
+import { CaptureDrains } from "../drains.ts";
+import { LegacyBenchReadOnlyError } from "../errors.ts";
+import { Executors } from "../executors.ts";
+import { SessionPrincipals } from "../principals.ts";
+import { WorkspaceProvisioning } from "../provisioning.ts";
+import { SessionBusyError, CapturesNotSavedError, HarnessUnsupportedError } from "../refusals.ts";
+import { SessionScopeRegistry } from "../session-scope-registry.ts";
+import { isLegacyBench } from "../workspace-services.ts";
+import type { FreshLaunches } from "./fresh-launch.ts";
+import { agentLaunch, promptArgv, savedConversationArgv } from "./launch-plan.ts";
+import type { RetainedLaunches } from "./retained-launch.ts";
+
+interface TerminalSwitch {
+  readonly saved:
+    | { readonly kind: "harvested"; readonly state: LocatedHarnessState }
+    | { readonly kind: "latest" };
+  readonly retainedWorkspace: boolean;
+  readonly permissionOverride: PermissionMode | undefined;
+}
+
+export type ProtocolLaunchesDeps = Pick<FreshLaunches, "launchInternal"> &
+  Pick<RetainedLaunches, "launchInRetainedWorkspace">;
+
+/**
+ * Starting a session's protocol agent, and resuming a stopped session in the mode it last ran in.
+ */
+export const makeProtocolLaunches = (deps: ProtocolLaunchesDeps) =>
+  Effect.gen(function* () {
+    const { launchInRetainedWorkspace, launchInternal } = deps;
+
+    // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
+    // Epoch milliseconds remain comparable with persisted records and platform timestamps.
+    const clock = yield* Clock.Clock;
+
+    // Each session's live state, locks and background fibers in this process.
+    const sessionScopes = yield* SessionScopeRegistry;
+
+    const conversations = yield* AgentConversationRepo;
+
+    const sessions = yield* SessionsRepo;
+
+    const processes = yield* SessionProcessesRepo;
+
+    const history = yield* SessionHistoryRepo;
+
+    const { capture } = yield* SessionPrincipals;
+
+    const { requireReplacementSender, settleRunsOfSettled, harnessStateFor } = yield* Executors;
+
+    const { undeliveredImportOf } = yield* WorkspaceProvisioning;
+
+    const { refuseSteeringAt, retainedWorkspaceAvailable, agentIsLive } = yield* ConversationState;
+
+    const { confirmDeadExecutor } = yield* CaptureDrains;
+
+    const launchProtocol = Effect.fn("SessionEngine.launchProtocol")(function* (
+      sessionId: SessionId,
+      requested: LaunchStart,
+      author: string | null,
+      launchCorrelationId: string | null = null,
+      forceFreshWorkspace = false,
+      /**
+       * A mode switch's: the agent it just ended held the current workspace, and its
+       * successor starts there (one live agent process at a time, same executor).
+       */
+      handedOver = false,
+    ) {
+      const session = yield* sessions.byId(sessionId);
+      yield* requireReplacementSender(session, author).pipe(
+        Effect.mapError((error) => layoutRefused(error.message)),
+      );
+      // A start that opens with another person's words is their turn: refused, as at submit,
+      // when it could not run on their own login (review of mend#572, P2-2).
+      if ((requested.prompt?.trim() ?? "") !== "") yield* refuseSteeringAt(session, author);
+      const rows = yield* processes.listForSession(sessionId);
+      if (rows.some(isLiveAgentProcess)) {
+        return yield* new SessionBusyError({
+          reason: "agent-live",
+          message: "The session already has a live agent process.",
+        });
+      }
+      // A conversation from here on (SLNT-1235): a page that opens it while it starts reads so.
+      yield* sessions.setMode(sessionId, "conversation");
+      const previous = currentAgentProcess(rows);
+      // A continuation that names neither a model nor an effort (a resume, a stopped session's
+      // follow-up) runs on what the session was started with (docs/models-audit.md); a start
+      // that names either is taken as given.
+      const withModel: LaunchStart =
+        requested.model === undefined && requested.effort === undefined
+          ? {
+              ...requested,
+              ...(session.model === null ? {} : { model: session.model }),
+              ...(session.effort === null ? {} : { effort: session.effort }),
+            }
+          : requested;
+      // A first agent over an imported conversation (SLNT-895) resumes it by its own id, in
+      // the permission mode it ran in, unless the start names one.
+      const pendingImport = previous === null ? yield* undeliveredImportOf(session) : null;
+      const recordedPermissionMode =
+        lastPermissionMode(rows) ?? pendingImport?.permissionMode ?? undefined;
+      const start: LaunchStart =
+        requested.permissionMode === undefined && recordedPermissionMode !== undefined
+          ? { ...withModel, permissionMode: recordedPermissionMode }
+          : withModel;
+      // Any prior same-harness agent resumes by provider id — a PTY-born
+      // session picked up in protocol mode continues the same conversation
+      // (mode switch), not a fresh one.
+      const binding = yield* history.nativeBinding?.(sessionId) ?? Effect.succeed(null);
+      const providerSessionId =
+        binding?.providerSessionId ??
+        (previous !== null && previous.harness === session.harness
+          ? (previous.providerSessionId ?? undefined)
+          : (pendingImport?.nativeId ?? undefined));
+      const composed = composeProtocolArgv(session.harness, start, providerSessionId);
+      if (composed instanceof ProtocolHarnessUnsupportedError) {
+        return yield* Effect.fail(composed);
+      }
+      // Admitted and composable: the model and effort this launch runs on are the session's
+      // from here, written before the workspace builds so the row says what runs.
+      yield* sessions.setLaunchOptions(sessionId, {
+        model: start.model ?? null,
+        effort: start.effort ?? null,
+      });
+      // The first message is the session's opening turn from here (SLNT-1237), before the
+      // workspace builds: a reload or another device reads it, and the session's title from it,
+      // while the agent starts. It waits for the process this launch brings up, which takes it
+      // first; the submit at the launch's end finds it by the correlation id and moves nothing
+      // more. A launch that carries its own id (a follow-up's) keeps submitting at the end.
+      const openingInput = start.prompt?.trim() ?? "";
+      const correlation =
+        launchCorrelationId ?? (openingInput === "" ? null : `opening:${crypto.randomUUID()}`);
+      // Messages sent from here until its process is hosted wait for it (`sendMessage`), the
+      // opening turn written first; set before anything this launch awaits can fail, and cleared
+      // however it ends.
+      const starting = (conversationStarting: boolean) =>
+        sessionScopes.update(sessionId, (state) => ({ ...state, conversationStarting }));
+      return yield* sessionScopes.hold(sessionId)(
+        Effect.acquireUseRelease(
+          starting(true),
+          () =>
+            Effect.gen(function* () {
+              if (launchCorrelationId === null && correlation !== null) {
+                yield* conversations
+                  .queueOpeningTurn(sessionId, openingInput, author, correlation)
+                  .pipe(
+                    Effect.catchTag("HistoryAdmissionRefusedError", () => Effect.succeed(null)),
+                  );
+              }
+              // A fresh-workspace relaunch must carry the harvested state with it: the composed
+              // argv resumes by provider id, and without the restored transcript the harness
+              // refuses the resume ("No conversation found"). A first launch (no prior protocol
+              // process) keeps the explicit null, which skips the read and stays hot-claimable.
+              const located =
+                providerSessionId === undefined || binding !== null
+                  ? null
+                  : yield* harnessStateFor(session).pipe(
+                      Effect.catchTag("HarnessStateNotFoundError", () => Effect.succeed(null)),
+                    );
+              const launchPlan = agentLaunch(composed, {
+                launchCorrelationId: correlation,
+                resumeId: providerSessionId ?? null,
+                protocolStart: start,
+                protocolAuthor: author,
+              });
+              const launchFresh = () =>
+                launchInternal(sessionId, { ...launchPlan, state: located });
+              const retainCurrentWorkspace =
+                !forceFreshWorkspace && (yield* retainedWorkspaceAvailable(session, handedOver));
+              return yield* retainCurrentWorkspace
+                ? launchInRetainedWorkspace(sessionId, launchPlan).pipe(
+                    Effect.catchTag("SessionNotLiveError", launchFresh),
+                  )
+                : launchFresh();
+            }),
+          () => starting(false),
+        ),
+      );
+    });
+
+    const resumeSession = Effect.fn("SessionEngine.resumeSession")(function* (
+      sessionId: SessionId,
+      harness: string | null,
+      fresh = false,
+      switched: TerminalSwitch | null = null,
+    ) {
+      const forcePty = switched !== null;
+      const handedOver = switched?.retainedWorkspace ?? false;
+      const requestedPermissionMode = switched?.permissionOverride;
+      const session = yield* sessions.byId(sessionId);
+      yield* requireReplacementSender(session, session.ownerUserId).pipe(
+        Effect.mapError((error) => layoutRefused(error.message)),
+      );
+
+      if (isLegacyBench(session)) {
+        return yield* new LegacyBenchReadOnlyError({ sessionId });
+      }
+      // A `mend run` command has no agent to come back: it resumes as a shell or another harness.
+      if ((harness ?? session.harness) === session.harness && !resumesOwnHarness(session.harness)) {
+        return yield* new HarnessUnsupportedError({
+          harness: session.harness,
+          message: noResumeLine(session.harness),
+        });
+      }
+      // A settled session resumes with no run of it open: one left `running` when it settled
+      // takes the session's words now, before the launch below records the next one.
+      yield* settleRunsOfSettled(sessionId);
+      if (yield* agentIsLive(session)) {
+        // Capture mode: "already live" holds only while the worktree lease does. An expired
+        // lease with a dead executor is a PICKUP, never `session_active` — confirm the
+        // termination on the platform, fence the old token, and fall through to a relaunch
+        // whose first plan claims epoch + 1 (ADR-0002 "Replacement and pickup").
+        const pickup = capture === null ? "live-lease" : yield* confirmDeadExecutor(session);
+        if (pickup === "live-lease") {
+          return yield* new SessionBusyError({
+            reason: "agent-live",
+            message: "The session is already live — attach to it instead of resuming.",
+          });
+        }
+        // Only a positively dead executor is picked up: one that still answers holds what it
+        // has not shipped, and one the platform did not answer for may too. Nothing is stopped.
+        if (pickup === "answering") {
+          return yield* new SessionBusyError({
+            reason: "executor-paused",
+            message:
+              "executor paused · lease expired · it still answers · nothing stopped · it resumes once its heartbeat lands",
+          });
+        }
+        if (pickup === "unknown") {
+          return yield* new SessionBusyError({
+            reason: "executor-unknown",
+            message:
+              "lease expired · the platform did not answer for the executor · nothing stopped · try again",
+          });
+        }
+        // Ended on its runtime and kept by the platform: its disk may hold work only it has,
+        // and the platform may boot it again to save it. Nothing new starts over it.
+        if (pickup === "kept") {
+          return yield* new CapturesNotSavedError({
+            message:
+              "not saved · executor kept for recovery · nothing started · resume again once it saves, or discard unsaved and stop",
+          });
+        }
+      }
+      const target = harness ?? session.harness;
+      const rows = yield* processes.listForSession(sessionId);
+      // The session's recorded mode says how it comes back (SLNT-1235).
+      if (!forcePty && session.mode === "conversation" && target === session.harness) {
+        return yield* launchProtocol(
+          sessionId,
+          // No permission mode named: the relaunch keeps the one recorded (`launchProtocol`).
+          { mode: "protocol" },
+          null,
+          null,
+          fresh,
+        ).pipe(
+          Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
+            Effect.fail(
+              new HarnessUnsupportedError({
+                harness: error.harness,
+                message: error.message,
+                cause: error,
+              }),
+            ),
+          ),
+        );
+      }
+      const retainCurrentWorkspace =
+        !fresh && (yield* retainedWorkspaceAvailable(session, handedOver));
+      // A shell resume reopens the worktree with no agent: saved state
+      // restored when it exists — and none required, because the session
+      // that died before harvesting is exactly the one worth a shell. The
+      // session keeps its harness identity; only this launch runs a shell.
+      // launchInternal lays the conversation down for every supported
+      // harness, so either agent opens it natively from inside the shell.
+      if (target === "shell") {
+        // A shell opens no conversation: saved state it cannot read, or a conversation Mend
+        // cannot tell is the session's (opencode, review 2026-10-04 round 4), is no state here,
+        // never a refusal.
+        const located = yield* harnessStateFor(session).pipe(
+          Effect.catchTags({
+            HarnessStateNotFoundError: () => Effect.succeed(null),
+            HarnessStateIOError: () => Effect.succeed(null),
+            HarnessStateInvalidError: () => Effect.succeed(null),
+          }),
+        );
+        yield* sessions.reopen(sessionId, "running");
+        return yield* retainCurrentWorkspace
+          ? launchInRetainedWorkspace(sessionId, agentLaunch(["bash"]))
+          : launchInternal(sessionId, agentLaunch(["bash"], { state: located }));
+      }
+      if (!PROMPTABLE_HARNESSES.has(target)) {
+        return yield* new HarnessUnsupportedError({
+          harness: target,
+          message: `Unknown harness "${target}" — resumable harnesses: ${[...PROMPTABLE_HARNESSES].join(", ")}, shell.`,
+        });
+      }
+
+      const located = yield* (
+        switched?.saved.kind === "harvested"
+          ? Effect.succeed(switched.saved.state)
+          : harnessStateFor(session)
+      ).pipe(
+        Effect.mapError((error) =>
+          error._tag === "HarnessStateNotFoundError" && session.harness === "opencode"
+            ? new HarnessStateInvalidError({
+                sessionId,
+                path: error.path,
+                message: `opencode left no conversation Mend can tell is session ${sessionId}'s; refusing to open another one.`,
+                cause: error,
+              })
+            : error,
+        ),
+      );
+      const { stateDir, manifest } = located;
+      const terminal = nextTerminalLaunch(rows, target, requestedPermissionMode);
+      let argv = terminal.argv;
+      let nativeImport: ConvertedNativeSession | null = null;
+      if (
+        manifest.harness === target &&
+        (target === "claude" || target === "codex" || target === "opencode") &&
+        manifest.providerSessionId === null
+      ) {
+        return yield* new HarnessStateInvalidError({
+          sessionId,
+          path: path.join(stateDir, "manifest.json"),
+          message: `Saved ${target} state has no native session id; refusing to start session ${sessionId} from scratch.`,
+          cause: new Error("providerSessionId is null"),
+        });
+      }
+      if (manifest.harness !== target) {
+        const transcriptPath = path.join(stateDir, "transcript.native");
+        const native = yield* Effect.tryPromise({
+          try: () => fs.readFile(transcriptPath, "utf8"),
+          catch: (cause) =>
+            new HarnessStateIOError({
+              sessionId,
+              operation: "read-transcript",
+              path: transcriptPath,
+              message: `Could not read the saved ${manifest.harness} transcript for session ${sessionId}.`,
+              cause,
+            }),
+        });
+        if (native === "") {
+          return yield* new HarnessStateInvalidError({
+            sessionId,
+            path: transcriptPath,
+            message: `The saved ${manifest.harness} transcript for session ${sessionId} is empty.`,
+            cause: new Error("transcript.native is empty"),
+          });
+        }
+        // TRUE cross-harness open: convert the saved native session into
+        // the TARGET harness's own format and resume it natively — full
+        // history, as if the target had run it.
+        nativeImport = convertNativeSession(manifest.harness, target, native, {
+          cwd: "/workspace/repo",
+          now: new Date(clock.currentTimeMillisUnsafe()).toISOString(),
+        });
+        if (nativeImport === null) {
+          const turns = extractTranscript(manifest.harness, native);
+          if (turns.length === 0) {
+            return yield* new HarnessStateInvalidError({
+              sessionId,
+              path: transcriptPath,
+              message: `The saved ${manifest.harness} transcript cannot be opened with ${target}; refusing to start session ${sessionId} from scratch.`,
+              cause: new Error("no convertible transcript turns"),
+            });
+          }
+          const openingArgv = promptArgv(terminal, distillOpeningPrompt(manifest.harness, turns), {
+            model: null,
+            effort: null,
+          });
+          if (openingArgv === null) {
+            return yield* new HarnessStateInvalidError({
+              sessionId,
+              path: transcriptPath,
+              message: `${target} cannot import the saved ${manifest.harness} conversation; refusing to start session ${sessionId} from scratch.`,
+              cause: new Error("target harness has no opening-prompt adapter"),
+            });
+          }
+          argv = openingArgv;
+        } else {
+          argv = nativeResumeArgv(target, nativeImport.providerSessionId, terminal.argv);
+          yield* sessions.setProviderSessionId(sessionId, nativeImport.providerSessionId);
+        }
+      }
+      if (retainCurrentWorkspace) argv = savedConversationArgv(target, manifest, null, argv);
+      if (target !== session.harness) {
+        yield* sessions.setHarness(sessionId, target);
+        // The converted launch names no model: the new harness picks its own, and the row
+        // says so rather than keeping the old harness's (docs/models-audit.md).
+        yield* sessions.setLaunchOptions(sessionId, { model: null, effort: null });
+      }
+      yield* sessions.reopen(sessionId, "running");
+      return yield* retainCurrentWorkspace
+        ? launchInRetainedWorkspace(
+            sessionId,
+            agentLaunch(argv, {
+              nativeImport,
+              resumeId: manifest.harness === target ? manifest.providerSessionId : null,
+            }),
+          )
+        : launchInternal(sessionId, agentLaunch(argv, { nativeImport, state: located }));
+    });
+
+    return { launchProtocol, resumeSession };
+  });
+
+export type ProtocolLaunches = Effect.Success<ReturnType<typeof makeProtocolLaunches>>;

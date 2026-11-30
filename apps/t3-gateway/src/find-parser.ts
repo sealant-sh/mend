@@ -5,6 +5,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
@@ -95,6 +96,9 @@ export const findParserLayer = (
       const permits = yield* Semaphore.make(pool.workers);
       const idle: Array<PooledWorker> = [];
       const running = new Set<PooledWorker>();
+      // A worker's exit and its idle timer retire it from Node callbacks: with this layer's
+      // context, and ended with its scope.
+      const runFork = yield* FiberSet.makeRuntime();
       /** The only way to `gone`: it leaves the pool, fails a waiting parse, and stops once. */
       const retire = (pooled: PooledWorker, cause: unknown): Effect.Effect<void> =>
         Effect.suspend(() => {
@@ -128,7 +132,7 @@ export const findParserLayer = (
         let endedEarly: { readonly cause: unknown } | undefined;
         const ended = (cause: unknown) => {
           if (pooled === undefined) endedEarly ??= { cause };
-          else Effect.runFork(retire(pooled, cause));
+          else runFork(retire(pooled, cause));
         };
         return startGatewayWorker(() => {
           const worker = new Worker(pool.entry, {
@@ -163,7 +167,7 @@ export const findParserLayer = (
         Effect.sync(() => {
           if (pooled.state._tag !== "taken") return;
           const timer = setTimeout(() => {
-            Effect.runFork(retire(pooled, new Error("find's parse worker idled out")));
+            runFork(retire(pooled, new Error("find's parse worker idled out")));
           }, pool.idleMs);
           timer.unref();
           pooled.state = { _tag: "idle", timer };

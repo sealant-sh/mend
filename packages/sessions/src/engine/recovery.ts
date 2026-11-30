@@ -194,14 +194,12 @@ import {
 } from "./errors.ts";
 import { Executors } from "./executors.ts";
 import { HotPool } from "./hot-pool.ts";
-import {
-  agentLaunch,
-  isEngineAgentProcess,
-  TERMINAL_RETURN_GRACE,
-  SessionLaunches,
-} from "./launches.ts";
+import { SessionLaunches } from "./launches.ts";
+import { agentLaunch, isEngineAgentProcess } from "./launches/launch-plan.ts";
+import { TERMINAL_RETURN_GRACE } from "./launches/mode-switch.ts";
 import { SessionPrincipals } from "./principals.ts";
-import { platformShape, WorkspaceProvisioning } from "./provisioning.ts";
+import { WorkspaceProvisioning } from "./provisioning.ts";
+import { platformShape } from "./provisioning/workspace-create.ts";
 import { isLaunchUnderWay, StopNotObservedError } from "./refusals.ts";
 import { ServiceStarts } from "./service-starts.ts";
 import { type CaptureDiscardResult, type CaptureHold } from "./service.ts";
