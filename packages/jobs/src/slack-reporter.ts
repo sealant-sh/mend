@@ -78,7 +78,7 @@ import {
 } from "@mend/slack";
 import { SlackApi, type SlackApiError, updateRefusalOf } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { quietWhenIdle } from "@mend/telemetry";
+import { logFailure, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Deferred, Effect, Layer, Queue, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -399,6 +399,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
               return enqueue(sessionId, recount, null);
             }),
           ),
+          logFailure("slack reporter: a later look failed", { sessionId }),
           Effect.forkIn(scope),
           Effect.asVoid,
         );
@@ -1084,7 +1085,11 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         for (const waiter of entry?.waiters ?? []) yield* Deferred.succeed(waiter, undefined);
       }
       // A look that reports nothing leaves no trace (SLNT-1404).
-    }).pipe(quietWhenIdle, Effect.forkIn(scope));
+    }).pipe(
+      quietWhenIdle,
+      logFailure("slack reporter: the session writer stopped"),
+      Effect.forkIn(scope),
+    );
 
     /**
      * The threads a report reaches. A project's threads are looked at again only when its
@@ -1156,7 +1161,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
           ),
         );
       }
-    }).pipe(Effect.forkIn(scope));
+    }).pipe(logFailure("slack reporter: the report request reader stopped"), Effect.forkIn(scope));
 
     /** Look at a session now, through the writer's queue, and wait for that look to finish. */
     const observe = (sessionId: SessionId) =>

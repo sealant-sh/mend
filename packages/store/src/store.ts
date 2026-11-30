@@ -1726,8 +1726,9 @@ export class Store extends Context.Service<
           onProgress({ _tag: "Checking" });
           // A SHA-256 repository is refused before anything is made of it, and the clone it just
           // made is removed (and the project directory, when that left it empty).
+          // Refused, died or interrupted there: nothing would remove that clone after.
           yield* refuseUnsupportedRepository(storePath).pipe(
-            Effect.tapError(() =>
+            Effect.onError(() =>
               Effect.sync(() => {
                 fs.rmSync(storePath, { recursive: true, force: true });
                 if (fs.existsSync(projectDir) && fs.readdirSync(projectDir).length === 0) {

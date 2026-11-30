@@ -16,6 +16,7 @@ import {
 import { SecretCipher, StoreConfig } from "@mend/store";
 import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
 
+import { untilRecorded } from "../engine/unrecorded.ts";
 import { ExecutorFailure } from "./failure.ts";
 import { requestExecutor, type ExecutorTarget } from "./http.ts";
 import { signInExecutorOwner, signInExecutorPerson } from "./sign-in.ts";
@@ -452,28 +453,38 @@ const make: Effect.Effect<MendRunExecutor["Service"], never, Dependencies> = Eff
             `${network.appUrl}/executor/callback`,
             transport,
           );
-          const sealedCredentials = yield* cipher
-            .encrypt(Schema.encodeSync(Schema.fromJsonString(ExecutorCredentials))(credentials))
-            .pipe(
-              Effect.mapError(() =>
-                failure("Mend could not seal your Executor link. Click Link again."),
-              ),
-              Effect.tapError(() =>
-                Effect.all([
-                  transport.revoke(endpoint, credentials.registration, credentials.tool),
-                  transport.revoke(endpoint, credentials.registration, credentials.service),
-                ]).pipe(Effect.ignore),
-              ),
-            );
-          yield* links.saveLink({
-            id: randomUUID(),
-            configurationId: configuration.id,
-            subject,
-            userId,
-            state: "active",
-            sealedCredentials,
-            observedAt: new Date(),
-          });
+          // The grants just made are this link's until its row is saved: a seal refused, a save
+          // that failed or died, or a caller gone first revokes both, which nothing else holds.
+          yield* untilRecorded(
+            () =>
+              Effect.all([
+                transport.revoke(endpoint, credentials.registration, credentials.tool),
+                transport.revoke(endpoint, credentials.registration, credentials.service),
+              ]).pipe(Effect.ignore),
+            (unrecorded) =>
+              Effect.gen(function* () {
+                const sealedCredentials = yield* cipher
+                  .encrypt(
+                    Schema.encodeSync(Schema.fromJsonString(ExecutorCredentials))(credentials),
+                  )
+                  .pipe(
+                    Effect.mapError(() =>
+                      failure("Mend could not seal your Executor link. Click Link again."),
+                    ),
+                  );
+                yield* unrecorded.record(
+                  links.saveLink({
+                    id: randomUUID(),
+                    configurationId: configuration.id,
+                    subject,
+                    userId,
+                    state: "active",
+                    sealedCredentials,
+                    observedAt: new Date(),
+                  }),
+                );
+              }),
+          );
         }),
       );
     return MendRunExecutor.of({ status, act, target, link });

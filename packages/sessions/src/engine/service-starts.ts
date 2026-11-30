@@ -140,6 +140,7 @@ import { WorkspaceProvisioning } from "./provisioning.ts";
 import { WorkspaceRetiringError, StopNotObservedError } from "./refusals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
+import { failureWords, onFailureOrDefect, untilRecorded } from "./unrecorded.ts";
 import {
   isLegacyBench,
   type PlanFailure,
@@ -543,9 +544,23 @@ const build = Effect.gen(function* () {
           ...(startAs === null ? {} : { user: startAs.user }),
         });
       }),
-      Effect.tapError(() => markProcessExited(attempt.id, "exited", null)),
+      // However the open ended, an attempt with no PTY on its row is one nothing would end.
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit) ? Effect.void : markProcessExited(attempt.id, "exited", null),
+      ),
     );
-    yield* processes.setSealantSessionId(attempt.id, pty.id, SealantRunId.make(pty.runId));
+    // The PTY just opened is this attempt's until its row names it: any end before that closes
+    // it and ends the attempt.
+    yield* untilRecorded(
+      () =>
+        closeProcessPty(workspaceId, pty.id).pipe(
+          Effect.andThen(markProcessExited(attempt.id, "exited", null)),
+        ),
+      (unrecorded) =>
+        unrecorded.record(
+          processes.setSealantSessionId(attempt.id, pty.id, SealantRunId.make(pty.runId)),
+        ),
+    );
     yield* renewWorkspaceLease(service.sessionId, workspaceId);
     yield* reconcileSession(service.sessionId, { sweep: false }).pipe(
       Effect.catchTag("SessionNotFoundError", () => Effect.void),
@@ -1067,8 +1082,9 @@ const build = Effect.gen(function* () {
         }).pipe(Effect.andThen(stepTo(plan, target.name, "starting"))),
       admissionOf(plan),
     ).pipe(
-      Effect.tapError((error) =>
-        stepTo(plan, target.name, plan.stopped ? "stopped" : "failed", error.message).pipe(
+      // A start that died ends its plan's step as a failed one does, never left `starting`.
+      onFailureOrDefect((cause) =>
+        stepTo(plan, target.name, plan.stopped ? "stopped" : "failed", failureWords(cause)).pipe(
           Effect.andThen(
             Effect.suspend(() =>
               progressTo(
@@ -1076,7 +1092,7 @@ const build = Effect.gen(function* () {
                 new ServiceStartProgress({
                   ...plan.progress,
                   state: plan.stopped ? "stopped" : "failed",
-                  message: error.message,
+                  message: failureWords(cause),
                 }),
               ),
             ),

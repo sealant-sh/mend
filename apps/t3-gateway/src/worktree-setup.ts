@@ -14,6 +14,7 @@ import {
   type WorktreeSetupStageId,
   type WorktreeSetupStageStatus,
 } from "@mend/t3-contracts";
+import { logFailure } from "@mend/telemetry";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -240,6 +241,7 @@ export const makeWorktreeSetups = (scope: Scope.Scope): WorktreeSetups => {
       yield* clearRetention(threadId);
       const kept = yield* Effect.sleep(FINISHED_RETENTION).pipe(
         Effect.andThen(remove(threadId)),
+        logFailure("t3 gateway could not let go of a finished setup", { threadId }),
         Effect.forkIn(scope),
       );
       retention.set(threadId, kept);
@@ -754,7 +756,9 @@ export const startSetupScript = (input: {
           ),
         );
       }),
-      Effect.catch((error) => Deferred.fail(exited, error)),
+      // A failure or a defect reaches whoever waits for the exit; a reader that died must not
+      // leave them waiting for good.
+      Effect.catchCause((cause) => Deferred.failCause(exited, cause)),
       Effect.forkScoped,
     );
     yield* input.terminals.write({

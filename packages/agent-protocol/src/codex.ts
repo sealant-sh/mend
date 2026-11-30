@@ -352,7 +352,9 @@ export const CodexAdapter: AgentAdapter = {
           return yield* new CodexRpcNotSent({ error: sweptFailure });
         }
         yield* send({ method, id, params }).pipe(
-          Effect.tapError(() => Effect.sync(() => pendingRpc.delete(requestKey(id)))),
+          // However the send ended, nothing awaits this answer now: an entry left would wait
+          // for good.
+          Effect.onError(() => Effect.sync(() => pendingRpc.delete(requestKey(id)))),
           Effect.mapError((error) => new CodexRpcMaybeSent({ error })),
         );
         return yield* Deferred.await(deferred).pipe(

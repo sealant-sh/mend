@@ -6,6 +6,7 @@ import { type SessionId, ViewerConnectionId } from "@mend/domain";
 import { NetworkConfig } from "@mend/network";
 import { withSealantRequestPriority, forkSealantBackground } from "@mend/sealant";
 import { Screens } from "@mend/sessions";
+import { logFailure } from "@mend/telemetry";
 import { Config, Deferred, Effect, Exit, Layer, Option, Queue, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 import { H264Packetizer, MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters } from "werift";
@@ -195,7 +196,10 @@ const make = (
                             : { _tag: "Pointer", ...input },
                         ]);
                     }),
-                  ).pipe(withSealantRequestPriority("normal")),
+                  ).pipe(
+                    logFailure("screen rtc: input stopped reaching the screen", { sessionId }),
+                    withSealantRequestPriority("normal"),
+                  ),
                 );
                 yield* Effect.tryPromise({
                   try: () => peer.setRemoteDescription({ type: "offer", sdp: offer }),

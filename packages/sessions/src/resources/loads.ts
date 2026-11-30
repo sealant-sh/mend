@@ -26,6 +26,7 @@ import {
   type Viewer,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope } from "@mend/sealant";
+import { logFailure } from "@mend/telemetry";
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect";
 import * as Context from "effect/Context";
 
@@ -307,6 +308,7 @@ export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer
         Effect.catch(() =>
           Effect.logWarning("resource load paused; previous data is kept; recovery will retry"),
         ),
+        logFailure("resource load died; previous data is kept; recovery will retry"),
         Effect.forkIn(lifetime),
         Effect.asVoid,
       );

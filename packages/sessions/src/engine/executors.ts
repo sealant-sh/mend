@@ -117,6 +117,7 @@ import {
   sessionStatePathOf,
   SourcePolicy,
 } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import {
   Effect,
   Duration,
@@ -1556,6 +1557,7 @@ const build = Effect.gen(function* () {
           Effect.annotateLogs({ changeId: change.id, error: String(error) }),
         ),
       ),
+      logFailure("session engine: change files not counted", { changeId: change.id }),
       Effect.forkIn(scope),
     );
   });

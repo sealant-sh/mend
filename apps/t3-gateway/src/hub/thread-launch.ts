@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import { turnSelectionOf } from "@mend/domain/workbench";
 import { ThreadId, ProviderInstanceId, RunId, ProjectId } from "@mend/t3-contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 
 import { threadLineageOf } from "../fork-history.ts";
 import { launchWorkspaceOf } from "../project-paths.ts";
@@ -253,9 +256,16 @@ export const makeLaunches = (
         yield* stage("checkout", "done");
         return made;
       }).pipe(
-        Effect.tapError((error) =>
-          card === null ? Effect.void : setups.finish(card, "failed", error.message),
-        ),
+        // A setup that died or was abandoned ends its card too, never left running.
+        Effect.onExit((exit) => {
+          if (Exit.isSuccess(exit) || card === null) return Effect.void;
+          const error = Cause.findErrorOption(exit.cause);
+          return setups.finish(
+            card,
+            "failed",
+            Option.isSome(error) ? error.value.message : "The thread stopped before it started.",
+          );
+        }),
       );
       const thread: LaunchedThread = {
         threadId: request.threadId ?? created.id,

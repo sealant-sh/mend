@@ -329,6 +329,7 @@ import {
 } from "./session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "./session-words.ts";
 import { Standbys } from "./standbys.ts";
+import { failureWords, onFailureOrDefect, untilRecorded } from "./unrecorded.ts";
 import { isLegacyBench, WorkspaceServices } from "./workspace-services.ts";
 
 /**
@@ -1865,6 +1866,13 @@ const build = Effect.gen(function* () {
               ),
         ),
       );
+    /** Settles the session failed after a step's failure or defect; an interruption leaves it. */
+    const settleFailedUnlessInterrupted = (cause: Cause.Cause<unknown>, words: string) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : settleSession(sessionId, "failed", `${words}: ${failureWords(cause)}`).pipe(
+            Effect.ignore,
+          );
     // Agent launches use the session owner. A wake may name its initiating account;
     // neither borrows an account when none is recorded.
     const ownerUserId = waking ? (plan.protocolAuthor ?? session.ownerUserId) : session.ownerUserId;
@@ -1916,9 +1924,11 @@ const build = Effect.gen(function* () {
     // checked as a cold launch is before it runs anything: refused, it goes, worktree kept.
     if (claimedEntry !== null && claimedEntry.status === "claimed") {
       yield* refuseWorkspaceRepositories(project, ownerUserId).pipe(
-        Effect.tapError((error) =>
+        onFailureOrDefect((cause) =>
           drainHotWorkspace(claimedEntry, { keepWorktree: true }).pipe(
-            Effect.andThen(settleSession(sessionId, "failed", `launch failed: ${error.message}`)),
+            Effect.andThen(
+              settleSession(sessionId, "failed", `launch failed: ${failureWords(cause)}`),
+            ),
             Effect.ignore,
           ),
         ),
@@ -2049,8 +2059,9 @@ const build = Effect.gen(function* () {
           ),
           Effect.ensuring(leaveJoin(joinedId)),
           // A failed join may have kept a Stop from ending the holder's executor (it counted
-          // as in use): that Stop is asked again, and it drains only what nothing holds.
-          Effect.tapError(() =>
+          // as in use): that Stop is asked again, and it drains only what nothing holds. A join
+          // that died or was interrupted may have kept it as well.
+          Effect.onError(() =>
             forkSealantBackground(stopWorkspaceIfUnleased(holderSessionId), scope),
           ),
         );
@@ -2192,6 +2203,20 @@ const build = Effect.gen(function* () {
             ),
             Effect.asVoid,
           );
+    // Set once the session's row names this co-located launch's workspace
+    // (`recordAcceptedWorkspace`).
+    let workspaceRecorded = false;
+    /**
+     * What an ended launch step leaves of its executor. A failure or a defect abandons it, as a
+     * failed launch always has. An interruption (a shutdown) leaves an executor a row names — the
+     * session's (`acceptExecutor` in capture mode, `recordAcceptedWorkspace`) or the pool's (a
+     * claimed standby) — to whatever reads that row at the next start, and reaps one nothing
+     * names, which would otherwise run until the platform's TTL.
+     */
+    const abandonAfter = (workspace: WorkspaceRef, cause: Cause.Cause<unknown>) =>
+      Cause.hasInterruptsOnly(cause) && (capture !== null || adopted !== null || workspaceRecorded)
+        ? Effect.void
+        : abandonExecutor(workspace, failureWords(cause));
     // The key this launch's create is asked under, written on the row right before it is
     // asked (`createKey.onAsking`); null until then.
     let createKey: string | null = null;
@@ -2246,6 +2271,8 @@ const build = Effect.gen(function* () {
       restoredFrom: number | null,
       bindsResources: boolean,
     ) => {
+      // The executor this provision's create answered with, once it has.
+      let created: WorkspaceRef | null = null;
       return provisionWorkspace({
         project,
         purpose: session.purpose,
@@ -2268,7 +2295,11 @@ const build = Effect.gen(function* () {
                 "failed",
                 launchEndWords(failure === undefined ? message : failure),
               ).pipe(Effect.ignore),
-        onCreated: (workspace) => acceptExecutor(workspace, key),
+        onCreated: (workspace) =>
+          Effect.suspend(() => {
+            created = workspace;
+            return acceptExecutor(workspace, key);
+          }),
         abandon: abandonExecutor,
         launchId: key,
         watchCreate: watchLaunchPhase(sessionId),
@@ -2286,8 +2317,12 @@ const build = Effect.gen(function* () {
               },
             }),
       }).pipe(
-        Effect.tapError((error) =>
-          createKey === null || executorCreated
+        // A defect too: the claim or the key is released or resolved as after any failure. An
+        // interruption (a shutdown) leaves both as the row says, for the next start: the claim
+        // lapses with its TTL and a key asked is resolved by the platform's fence.
+        onFailureOrDefect((cause) => {
+          const error = Cause.findErrorOption(cause);
+          return createKey === null || executorCreated
             ? releaseUnusedClaim
             : // The create was asked and did not answer with a workspace. A refusal (4xx)
               // made none under THIS attempt; anything else may have made one Mend has not
@@ -2296,7 +2331,7 @@ const build = Effect.gen(function* () {
               // refusal — a validation sealant runs before its idempotent replay, an access
               // check — disproves nothing of that earlier request, which may still commit.
               // Only an executor found under the key or the platform's fence releases it.
-              createRefused(error)
+              Option.isSome(error) && createRefused(error.value)
               ? createKey === reusedCreateKey
                 ? Effect.logWarning(
                     "session engine: capture mode · executor create · asked again and refused · the earlier attempt is still unresolved · the key stays reserved",
@@ -2304,15 +2339,24 @@ const build = Effect.gen(function* () {
                     Effect.annotateLogs({
                       sessionId,
                       key: createKey,
-                      status: error._tag === "SealantPlatformError" ? error.status : null,
-                      error: error.message,
+                      status:
+                        error.value._tag === "SealantPlatformError" ? error.value.status : null,
+                      error: error.value.message,
                     }),
                   )
                 : sessions
                     .clearExecutorCreate(sessionId, createKey)
                     .pipe(Effect.andThen(releaseUnusedClaim))
-              : resolveExecutorCreate(sessionId, createKey).pipe(Effect.asVoid),
-        ),
+              : resolveExecutorCreate(sessionId, createKey).pipe(Effect.asVoid);
+        }),
+        // A provision that failed after its create answered abandons the executor itself
+        // (`stop`). One that died or was interrupted there would leave it running.
+        Effect.onError((cause) => {
+          const workspace = created;
+          return workspace === null || Option.isSome(Cause.findErrorOption(cause))
+            ? Effect.void
+            : abandonAfter(workspace, cause);
+        }),
         Effect.ensuring(Effect.sync(() => creatingExecutors.delete(sessionId))),
       );
     };
@@ -2529,11 +2573,11 @@ const build = Effect.gen(function* () {
       yield* sealant
         .bindWorkspace(workspace.id, { subpath: session.worktree })
         .pipe(
-          Effect.tapError((error) =>
+          onFailureOrDefect((cause) =>
             settleSession(
               sessionId,
               "failed",
-              `launch failed: could not bind the worktree — ${error.message}`,
+              `launch failed: could not bind the worktree — ${failureWords(cause)}`,
             ).pipe(Effect.ignore),
           ),
         );
@@ -2632,9 +2676,9 @@ const build = Effect.gen(function* () {
         );
         if (manifest.harness === session.harness) {
           yield* restore.pipe(
-            Effect.tapError((error) =>
-              settleSession(sessionId, "failed", `resume failed: ${error.message}`).pipe(
-                Effect.andThen(abandonExecutor(workspace, error.message)),
+            Effect.onError((cause) =>
+              settleFailedUnlessInterrupted(cause, "resume failed").pipe(
+                Effect.andThen(abandonAfter(workspace, cause)),
                 Effect.ignore,
               ),
             ),
@@ -2674,9 +2718,9 @@ const build = Effect.gen(function* () {
         nativeImport.files,
         ".mend-native-import",
       ).pipe(
-        Effect.tapError((error) =>
-          settleSession(sessionId, "failed", `resume failed: ${error.message}`).pipe(
-            Effect.andThen(abandonExecutor(workspace, error.message)),
+        Effect.onError((cause) =>
+          settleFailedUnlessInterrupted(cause, "resume failed").pipe(
+            Effect.andThen(abandonAfter(workspace, cause)),
             Effect.ignore,
           ),
         ),
@@ -2757,7 +2801,7 @@ const build = Effect.gen(function* () {
                 : protocolResumeId,
           }).pipe(
             timeLaunchStep(sessionId, "person-delivery"),
-            Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+            Effect.onError((cause) => abandonAfter(workspace, cause)),
             settleOnFailure,
           )
         : null;
@@ -2794,8 +2838,8 @@ const build = Effect.gen(function* () {
     if (!personExecutor) {
       yield* evictReservedSecretFiles(session, workspace).pipe(
         timeLaunchStep(sessionId, "reserved-secret-eviction"),
-        Effect.tapError((error) =>
-          capture === null ? Effect.void : abandonExecutor(workspace, error.message),
+        Effect.onError((cause) =>
+          capture === null ? Effect.void : abandonAfter(workspace, cause),
         ),
         settleOnFailure,
       );
@@ -2817,7 +2861,7 @@ const build = Effect.gen(function* () {
       );
     } else if (!personExecutor) {
       yield* relocation.pipe(
-        Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+        Effect.onError((cause) => abandonAfter(workspace, cause)),
         settleOnFailure,
       );
       // Capture mode mounts nothing: the skills the co-located store writes beside the
@@ -2837,7 +2881,7 @@ const build = Effect.gen(function* () {
     if (!personExecutor) {
       yield* handOverAgentMemory(session, workspace).pipe(
         timeLaunchStep(sessionId, "memory-handover"),
-        Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+        Effect.onError((cause) => abandonAfter(workspace, cause)),
         settleOnFailure,
       );
       yield* deliverAgentMemory(session, project, workspace).pipe(
@@ -2869,7 +2913,7 @@ const build = Effect.gen(function* () {
         ownerUserId === session.ownerUserId ? ownerUserId : null,
       ).pipe(
         timeLaunchStep(sessionId, "pi-profile"),
-        Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+        Effect.onError((cause) => abandonAfter(workspace, cause)),
         settleOnFailure,
       );
       // The owner's secret files (docs/adr/0010): into the executor's own home, which no
@@ -2928,7 +2972,7 @@ const build = Effect.gen(function* () {
               onSshReset: remoteSshResetLine(sessionId),
             })
             .pipe(
-              Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+              Effect.onError((cause) => abandonAfter(workspace, cause)),
               settleOnFailure,
             )
         : null;
@@ -3053,7 +3097,7 @@ const build = Effect.gen(function* () {
             model: protocolStart?.model ?? null,
             stop: null,
           }).pipe(
-            Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+            Effect.onError((cause) => abandonAfter(workspace, cause)),
             settleOnFailure,
           );
     const homeArgv =
@@ -3138,110 +3182,125 @@ const build = Effect.gen(function* () {
         ),
       ),
       timeLaunchStep(sessionId, "open-process"),
-      Effect.tapError(() => releaseTake),
+      Effect.onError(() => releaseTake),
       // Co-located: the workspace's id is not on the row yet — reap it here or it burns
       // until the platform TTL. Capture mode: the row names it (`acceptExecutor`), and it
       // drains before it goes. A stop that came first leaves the same executor behind.
-      Effect.tapError((error) => abandonExecutor(workspace, error.message)),
+      Effect.onError((cause) => abandonAfter(workspace, cause)),
       settleOnFailure,
     );
     const sealantRunId = SealantRunId.make(pty.runId);
-    if (records.recordsRun) {
-      // Refused in words only over a run of the session still live, which the gates above
-      // rule out: the PTY just opened closes, and its executor goes as after any failed
-      // launch.
-      yield* createSessionRun({
-        sessionId,
-        harness: session.harness,
-        sealantRunId,
-        sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
-        sealantSessionId: pty.id,
-        ...environmentManifest,
-      }).pipe(
-        Effect.tapError((error) =>
-          closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
-            Effect.andThen(abandonExecutor(workspace, error.message)),
-          ),
-        ),
-        Effect.onError(() => releaseTake),
-      );
-    }
-    yield* sessions.setSealantIds(
-      sessionId,
-      records.recordsRun ? sealantRunId : null,
-      SealantWorkspaceId.make(workspace.id),
-    );
-    if (capture === null)
-      yield* sessions.recordAcceptedWorkspace(
-        sessionId,
-        SealantWorkspaceId.make(workspace.id),
-        executorStartedAt,
-        launchId ?? standbyLaunchIdOf(sessionId),
-      );
-    else yield* sessions.setExecutorStartedAt(sessionId, executorStartedAt);
-    yield* sessions.setSealantSessionId(sessionId, pty.id);
-    // The skeleton is consumed: the session row now owns the workspace,
-    // worktree, and socket, and the pool entry has nothing left to say.
-    if (adopted !== null) {
-      yield* hotWorkspaces.remove(sessionId);
-    }
-    // The plural record: the agent is one process in this workspace, not
-    // its owner. The singular pointer above is a compatibility mirror of
-    // this row's PTY id while list readers migrate to `currentAgent`.
     const claudeSessionFlag = startedArgv.indexOf("--session-id");
     const protocolProviderSessionId =
       protocolStart !== null && session.harness === "claude" && claudeSessionFlag >= 0
         ? (startedArgv.at(claudeSessionFlag + 1) ?? null)
         : null;
-    const launchedProcess = yield* processes
-      .create(
-        records.process({
-          id: processId,
-          sessionId,
-          sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
-          sealantSessionId: pty.id,
-          sealantRunId,
-          launchCorrelationId: correlationId,
-          kind: protocolStart === null ? "agent-pty" : "agent-protocol",
-          harness: interactiveShell ? "shell" : session.harness,
-          providerSessionId: interactiveShell
-            ? null
-            : (nativeImport?.providerSessionId ??
-              (manifest !== null && manifest.harness === session.harness
-                ? manifest.providerSessionId
-                : (protocolProviderSessionId ?? protocolResumeId)) ??
-              claudePin.providerSessionId),
-          protocolOptions:
-            protocolStart === null
-              ? null
-              : {
-                  model: protocolStart.model ?? null,
-                  effort: protocolStart.effort ?? null,
-                  permissionMode: protocolStart.permissionMode ?? "bypass",
-                },
-          label: session.harness,
-          argv: shapedArgv,
-          // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
-          runsAs: inConversation?.runsAs ?? (startAs === null ? null : ownerUserId),
+    // The PTY just opened is this launch's until its process row names it. Any end before that
+    // — a refusal, a write that died, a shutdown — closes it, and its executor goes as after
+    // any failed launch (`abandonAfter`): nothing else would ever end either.
+    const launchedProcess = yield* untilRecorded(
+      (cause) =>
+        closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
+          Effect.ignore,
+          Effect.andThen(abandonAfter(workspace, cause)),
+        ),
+      (unrecorded) =>
+        Effect.gen(function* () {
+          if (records.recordsRun) {
+            // Refused in words only over a run of the session still live, which the gates
+            // above rule out.
+            yield* createSessionRun({
+              sessionId,
+              harness: session.harness,
+              sealantRunId,
+              sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
+              sealantSessionId: pty.id,
+              ...environmentManifest,
+            });
+          }
+          yield* sessions.setSealantIds(
+            sessionId,
+            records.recordsRun ? sealantRunId : null,
+            SealantWorkspaceId.make(workspace.id),
+          );
+          if (capture === null) {
+            yield* sessions.recordAcceptedWorkspace(
+              sessionId,
+              SealantWorkspaceId.make(workspace.id),
+              executorStartedAt,
+              launchId ?? standbyLaunchIdOf(sessionId),
+            );
+            workspaceRecorded = true;
+          } else yield* sessions.setExecutorStartedAt(sessionId, executorStartedAt);
+          yield* sessions.setSealantSessionId(sessionId, pty.id);
+          // The skeleton is consumed: the session row now owns the workspace,
+          // worktree, and socket, and the pool entry has nothing left to say.
+          if (adopted !== null) {
+            yield* hotWorkspaces.remove(sessionId);
+          }
+          // The plural record: the agent is one process in this workspace, not
+          // its owner. The singular pointer above is a compatibility mirror of
+          // this row's PTY id while list readers migrate to `currentAgent`.
+          return yield* unrecorded.record(
+            processes.create(
+              records.process({
+                id: processId,
+                sessionId,
+                sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
+                sealantSessionId: pty.id,
+                sealantRunId,
+                launchCorrelationId: correlationId,
+                kind: protocolStart === null ? "agent-pty" : "agent-protocol",
+                harness: interactiveShell ? "shell" : session.harness,
+                providerSessionId: interactiveShell
+                  ? null
+                  : (nativeImport?.providerSessionId ??
+                    (manifest !== null && manifest.harness === session.harness
+                      ? manifest.providerSessionId
+                      : (protocolProviderSessionId ?? protocolResumeId)) ??
+                    claudePin.providerSessionId),
+                protocolOptions:
+                  protocolStart === null
+                    ? null
+                    : {
+                        model: protocolStart.model ?? null,
+                        effort: protocolStart.effort ?? null,
+                        permissionMode: protocolStart.permissionMode ?? "bypass",
+                      },
+                label: session.harness,
+                argv: shapedArgv,
+                // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
+                runsAs: inConversation?.runsAs ?? (startAs === null ? null : ownerUserId),
+              }),
+            ),
+          );
         }),
-      )
-      .pipe(Effect.onError(() => releaseTake));
+    ).pipe(Effect.onError(() => releaseTake));
     // The session runs this way from here on (SLNT-1235): its agent has started.
     const startedMode = launchModeOf(plan);
     if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
     if (inConversation !== null && inConversation.fence !== null) {
       yield* bindConversationProcess(launchedProcess, inConversation.fence).pipe(
-        Effect.tapError(() =>
+        onFailureOrDefect((cause) =>
           closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
             Effect.andThen(
               observeAgentEnd(
                 launchedProcess,
-                {
-                  how: "stopped",
-                  exitCode: null,
-                  outcome: "stopped",
-                  summary: "another start took this conversation",
-                },
+                // Refused: another start took this conversation. A bind that died is a failed
+                // launch.
+                Option.isSome(Cause.findErrorOption(cause))
+                  ? {
+                      how: "stopped",
+                      exitCode: null,
+                      outcome: "stopped",
+                      summary: "another start took this conversation",
+                    }
+                  : {
+                      how: "exited",
+                      exitCode: null,
+                      outcome: "failed",
+                      summary: `launch failed: ${failureWords(cause)}`,
+                    },
                 () => Effect.void,
               ),
             ),
@@ -3288,7 +3347,8 @@ const build = Effect.gen(function* () {
         })
         .pipe(
           timeLaunchStep(sessionId, "protocol-initialize"),
-          Effect.tapError((error) =>
+          // A defect too. An interruption (a shutdown) leaves the process row for recovery.
+          onFailureOrDefect((cause) =>
             Effect.gen(function* () {
               yield* protocolHost.detach(launchedProcess.id);
               yield* conversations.cancelOpenForProcess(launchedProcess.id);
@@ -3303,7 +3363,7 @@ const build = Effect.gen(function* () {
                   outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
                   summary: stoppedDuringLaunch(sessionId)
                     ? null
-                    : `protocol initialization failed: ${error.message}`,
+                    : `protocol initialization failed: ${failureWords(cause)}`,
                 },
                 finishIfRecorded(launchedProcess, "turn-boundary"),
               ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void));
@@ -4103,6 +4163,13 @@ const build = Effect.gen(function* () {
           : session.ownerUserId);
       const settleUnlessHandedOver = (words: string) =>
         handOver === null ? settleSession(sessionId, "failed", words) : Effect.void;
+      /** Settles the session failed after a step's failure or defect; an interruption leaves it. */
+      const settleFailedUnlessInterrupted = (cause: Cause.Cause<unknown>, words: string) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : settleSession(sessionId, "failed", `${words}: ${failureWords(cause)}`).pipe(
+              Effect.ignore,
+            );
       // An executor marked to retire takes nobody but its launcher, and nobody while it is
       // being replaced (docs/adr/0016, decision 14).
       const retired = yield* retirementRefusalFor(SealantWorkspaceId.make(workspace.id), sender);
@@ -4124,19 +4191,22 @@ const build = Effect.gen(function* () {
           conversation: handOver !== null,
         },
       ).pipe(
-        Effect.tapError((error) =>
-          settleUnlessHandedOver(
+        onFailureOrDefect((cause) => {
+          const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+          return settleUnlessHandedOver(
             // A start refused before anything ran (a login not connected, a launch Mend
             // cannot name) is no failed resume: the session never ran here.
-            error._tag === "LaunchRefusedError" &&
+            error !== undefined &&
+              error._tag === "LaunchRefusedError" &&
               (error.reason === "person-login" || error.reason === "harness-layout")
               ? `launch refused · ${error.message}`
-              : error._tag === "LaunchStepFailedError" &&
+              : error !== undefined &&
+                  error._tag === "LaunchStepFailedError" &&
                   error.reason === "pi-profile-not-delivered"
                 ? `launch failed: ${error.message}`
-                : `resume failed: ${error.message}`,
-          ).pipe(Effect.ignore),
-        ),
+                : `resume failed: ${failureWords(cause)}`,
+          ).pipe(Effect.ignore);
+        }),
       );
       const startAs = personStart;
       // In a person executor the person's own secret files were written above, as them.
@@ -4146,11 +4216,7 @@ const build = Effect.gen(function* () {
         // A secret file delivered at a path reserved since goes before its directory is
         // captured, or the resume stops here: relocating anyway could save it.
         yield* evictReservedSecretFiles(session, workspace).pipe(
-          Effect.tapError((error) =>
-            settleSession(sessionId, "failed", `resume failed: ${error.message}`).pipe(
-              Effect.ignore,
-            ),
-          ),
+          onFailureOrDefect((cause) => settleFailedUnlessInterrupted(cause, "resume failed")),
         );
         const relocation = relocateHarnessHome(session, workspace);
         if (capture === null) {
@@ -4166,11 +4232,7 @@ const build = Effect.gen(function* () {
           // before every join or resume rather than start another process with an ephemeral
           // HOME.
           yield* relocation.pipe(
-            Effect.tapError((error) =>
-              settleSession(sessionId, "failed", `resume failed: ${error.message}`).pipe(
-                Effect.ignore,
-              ),
-            ),
+            onFailureOrDefect((cause) => settleFailedUnlessInterrupted(cause, "resume failed")),
           );
         }
         // The owner's secret files again (docs/adr/0010): a retained executor may predate a
@@ -4233,11 +4295,7 @@ const build = Effect.gen(function* () {
           const mcpOf =
             executorOwner !== null && executorOwner === session.ownerUserId ? executorOwner : null;
           yield* deliverPiProfile(session, project, workspace, mcpOf).pipe(
-            Effect.tapError((error) =>
-              settleSession(sessionId, "failed", `launch failed: ${error.message}`).pipe(
-                Effect.ignore,
-              ),
-            ),
+            onFailureOrDefect((cause) => settleFailedUnlessInterrupted(cause, "launch failed")),
           );
         }
       }
@@ -4363,13 +4421,14 @@ const build = Effect.gen(function* () {
               replacing: handOver?.replacing ?? null,
               ...(handOver?.beforeStop === undefined ? {} : { beforeStop: handOver.beforeStop }),
             }).pipe(
-              Effect.tapError((error) =>
-                settleUnlessHandedOver(
+              onFailureOrDefect((cause) => {
+                const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+                return settleUnlessHandedOver(
                   error instanceof LaunchRefusedError && error.reason === "person-login"
                     ? `launch refused · ${error.message}`
-                    : `resume failed: ${error.message}`,
-                ).pipe(Effect.ignore),
-              ),
+                    : `resume failed: ${failureWords(cause)}`,
+                ).pipe(Effect.ignore);
+              }),
             );
       const releaseRetainedTake = Effect.suspend(() =>
         inConversation === null || inConversation.fence === null
@@ -4485,102 +4544,115 @@ const build = Effect.gen(function* () {
             }),
           ),
         ),
-        Effect.tapError(() => releaseRetainedTake),
-        Effect.tapError((error) =>
-          settleUnlessHandedOver(`resume failed: ${error.message}`).pipe(Effect.ignore),
+        Effect.onError(() => releaseRetainedTake),
+        onFailureOrDefect((cause) =>
+          settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`).pipe(Effect.ignore),
         ),
       );
       const sealantRunId = SealantRunId.make(pty.runId);
-      if (records.recordsRun) {
-        const previousRun = yield* sessionRuns.latestForSession(sessionId);
-        // Refused in words only over a run of the session still live: the PTY just opened in
-        // the retained workspace closes, and the workspace stays with what holds it.
-        yield* createSessionRun({
-          sessionId,
-          harness: session.harness,
-          sealantRunId,
-          sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
-          sealantSessionId: pty.id,
-          ...(previousRun === null
-            ? {}
-            : {
-                environmentRevision: previousRun.environmentRevision,
-                environmentVariableNames: previousRun.environmentVariableNames,
-                secretRevision: previousRun.secretRevision,
-                secretNames: previousRun.secretNames,
-              }),
-        }).pipe(
-          Effect.tapError(() => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id)),
-          // The take goes back with the start that failed, not 2 minutes later (review 2,
-          // P3-2).
-          Effect.onError(() => releaseRetainedTake),
-        );
-      }
-      yield* sessions.setSealantIds(
-        sessionId,
-        records.recordsRun ? sealantRunId : null,
-        SealantWorkspaceId.make(workspace.id),
-      );
-      yield* sessions.setSealantSessionId(sessionId, pty.id);
       const claudeSessionFlag = startedArgv.indexOf("--session-id");
       const protocolProviderSessionId =
         protocolStart !== null && session.harness === "claude" && claudeSessionFlag >= 0
           ? (startedArgv.at(claudeSessionFlag + 1) ?? null)
           : null;
-      const agentProcess = yield* processes
-        .create(
-          records.process({
-            id: processId,
-            sessionId,
-            sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
-            sealantSessionId: pty.id,
-            sealantRunId,
-            launchCorrelationId,
-            kind: protocolStart === null ? "agent-pty" : "agent-protocol",
-            harness: interactiveShell ? "shell" : session.harness,
-            providerSessionId: interactiveShell
-              ? null
-              : (nativeImport?.providerSessionId ??
-                protocolProviderSessionId ??
-                providerSessionId ??
-                claudePin.providerSessionId),
-            protocolOptions:
-              protocolStart === null
-                ? null
-                : {
-                    model: protocolStart.model ?? null,
-                    effort: protocolStart.effort ?? null,
-                    permissionMode: protocolStart.permissionMode ?? "bypass",
-                  },
-            label: session.harness,
-            argv: shapedArgv,
-            // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
-            runsAs: inConversation?.runsAs ?? (personStart === null ? null : sender),
+      // The PTY just opened in the retained workspace is this launch's until its process row
+      // names it: any end before that — a refusal, a write that died, a shutdown — closes it.
+      // The workspace stays with what holds it.
+      const agentProcess = yield* untilRecorded(
+        () => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(Effect.ignore),
+        (unrecorded) =>
+          Effect.gen(function* () {
+            if (records.recordsRun) {
+              const previousRun = yield* sessionRuns.latestForSession(sessionId);
+              // Refused in words only over a run of the session still live.
+              yield* createSessionRun({
+                sessionId,
+                harness: session.harness,
+                sealantRunId,
+                sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
+                sealantSessionId: pty.id,
+                ...(previousRun === null
+                  ? {}
+                  : {
+                      environmentRevision: previousRun.environmentRevision,
+                      environmentVariableNames: previousRun.environmentVariableNames,
+                      secretRevision: previousRun.secretRevision,
+                      secretNames: previousRun.secretNames,
+                    }),
+              });
+            }
+            yield* sessions.setSealantIds(
+              sessionId,
+              records.recordsRun ? sealantRunId : null,
+              SealantWorkspaceId.make(workspace.id),
+            );
+            yield* sessions.setSealantSessionId(sessionId, pty.id);
+            return yield* unrecorded.record(
+              processes.create(
+                records.process({
+                  id: processId,
+                  sessionId,
+                  sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
+                  sealantSessionId: pty.id,
+                  sealantRunId,
+                  launchCorrelationId,
+                  kind: protocolStart === null ? "agent-pty" : "agent-protocol",
+                  harness: interactiveShell ? "shell" : session.harness,
+                  providerSessionId: interactiveShell
+                    ? null
+                    : (nativeImport?.providerSessionId ??
+                      protocolProviderSessionId ??
+                      providerSessionId ??
+                      claudePin.providerSessionId),
+                  protocolOptions:
+                    protocolStart === null
+                      ? null
+                      : {
+                          model: protocolStart.model ?? null,
+                          effort: protocolStart.effort ?? null,
+                          permissionMode: protocolStart.permissionMode ?? "bypass",
+                        },
+                  label: session.harness,
+                  argv: shapedArgv,
+                  // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
+                  runsAs: inConversation?.runsAs ?? (personStart === null ? null : sender),
+                }),
+              ),
+            );
           }),
-        )
-        .pipe(Effect.onError(() => releaseRetainedTake));
+        // The take goes back with the start that failed, not 2 minutes later (review 2, P3-2).
+      ).pipe(Effect.onError(() => releaseRetainedTake));
       // The session runs this way from here on (SLNT-1235): its agent has started.
       const startedMode = launchModeOf(plan);
       if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
       if (inConversation !== null && inConversation.fence !== null) {
         yield* bindConversationProcess(agentProcess, inConversation.fence).pipe(
-          Effect.tapError((error) =>
+          onFailureOrDefect((cause) =>
             closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
               Effect.andThen(
                 observeAgentEnd(
                   agentProcess,
-                  {
-                    how: "stopped",
-                    exitCode: null,
-                    outcome: "stopped",
-                    summary: "another start took this conversation",
-                  },
+                  // Refused: another start took this conversation. A bind that died is a
+                  // failed resume.
+                  Option.isSome(Cause.findErrorOption(cause))
+                    ? {
+                        how: "stopped",
+                        exitCode: null,
+                        outcome: "stopped",
+                        summary: "another start took this conversation",
+                      }
+                    : {
+                        how: "exited",
+                        exitCode: null,
+                        outcome: "failed",
+                        summary: `resume failed: ${failureWords(cause)}`,
+                      },
                   () => Effect.void,
                 ),
               ),
               // A hand-over's own failure is its waiting turn's, never the session's (review of
               // mend#572, P3-5).
-              Effect.andThen(settleUnlessHandedOver(`resume failed: ${error.message}`)),
+              Effect.andThen(settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`)),
               Effect.ignore,
             ),
           ),
@@ -4622,7 +4694,8 @@ const build = Effect.gen(function* () {
             login: protocolLoginOf(session.harness, personStart?.logins, inConversation),
           })
           .pipe(
-            Effect.tapError((error) =>
+            // A defect too. An interruption (a shutdown) leaves the process row for recovery.
+            onFailureOrDefect((cause) =>
               Effect.gen(function* () {
                 yield* protocolHost.detach(agentProcess.id);
                 yield* conversations.cancelOpenForProcess(agentProcess.id);
@@ -4635,7 +4708,7 @@ const build = Effect.gen(function* () {
                     outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
                     summary: stoppedDuringLaunch(sessionId)
                       ? null
-                      : `protocol initialization failed: ${error.message}`,
+                      : `protocol initialization failed: ${failureWords(cause)}`,
                   },
                   finishIfRecorded(agentProcess, "turn-boundary"),
                 ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void));

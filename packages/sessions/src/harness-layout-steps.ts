@@ -36,6 +36,7 @@ import {
 } from "@mend/sealant";
 import type { Harness, WorkspaceCredentialsOptions } from "@sealant/sdk";
 import {
+  Cause,
   Clock,
   Config,
   Deferred,
@@ -2138,14 +2139,18 @@ export const makeHarnessLayoutSteps = (deps: {
           });
           return yield* makeHome.pipe(
             Effect.andThen(writeThem),
-            Effect.tapError(() => undoMinted),
-            // Interrupted mid-write (a client that went away): sealant may have written, so the home
-            // is recorded held for a release to reach, and the token minted for it goes.
-            Effect.onInterrupt(() =>
-              Effect.gen(function* () {
-                if (needsLogins) keepHeldFor(workspaceId, launchId, identity);
-                yield* undoMinted;
-              }),
+            // Refused: the token minted for it goes. Interrupted mid-write (a client that went
+            // away) or died there: sealant may have written, so the home is recorded held for a
+            // release to reach, and the token goes all the same.
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : Effect.gen(function* () {
+                    if (needsLogins && Option.isNone(Cause.findErrorOption(exit.cause))) {
+                      keepHeldFor(workspaceId, launchId, identity);
+                    }
+                    yield* undoMinted;
+                  }),
             ),
           );
         }),

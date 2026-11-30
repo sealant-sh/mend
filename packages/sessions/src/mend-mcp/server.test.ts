@@ -22,7 +22,7 @@ import { SessionPages } from "./session-pages.ts";
 import { MEND_TOOLKITS } from "./toolkits.ts";
 
 class Greetings extends Context.Service<Greetings, { readonly to: (name: string) => string }>()(
-  "test/Greetings",
+  "@mend/sessions/mend-mcp/server.test/Greetings",
 ) {}
 
 const GreetTool = Tool.make("greet", {
