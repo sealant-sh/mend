@@ -29,7 +29,7 @@ import { makeCodexMcpApps } from "./mcp-apps.ts";
 import { compactMendPageCall } from "./mend-page-call.ts";
 import { compactMendProofCall } from "./mend-proof-call.ts";
 import { compactMendScreenCall } from "./mend-screen-call.ts";
-import { createNdjsonDecoder } from "./ndjson.ts";
+import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
 import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
@@ -686,6 +686,7 @@ export const CodexAdapter: AgentAdapter = {
 
       const handleBytes = (bytes: Uint8Array): Effect.Effect<void, AgentProtocolError> =>
         Effect.forEach(decoder.push(bytes), handleLine, { discard: true }).pipe(
+          Effect.andThen(logDroppedNdjsonLines(decoder, "Codex")),
           Effect.andThen(
             decoder.atLineBoundary() && transport.acknowledgeOutput !== undefined
               ? transport.acknowledgeOutput()

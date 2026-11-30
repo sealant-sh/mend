@@ -160,7 +160,19 @@
 # the hand-written checks did. sendTurn's not-written and uncertain branches, sendInFlight, the
 # turn/start and session/prompt writes, turn notifications and interrupt are unchanged, so no
 # action changes. Full tlx run at 840cac781: every row as expected.
-sync 840cac78146f80fe870d9022235137a13a6fde08
+# a95f758c21 (H2-M2, fix/protocol-host-storage-errors-bounded-ndjson-and-sse-init) changes which
+# failures protocol-host.ts's `retried` and `untilItLands` retry: still every failure storage
+# caused (a defect or typed error carrying a transient SQL error, or ConversationStorageError), a
+# second apart, as before; any other defect is logged and returned at once instead of retried
+# forever. The model has no defects other than storage being away, which it reads as a write that
+# eventually lands, so its schedules are the same. A streamed item whose save fails for another
+# reason is dropped (saveItem); items write no turn's status or provider turn id. attachInternal
+# notes a gap in the output's sequences and passes it to upsertItem (afterSkippedOutput), which
+# then keeps an item's stored text; agent-conversation.ts's upsertItem fails typed only for a
+# transient storage failure. codex.ts and antigravity.ts log the NDJSON lines their decoder
+# dropped. No claim, bind, put-back, completion, cancel or interrupt is added, removed or
+# reordered, so no action changes. Full tlx run at a95f758c21: every row as expected.
+sync a95f758c2162624c2be7805454f86de2f977b708
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

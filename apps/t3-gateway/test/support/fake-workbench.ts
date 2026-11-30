@@ -1007,9 +1007,14 @@ export class FakeWorkbench {
       response.write(": ping\n\n");
       this.streams.set(response, 0);
       this.eventStreamsOpened += 1;
-      // A reconnect is told it may have missed something, as Mend tells it.
-      if (request.headers["last-event-id"] !== undefined)
-        this.send(response, { type: "resync", reason: "subscribed" });
+      // A reconnect is told it may have missed something, and a first connection that it is
+      // subscribed, as Mend tells them.
+      this.send(
+        response,
+        request.headers["last-event-id"] !== undefined
+          ? { type: "resync", reason: "subscribed" }
+          : { type: "opened" },
+      );
       this.firstEventStream.resolve();
       request.on("close", () => this.streams.delete(response));
       return true;

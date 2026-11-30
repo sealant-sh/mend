@@ -35,6 +35,12 @@ export interface WorkbenchStreamMember {
   readonly apply: (event: WorkbenchEventDto) => void;
   /** After a `resync` (a reconnect, or pointers the server lost): what was missed, re-read once. */
   readonly reconnected: () => void;
+  /**
+   * A later first connection is subscribed (`opened`): what was read before `askedAt`, when the
+   * stream was asked for, may have missed a change meanwhile and is re-read once. Nothing read
+   * after is, and nothing on the tab's first stream, which opens with the page's own reads.
+   */
+  readonly opened: (askedAt: number) => void;
   readonly onEvent: ((event: WorkbenchEventDto) => void) | undefined;
 }
 
@@ -55,6 +61,8 @@ export interface WorkbenchStreamDeps {
   readonly cancel: (handle: number) => void;
   /** Runs `run` when the tab regains focus; returns the unsubscribe. */
   readonly onFocus: (run: () => void) => () => void;
+  /** Milliseconds since the epoch, as a query's `dataUpdatedAt` counts. */
+  readonly now: () => number;
 }
 
 /**
@@ -79,6 +87,10 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   let attempt = 0;
   let lastEventId: string | undefined;
   let subscribedBefore = false;
+  let askedAt = 0;
+  // The tab's first stream opens with the page, whose loaders read just before it: re-reading
+  // them on `opened` read every list twice as the page opened. Only a later stream re-reads.
+  let streamsOpened = 0;
   let stopFocus: (() => void) | null = null;
 
   const stop = () => {
@@ -96,6 +108,12 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
 
   const handle = (event: WorkbenchEventDto) => {
     const [first] = members;
+    // Says only that the stream is live; nothing a page listens for.
+    if (event.type === "opened") {
+      streamsOpened += 1;
+      if (streamsOpened > 1) liveUpdate(() => first?.opened(askedAt));
+      return;
+    }
     // What an event reads, and the refetches it starts, are a trace of their own (SLNT-1408).
     liveUpdate(() => {
       if (event.type === "resync") first?.reconnected();
@@ -109,6 +127,7 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   const open = () => {
     if (!running) return;
     timer = null;
+    askedAt = deps.now();
     const next: EventConnection = deps.connect({
       // A subscription after a refused one says where it got to, `0` before any frame: the
       // server then opens it with `resync`.
@@ -190,6 +209,7 @@ const theTabStream = () => {
       window.addEventListener("focus", run);
       return () => window.removeEventListener("focus", run);
     },
+    now: () => Date.now(),
   });
   return tabStream;
 };
@@ -201,9 +221,14 @@ export const closeTabStream = () => tabStream?.close();
  * After a `resync` (a reconnect, or pointers the server lost): SSE carries pointers, not replay,
  * so anything an event would have pointed at meanwhile (a finished turn, a question the agent asked, a review comment, a landing, a Service)
  * is read again once. A conversation reads on from the item cursor it already holds, so this
- * fetches only what changed while the stream was down.
+ * fetches only what changed while the stream was down. With `readBefore`, after `opened`, only
+ * what was read before then is: a page opening with its stream reads nothing twice.
  */
-export const refreshAfterReconnect = (queryClient: QueryClient, trpc: TrpcProxy) => {
+export const refreshAfterReconnect = (
+  queryClient: QueryClient,
+  trpc: TrpcProxy,
+  readBefore?: number,
+) => {
   // The conversations' pages read on from their feed instead (`makeConversationPatcher`).
   for (const filter of [
     sessionsButPatched(trpc),
@@ -228,7 +253,17 @@ export const refreshAfterReconnect = (queryClient: QueryClient, trpc: TrpcProxy)
     trpc.git.access.pathFilter(),
     trpc.boatKey.status.pathFilter(),
   ])
-    void queryClient.invalidateQueries(filter);
+    void queryClient.invalidateQueries(
+      readBefore === undefined
+        ? filter
+        : {
+            ...filter,
+            predicate: (query) =>
+              query.state.dataUpdatedAt > 0 &&
+              query.state.dataUpdatedAt < readBefore &&
+              (filter.predicate?.(query) ?? true),
+          },
+    );
 };
 
 export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void) => {
@@ -302,6 +337,7 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
         refreshAfterReconnect(queryClient, trpc);
         patchConversation.all();
       },
+      opened: (askedAt) => refreshAfterReconnect(queryClient, trpc, askedAt),
       onEvent,
     });
   }, [onEvent, queryClient, trpc, client]);

@@ -5,6 +5,7 @@ import {
   McpAppsRepo,
   AgentControlJournalError,
   AgentTurnNotFoundError,
+  ConversationStorageError,
   SessionProcessesRepo,
   SessionsRepo,
   SessionStoppingError,
@@ -57,6 +58,7 @@ import {
   Schema,
   Stream,
 } from "effect";
+import { SqlError } from "effect/sql";
 import { describe, expect, vi } from "vitest";
 
 import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
@@ -73,6 +75,14 @@ import { makePipe, PeerRequest } from "./support/codex-peer.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
+
+/** A query that failed because storage went away: what the host retries until it lands. */
+const storageAway = (message: string) =>
+  Effect.die(
+    new SqlError.SqlError({
+      reason: new SqlError.ConnectionError({ cause: new Error(message), message }),
+    }),
+  );
 
 const now = () => new Date();
 const sessionId = SessionId.make("session-1");
@@ -143,7 +153,7 @@ const makeConversationWorld = () => {
     beforeAdmit: Effect.Effect<void>;
     beforeHarnessTurn: Effect.Effect<void>;
     beforeComplete: Effect.Effect<void>;
-    beforeUpsert: Effect.Effect<void>;
+    beforeUpsert: Effect.Effect<void, ConversationStorageError>;
     beforeRequest: Effect.Effect<void>;
     afterSteerAdmit: Effect.Effect<void>;
     afterMessageAdmit: Effect.Effect<void>;
@@ -682,6 +692,10 @@ const makeClaudePipe = () => {
     },
     refuseNextTurn: () => {
       refuseNextTurn = true;
+    },
+    /** The journal no longer holds the next `count` records: output resumes past them. */
+    skipRecords: (count: bigint) => {
+      sequence += count;
     },
   };
 };
@@ -1796,8 +1810,8 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
       yield* attachCodex(host, peer.pipe);
-      world.admission.afterClaim = once(Effect.die("lost commit acknowledgement"));
-      world.admission.beforeRequeue = once(Effect.die("storage still down during recovery"));
+      world.admission.afterClaim = once(storageAway("lost commit acknowledgement"));
+      world.admission.beforeRequeue = once(storageAway("storage still down during recovery"));
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
         yield* TestClock.adjust("1 second");
@@ -1860,14 +1874,14 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* attachCodex(host, peer.pipe);
       const failingWithdrawal = once(
         Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))).pipe(
-          Effect.andThen(Effect.die("withdrawal query connection dropped")),
+          Effect.andThen(storageAway("withdrawal query connection dropped")),
         ),
       );
       world.admission.beforeCancel = failingWithdrawal;
       world.admission.beforeWithdraw = failingWithdrawal;
       const release = yield* Deferred.make<void>();
       world.admission.afterClaim = once(
-        Deferred.await(release).pipe(Effect.andThen(Effect.die("lost claim acknowledgement"))),
+        Deferred.await(release).pipe(Effect.andThen(storageAway("lost claim acknowledgement"))),
       );
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       yield* waitUntil(() => turnWith(world, "first")?.status === "running");
@@ -2040,14 +2054,14 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       return Effect.gen(function* () {
         const host = yield* ProtocolHost;
         yield* attachCodex(host, peer.pipe);
-        world.admission.beforePayer = once(Effect.die("the payer's save failed"));
+        world.admission.beforePayer = once(storageAway("the payer's save failed"));
         const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
         for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
           yield* TestClock.adjust("1 second");
           yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
         }
         yield* Fiber.join(first);
-        world.admission.afterClaim = once(Effect.die("the claim's notification failed"));
+        world.admission.afterClaim = once(storageAway("the claim's notification failed"));
         yield* submit(host, "second").pipe(Effect.exit);
         yield* submit(host, "third").pipe(Effect.exit);
         expect(startsWith(peer, "first")).toBe(1);
@@ -2144,7 +2158,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           sweeps += 1;
           return sweeps === 1
             ? Deferred.succeed(failed, undefined).pipe(
-                Effect.andThen(Effect.die(new Error("connect ECONNREFUSED"))),
+                Effect.andThen(storageAway("connect ECONNREFUSED")),
               )
             : Effect.void;
         });
@@ -3573,7 +3587,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         writes += 1;
         return writes === 1
           ? Deferred.succeed(failed, undefined).pipe(
-              Effect.andThen(Effect.die(new Error("connection terminated unexpectedly"))),
+              Effect.andThen(storageAway("connection terminated unexpectedly")),
             )
           : Effect.void;
       });
@@ -3593,6 +3607,156 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       expect(logs.filter((line) => line.includes("not saved · retrying"))).toHaveLength(1);
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(logLayer));
+  });
+
+  it.effect("saves a streamed reply once storage takes writes again after a typed failure", () => {
+    const logs: Array<string> = [];
+    const logLayer = Logger.layer([
+      Logger.make((options) => {
+        logs.push(String(options.message));
+      }),
+    ]);
+    const world = makeConversationWorld();
+    const turn = world.seed("start");
+    const peer = makeClaudePipe();
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      const completed = yield* Deferred.make<void>();
+      yield* attachClaude(host, peer, (ended) =>
+        ended.status === "completed"
+          ? Effect.asVoid(Deferred.succeed(completed, undefined))
+          : Effect.void,
+      );
+      const failed = yield* Deferred.make<void>();
+      let writes = 0;
+      world.admission.beforeUpsert = Effect.suspend(() => {
+        writes += 1;
+        return writes <= 2
+          ? Deferred.succeed(failed, undefined).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new ConversationStorageError({
+                    operation: "upsertItem",
+                    message: "the database is restarting",
+                    cause: null,
+                  }),
+                ),
+              ),
+            )
+          : Effect.void;
+      });
+      const push = (event: unknown) => peer.push({ type: "stream_event", event });
+      push({ type: "message_start" });
+      push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+      push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "kept" } });
+      yield* Deferred.await(failed);
+      yield* TestClock.adjust("1 second");
+      yield* TestClock.adjust("1 second");
+      yield* push({ type: "content_block_stop", index: 0 });
+      peer.push(finished);
+      yield* Deferred.await(completed);
+      expect([...world.items.values()].map((item) => item.text)).toEqual(["kept"]);
+      expect(world.turns.get(turn.id)?.status).toBe("completed");
+      expect(logs.filter((line) => line.includes("not saved · retrying"))).toHaveLength(2);
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(logLayer));
+  });
+
+  it.effect(
+    "drops a streamed item whose save hits a bug, once, and saves the items after it",
+    () => {
+      // A bug in projecting or saving an item fails it the same way every time. Retried a second
+      // apart, it held every later item of the turn behind it for as long as the process ran.
+      const logs: Array<string> = [];
+      const logLayer = Logger.layer([
+        Logger.make((options) => {
+          logs.push(String(options.message));
+        }),
+      ]);
+      const world = makeConversationWorld();
+      const turn = world.seed("start");
+      const peer = makeClaudePipe();
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        const completed = yield* Deferred.make<void>();
+        yield* attachClaude(host, peer, (ended) =>
+          ended.status === "completed"
+            ? Effect.asVoid(Deferred.succeed(completed, undefined))
+            : Effect.void,
+        );
+        const failed = yield* Deferred.make<void>();
+        let writes = 0;
+        world.admission.beforeUpsert = Effect.suspend(() => {
+          writes += 1;
+          return writes === 1
+            ? Deferred.succeed(failed, undefined).pipe(
+                Effect.andThen(Effect.die(new TypeError("Cannot read properties of undefined"))),
+              )
+            : Effect.void;
+        });
+        const push = (event: unknown) => peer.push({ type: "stream_event", event });
+        push({ type: "message_start" });
+        push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+        push({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "first" },
+        });
+        yield* Deferred.await(failed);
+        // However long it waits, the failed write is never tried again: it is dropped at once.
+        yield* TestClock.adjust("30 seconds");
+        expect(logs.filter((line) => line.includes("a streamed item was dropped"))).toHaveLength(1);
+        push({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: " part" },
+        });
+        yield* push({ type: "content_block_stop", index: 0 });
+        peer.push(finished);
+        yield* Deferred.await(completed);
+        expect([...world.items.values()].map((item) => item.text)).toEqual(["first part"]);
+        expect(world.turns.get(turn.id)?.status).toBe("completed");
+        expect(logs.filter((line) => line.includes("not saved · retrying"))).toHaveLength(0);
+        expect(logs.filter((line) => line.includes("a streamed item was dropped"))).toHaveLength(1);
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(logLayer));
+    },
+  );
+
+  it.effect("marks item writes after a gap in the output, and none before it", () => {
+    // The journal dropped a cold stretch of output: an item rebuilt from what follows holds only
+    // its tail, and its write says so, so the fuller text stored is kept.
+    const world = makeConversationWorld();
+    world.seed("start");
+    const peer = makeClaudePipe();
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      const completed = yield* Deferred.make<void>();
+      yield* attachClaude(host, peer, (ended) =>
+        ended.status === "completed"
+          ? Effect.asVoid(Deferred.succeed(completed, undefined))
+          : Effect.void,
+      );
+      const push = (event: unknown) => peer.push({ type: "stream_event", event });
+      push({ type: "message_start" });
+      yield* push({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      });
+      yield* waitUntil(() => world.itemWrites.length > 0);
+      const beforeGap = world.itemWrites.length;
+      peer.skipRecords(5n);
+      push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "tail" } });
+      yield* push({ type: "content_block_stop", index: 0 });
+      peer.push(finished);
+      yield* Deferred.await(completed);
+      const writes = world.itemWrites.map((write) => write.afterSkippedOutput);
+      expect(writes.slice(0, beforeGap).every((skipped) => skipped === false)).toBe(true);
+      expect(writes.length).toBeGreaterThan(beforeGap);
+      expect(writes.slice(beforeGap).every((skipped) => skipped === true)).toBe(true);
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
   it.effect("keeps a long coalesced reply byte-exact before completing its turn", () => {

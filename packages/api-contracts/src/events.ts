@@ -184,11 +184,21 @@ export const MendResync = Schema.Struct({
 export type MendResync = typeof MendResync.Type;
 
 /**
+ * The first frame of a first connection (one without `Last-Event-ID`), sent once the stream is
+ * subscribed: from here on every change reaches it. What the client read before it asked for the
+ * stream may have missed a change made meanwhile; what it reads after needs nothing. A client
+ * re-reads only the former, so a page opening with its stream reads nothing twice. A client too
+ * old to know it drops it as a frame it cannot decode.
+ */
+export const MendOpened = Schema.Struct({ type: Schema.Literal("opened") });
+export type MendOpened = typeof MendOpened.Type;
+
+/**
  * One frame's `data:` on `GET /api/events`. Each frame also has a monotonic `id:` for the stream
  * it is on. The stream replays nothing (pointers are not history), so a reconnect that sends
- * `Last-Event-ID` starts with `resync` (`subscribed`).
+ * `Last-Event-ID` starts with `resync` (`subscribed`), and a first connection with `opened`.
  */
-export const MendEvent = Schema.Union([...MendPointer.members, MendResync]).pipe(
+export const MendEvent = Schema.Union([...MendPointer.members, MendResync, MendOpened]).pipe(
   Schema.toTaggedUnion("type"),
 );
 export type MendEvent = typeof MendEvent.Type;

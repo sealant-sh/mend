@@ -275,8 +275,8 @@ export interface TenancyApi {
   readonly notify: (event: MendPointer) => Promise<void>;
   /**
    * Open `/api/events` as `user`; frames are read one at a time, `null` after the timeout, each
-   * without its `id:` line (`ids` keeps those, in order). With `Last-Event-ID` in `headers`, the
-   * stream's opening `resync` is read before this returns, as `opening`.
+   * without its `id:` line (`ids` keeps those, in order). The stream's opening frame is read
+   * before this returns, as `opening`: `opened`, or with `Last-Event-ID` in `headers`, `resync`.
    */
   readonly events: (
     user: HarnessUser | null,
@@ -1584,7 +1584,7 @@ export const createTenancyApi = async (
           await new Promise((resolve) => setTimeout(resolve, 2));
         }
         if (!listening()) throw new Error("the event stream never subscribed");
-        if (init?.headers?.["last-event-id"] !== undefined) opening ??= await next(5_000);
+        opening ??= await next(5_000);
       }
       return {
         status: response.status,

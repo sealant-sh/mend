@@ -50,7 +50,7 @@ import {
   requestInputWithoutTypedText,
   withMendScreenResult,
 } from "./mend-screen-call.ts";
-import { createNdjsonDecoder } from "./ndjson.ts";
+import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
 import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
@@ -1026,6 +1026,7 @@ export const ClaudeAdapter: AgentAdapter = {
         Effect.suspend(() =>
           Effect.forEach(decoder.push(bytes), handleLine, { discard: true }),
         ).pipe(
+          Effect.andThen(logDroppedNdjsonLines(decoder, "Claude")),
           Effect.andThen(
             Effect.suspend(() =>
               decoder.atLineBoundary() && transport.acknowledgeOutput !== undefined

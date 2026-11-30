@@ -55,6 +55,7 @@ const world = () => {
       focusCallbacks.push(run);
       return () => void focusListeners.delete(run);
     },
+    now: () => clock,
   });
   const advance = (ms: number) => {
     const until = clock + ms;
@@ -93,12 +94,39 @@ const RESYNC: WorkbenchEventDto = { type: "resync" };
 const member = (log: Array<string>, name: string): WorkbenchStreamMember => ({
   apply: (event) => void log.push(`apply:${name}:${event.type}`),
   reconnected: () => void log.push(`reconnected:${name}`),
+  opened: (askedAt) => void log.push(`opened:${name}:${askedAt}`),
   onEvent: (event) => void log.push(`event:${name}:${event.type}`),
 });
 
 const ACCESS: WorkbenchEventDto = { type: "user", userId: "carol", facet: "access" };
 
 describe("the tab's one event stream", () => {
+  it("re-reads nothing when the tab's first stream opens, its page having just read", () => {
+    const { stream, sources } = world();
+    const log: Array<string> = [];
+    stream.join(member(log, "shell"));
+    stream.join(member(log, "page"));
+    sources[0]?.say({ type: "opened" }, "1");
+    expect(log).toEqual([]);
+  });
+
+  it("re-reads what was read before a later stream was asked for, once it is subscribed", () => {
+    const { stream, sources, advance, elapse } = world();
+    const log: Array<string> = [];
+    const leave = stream.join(member(log, "shell"));
+    sources[0]?.say({ type: "opened" }, "1");
+    leave();
+    elapse();
+    expect(sources[0]?.closed).toBe(true);
+    advance(500);
+    stream.join(member(log, "shell"));
+    stream.join(member(log, "page"));
+    advance(40);
+    sources[1]?.say({ type: "opened" }, "1");
+    // The first member re-reads, from the time the stream was asked for; no page hears it.
+    expect(log).toEqual([`opened:shell:${LINGER_MS + 500}`]);
+  });
+
   it("is one connection for the shell and the page, re-reading once per event and telling each", () => {
     const { stream, sources } = world();
     const log: Array<string> = [];
@@ -116,6 +144,7 @@ describe("the tab's one event stream", () => {
     stream.join({
       apply: (event) => void heard.push(event),
       reconnected: () => {},
+      opened: () => {},
       onEvent: undefined,
     });
     sources[0]?.say(ACCESS);
