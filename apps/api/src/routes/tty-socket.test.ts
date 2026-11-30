@@ -150,6 +150,18 @@ const carolAgent = new SessionProcess({
   updatedAt: new Date("2026-10-19T09:00:00.000Z"),
 });
 
+/** Carol's agent after it ended: its session idles on her open shell (SLNT-1445). */
+const CAROL_ENDED_AGENT_IN_SHARED_A = SessionProcessId.make("process-shared-a-carol-ended-agent");
+const carolEndedAgent = new SessionProcess({
+  ...carolAgent,
+  id: CAROL_ENDED_AGENT_IN_SHARED_A,
+  sealantSessionId: "platform-process-shared-a-carol-ended-agent",
+  status: "exited",
+  exitCode: 0,
+  exitedAt: new Date("2026-10-19T09:30:00.000Z"),
+  updatedAt: new Date("2026-10-19T09:30:00.000Z"),
+});
+
 /** What one client saw on its socket, in order: cursor and end frames as text, output as bytes. */
 type Seen = { readonly text: string } | { readonly bytes: Uint8Array };
 
@@ -167,7 +179,11 @@ const startServer = async (
 ) => {
   const world = await createTenancyWorld(
     [],
-    process === CAROL_AGENT_IN_SHARED_A ? [carolAgent] : [],
+    process === CAROL_AGENT_IN_SHARED_A
+      ? [carolAgent]
+      : process === CAROL_ENDED_AGENT_IN_SHARED_A
+        ? [carolEndedAgent]
+        : [],
   );
   const typed: Array<SessionProcessId> = [];
   const pty = makeJournal(platformOptions.first ?? 17n);
@@ -620,4 +636,35 @@ describe("the terminal's place in the session's output", () => {
       }
     },
   );
+});
+
+describe("a session whose agent ended (SLNT-1445)", () => {
+  it("refuses the session's terminal before it attaches, so the client rejoins the open shell", async () => {
+    // The 30 Nov run: `a` on an `idle · agent ended · 1 shell` session replayed the ended agent
+    // and ended at once, instead of being refused and rejoining the shell.
+    const server = await startServer("session", false, CAROL_ENDED_AGENT_IN_SHARED_A);
+    try {
+      const answer = await server.refusal("carol");
+      expect(answer.status).toBe(409);
+      expect(server.attaches).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("still replays the ended agent by its process, but sends it no keys or resizes", async () => {
+    const server = await startServer("process", false, CAROL_ENDED_AGENT_IN_SHARED_A);
+    try {
+      const socket = await server.connect("carol");
+      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
+      socket.client.send(INPUT);
+      socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+      // The close is read after the frames before it: both have been dropped by then.
+      await socket.close();
+      expect(server.pty.inputs).toEqual([]);
+      expect(server.pty.resizes).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
 });

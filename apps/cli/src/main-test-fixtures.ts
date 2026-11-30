@@ -48,12 +48,14 @@ const acceptWebSocket = (request: IncomingMessage, socket: Duplex): void => {
  * What the fake terminal does when a client attaches: `end` sends the end
  * control frame (the session settled); `drop` severs the transport without
  * one (a server restart, a network cut); `hold` keeps the socket open silent
- * (a live session — signals decide the exit).
+ * (a live session — signals decide the exit). An upgrade `refuses` names is
+ * answered with that status instead, as Mend refuses a terminal it will not open.
  */
 const startFakeMend = async (
   handleHttp: HttpHandler,
   behavior: "end" | "drop" | "hold" = "end",
   mintTickets = true,
+  refuses: (url: URL) => number | null = () => null,
 ) => {
   let notifyEndFrame: (() => void) | undefined;
   const endFrameSent = new Promise<void>((resolve) => {
@@ -72,6 +74,12 @@ const startFakeMend = async (
   });
   server.on("upgrade", (request, socket) => {
     upgradeUrls.push(request.url ?? "");
+    const refused = refuses(new URL(request.url ?? "/", "http://fake"));
+    if (refused !== null) {
+      socket.on("error", () => {});
+      socket.end(`HTTP/1.1 ${refused} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      return;
+    }
     upgradedSockets.add(socket);
     socket.once("close", () => upgradedSockets.delete(socket));
     // A CLI killed before it read the 101 answers with a reset, not a FIN (unread bytes at death

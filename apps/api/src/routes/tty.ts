@@ -7,7 +7,11 @@ import {
   UpgradeTicketsRepo,
 } from "@mend/db";
 import { SessionId, SessionProcessId, type SealantWorkspaceId } from "@mend/domain";
-import { currentAgentProcess, TERMINAL_CLIENT_TOUCH_EVERY_MS } from "@mend/domain/workbench";
+import {
+  currentAgentProcess,
+  isLiveProcess,
+  TERMINAL_CLIENT_TOUCH_EVERY_MS,
+} from "@mend/domain/workbench";
 import { requestOpened } from "@mend/network/http-observation";
 import { withSealantRequestPriority } from "@mend/sealant";
 import {
@@ -168,7 +172,9 @@ export const ttyInputOf = (data: string | Uint8Array, typing: boolean): TtyInput
  * `?session=<id>` (legacy) resolves to the session's CURRENT agent process
  * — the newest live one, else the newest ever — falling back to the row's
  * mirrored pointer for sessions that predate process rows. `&from=<seq>`
- * replays either from that journal sequence.
+ * replays either from that journal sequence. A session whose agent ended has no terminal to get
+ * into: its `?session=` attach is refused (409), so a client rejoins the open shell or resumes.
+ * `?process=` still replays an ended process, read-only: it takes no keys and no resizes.
  */
 export const TtyRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -230,6 +236,8 @@ export const TtyRoutes = HttpRouter.use((router) =>
           readonly sessionId: SessionId;
           readonly processId: string | null;
           readonly terminalAgentId: SessionProcessId | null;
+          /** The process ended: its output replays, and it takes no keys or resizes. */
+          readonly ended: boolean;
         };
         if (processParam !== null) {
           const process = yield* processes.byId(SessionProcessId.make(processParam));
@@ -268,6 +276,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
             sessionId: owner.value.id,
             processId: process.id,
             terminalAgentId: process.kind === "agent-pty" ? process.id : null,
+            ended: !isLiveProcess(process),
           };
         } else if (sessionParam !== null) {
           const session = yield* sessions.byId(SessionId.make(sessionParam)).pipe(Effect.option);
@@ -291,6 +300,14 @@ export const TtyRoutes = HttpRouter.use((router) =>
               status: 409,
             });
           }
+          // The agent ended: nothing in it reads keys any more, and replaying its journal would
+          // only end the attach at once (SLNT-1445). Refused, so the client rejoins the shell that
+          // holds the workspace open, or offers a resume.
+          if (agent !== null && !isLiveProcess(agent)) {
+            return HttpServerResponse.text("the session's agent has ended · no live terminal", {
+              status: 409,
+            });
+          }
           const ownerUserId = session.value.ownerUserId;
           const resolved =
             agent !== null && agent.sealantSessionId !== null
@@ -301,6 +318,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
                   sessionId: session.value.id,
                   processId: agent.id,
                   terminalAgentId: agent.kind === "agent-pty" ? agent.id : null,
+                  ended: false,
                 }
               : session.value.sealantWorkspaceId !== null && session.value.sealantSessionId !== null
                 ? {
@@ -310,6 +328,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
                     sessionId: session.value.id,
                     processId: null,
                     terminalAgentId: null,
+                    ended: false,
                   }
                 : null;
           if (resolved === null) {
@@ -338,15 +357,17 @@ export const TtyRoutes = HttpRouter.use((router) =>
               // session is stopped; their keys and resizes are dropped (review 3, P3-5).
               // Only someone who may steer the session types, and only its owner (docs/adr/0013);
               // an owner who can no longer see the project watches (review 4 of mend#558, P1).
+              // An ended process takes no keys or resizes: its replay is only read (SLNT-1445).
               const typing =
                 steer &&
+                !target.ended &&
                 caller.userId === ownerUserId &&
                 (yield* workspaces.mayAct(sealantWorkspaceId).pipe(
                   Effect.as(true),
                   Effect.catch(() => Effect.succeed(false)),
                 ));
               // One held socket to the platform, replaying from `from` (`Sessions.attach`). A
-              // settled session still attaches: its output, then its end.
+              // settled process addressed by `?process=` still attaches: its output, then its end.
               const attachment = yield* sealant.attachSession(
                 sealantWorkspaceId,
                 sealantSessionId,

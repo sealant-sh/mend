@@ -625,6 +625,101 @@ describe("SessionEngine", () => {
   );
 
   it.effect(
+    "a shell closed while its command runs is recorded stopped, though the watcher sees its exit first",
+    () =>
+      Effect.gen(function* () {
+        // Daily run of main, 30 Nov (SLNT-1418): Close shell on a shell running `sleep 600` ended
+        // its command with code 1 while the close was under way, the PTY watcher recorded that as
+        // the shell exiting by itself, and the session page listed "build exited with code 1."
+        // under the shells that exited. A shell that exits by itself still reads exited.
+        const created: CreateOptions[] = [];
+        const clock = yield* makeProcessClock;
+        const { ptyStates } = clock;
+        const closeStarted = yield* Deferred.make<string>();
+        const releaseClose = yield* Deferred.make<void>();
+        let busyPty: string | null = null;
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const { engine, session } = yield* provisionIn(project);
+              yield* engine.launch(session.id, ["codex"]);
+              const busy = yield* engine.openShell(session.id);
+              const crashing = yield* engine.openShell(session.id);
+              if (busy.sealantSessionId === null || crashing.sealantSessionId === null) {
+                throw new Error("a shell has no PTY");
+              }
+              busyPty = busy.sealantSessionId;
+
+              const closing = yield* Effect.forkChild(engine.stopShell(busy.id));
+              // The close is under way and has killed the command: the shell ended with code 1.
+              yield* Deferred.await(closeStarted);
+              yield* clock.nextLook(
+                busy.sealantSessionId,
+                () => world.processes.get(busy.id)?.exitedAt === null,
+              );
+              yield* clock.untilChanged(
+                () => world.processes.get(busy.id)?.exitedAt !== null,
+                "the watcher records the closed shell's end",
+              );
+              yield* Deferred.succeed(releaseClose, undefined);
+              yield* Fiber.join(closing);
+              expect(world.processes.get(busy.id)?.status).toBe("stopped");
+
+              // `exit 3` in the other shell: it ends by itself, and says so.
+              ptyStates.set(crashing.sealantSessionId, {
+                status: "exited",
+                exitCode: 3,
+                outputHighWater: 0n,
+              });
+              yield* clock.nextLook(
+                crashing.sealantSessionId,
+                () => world.processes.get(crashing.id)?.exitedAt === null,
+              );
+              yield* clock.untilChanged(
+                () => world.processes.get(crashing.id)?.exitedAt !== null,
+                "the watcher records the shell's own exit",
+              );
+              expect(world.processes.get(crashing.id)).toMatchObject({
+                status: "exited",
+                exitCode: 3,
+              });
+            }),
+          {
+            prepareWorld: clock.prepareWorld,
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              ptyStates,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                aroundClose: (ptyId) =>
+                  ptyId !== busyPty
+                    ? Effect.void
+                    : Effect.gen(function* () {
+                        ptyStates.set(ptyId, {
+                          status: "exited",
+                          exitCode: 1,
+                          outputHighWater: 0n,
+                        });
+                        yield* Deferred.succeed(closeStarted, ptyId);
+                        yield* Deferred.await(releaseClose);
+                      }),
+              },
+            ),
+          },
+        );
+      }),
+  );
+
+  it.effect(
     "stop of a shell session closes its other shells too: its own shell is no agent to watch",
     () =>
       Effect.gen(function* () {

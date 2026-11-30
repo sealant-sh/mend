@@ -1749,6 +1749,13 @@ const build = Effect.gen(function* () {
    * status error is blindness, not an exit — but a blind stretch checks the workspace
    * itself, because a reaped container will never answer for its PTYs again.
    */
+  /**
+   * Shells a person is closing (`stopShell`): killing what runs in one ends it with that command's
+   * code, which the watcher may see before the close returns. Either way it was stopped, so it is
+   * never listed as a shell that exited by itself (SLNT-1418).
+   */
+  const closingShells = new Set<SessionProcessId>();
+
   const endSeenProcess = (shellProcess: SessionProcess, exitCode: number | null) =>
     Effect.gen(function* () {
       yield* endOwnership.released(shellProcess.id);
@@ -1762,7 +1769,11 @@ const build = Effect.gen(function* () {
       ) {
         return;
       }
-      yield* endProcess(shellProcess, "exited", exitCode);
+      yield* endProcess(
+        shellProcess,
+        closingShells.has(shellProcess.id) ? "stopped" : "exited",
+        exitCode,
+      );
     });
 
   /**
@@ -1855,11 +1866,18 @@ const build = Effect.gen(function* () {
     if (shell.sealantSessionId === null) {
       return yield* new ShellProcessNotFoundError({ processId });
     }
-    if (!(yield* closeProcessPty(shell.sealantWorkspaceId, shell.sealantSessionId))) {
+    const ptyId = shell.sealantSessionId;
+    // Until it is recorded stopped, an end the watcher sees is this close's doing.
+    closingShells.add(processId);
+    const closed = yield* Effect.gen(function* () {
+      if (!(yield* closeProcessPty(shell.sealantWorkspaceId, ptyId))) return false;
+      yield* markProcessExited(processId, "stopped", null);
+      return true;
+    }).pipe(Effect.ensuring(Effect.sync(() => closingShells.delete(processId))));
+    if (!closed) {
       yield* notStopped(shell);
       return shell;
     }
-    yield* markProcessExited(processId, "stopped", null);
     yield* reconcileSession(shell.sessionId, { sweep: true }).pipe(
       Effect.catchTag("SessionNotFoundError", () => Effect.void),
     );
