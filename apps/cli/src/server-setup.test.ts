@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as tls from "node:tls";
 
 import * as FastCheck from "fast-check";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DockerProtocol } from "../test-fixtures/docker-protocol.ts";
 import { hasOpenssl, makeCertificate } from "../test-fixtures/preview-certificate.ts";
@@ -902,33 +902,138 @@ describe("uninstall retry records after an unactivated setup", () => {
   });
 });
 
+/** Real edges run Docker with only PATH and HOME, so nothing in this shell reaches Compose. */
+const edgeDaemon = { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
+
+const edgeDocker = (args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = edgeDaemon) =>
+  spawnSync("docker", [...args], { encoding: "utf8", env });
+
+/**
+ * A real edge's project is named after the process that runs it, and every container, network and
+ * volume it makes after the project, so a later run can tell what a run that died left behind.
+ */
+const edgeProjectName = /^(mend-preview-test-(\d+)-[0-9a-f]{8})[-_]/;
+
+interface EdgeLeftover {
+  readonly kind: "container" | "network" | "volume";
+  readonly name: string;
+  readonly project: string;
+  readonly owner: number;
+}
+
+const edgeLeftovers = (kind: EdgeLeftover["kind"]): ReadonlyArray<EdgeLeftover> => {
+  const listed = edgeDocker(
+    kind === "container"
+      ? ["ps", "--all", "--filter", "name=mend-preview-test-", "--format", "{{.Names}}"]
+      : [kind, "ls", "--filter", "name=mend-preview-test-", "--format", "{{.Name}}"],
+  );
+  return listed.stdout.split("\n").flatMap((name) => {
+    const match = edgeProjectName.exec(name);
+    return match?.[1] === undefined || match[2] === undefined
+      ? []
+      : [{ kind, name, project: match[1], owner: Number(match[2]) }];
+  });
+};
+
+/** Removes what `owned` claims, containers before the networks and volumes they hold; says what is left. */
+const removeEdgeLeftovers = (owned: (leftover: EdgeLeftover) => boolean): ReadonlyArray<string> => {
+  const kinds = ["container", "network", "volume"] as const;
+  for (const kind of kinds) {
+    const names = edgeLeftovers(kind)
+      .filter(owned)
+      .map((leftover) => leftover.name);
+    if (names.length > 0)
+      edgeDocker(kind === "container" ? ["rm", "--force", ...names] : [kind, "rm", ...names]);
+  }
+  return kinds.flatMap((kind) =>
+    edgeLeftovers(kind)
+      .filter(owned)
+      .map((leftover) => `${leftover.kind} ${leftover.name}`),
+  );
+};
+
+const running = (pid: number): boolean => {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+};
+
+const ipv4 = (dotted: string): number =>
+  dotted.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0);
+
+/**
+ * A /28 for the edge's network that no Docker network holds, in 172.16.0.0/16: outside the pools
+ * Docker draws every unnamed subnet from (172.17-31.0.0/16, then 192.168.0.0/16 in /20s), so
+ * neither this project's own default network nor one another run makes meanwhile can land on it.
+ */
+const freeEdgeSubnet = (): string => {
+  const ids = edgeDocker(["network", "ls", "--quiet"])
+    .stdout.split("\n")
+    .filter((id) => id !== "");
+  const held = edgeDocker([
+    "network",
+    "inspect",
+    "--format",
+    "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
+    ...ids,
+  ])
+    .stdout.split(/\s+/)
+    .flatMap((subnet) => {
+      const [dotted, bits] = subnet.split("/");
+      if (dotted === undefined || bits === undefined || !net.isIPv4(dotted)) return [];
+      const size = 2 ** (32 - Number(bits));
+      const first = Math.floor(ipv4(dotted) / size) * size;
+      return [{ first, last: first + size - 1 }];
+    });
+  const base = 172 * 2 ** 24 + 16 * 2 ** 16;
+  const free = Array.from({ length: 4096 }, (_, index) => base + 16 * index).filter((first) =>
+    held.every((range) => range.last < first || range.first > first + 15),
+  );
+  const first = free[randomInt(free.length)];
+  if (first === undefined) throw new Error("Docker holds every /28 of 172.16.0.0/16");
+  return `172.16.${Math.floor((first - base) / 256)}.${(first - base) % 256}/28`;
+};
+
+let sweptEdges = false;
+
 const realEdge = () => {
-  const project = `mend-preview-test-${randomBytes(4).toString("hex")}`;
+  if (!sweptEdges) {
+    sweptEdges = true;
+    // A run killed mid-test never reached its clean-up, and every Compose network on this machine
+    // takes one of the 31 subnets Docker's default pools hold.
+    removeEdgeLeftovers((leftover) => !running(leftover.owner));
+  }
+  const project = `mend-preview-test-${process.pid}-${randomBytes(4).toString("hex")}`;
+  // Passed, failed or timed out: the test leaves nothing in Docker, or fails saying what it left.
+  onTestFinished(() => {
+    const left = removeEdgeLeftovers((leftover) => leftover.project === project);
+    if (left.length > 0) throw new Error(`the real edge left ${left.join(", ")} in Docker`);
+  });
   const env = {
-    PATH: process.env["PATH"] ?? "",
-    HOME: process.env["HOME"] ?? "",
-    MEND_EDGE_SUBNET: `192.168.${randomInt(160, 250)}.${16 * randomInt(0, 16)}/28`,
+    ...edgeDaemon,
+    MEND_EDGE_SUBNET: freeEdgeSubnet(),
     MEND_EDGE_HOST: "mend.internal",
     // Compose resolves the whole project, so the volumes setup claims must exist: these, by name.
     MEND_STORE_VOLUME_NAME: `${project}-store`,
     MEND_CONTROL_VOLUME_NAME: `${project}-control`,
     MEND_GARAGE_VOLUME_NAME: `${project}-garage`,
   };
-  const claimed = [
+  const docker = (args: ReadonlyArray<string>) => edgeDocker(args, env);
+  for (const volume of [
     env.MEND_STORE_VOLUME_NAME,
     env.MEND_CONTROL_VOLUME_NAME,
     env.MEND_GARAGE_VOLUME_NAME,
-  ];
-  const docker = (args: ReadonlyArray<string>) =>
-    spawnSync("docker", [...args], { encoding: "utf8", env });
-  for (const volume of claimed) docker(["volume", "create", volume]);
+  ])
+    docker(["volume", "create", volume]);
   // Each generation's Compose files, as setup named them when it had the edge validate it.
   const files = new Map<string, ReadonlyArray<string>>();
-  let last: string | undefined;
   const compose = (directory: string, command: ReadonlyArray<string>) => {
     const named = files.get(directory);
     if (named === undefined) throw new Error(`setup never validated ${directory}`);
-    last = directory;
     return docker(["compose", "--project-name", project, ...named, ...command]);
   };
   return {
@@ -941,11 +1046,6 @@ const realEdge = () => {
       files.set(directory, args.slice(named + 2, args.indexOf("run")));
       const result = docker([...args.slice(0, named + 1), project, ...args.slice(named + 2)]);
       return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-    },
-    cleanUp: () => {
-      docker(["rm", "-f", `${project}-edge-served`]);
-      if (last !== undefined) compose(last, ["down", "-v"]);
-      docker(["volume", "rm", ...claimed]);
     },
   };
 };
@@ -3681,31 +3781,27 @@ describe("mend server setup", () => {
     "the edge's own container loads setup's copy of a key only its owner can read",
     async () => {
       const edge = realEdge();
-      try {
-        const { configDir, files } = await servingPreviews("preview-real-key", {
-          edgeValidation: edge.validate,
-        });
-        const source = fs.statSync(files.key);
-        expect(source.mode & 0o777).toBe(0o600);
-        expect(source.uid).not.toBe(0);
-        const validated = edge.compose(activeDirectory(configDir), [
-          "run",
-          "--rm",
-          "--no-deps",
-          "-T",
-          "edge",
-          "caddy",
-          "validate",
-          "--config",
-          "/etc/caddy/Caddyfile",
-          "--adapter",
-          "caddyfile",
-        ]);
-        expect(validated.stderr).not.toContain("permission denied");
-        expect(validated.status).toBe(0);
-      } finally {
-        edge.cleanUp();
-      }
+      const { configDir, files } = await servingPreviews("preview-real-key", {
+        edgeValidation: edge.validate,
+      });
+      const source = fs.statSync(files.key);
+      expect(source.mode & 0o777).toBe(0o600);
+      expect(source.uid).not.toBe(0);
+      const validated = edge.compose(activeDirectory(configDir), [
+        "run",
+        "--rm",
+        "--no-deps",
+        "-T",
+        "edge",
+        "caddy",
+        "validate",
+        "--config",
+        "/etc/caddy/Caddyfile",
+        "--adapter",
+        "caddyfile",
+      ]);
+      expect(validated.stderr).not.toContain("permission denied");
+      expect(validated.status).toBe(0);
     },
     120_000,
   );
@@ -3714,64 +3810,53 @@ describe("mend server setup", () => {
     "after a renewal in place and setup again, the edge Compose recreates serves the new certificate",
     async () => {
       const edge = realEdge();
-      try {
-        const { configDir, files, runtime } = await servingPreviews("preview-real-renewal", {
-          edgeValidation: edge.validate,
-        });
-        const before = activeDirectory(configDir);
-        const renewed = renew(files);
-        expect(await serverCommand(["setup", "--yes"], runtime)).toEqual({ _tag: "ok" });
-        const after = activeDirectory(configDir);
-        const hash = (directory: string) =>
-          edge.compose(directory, ["config", "--hash", "edge"]).stdout.trim();
-        // What Compose compares to decide whether `up` recreates the running edge.
-        expect(hash(after)).not.toBe(hash(before));
-        const served = async (directory: string) => {
-          const name = `${edge.project}-edge-served`;
-          edge.docker(["rm", "-f", name]);
-          const started = edge.compose(directory, [
-            "run",
-            "-d",
-            "--no-deps",
-            "--name",
+      const { configDir, files, runtime } = await servingPreviews("preview-real-renewal", {
+        edgeValidation: edge.validate,
+      });
+      const before = activeDirectory(configDir);
+      const renewed = renew(files);
+      expect(await serverCommand(["setup", "--yes"], runtime)).toEqual({ _tag: "ok" });
+      const after = activeDirectory(configDir);
+      const hash = (directory: string) =>
+        edge.compose(directory, ["config", "--hash", "edge"]).stdout.trim();
+      // What Compose compares to decide whether `up` recreates the running edge.
+      expect(hash(after)).not.toBe(hash(before));
+      const served = async (directory: string) => {
+        const name = `${edge.project}-edge-served`;
+        edge.docker(["rm", "-f", name]);
+        const started = edge.compose(directory, ["run", "-d", "--no-deps", "--name", name, "edge"]);
+        expect(started.status, started.stderr).toBe(0);
+        const address = edge
+          .docker([
+            "inspect",
+            "-f",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
             name,
-            "edge",
-          ]);
-          expect(started.status, started.stderr).toBe(0);
-          const address = edge
-            .docker([
-              "inspect",
-              "-f",
-              "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-              name,
-            ])
-            .stdout.trim();
-          for (let attempt = 0; attempt < 40; attempt += 1) {
-            const fingerprint = await new Promise<string | null>((resolve) => {
-              const socket = tls.connect({
-                host: address,
-                port: 443,
-                servername: "p1.previews.example.net",
-                rejectUnauthorized: false,
-              });
-              socket.setTimeout(1_000, () => socket.destroy());
-              socket.once("secureConnect", () => {
-                resolve(socket.getPeerX509Certificate()?.fingerprint256 ?? null);
-                socket.end();
-              });
-              socket.once("error", () => resolve(null));
-              socket.once("close", () => resolve(null));
+          ])
+          .stdout.trim();
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const fingerprint = await new Promise<string | null>((resolve) => {
+            const socket = tls.connect({
+              host: address,
+              port: 443,
+              servername: "p1.previews.example.net",
+              rejectUnauthorized: false,
             });
-            if (fingerprint !== null) return fingerprint;
-            await new Promise((done) => setTimeout(done, 250));
-          }
-          return null;
-        };
-        expect(await served(after)).toBe(new X509Certificate(renewed).fingerprint256);
-        expect(await served(before)).not.toBe(new X509Certificate(renewed).fingerprint256);
-      } finally {
-        edge.cleanUp();
-      }
+            socket.setTimeout(1_000, () => socket.destroy());
+            socket.once("secureConnect", () => {
+              resolve(socket.getPeerX509Certificate()?.fingerprint256 ?? null);
+              socket.end();
+            });
+            socket.once("error", () => resolve(null));
+            socket.once("close", () => resolve(null));
+          });
+          if (fingerprint !== null) return fingerprint;
+          await new Promise((done) => setTimeout(done, 250));
+        }
+        return null;
+      };
+      expect(await served(after)).toBe(new X509Certificate(renewed).fingerprint256);
+      expect(await served(before)).not.toBe(new X509Certificate(renewed).fingerprint256);
     },
     180_000,
   );
