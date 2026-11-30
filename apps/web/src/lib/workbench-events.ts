@@ -36,8 +36,9 @@ export interface WorkbenchStreamMember {
   /** After a `resync` (a reconnect, or pointers the server lost): what was missed, re-read once. */
   readonly reconnected: () => void;
   /**
-   * A first connection is subscribed (`opened`): what was read before `askedAt`, when the stream
-   * was asked for, may have missed a change meanwhile and is re-read once. Nothing read after is.
+   * A later first connection is subscribed (`opened`): what was read before `askedAt`, when the
+   * stream was asked for, may have missed a change meanwhile and is re-read once. Nothing read
+   * after is, and nothing on the tab's first stream, which opens with the page's own reads.
    */
   readonly opened: (askedAt: number) => void;
   readonly onEvent: ((event: WorkbenchEventDto) => void) | undefined;
@@ -87,6 +88,9 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   let lastEventId: string | undefined;
   let subscribedBefore = false;
   let askedAt = 0;
+  // The tab's first stream opens with the page, whose loaders read just before it: re-reading
+  // them on `opened` read every list twice as the page opened. Only a later stream re-reads.
+  let streamsOpened = 0;
   let stopFocus: (() => void) | null = null;
 
   const stop = () => {
@@ -106,7 +110,8 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
     const [first] = members;
     // Says only that the stream is live; nothing a page listens for.
     if (event.type === "opened") {
-      liveUpdate(() => first?.opened(askedAt));
+      streamsOpened += 1;
+      if (streamsOpened > 1) liveUpdate(() => first?.opened(askedAt));
       return;
     }
     // What an event reads, and the refetches it starts, are a trace of their own (SLNT-1408).

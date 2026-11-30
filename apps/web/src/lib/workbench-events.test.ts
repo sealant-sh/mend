@@ -101,16 +101,30 @@ const member = (log: Array<string>, name: string): WorkbenchStreamMember => ({
 const ACCESS: WorkbenchEventDto = { type: "user", userId: "carol", facet: "access" };
 
 describe("the tab's one event stream", () => {
-  it("re-reads, once it is subscribed, only what was read before it was asked for", () => {
-    const { stream, sources, advance } = world();
+  it("re-reads nothing when the tab's first stream opens, its page having just read", () => {
+    const { stream, sources } = world();
     const log: Array<string> = [];
+    stream.join(member(log, "shell"));
+    stream.join(member(log, "page"));
+    sources[0]?.say({ type: "opened" }, "1");
+    expect(log).toEqual([]);
+  });
+
+  it("re-reads what was read before a later stream was asked for, once it is subscribed", () => {
+    const { stream, sources, advance, elapse } = world();
+    const log: Array<string> = [];
+    const leave = stream.join(member(log, "shell"));
+    sources[0]?.say({ type: "opened" }, "1");
+    leave();
+    elapse();
+    expect(sources[0]?.closed).toBe(true);
     advance(500);
     stream.join(member(log, "shell"));
     stream.join(member(log, "page"));
     advance(40);
-    sources[0]?.say({ type: "opened" }, "1");
+    sources[1]?.say({ type: "opened" }, "1");
     // The first member re-reads, from the time the stream was asked for; no page hears it.
-    expect(log).toEqual(["opened:shell:500"]);
+    expect(log).toEqual([`opened:shell:${LINGER_MS + 500}`]);
   });
 
   it("is one connection for the shell and the page, re-reading once per event and telling each", () => {
