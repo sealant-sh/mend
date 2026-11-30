@@ -300,7 +300,16 @@
 # recovery.ts's leftover check in resume (still void). No hot-pool, claim, retire, drain, discard or
 # session-process call is added, removed or reordered, and no value any action reads changes, so no
 # action changes. Full tlx run at ac62fbd252: every row as expected (`code` 129,386,795 states).
-sync ac62fbd252aa0ad9ec595bce08203e690ae5a20d
+# 1cdf9c842569aab0d5e13907c735973dc8dc749a (ypanagidis/h3-m3-cleanup-ownership, audit A23) runs launch cleanup on every exit, not
+# typed failures only: launchSession's refuseWorkspaceRepositories drain (ADrop) also runs on a
+# defect, at the same point and with the same keepWorktree drain; the PTY opened before the process
+# row is closed on any end before that row (untilRecorded), and a co-located executor no row names
+# is stopped then (abandonAfter, no discardUnsaved; a claimed standby or a capture-mode executor the
+# row names is left for the next start). hotWorkspaces.remove for a co-located adopted standby keeps
+# its order. recovery.ts marks a forward failed on a defect too. No hot-pool, claim, retire, drain,
+# discard or session-process call is added, removed or reordered, so no action changes. Full tlx
+# run at 1cdf9c8425: every row as expected (`code` 129,386,795 states).
+sync 1cdf9c842569aab0d5e13907c735973dc8dc749a
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
