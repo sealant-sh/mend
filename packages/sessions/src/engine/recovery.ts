@@ -3389,7 +3389,11 @@ const build = Effect.gen(function* () {
       }).pipe(
         asSealantUser(session.ownerUserId),
         Effect.catch(() => Effect.void),
-        Effect.catchDefect(() => Effect.void),
+        Effect.catchDefect((defect) =>
+          Effect.logWarning("session engine: leftover workspace check died").pipe(
+            Effect.annotateLogs({ sessionId: session.id, workspaceId, defect: String(defect) }),
+          ),
+        ),
         // One trace per leftover, linked to the boot pass that found it.
         inOwnTrace("mend.workspace.check_leftover", {
           attributes: { "mend.session_id": session.id, "sealant.workspace_id": workspaceId },

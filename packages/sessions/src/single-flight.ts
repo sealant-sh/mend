@@ -37,6 +37,9 @@ export const makeSingleFlight = <A, E, T = null>(): SingleFlight<A, E, T> => {
       }
       const done = yield* Deferred.make<A, E>();
       inFlight.set(key, { tag, done });
+      // Detached on purpose: the work outlives a caller that gives up, and its whole exit,
+      // failure and defect included, lands in `done`, which every caller awaits. It cannot fail
+      // on its own (`Effect.exit`), so nothing is lost when the caller that started it is gone.
       yield* Effect.forkDetach(
         work.pipe(
           Effect.exit,

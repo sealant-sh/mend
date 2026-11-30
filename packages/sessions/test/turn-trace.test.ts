@@ -1,5 +1,5 @@
 import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
-import { Effect, Layer, Option, Tracer } from "effect";
+import { Effect, Layer, Logger, Option, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeTurnTraces } from "../src/turn-trace.ts";
@@ -112,4 +112,31 @@ describe("a turn's trace", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  effectIt.effect("says so when the run span's timer fails, which nobody joins", () => {
+    const warnings: Array<string> = [];
+    const captureLogs = Logger.layer([
+      Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn")
+          warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+      }),
+    ]);
+    // A span that cannot end: the timer's `endRun` throws.
+    const brokenTracer = Tracer.make({
+      span(options) {
+        const span = Tracer.nativeTracer.span(options);
+        span.end = () => {
+          throw new Error("exporter bug");
+        };
+        return span;
+      },
+    });
+    const traces = makeTurnTraces((_id: string) => Effect.succeed(null));
+    return Effect.gen(function* () {
+      yield* traces.begin(turn, "codex-turn-1");
+      yield* TestClock.adjust("10 minutes");
+      yield* Effect.yieldNow;
+      expect(warnings).toEqual(["turn trace: the run span's timer failed"]);
+    }).pipe(Effect.provide(Layer.merge(Layer.succeed(Tracer.Tracer, brokenTracer), captureLogs)));
+  });
 });
