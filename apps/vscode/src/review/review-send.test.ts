@@ -998,7 +998,8 @@ describe("Retry delivery of a review another window retried, then left sending a
       }
       return deliver(...args);
     };
-    const { store } = await window(keptIn(directory), mend, sessionReads("change-1"));
+    const kept = keptIn(directory);
+    const { store } = await window(kept, mend, sessionReads("change-1"));
     await store.comment(onLine(3, "Use the shared limiter"));
     const composed = store.compose();
     if (composed === null) throw new Error("nothing composed");
@@ -1009,6 +1010,10 @@ describe("Retry delivery of a review another window retried, then left sending a
     );
     const target = store.retryTarget();
     if (target === null) throw new Error("no Retry delivery offered");
+    // The drive keeps the send failed before it gives its lease back, and no other window can
+    // retry it while this one holds the lease.
+    await vi.waitFor(() => expect(kept.drives(target.place, target.key)).toBe(false), SETTLE);
+    expect(await keptIn(directory).drivenFor(target.place, target.key)).toBeNull();
     // Another window's Retry kept it sending, and that window closed before Mend answered.
     await keptIn(directory).update(target.place, (review) => ({
       ...review,
