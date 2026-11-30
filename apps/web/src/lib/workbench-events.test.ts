@@ -55,6 +55,7 @@ const world = () => {
       focusCallbacks.push(run);
       return () => void focusListeners.delete(run);
     },
+    now: () => clock,
   });
   const advance = (ms: number) => {
     const until = clock + ms;
@@ -93,12 +94,25 @@ const RESYNC: WorkbenchEventDto = { type: "resync" };
 const member = (log: Array<string>, name: string): WorkbenchStreamMember => ({
   apply: (event) => void log.push(`apply:${name}:${event.type}`),
   reconnected: () => void log.push(`reconnected:${name}`),
+  opened: (askedAt) => void log.push(`opened:${name}:${askedAt}`),
   onEvent: (event) => void log.push(`event:${name}:${event.type}`),
 });
 
 const ACCESS: WorkbenchEventDto = { type: "user", userId: "carol", facet: "access" };
 
 describe("the tab's one event stream", () => {
+  it("re-reads, once it is subscribed, only what was read before it was asked for", () => {
+    const { stream, sources, advance } = world();
+    const log: Array<string> = [];
+    advance(500);
+    stream.join(member(log, "shell"));
+    stream.join(member(log, "page"));
+    advance(40);
+    sources[0]?.say({ type: "opened" }, "1");
+    // The first member re-reads, from the time the stream was asked for; no page hears it.
+    expect(log).toEqual(["opened:shell:500"]);
+  });
+
   it("is one connection for the shell and the page, re-reading once per event and telling each", () => {
     const { stream, sources } = world();
     const log: Array<string> = [];
@@ -116,6 +130,7 @@ describe("the tab's one event stream", () => {
     stream.join({
       apply: (event) => void heard.push(event),
       reconnected: () => {},
+      opened: () => {},
       onEvent: undefined,
     });
     sources[0]?.say(ACCESS);

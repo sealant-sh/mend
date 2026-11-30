@@ -76,6 +76,7 @@ import { Cause, DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
+import { ConversationStorageError, failTransientStorage } from "../errors.ts";
 import { notifyEvent } from "../events.ts";
 import {
   worktrees,
@@ -218,6 +219,12 @@ export interface UpsertAgentItemInput extends AgentEventItem {
   /** Native pipe output position; repeated positions are replay and do not move the item cursor. */
   readonly providerOutputSeq: bigint;
   readonly providerEventIndex: number;
+  /**
+   * The output this item was rebuilt from lost a stretch of its start (the journal no longer
+   * held it), so its text may lack what came before the gap. A row's text is then kept unless
+   * the new text extends it.
+   */
+  readonly afterSkippedOutput?: boolean;
 }
 
 /** One PTY-era turn reconstructed from the native transcript, ready to land as history. */
@@ -630,7 +637,13 @@ export class AgentConversationRepo extends Context.Service<
       /** Why a turn on a login with an endpoint could not connect; null or absent otherwise. */
       unreachable?: UnreachableCause | null,
     ) => Effect.Effect<AgentTurn | null>;
-    readonly upsertItem: (input: UpsertAgentItemInput) => Effect.Effect<AgentItem>;
+    /**
+     * Fails with `ConversationStorageError` only when storage could not take the write for a
+     * reason that passes; any other failure is a defect.
+     */
+    readonly upsertItem: (
+      input: UpsertAgentItemInput,
+    ) => Effect.Effect<AgentItem, ConversationStorageError>;
     readonly listItems: (
       sessionId: SessionId,
       after: number,
@@ -2552,6 +2565,11 @@ export const AgentConversationRepoLive: Layer.Layer<
             }
             const nextSequence = yield* nextAgentItemSeq(tx, input.sessionId);
             if (existing !== undefined) {
+              // A rebuild that started after a gap in the output has only the item's tail.
+              const keepsText =
+                input.afterSkippedOutput === true &&
+                existing.text !== null &&
+                !(input.text ?? "").startsWith(existing.text);
               const [updated] = yield* tx
                 .update(agentItems)
                 .set({
@@ -2563,7 +2581,7 @@ export const AgentConversationRepoLive: Layer.Layer<
                   kind: input.kind,
                   status: input.status,
                   title: input.title,
-                  text: input.text,
+                  text: keepsText ? existing.text : input.text,
                   data: input.data,
                   updatedAt: yield* DateTime.nowAsDate,
                 })
@@ -2598,7 +2616,7 @@ export const AgentConversationRepoLive: Layer.Layer<
             return toItem(created);
           }),
         )
-        .pipe(Effect.orDie);
+        .pipe(failTransientStorage("upsertItem"));
       yield* notify(input.sessionId);
       return item;
     });

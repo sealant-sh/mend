@@ -106,6 +106,8 @@ const firstEvent = <T extends AgentEvent["_tag"]>(events: Stream.Stream<AgentEve
     Stream.runHead,
   );
 
+const encode = (text: string) => new TextEncoder().encode(text);
+
 describe("NDJSON framing", () => {
   it("preserves split JSON lines and split UTF-8 code points", () => {
     const decoder = createNdjsonDecoder();
@@ -118,6 +120,39 @@ describe("NDJSON framing", () => {
     expect(decoder.push(bytes.slice(bytes.length - 2))).toEqual(['{"n":2}']);
     expect(decoder.atLineBoundary()).toBe(true);
     expect(decoder.finish()).toEqual([]);
+  });
+
+  it("decodes a stream the same however it is split into frames", () => {
+    const text = '{"text":"héllo 🌍 wörld"}\r\n\n{"n":2}\n{"tail":"ü"}';
+    const bytes = new TextEncoder().encode(text);
+    const expected = ['{"text":"héllo 🌍 wörld"}', '{"n":2}', '{"tail":"ü"}'];
+    for (const size of [1, 2, 3, 5, 7, bytes.length]) {
+      const decoder = createNdjsonDecoder();
+      const lines: Array<string> = [];
+      for (let start = 0; start < bytes.length; start += size) {
+        lines.push(...decoder.push(bytes.slice(start, start + size)));
+      }
+      lines.push(...decoder.finish());
+      expect(lines).toEqual(expected);
+      expect(decoder.takeDropped()).toEqual([]);
+    }
+  });
+
+  it("drops a line over the cap and decodes the line after its newline", () => {
+    const decoder = createNdjsonDecoder({ maxLineBytes: 16 });
+    expect(decoder.push(encode('{"ok":1}\n{"big":"'))).toEqual(['{"ok":1}']);
+    // The runaway line keeps growing across frames without being kept.
+    for (let frame = 0; frame < 100; frame++)
+      expect(decoder.push(encode("x".repeat(64)))).toEqual([]);
+    expect(decoder.push(encode('"}\n{"next":2}\n'))).toEqual(['{"next":2}']);
+    expect(decoder.takeDropped()).toEqual([8 + 100 * 64 + 2]);
+    expect(decoder.takeDropped()).toEqual([]);
+    // A line exactly at the cap is kept.
+    expect(decoder.push(encode(`${"y".repeat(16)}\n`))).toEqual(["y".repeat(16)]);
+    // An oversized line that arrives in one frame is dropped too.
+    expect(decoder.push(encode(`${"z".repeat(17)}\n{"after":3}\n`))).toEqual(['{"after":3}']);
+    expect(decoder.takeDropped()).toEqual([17]);
+    expect(decoder.atLineBoundary()).toBe(true);
   });
 });
 

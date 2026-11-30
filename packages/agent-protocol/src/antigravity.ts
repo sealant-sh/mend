@@ -12,7 +12,7 @@ import type {
 import { Data, Deferred, Effect, PubSub, Schema, Stream } from "effect";
 
 import { withoutEndpoint } from "./endpoint-words.ts";
-import { createNdjsonDecoder } from "./ndjson.ts";
+import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
 import { readOutput } from "./output-reader.ts";
 import {
   AgentProtocolError,
@@ -779,6 +779,7 @@ export const AntigravityAdapter: AgentAdapter = {
 
       const handleBytes = (bytes: Uint8Array): Effect.Effect<void, AgentProtocolError> =>
         Effect.forEach(decoder.push(bytes), handleLine, { discard: true }).pipe(
+          Effect.andThen(logDroppedNdjsonLines(decoder, "Antigravity")),
           Effect.andThen(
             decoder.atLineBoundary() && transport.acknowledgeOutput !== undefined
               ? transport.acknowledgeOutput()

@@ -290,6 +290,48 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
     );
   });
 
+  it("keeps an item's stored text when output that skipped records rebuilds only its tail", async () => {
+    const texts = await withConversation(
+      Effect.gen(function* () {
+        const conversation = yield* AgentConversationRepo;
+        const sessionId = SessionId.make("sess-codex");
+        const processId = SessionProcessId.make("p-codex-1");
+        const turn = yield* conversation.submitTurn(sessionId, processId, "tell me", "user-1");
+        yield* sendNext(sessionId, processId, "provider-turn-skipped");
+        const write = (
+          providerItemId: string,
+          providerOutputSeq: bigint,
+          text: string,
+          afterSkippedOutput: boolean,
+        ) =>
+          conversation.upsertItem({
+            sessionId,
+            processId,
+            turnId: turn.id,
+            providerItemId,
+            providerTurnId: "provider-turn-skipped",
+            providerOutputSeq,
+            providerEventIndex: 0,
+            kind: "assistant-message",
+            status: "in-progress",
+            title: null,
+            text,
+            data: null,
+            afterSkippedOutput,
+          });
+        const stored = yield* write("item-before-gap", 10n, "Hello, wor", false);
+        // The journal dropped records 0..19: the rebuilt item holds only what came after them.
+        const shorter = yield* write("item-before-gap", 21n, "wor", true);
+        const longerTail = yield* write("item-before-gap", 22n, "world, and a longer tail", true);
+        // A snapshot that carries the whole text still lands.
+        const whole = yield* write("item-before-gap", 23n, "Hello, world", true);
+        const after = yield* write("item-after-gap", 24n, "New", true);
+        return [stored.text, shorter.text, longerTail.text, whole.text, after.text];
+      }),
+    );
+    expect(texts).toEqual(["Hello, wor", "Hello, wor", "Hello, wor", "Hello, world", "New"]);
+  });
+
   it("preserves item id and seq through repository replay and cursor pagination", async () => {
     const result = await withConversation(
       Effect.gen(function* () {

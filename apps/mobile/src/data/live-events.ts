@@ -11,10 +11,14 @@ import type { Machine } from "@/data/machine";
  * through the API.
  */
 
-/** One re-read: every query under `queryKey`, or only that query when `exact`. */
+/**
+ * One re-read: every query under `queryKey`, or only that query when `exact`; with `readBefore`,
+ * only those last read before then (milliseconds since the epoch, as `dataUpdatedAt` counts).
+ */
 export interface Invalidation {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
+  readonly readBefore?: number;
 }
 
 const sessionQueries = (sessionId: string): Invalidation => ({ queryKey: ["session", sessionId] });
@@ -34,9 +38,14 @@ const changeQueries = (changeId: string): ReadonlyArray<Invalidation> =>
  * The queries one event can have staled. `session-progress` names nothing but the session's
  * record: it comes per line while an agent works. A conversation's items (`agent-conversation`)
  * move its conversation alone, not the session's detail. A `resync` (the stream came back, or
- * the server lost pointers) re-reads everything shown.
+ * the server lost pointers) re-reads everything shown. `opened` (the stream is subscribed)
+ * re-reads what was read before it was asked for, at `askedAt`: a cache kept from the last launch,
+ * or read while no stream was open, may have missed a change meanwhile.
  */
-export const invalidationsFor = (event: MendEvent): ReadonlyArray<Invalidation> => {
+export const invalidationsFor = (
+  event: MendEvent,
+  askedAt: number,
+): ReadonlyArray<Invalidation> => {
   switch (event.type) {
     case "project":
       return [{ queryKey: ["projects"] }, ...projectQueries(event.projectId)];
@@ -78,6 +87,8 @@ export const invalidationsFor = (event: MendEvent): ReadonlyArray<Invalidation> 
       ];
     case "resync":
       return [{ queryKey: [] }];
+    case "opened":
+      return [{ queryKey: [], readBefore: askedAt }];
     default:
       return [];
   }
@@ -109,8 +120,17 @@ const gathered = (client: QueryClient, settleMs: number) => {
     timer = null;
     const due = [...pending.values()];
     pending.clear();
-    for (const invalidation of due)
-      void client.invalidateQueries(invalidation, { cancelRefetch: false });
+    for (const { readBefore, ...invalidation } of due)
+      void client.invalidateQueries(
+        readBefore === undefined
+          ? invalidation
+          : {
+              ...invalidation,
+              predicate: (query) =>
+                query.state.dataUpdatedAt > 0 && query.state.dataUpdatedAt < readBefore,
+            },
+        { cancelRefetch: false },
+      );
   };
   return {
     add: (invalidations: ReadonlyArray<Invalidation>) => {
@@ -141,8 +161,9 @@ export const followMachineEvents = (machine: Machine, client: QueryClient): (() 
       : event.type === "agent-conversation" && isFollowed(event.sessionId)
         ? later
         : soon;
+  const askedAt = Date.now();
   const stop = machine.subscribe("/events", MendEvent, (event) =>
-    bucketOf(event).add(invalidationsFor(event)),
+    bucketOf(event).add(invalidationsFor(event, askedAt)),
   );
   return () => {
     stop();

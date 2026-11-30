@@ -68,6 +68,16 @@ export const makeRefreshLoop = (
       );
     });
     const loadLock = Semaphore.makeUnsafe(1);
+    /**
+     * Full reads started, and how many had when the event stream now open was asked for: a read
+     * that started before may have missed a change made before the stream was subscribed.
+     */
+    let fullReads = 0;
+    let fullReadsBeforeAsk = 0;
+    const readAll = Effect.suspend(() => {
+      fullReads += 1;
+      return refreshAll;
+    });
     /** The first full read, made once by whoever needs it first; a failure is theirs to see. */
     const ensureLoaded = loadLock.withPermits(1)(
       Effect.suspend(() =>
@@ -75,7 +85,7 @@ export const makeRefreshLoop = (
           ? Effect.fail(new MendDeviceRefused({ operation: "every paired device" }))
           : cells.loaded
             ? Effect.void
-            : refreshAll.pipe(Effect.tap(() => markLoaded)),
+            : readAll.pipe(Effect.tap(() => markLoaded)),
       ),
     );
     /**
@@ -105,7 +115,7 @@ export const makeRefreshLoop = (
       isRefreshKey(key) ? refreshOf(key).pipe(inOwnTrace(refreshSpanOf(key))) : Effect.void;
     const refreshOf = (key: string): Effect.Effect<void, HubReadError> => {
       if (key === "all") {
-        return loadLock.withPermits(1)(refreshAll.pipe(Effect.tap(() => markLoaded)));
+        return loadLock.withPermits(1)(readAll.pipe(Effect.tap(() => markLoaded)));
       }
       if (key.startsWith("project:")) return refreshProject(key.slice("project:".length));
       if (key.startsWith("conversation:")) {
@@ -161,6 +171,11 @@ export const makeRefreshLoop = (
       if (pointer.type === "user" && pointer.facet === "accounts") {
         return providerSignals.publish(["accounts"]);
       }
+      // The stream is subscribed: a full read that started before it was asked for is made again.
+      // A hub's first stream opens before its first read, so that read is never made twice.
+      if (pointer.type === "opened") {
+        return fullReadsBeforeAsk > 0 ? requestRefresh("all") : Effect.void;
+      }
       // The stream came back, or Mend dropped pointers: the logins may have moved too.
       if (pointer.type === "resync") {
         return requestRefresh("all").pipe(
@@ -198,6 +213,7 @@ export const makeRefreshLoop = (
           yield* providerSignals.publish(["accounts"]);
         }
         const startedAt = yield* Clock.currentTimeMillis;
+        fullReadsBeforeAsk = fullReads;
         yield* asPerson((token) => mend.events(token).pipe(Stream.runForEach(onPointer))).pipe(
           Effect.catch((error) =>
             Effect.logWarning("t3 gateway lost Mend's event stream", { cause: error.message }),

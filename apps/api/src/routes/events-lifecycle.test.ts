@@ -51,16 +51,17 @@ const openStreams = (on: TenancyApi, user: "alice" | "bob" | "carol") =>
   on.openConnections(user, "event-stream");
 
 describe("the event stream lifecycle", () => {
-  it("numbers each frame from 1, and opens a reconnect with a resync", async () => {
+  it("numbers each frame from 1, opens a first connection with opened and a reconnect with a resync", async () => {
     api = await createTenancyApi();
-    // A first connection: its client reads everything as it opens, so no resync.
+    // A first connection hears it is subscribed, and no resync: its client re-reads only what it
+    // read before it asked for the stream.
     const alice = await api.events("alice");
-    expect(alice.opening).toBeNull();
+    expect(alice.opening).toBe(frame({ type: "opened" }));
     await api.notify(sessionEvent);
     await api.notify({ ...sessionEvent, type: "session-process" });
     expect(await arrives(alice)).toBe(frame(sessionEvent));
     expect(await arrives(alice)).toBe(frame({ ...sessionEvent, type: "session-process" }));
-    expect(alice.ids).toEqual(["1", "2"]);
+    expect(alice.ids).toEqual(["1", "2", "3"]);
     // A reconnect is a new stream that replays nothing: it says so first, and counts again.
     await alice.close();
     const again = await api.events("alice", { headers: { "last-event-id": "2" } });

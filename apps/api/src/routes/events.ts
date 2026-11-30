@@ -1,4 +1,4 @@
-import type { MendResync, MendResyncReason } from "@mend/api-contracts/events";
+import type { MendOpened, MendResync, MendResyncReason } from "@mend/api-contracts/events";
 import { Auth } from "@mend/auth";
 import { ProjectsRepo, type MendPointer, type SignIn, EventBus, type BusSignal } from "@mend/db";
 import { ProjectId } from "@mend/domain";
@@ -15,8 +15,14 @@ import { sseComment, sseFrame, sseResponse } from "./sse.ts";
 const resyncData = (reason: MendResyncReason) =>
   JSON.stringify({ type: "resync", reason } satisfies MendResync);
 
+const OPENED_DATA = JSON.stringify({ type: "opened" } satisfies MendOpened);
+
 /** What a stream hears: the bus, its own heartbeat, and its own opening. */
-type StreamSignal = BusSignal | { readonly kind: "tick" } | { readonly kind: "subscribed" };
+type StreamSignal =
+  | BusSignal
+  | { readonly kind: "tick" }
+  | { readonly kind: "subscribed" }
+  | { readonly kind: "opened" };
 
 /** What a stream sends: a numbered frame of `data`, or a comment. */
 type Outgoing = { readonly data: string } | { readonly comment: string };
@@ -224,6 +230,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
               return { comment: "ping" };
             }
             if (signal.kind === "subscribed") return { data: resyncData("subscribed") };
+            if (signal.kind === "opened") return { data: OPENED_DATA };
             if (signal.kind === "resync") {
               yield* refresh;
               return { data: resyncData(signal.reason) };
@@ -259,12 +266,16 @@ export const EventsRoutes = HttpRouter.use((router) =>
             if (Option.isNone(yield* auth.getSession(headers))) yield* end;
             const subscription = yield* bus.subscribe;
             // Subscribed first: whatever is published from here on reaches this stream. A
-            // reconnect (`Last-Event-ID`) is told it missed what came before; a first connection
-            // is not, since its client reads everything as it opens.
+            // reconnect (`Last-Event-ID`) is told it missed what came before. A first connection
+            // is told it is subscribed (`opened`), so its client re-reads only what it read before
+            // it asked for the stream.
             const live = Stream.fromSubscription(subscription);
-            return resuming
-              ? Stream.concat(Stream.succeed({ kind: "subscribed" } as const), live)
-              : live;
+            return Stream.concat(
+              Stream.succeed(
+                resuming ? ({ kind: "subscribed" } as const) : ({ kind: "opened" } as const),
+              ),
+              live,
+            );
           }).pipe(inOwnTrace("mend.page.open_updates", { origin })),
         );
         const ticks = Stream.fromSchedule(Schedule.spaced(VIEW_REFRESH)).pipe(

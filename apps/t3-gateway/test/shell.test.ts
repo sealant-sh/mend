@@ -186,6 +186,27 @@ describe("the shell", () => {
     ),
   );
 
+  it.live(
+    "reads everything once when it opens, though Mend says its first stream is subscribed",
+    () =>
+      withGateway((mend) =>
+        Effect.gen(function* () {
+          const { workbench } = mend;
+          workbench.addProject("project-1", "mend");
+          const { rpc } = yield* pairAndConnect(mend, "OPENED");
+          const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+          yield* shell.next(isKind("snapshot"));
+          yield* Effect.promise(() => workbench.waitForEventStream());
+          // Time for an `opened` that started a second full read to make it.
+          yield* Effect.sleep("300 millis");
+          const projectReads = workbench.calls.filter(
+            (call) => call.method === "GET" && call.path === "/api/projects",
+          );
+          assert.strictEqual(projectReads.length, 1);
+        }),
+      ),
+  );
+
   it.effect("reads everything again after Mend's stream drops", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

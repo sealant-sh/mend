@@ -16,6 +16,8 @@ import {
 import {
   AgentConversationRepo,
   AgentTurnNotFoundError,
+  ConversationStorageError,
+  isTransientStorageFailure,
   type AgentRequestAlreadyResolvedError,
   type AgentRequestNotFoundError,
   type DispatchClaim,
@@ -358,6 +360,8 @@ export interface RehydrateProtocolProcessInput extends AttachProtocolProcessInpu
 interface ProviderEventPosition {
   readonly outputSequence: bigint;
   readonly eventIndex: number;
+  /** The output skipped records before this event: its items may hold only their tail. */
+  readonly afterSkippedOutput: boolean;
 }
 
 type TurnCompleted = Extract<AgentEvent, { readonly _tag: "turn.completed" }>;
@@ -639,8 +643,26 @@ const AGAIN = "again" as const;
 const isSettled = (step: typeof SETTLED | typeof AGAIN): boolean => step === SETTLED;
 
 /**
- * Runs `attempt` again, a second apart, until it succeeds or the host stops it. For reads and
- * writes that must land once storage answers again.
+ * Whether an attempt failed only because storage was away (a lost connection, a deadlock, a
+ * timeout, a server restarting), so the same attempt can land later. A repo method that turns
+ * its SQL errors into defects still carries the SQL error, so this reads defects too. Anything
+ * else, a TypeError or a broken invariant, fails the same way every time.
+ */
+export const failedForStorage = (cause: Cause.Cause<unknown>): boolean =>
+  cause.reasons.length > 0 &&
+  cause.reasons.every((reason) =>
+    Cause.isFailReason(reason)
+      ? reason.error instanceof ConversationStorageError || isTransientStorageFailure(reason.error)
+      : Cause.isDieReason(reason)
+        ? isTransientStorageFailure(reason.defect)
+        : true,
+  ) &&
+  !Cause.hasInterruptsOnly(cause);
+
+/**
+ * Runs `attempt` again, a second apart, while it fails only because storage is away, so it
+ * lands once storage answers. Any other failure would fail the same way on every pass: it is
+ * logged as an error and returned at once, never retried.
  */
 const retried = <A>(
   attempt: Effect.Effect<A>,
@@ -652,14 +674,19 @@ const retried = <A>(
     Effect.tapError((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.void
-        : Effect.logWarning(warning).pipe(
-            Effect.annotateLogs({ ...about, failure: failureName(cause) }),
-          ),
+        : failedForStorage(cause)
+          ? Effect.logWarning(warning).pipe(
+              Effect.annotateLogs({ ...about, failure: failureName(cause) }),
+            )
+          : Effect.logError(`${warning} · not retried: it is not a storage failure`).pipe(
+              Effect.annotateLogs({
+                ...about,
+                failure: failureName(cause),
+                cause: Cause.pretty(cause),
+              }),
+            ),
     ),
-    Effect.retry({
-      schedule: Schedule.spaced("1 second"),
-      while: (cause) => !Cause.hasInterruptsOnly(cause),
-    }),
+    Effect.retry({ schedule: Schedule.spaced("1 second"), while: failedForStorage }),
     Effect.catch(Effect.failCause),
   );
 
@@ -1548,6 +1575,7 @@ export const ProtocolHostLive: Layer.Layer<
             turnId: turn.id,
             providerOutputSeq: position.outputSequence,
             providerEventIndex: position.eventIndex,
+            afterSkippedOutput: position.afterSkippedOutput,
           });
           yield* entry.live({
             type: item.status === "in-progress" ? "item.upsert" : "item.completed",
@@ -1687,12 +1715,36 @@ export const ProtocolHostLive: Layer.Layer<
       let currentOutputSequence = 0n;
       let projectedOutputSequence: bigint | null = null;
       let currentEventIndex = 0;
+      // The sequence the next record should carry. A record past it means the journal no longer
+      // held the records between (a cold prefix it dropped): the adapter rebuilds an item that
+      // began before the gap from its tail alone, which must not replace the fuller text stored.
+      let expectedSequence = 0n;
+      let skippedOutput = false;
       const output = attached.output.pipe(
         // One record per stream element, so the position mutation stays aligned with the
         // element being handled.
         Stream.rechunk(1),
+        Stream.tap((chunk) =>
+          chunk.sequence > expectedSequence && !skippedOutput
+            ? Effect.sync(() => {
+                skippedOutput = true;
+              }).pipe(
+                Effect.andThen(
+                  Effect.logWarning(
+                    "protocol host: the agent's output skipped records; items begun before the gap keep their stored text",
+                  ),
+                ),
+                Effect.annotateLogs({
+                  processId: input.process.id,
+                  expectedSequence: String(expectedSequence),
+                  firstSequence: String(chunk.sequence),
+                }),
+              )
+            : Effect.void,
+        ),
         Stream.map((chunk) => {
           currentOutputSequence = chunk.sequence;
+          if (chunk.sequence >= expectedSequence) expectedSequence = chunk.sequence + 1n;
           currentEventIndex = 0;
           return chunk.data;
         }),
@@ -1794,23 +1846,29 @@ export const ProtocolHostLive: Layer.Layer<
         return projectEvent(entry, pending.event, pending.position).pipe(
           Effect.sandbox,
           Effect.tapError((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.void
-              : Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
+            failedForStorage(cause)
+              ? Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
                   Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
-                ),
+                )
+              : Effect.void,
           ),
           Effect.retry({
             schedule: Schedule.spaced("1 second"),
-            while: (cause) => !Cause.hasInterruptsOnly(cause) && stillHosted(),
+            while: (cause) => failedForStorage(cause) && stillHosted(),
           }),
-          // Stopped or handed over meanwhile: whoever detached the process settles its turns.
           Effect.catch((cause) =>
             Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning(
-                  "protocol host: a streamed item was not saved before its process ended",
-                ).pipe(Effect.annotateLogs(about)),
+              ? Effect.interrupt
+              : failedForStorage(cause)
+                ? // Stopped or handed over meanwhile: whoever detached the process settles its turns.
+                  Effect.logWarning(
+                    "protocol host: a streamed item was not saved before its process ended",
+                  ).pipe(Effect.annotateLogs(about))
+                : // A failure storage did not cause fails this snapshot every time. It is dropped,
+                  // so the items behind it still land, and a later snapshot of the item may.
+                  Effect.logError(
+                    "protocol host: a streamed item was dropped: saving it failed, not for storage",
+                  ).pipe(Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) })),
           ),
         );
       };
@@ -1912,6 +1970,7 @@ export const ProtocolHostLive: Layer.Layer<
         const position = {
           outputSequence: currentOutputSequence,
           eventIndex: currentEventIndex,
+          afterSkippedOutput: skippedOutput,
         } satisfies ProviderEventPosition;
         currentEventIndex += 1;
         // Deltas are never stored: the whole-item update beside each one is. They go to whoever
@@ -1930,7 +1989,8 @@ export const ProtocolHostLive: Layer.Layer<
         const entry = activeEntry;
         // Requests, completions and other lifecycle events cannot overtake their items.
         return itemPermit.withPermits(1)(
-          drainItems(true).pipe(Effect.andThen(projectEvent(entry, event, position))),
+          // Only an item write fails typed, and items take the `queueItem` path above.
+          drainItems(true).pipe(Effect.andThen(Effect.orDie(projectEvent(entry, event, position)))),
         );
       };
       // Only Claude replays its controls; Codex acknowledges a steer on the wire.
@@ -2035,7 +2095,7 @@ export const ProtocolHostLive: Layer.Layer<
         const buffered = pendingEvents.splice(0);
         yield* Effect.forEach(
           buffered,
-          ({ event, position }) => projectEvent(entry, event, position),
+          ({ event, position }) => Effect.orDie(projectEvent(entry, event, position)),
           { discard: true },
         );
       }

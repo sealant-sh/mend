@@ -20,7 +20,7 @@ const at = { sessionId: "s1", projectId: "p1" } as const;
 
 describe("what a machine's event reads again on the phone", () => {
   it("re-reads the session and its project for a session event, its record and landings too", () => {
-    expect(invalidationsFor({ type: "session", ...at })).toEqual([
+    expect(invalidationsFor({ type: "session", ...at }, 0)).toEqual([
       { queryKey: ["session", "s1"] },
       { queryKey: ["transcript", "s1"] },
       { queryKey: ["session-landings", "s1"] },
@@ -29,29 +29,29 @@ describe("what a machine's event reads again on the phone", () => {
   });
 
   it("re-reads a conversation's items alone, and a record line its transcript alone", () => {
-    expect(invalidationsFor({ type: "agent-conversation", ...at })).toEqual([
+    expect(invalidationsFor({ type: "agent-conversation", ...at }, 0)).toEqual([
       { queryKey: ["session", "s1", "conversation"] },
     ]);
-    expect(invalidationsFor({ type: "session-progress", ...at, sequence: "4", line: "…" })).toEqual(
-      [{ queryKey: ["transcript", "s1"] }],
-    );
+    expect(
+      invalidationsFor({ type: "session-progress", ...at, sequence: "4", line: "…" }, 0),
+    ).toEqual([{ queryKey: ["transcript", "s1"] }]);
   });
 
   it("re-reads a change's screens but never opens its review again", () => {
-    const keys = invalidationsFor({
-      type: "session-change",
-      changeId: "c1",
-      worktreeId: "w1",
-      ...at,
-    }).map((each) => each.queryKey);
+    const keys = invalidationsFor(
+      { type: "session-change", changeId: "c1", worktreeId: "w1", ...at },
+      0,
+    ).map((each) => each.queryKey);
     expect(keys).toContainEqual(["change", "c1", "comments"]);
     expect(keys).toContainEqual(["change", "c1", "review-diff"]);
     expect(keys.some((key) => key[2] === "review-open")).toBe(false);
   });
 
   it("re-reads everything after a resync, and nothing for the retired queue", () => {
-    expect(invalidationsFor({ type: "resync", reason: "subscribed" })).toEqual([{ queryKey: [] }]);
-    expect(invalidationsFor({ type: "brief", changeId: "c1", issueId: "i1" })).toEqual([]);
+    expect(invalidationsFor({ type: "resync", reason: "subscribed" }, 0)).toEqual([
+      { queryKey: [] },
+    ]);
+    expect(invalidationsFor({ type: "brief", changeId: "c1", issueId: "i1" }, 0)).toEqual([]);
   });
 });
 
@@ -126,6 +126,23 @@ const decode = Schema.decodeUnknownSync(ConversationEvent);
 describe("the phone's event stream", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it("re-reads, once its stream is subscribed, only what it read before asking for it", async () => {
+    const { machine, say } = fakeMachine();
+    const client = new QueryClient();
+    // Kept from the last launch, before the stream was asked for.
+    client.setQueryData(["projects"], []);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const stop = followMachineEvents(machine, client);
+    await vi.advanceTimersByTimeAsync(20);
+    // Read while the stream opened: after it was asked for, so nothing it missed.
+    client.setQueryData(["project", "p1"], {});
+    say("/events", { type: "opened" });
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(client.getQueryState(["projects"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["project", "p1"])?.isInvalidated).toBe(false);
+    stop();
+  });
 
   it("gathers a burst of pointers into one read of each query, a busy record's more slowly", async () => {
     const { machine, say } = fakeMachine();

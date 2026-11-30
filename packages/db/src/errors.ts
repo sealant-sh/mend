@@ -1,4 +1,5 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { SqlError } from "effect/sql";
 
 export class IssueNotFoundError extends Schema.TaggedError<IssueNotFoundError>()(
   "IssueNotFoundError",
@@ -18,3 +19,71 @@ export class ReviewChangeBusyError extends Schema.TaggedError<ReviewChangeBusyEr
     lockTimeoutSeconds: Schema.Int,
   },
 ) {}
+
+/**
+ * Postgres SQLSTATEs that say the server, not the statement, failed: an admin or crash shutdown,
+ * a server not yet accepting connections, or one out of resources or connections. Effect's
+ * classifier leaves these `UnknownError`, not retryable, though the same statement succeeds once
+ * the server is back.
+ */
+const TRANSIENT_SQLSTATE = /^(57P0[1-3]|53\d{3}|58\d{3})$/;
+
+const sqlStateOf = (error: unknown): string | null => {
+  if (typeof error !== "object" || error === null || !("code" in error)) return null;
+  return typeof error.code === "string" ? error.code : null;
+};
+
+/**
+ * Whether `error`, or an error it wraps, is a storage failure that the same statement can get
+ * past later: a lost or refused connection, a deadlock, a serialization failure, a lock or
+ * statement timeout, or a server shutting down or out of resources. A syntax error, a constraint
+ * violation, or anything that is not a SQL error is deterministic and is not.
+ */
+export const isTransientStorageFailure = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  for (let current = error; typeof current === "object" && current !== null; ) {
+    if (seen.has(current)) return false;
+    seen.add(current);
+    if (SqlError.isSqlError(current)) {
+      if (current.isRetryable) return true;
+      const code = sqlStateOf(current.cause.cause);
+      return code !== null && TRANSIENT_SQLSTATE.test(code);
+    }
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+};
+
+/**
+ * Storage was unreachable or refused a write for a reason that passes (see
+ * `isTransientStorageFailure`): nothing was written, and the same write can be made again.
+ */
+export class ConversationStorageError extends Schema.TaggedError<ConversationStorageError>()(
+  "ConversationStorageError",
+  {
+    operation: Schema.String,
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+/**
+ * Keeps a transient storage failure in the typed channel as `ConversationStorageError` and turns
+ * every other failure into a defect, as `Effect.orDie` would.
+ */
+export const failTransientStorage =
+  (operation: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ConversationStorageError, R> =>
+    effect.pipe(
+      Effect.catch((error) =>
+        isTransientStorageFailure(error)
+          ? Effect.fail(
+              new ConversationStorageError({
+                operation,
+                message: error instanceof Error ? error.message : String(error),
+                cause: error,
+              }),
+            )
+          : Effect.die(error),
+      ),
+    );

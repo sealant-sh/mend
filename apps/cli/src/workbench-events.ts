@@ -35,6 +35,10 @@ export const eventFamilies = (event: MendEvent): ReadonlyArray<InvalidateFamily>
       return ["workbench", "review", "transcript"];
     case "agent-conversation":
       return ["workbench", "review"];
+    // The stream is subscribed. The dashboard asks for it before its first read, so nothing it
+    // holds was read before then; a later stream of its own reconnects with a `resync`.
+    case "opened":
+      return [];
     // A comment moves the review AND the dashboard's open-comment counts.
     case "session-change":
     case "review-comment":
