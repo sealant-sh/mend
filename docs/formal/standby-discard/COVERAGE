@@ -317,7 +317,13 @@
 # hot-pool, claim, retire, drain, discard, stop or session-process call is added, removed or
 # reordered, so no action changes. Full tlx run at 4f7305d029: every row as expected (`code`
 # 129,386,795 states, 222 s on four workers).
-sync 4f7305d029639bc45e2531f2290dbf2e7ad06348
+# 28e8360ad19d18dd02b1cc37b1fa21a47f0cb872 (ypanagidis/slnt-1445-attaching-to-a-session-from-the,
+# SLNT-1418) changes drains.ts only outside the covered functions: stopShell remembers the shell it
+# is closing until the row is recorded stopped, and the PTY watcher's endSeenProcess records an end
+# it sees for such a shell as stopped rather than exited. No hot-pool, claim, retire, drain,
+# discard, stop or session-process call is added, removed or reordered, so no action changes. Full
+# tlx run at 28e8360ad1: every row as expected (`code` 129,386,795 states, 240 s on four workers).
+sync 28e8360ad19d18dd02b1cc37b1fa21a47f0cb872
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
