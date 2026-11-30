@@ -649,6 +649,7 @@ jobs:
           .agents/skills/verify/scripts/fingerprint.test.mjs
           .agents/skills/verify/scripts/fixtures/claude-standin.test.mjs
           .agents/skills/verify/scripts/fixtures/claude-protocol-standin.test.mjs
+          .agents/skills/box-main-run/logins.test.mjs .agents/skills/box-main-run/refresher.test.mjs
       # The published tarball, installed from npm the way a person installs it: a CLI that packs
       # and installs but cannot start fails here (apps/cli/scripts/test-package.mjs).
       - name: Installed-CLI smoke from the packed tarball

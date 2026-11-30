@@ -30,6 +30,9 @@ observation.
 ````markdown
 **Main on check VMs · <commit:12> · <UTC date>**
 
+<Only when the Codex login expired during this run, or its refresh's run saved it unrefreshed: that
+one line first (SKILL.md, step 3 and step 6, item 3), with the times.>
+
 Full CI: run <link> (dispatched by this run, `formal=full`) on <commit:12>, <conclusion>, <n> min.
 
 - Jobs: <name · conclusion>, … (every job).
@@ -55,8 +58,9 @@ Check VMs:
 - Instant start: `start-session.new-web-instant-start`'s session read Starting for <s> s from the
   first send (51 to 57 s on 24 Nov, SLNT-1323), from its `result.txt`; or `still Starting at 3 min`;
   or why it was not measured.
-- Logins: Codex <refreshed on lane A at <UTC> · held | not due (expires <UTC>) · held>; Claude <…>.
-  While Claude's reads `invalid · refused`:
+- Logins: Codex <refreshed on lane A at <UTC> · held | not due (expires <UTC>) · held>, next refresh
+  on the run of <date> (window opens <UTC>), from `logins.mjs` after the save; Claude <…>. While
+  Claude's reads `invalid · refused`:
   `Claude refused by the provider, left so by the owner's choice (SLNT-1219)`, and nothing filed for
   it. Saved: `vm save` <UTC>, <sizes>. Next master: <version>, built <UTC>, or why not.
 - Free on lane A's `/`: <free before> → <free after>.

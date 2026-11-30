@@ -209,11 +209,37 @@ other copy holds: the first copy to refresh keeps the login and every other is s
 next refresh. So `vm save` holds each login against refresh in the saved data (a refresh claim of
 2999 the sweepers never take), and `refresher.sh lift` takes that claim off on lane A's copy alone.
 A copy another check boots in the day never refreshes; it runs on the access token the last save
-left, which for Codex lives 240 hours (measured 20 Nov) and is refreshed once it is within 24 hours
-of expiry, on the sweeper's hourly tick, the first 60 minutes after Mend starts. A Claude access
-token lives about 8 hours, so a copy booted more than 8 hours after a save holds an expired Claude
-token it cannot refresh (SLNT-1219). `node .agents/skills/box-main-run/logins.mjs` prints when each
-saved login expires, with times only.
+left, which for Codex lives 240 hours (measured 20 Nov). A Claude access token lives about 8 hours,
+so a copy booted more than 8 hours after a save holds an expired Claude token it cannot refresh
+(SLNT-1219). `node .agents/skills/box-main-run/logins.mjs` prints when each saved login expires,
+with times only.
+
+**When the Codex login is refreshed** (SLNT-1448). sealant's Codex sweeper refreshes a login only
+once its access token expires within 24 hours. That is a constant in sealant: no setting, and no
+call that refreshes sooner. It checks 60 minutes after its worker starts, then 60 minutes after each
+check ends. The worker runs inside the Mend container, so lane A's deploy (step 4) restarts it: its
+checks fall at the deploy's minute, every hour. 240 − 24 hours is exactly nine days, so a refresh at
+some clock minute opens the next window at that same minute nine nights later, which is lane A's
+first check that night. Left to chance, that check misses the window by seconds as often as it meets
+it. A miss leaves the next run with a token that expires mid-run, and lanes B and C, which never
+refresh, lose Codex from then on. So the run picks the night, and lane A waits for the check:
+
+- The **refresh's run** is the first run that starts less than 30 hours before the Codex login
+  expires: `logins.mjs` prints `refresh on the run of <date>` on the Codex line. That night the
+  window opens before 08:00 UTC, and the token is still good at least 6 hours into the run.
+- On that run, lane A's data is saved only once its Codex line reads `refreshed`, `synced` at or
+  after the window opened (`sealant's window opens <UTC>`) (step 6, item 3).
+  `refresher.sh next <window opens>` names the check that refreshes and how long to sleep for it.
+- A run whose Codex login expires less than 5 hours after its lock says so in the report's first
+  lines. That follows a missed refresh night or a late start. Lane A refreshes at its first check,
+  an hour after its deploy, but lanes B and C keep the old token and their Codex turns fail after it
+  expires.
+
+When a refresh night's deploy ends earlier in the minute than the last one did, its first check
+falls before the window, and the refresh moves to the next check, an hour later. So lane A may wait
+longer on later refresh nights. Once the window opens after 08:00, the refresh falls on the next
+night's first check, with the login still good until 6 hours into that run, and the minute starts
+again near 03:05.
 
 ## Limits
 
@@ -234,17 +260,18 @@ saved login expires, with times only.
   lane A's boot, start nothing new: wind down (step 6) and report what did not run as
   `not run · run cap`.
 
-| Step                                | Cap    |
-| ----------------------------------- | ------ |
-| room for the copies (`copies.sh`)   | 20 h   |
-| the preview build                   | 45 min |
-| the full CI run, after the flows    | 2 h    |
-| `preview-deploy.sh`, per copy       | 25 min |
-| each flow                           | 10 min |
-| the agent turn (`mend wait --turn`) | 8 min  |
-| `vm save`                           | 15 min |
-| `vm build`                          | 30 min |
-| any other single command over ssh   | 5 min  |
+| Step                                | Cap                                  |
+| ----------------------------------- | ------------------------------------ |
+| room for the copies (`copies.sh`)   | 20 h                                 |
+| the preview build                   | 45 min                               |
+| the full CI run, after the flows    | 2 h                                  |
+| `preview-deploy.sh`, per copy       | 25 min                               |
+| each flow                           | 10 min                               |
+| the agent turn (`mend wait --turn`) | 8 min                                |
+| the Codex refresh, its run only     | two checks past its window's opening |
+| `vm save`                           | 15 min                               |
+| `vm build`                          | 30 min                               |
+| any other single command over ssh   | 5 min                                |
 
 Each `gh` call spends a quota a dozen agents share: no polling loops of your own.
 
@@ -256,13 +283,13 @@ started:
 1. `mkdir $STATE/lock` fails and the lock is under 24 hours old: `skipped · a run is in progress`.
 2. No product commit since `lastCommit`: run `pnpm verify plan --base <lastCommit> --json` and read
    `.verify/latest/plan.json`. No obligation with id `judge` means no product source changed. Then
-   read `node .agents/skills/box-main-run/logins.mjs`. When its Codex line expires in more than 30
-   hours, end with `skipped · main has no product commit since <lastCommit:12>`. When it expires
-   sooner, the run does only the refresh, so the login does not expire before a run refreshes it:
-   step 3 with `BOAT_COPIES=0` and lane A alone (`copies.sh <deadline> 0`, then
-   `pnpm verify vm down` on any other lane it booted), `refresher.sh lift` on it, a background
-   `sleep 3900`, then `refresher.sh state` must read the Codex line `synced` within the last 70
-   minutes; then step 6, items 4 to 6, and end with
+   read `node .agents/skills/box-main-run/logins.mjs`. When its Codex line's
+   `refresh on the run of <date>` is after today (UTC), end with
+   `skipped · main has no product commit since <lastCommit:12>`. When it is today or earlier, the
+   run does only the refresh, so the login does not expire before a run refreshes it: step 3 with
+   `BOAT_COPIES=0` and lane A alone (`copies.sh <deadline> 0`, then `pnpm verify vm down` on any
+   other lane it booted), `refresher.sh lift` on it, then the wait of step 6, item 3 (with no
+   deploy, the worker started with the copy); then step 6, items 4 to 6, and end with
    `skipped · main has no product commit since <lastCommit:12> · logins refreshed and saved`. With
    no `lastCommit`, go on.
 
@@ -352,6 +379,14 @@ On lane A, and only there, lift the logins' claim, and read their state for the 
 MEND_VERIFY_BOX_SSH="$(jq -r .ssh $STATE/lanes/a/copy.json)" .agents/skills/box-main-run/refresher.sh lift
 MEND_VERIFY_BOX_SSH="$(jq -r .ssh $STATE/lanes/a/copy.json)" .agents/skills/box-main-run/refresher.sh state
 ```
+
+Then read `node .agents/skills/box-main-run/logins.mjs` (the saved data the copies booted from) and
+keep its Codex line for the report. When its `refresh on the run of <date>` is today or earlier,
+this is the refresh's run (State, "When the Codex login is refreshed"): note its
+`sealant's window opens <UTC>` for step 6, item 3. When the Codex login expires less than 5 hours
+after the lock, it expires during this run: the report's first line says so, with the time, and a
+Codex turn that failed on lane B or C after it is reported as `failed · Codex login expired <UTC>`,
+with no ticket.
 
 `lift` must print `lifted=<n>` with n at least 1. `lifted=0` means the saved data held no claim (a
 master built before SLNT-1216, as on 20 Nov), so lanes B and C could refresh too and spend the login
@@ -645,12 +680,24 @@ the same image. Report `warm-up · second account's image built in <m> min`, `·
    `sessions.json`, and `$TAG` into `$STATE/listing/tag`, replacing what was there.
 3. Read `df -B1 --output=avail /` on lane A's copy, and its logins:
    `MEND_VERIFY_BOX_SSH="$(cat $STATE/lanes/a/ssh)" .agents/skills/box-main-run/refresher.sh state`.
-   A login due for refresh (`logins.mjs` before the run read it within 24 hours of expiry, for
-   Codex) whose line does not read `synced` within this run means the sweeper has not ticked yet:
-   when lane A's copy has been up for less than 65 minutes, wait (a background `sleep`) until it
-   has, and read again. A line reading `invalid`, or `refused` in its outcome, is the login signed
-   out: report it and file Fix Now (step 7); the owner reconnects it. Not Claude's: refused since 20
-   Nov and left so by the owner (SLNT-1219), it gets the report's one line and no ticket.
+   On the refresh's run (step 3), lane A is saved only once the Codex line reads `refreshed`,
+   `synced` at or after the window's opening. Until it does, ask when the next check comes:
+
+   ```sh
+   MEND_VERIFY_BOX_SSH="$(jq -r .ssh $STATE/lanes/a/copy.json)" .agents/skills/box-main-run/refresher.sh next <window opens>
+   ```
+
+   It prints `next Codex check about <UTC> · … · wait <s> s`. Sleep those seconds as a background
+   command, then read `state` again. The first check at or after the window's opening refreshes, and
+   the one after it is the sweeper's retry. On a run that locked at 02:00 the 30 hours end the wait
+   before about 09:10 UTC. It may run past the 4-hour cap, which is for starting flows: start
+   nothing else while it runs. When two checks at or after the window's opening pass without
+   `refreshed`, save anyway. Then the report's first line reads
+   `Codex not refreshed on its night: it expires <UTC>, during the next run`, and you file it Fix
+   Now (step 7). A line reading `invalid`, or `refused` in its outcome, is the login signed out:
+   report it and file Fix Now (step 7); the owner reconnects it. Not Claude's: refused since 20 Nov
+   and left so by the owner (SLNT-1219), it gets the report's one line and no ticket.
+
 4. Read lane A's Boat identity log (step 5, "Read the Boat identity log before any copy goes"), then
    save lane A's data as the next master's:
 
