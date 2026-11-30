@@ -4,7 +4,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
 import { AuthSessionId, EnvironmentId } from "@mend/t3-contracts";
 import type { AuthEnvironmentScope } from "@mend/t3-contracts";
-import { Clock, Context, Effect, Layer, Logger, Tracer } from "effect";
+import { Clock, Context, Effect, Layer, Logger, PubSub, Tracer } from "effect";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 
 import {
@@ -496,6 +496,7 @@ export const withAssetHarness = <A, E, R>(
                 session,
                 hub,
                 clientAppVersion: undefined,
+                vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
               }),
             };
           }),

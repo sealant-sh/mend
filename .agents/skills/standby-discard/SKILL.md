@@ -30,13 +30,14 @@ git diff aa029659e3 -- packages/sessions/src/engine.ts packages/sessions/src/eng
 The session engine changes often. It was one file, `engine.ts`, until the engine split into
 services; its covered functions now live in `packages/sessions/src/engine/` (`standbys.ts`:
 `drainHotWorkspace`, `adoptClaimedWorkspace`, `replanClaimedStandby`; `hot-pool.ts`: the pool,
-`claimHotSession`; `launches.ts`: `launchSession` (`launchInternalBody`) and `stop`; `drains.ts`:
-`discardStandbyNeverClaimed`, `settleSession`; `capture.ts`: `readClaimedStandby`, `enterJoin`,
-`leaseHolderWorkspace`, `captureApiFor`; `recovery.ts`: `resume` and the capture reaper), and a
-session's launch and Stop marks live in `session-scope-registry.ts` and `launch-gate.ts`. Read every
-hunk inside a function the record lists. The step is done when you can name, for each such hunk, the
-model action it changes, or say why it changes none. If no covered function changed, the model still
-describes the code and you are done.
+`claimHotSession`; `launches/fresh-launch.ts`: `launchSession` (`launchInternalBody`);
+`launches/stop.ts`: `stop`; the rest of `launches/` (the service `launches.ts` composes) is covered
+too; `drains.ts`: `discardStandbyNeverClaimed`, `settleSession`; `capture.ts`: `readClaimedStandby`,
+`enterJoin`, `leaseHolderWorkspace`, `captureApiFor`; `recovery.ts`: `resume` and the capture
+reaper), and a session's launch and Stop marks live in `session-scope-registry.ts` and
+`launch-gate.ts`. Read every hunk inside a function the record lists. The step is done when you can
+name, for each such hunk, the model action it changes, or say why it changes none. If no covered
+function changed, the model still describes the code and you are done.
 
 ## 2. Run the check
 

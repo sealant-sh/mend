@@ -54,6 +54,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
@@ -310,6 +311,8 @@ export interface GatewayRpcInput {
   /** The person's projection of Mend, shared with their other sockets. */
   readonly hub: PersonHub;
   readonly clientAppVersion: string | undefined;
+  /** The socket's VCS nudges (`makeVcsHandlers`), made with the socket. */
+  readonly vcsNudges: PubSub.PubSub<string>;
 }
 
 const MODELS_SOURCE = "Mend GET /api/harnesses/models";
@@ -367,6 +370,7 @@ export const makeGatewayRpcHandlers = ({
   session,
   hub,
   clientAppVersion,
+  vcsNudges,
 }: GatewayRpcInput) => {
   // Mend only through the person's gate: a 401 on any call refuses this socket's token.
   const { mend } = hub;
@@ -375,7 +379,7 @@ export const makeGatewayRpcHandlers = ({
   const review = makeReviewHandlers({ hub, mend, session });
   const files = makeFileHandlers({ hub, mend, session });
   const mcpApps = makeMcpAppHandlers({ hub, session });
-  const vcs = makeVcsHandlers({ hub, mend, session });
+  const vcs = makeVcsHandlers({ hub, mend, session, nudges: vcsNudges });
   const projects = makeProjectOperations(hub, session);
   const prs = makePullRequestHandlers({ hub, mend, session });
 
@@ -1554,6 +1558,7 @@ export const gatewayRpcHandlersLayer = (
         session,
         hub,
         clientAppVersion,
+        vcsNudges: yield* PubSub.unbounded<string>(),
       });
     }),
   );

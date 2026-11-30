@@ -210,16 +210,22 @@ const requestOf = (request: { readonly path: string; readonly host: string }) =>
   `GET ${request.path} HTTP/1.1\r\nHost: ${request.host}\r\nUser-Agent: mend-ready\r\n` +
   `Accept: */*\r\nConnection: close\r\n\r\n`;
 
-const runThen = <A>(
+/** Runs a forward's byte operation from a stream callback, with the context of the check. */
+type RunThen = <A>(
   effect: Effect.Effect<A, ForwardIoFailure>,
   done: (exit: Exit.Exit<A, ForwardIoFailure>) => void,
-) => void Effect.runCallback(effect, { onExit: done });
+) => void;
+
+const runThenWith =
+  (context: Context.Context<never>): RunThen =>
+  (effect, done) =>
+    void Effect.runCallbackWith(context)(effect, { onExit: done });
 
 const errorOf = (exit: Exit.Exit<unknown, ForwardIoFailure>) =>
   Exit.isSuccess(exit) ? null : new Error(Cause.pretty(exit.cause));
 
 /** A forward's bytes as the stream Node's TLS client runs over. */
-const duplexOf = (bytes: ForwardBytes): Duplex =>
+const duplexOf = (bytes: ForwardBytes, runThen: RunThen): Duplex =>
   new Duplex({
     read() {
       runThen(bytes.read(), (exit) => {
@@ -247,32 +253,34 @@ const answersHttps = (
   bytes: ForwardBytes,
   request: { readonly path: string; readonly host: string },
 ): Effect.Effect<number | null> =>
-  Effect.callback<number | null>((resume) => {
-    const hostname = new URL(`https://${request.host}`).hostname;
-    const socket = tls.connect({
-      socket: duplexOf(bytes),
-      rejectUnauthorized: false,
-      ALPNProtocols: ["http/1.1"],
-      ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
-    });
-    let head = "";
-    let settled = false;
-    const settle = (answered: number | null) => {
-      if (settled) return;
-      settled = true;
-      resume(Effect.succeed(answered));
-      socket.destroy();
-    };
-    socket.once("secureConnect", () => socket.write(requestOf(request)));
-    socket.on("data", (chunk: Buffer) => {
-      head += chunk.toString("latin1");
-      const answer = headAnswers(head);
-      if (answer._tag === "Read") settle(answer.status);
-    });
-    socket.once("error", () => settle(null));
-    socket.once("close", () => settle(null));
-    return Effect.sync(() => socket.destroy());
-  });
+  Effect.flatMap(Effect.context(), (context) =>
+    Effect.callback<number | null>((resume) => {
+      const hostname = new URL(`https://${request.host}`).hostname;
+      const socket = tls.connect({
+        socket: duplexOf(bytes, runThenWith(context)),
+        rejectUnauthorized: false,
+        ALPNProtocols: ["http/1.1"],
+        ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
+      });
+      let head = "";
+      let settled = false;
+      const settle = (answered: number | null) => {
+        if (settled) return;
+        settled = true;
+        resume(Effect.succeed(answered));
+        socket.destroy();
+      };
+      socket.once("secureConnect", () => socket.write(requestOf(request)));
+      socket.on("data", (chunk: Buffer) => {
+        head += chunk.toString("latin1");
+        const answer = headAnswers(head);
+        if (answer._tag === "Read") settle(answer.status);
+      });
+      socket.once("error", () => settle(null));
+      socket.once("close", () => settle(null));
+      return Effect.sync(() => socket.destroy());
+    }),
+  );
 
 /**
  * Write one `GET` and read until the status line: any status counts as answered (a dev server's

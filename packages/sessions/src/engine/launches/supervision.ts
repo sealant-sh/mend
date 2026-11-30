@@ -1,0 +1,324 @@
+import {
+  type SessionOutcome,
+  type NewSessionProcess,
+  SessionNotFoundError,
+  SessionsRepo,
+  SessionRunsRepo,
+} from "@mend/db";
+import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
+import { type Session, type SessionRun } from "@mend/domain/workbench";
+import {
+  asSealantUser,
+  SealantPlatformError,
+  forkSealantBackground,
+  withSealantRequestPriority,
+  SealantClient,
+  type PlatformRun,
+} from "@mend/sealant";
+import { inOwnTrace, traced, untraced } from "@mend/telemetry";
+import { Effect, Stream } from "effect";
+
+import { isOutputEntry } from "../../agent-start.ts";
+import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { CaptureEvidence } from "../capture.ts";
+import { runIsGone, SUPERVISE_RETRY, CaptureDrains } from "../drains.ts";
+import { Executors } from "../executors.ts";
+import { SessionPrincipals } from "../principals.ts";
+import { WorkspaceProvisioning } from "../provisioning.ts";
+import { type LaunchRole } from "./launch-plan.ts";
+
+/** What a launch records once its PTY is open, by its role (`launchRecords` in the engine). */
+interface LaunchRecords {
+  /** A run of the session's harness, recorded and named on the session's row. */
+  readonly recordsRun: boolean;
+  /** The process row, made from the one an agent launch writes. */
+  readonly process: (agent: NewSessionProcess) => NewSessionProcess;
+  /** What the opened process is told of its own row, which its MCP calls name. */
+  readonly processEnv: (id: SessionProcessId) => Readonly<Record<string, string>>;
+  /** The session once its process runs: `running`, or what the fold reads. */
+  readonly opened: (sessionId: SessionId) => Effect.Effect<void, SessionNotFoundError>;
+  readonly supervise: (sessionId: SessionId, sealantRunId: SealantRunId) => Effect.Effect<void>;
+}
+
+/**
+ * Following a launched agent: its run supervised for as long as it lives, what a launch records
+ * once its PTY is open, and the session's screen started beside it.
+ */
+export const makeSupervision = Effect.gen(function* () {
+  const scope = yield* Effect.scope;
+
+  const sealant = yield* SealantClient;
+
+  const protocolHost = yield* ProtocolHost;
+
+  const sessions = yield* SessionsRepo;
+
+  const sessionRuns = yield* SessionRunsRepo;
+
+  const { owned, forkSessionBackground } = yield* SessionPrincipals;
+
+  const { launchGate } = yield* CaptureEvidence;
+
+  const { noteFirstOutput, agentProcessForRun, tryCheckpoint, refreshChangeHead } =
+    yield* Executors;
+
+  const { screenWanted } = yield* WorkspaceProvisioning;
+
+  const {
+    settleSession,
+    observeAgentEnd,
+    finishIfRecorded,
+    reconcileSession,
+    sweepWorkspace,
+    screenProcess,
+  } = yield* CaptureDrains;
+
+  /**
+   * Follow a session's run for as long as it lives, then settle it (SLNT-1393). No span covers
+   * it: it runs for the session's whole life, detached from the launch that forked it
+   * (`forkSealantBackground`). Following the record is untraced, one write per entry; the
+   * first output and the run's end are each a trace of their own, linked to the launch.
+   */
+  const supervise = Effect.fnUntraced(function* (session: Session, sessionRun: SessionRun) {
+    const runId = sessionRun.sealantRunId;
+    const attributes = {
+      "mend.session_id": session.id,
+      "sealant.run_id": sessionRun.sealantRunId,
+    };
+    // The first output the record carries is when the agent drew its first screen: its
+    // process row says so and the session line stops saying it is starting. Stamped before
+    // the cursor moves past it, so a restart that resumes after it has nothing to miss.
+    let firstOutputSeen = false;
+    yield* sealant.recordStream(runId, { from: sessionRun.lastSeenSequence }).pipe(
+      Stream.tap((entry) =>
+        Effect.gen(function* () {
+          if (!firstOutputSeen && isOutputEntry(entry)) {
+            firstOutputSeen = true;
+            yield* noteFirstOutput(session.id, sessionRun.sealantRunId, entry.occurredAt).pipe(
+              inOwnTrace("mend.session.record_first_output", { attributes }),
+              traced,
+            );
+          }
+          yield* sessionRuns.saveLastSeenSequence(sessionRun.sealantRunId, entry.sequence);
+          // Denormalized latest-run progress for existing list/UI contracts only. Supervision
+          // never reads this session-level mirror.
+          yield* sessions.saveLastSeenSequence(session.id, entry.sequence);
+          yield* sessions.notifyProgress(session.id, entry.sequence, entry.summary);
+        }),
+      ),
+      Stream.runDrain,
+      // A broken stream is not a settled session — the wait below decides.
+      Effect.catch((error) =>
+        Effect.logWarning("session engine: record stream failed").pipe(
+          Effect.annotateLogs({ sessionId: session.id, error: error.message }),
+        ),
+      ),
+      untraced,
+    );
+
+    // Polls the run until it ends, which can be hours: untraced.
+    const settled = yield* sealant.waitRun(runId).pipe(untraced);
+    yield* settleSupervisedRun(session, sessionRun, settled).pipe(
+      inOwnTrace("mend.session.settle_run", { attributes }),
+    );
+  });
+
+  /** The supervised run ended as `settled`: record its agent's end, or settle the bare run. */
+  const settleSupervisedRun = Effect.fnUntraced(function* (
+    session: Session,
+    sessionRun: SessionRun,
+    settled: PlatformRun,
+  ) {
+    // The run ended, so the agent process recording it ended too. The PTY watcher races
+    // this path; whichever observes the end first records it, and the other finds the row
+    // already ended.
+    const agentProcess = yield* agentProcessForRun(session.id, sessionRun.sealantRunId);
+    // An exit sealant did not see reads -1, as the SDK's run result reads it.
+    const exitCode = settled.exitCode ?? -1;
+    // sealant settles an interactive session's run `completed` whatever its process exited with,
+    // so the outcome reads the exit code as the PTY watcher does (`endProcess`): a launch that
+    // exits non-zero is failed whichever of the two observes its end first (2026-10-05, two
+    // joins that failed to start read `failed · exited with code 1` and `completed`). An
+    // open-workbench shell's exit never judges the work.
+    const outcome: SessionOutcome =
+      settled.status !== "completed"
+        ? "failed"
+        : (agentProcess?.harness ?? session.harness) === "shell" || exitCode === 0
+          ? "completed"
+          : "failed";
+    const summary = outcome === "failed" ? `harness exited with code ${exitCode}` : null;
+    if (agentProcess !== null) {
+      yield* observeAgentEnd(
+        agentProcess,
+        { how: "exited", exitCode, outcome, summary },
+        finishIfRecorded(agentProcess, "turn-boundary"),
+      );
+      return;
+    }
+    // No process row of our own (a run attached from outside): the run record is the
+    // only evidence, and the fold settles the session from it.
+    yield* sessionRuns.settle(sessionRun.sealantRunId, outcome, summary);
+    yield* reconcileSession(session.id, { sweep: false });
+    const current = yield* sessions.byId(session.id).pipe(Effect.orElseSucceed(() => session));
+    const currentRun = yield* sessionRuns.bySealantRunId(sessionRun.sealantRunId);
+    yield* tryCheckpoint(current, "turn-boundary", {
+      sealantRunId: sessionRun.sealantRunId,
+      sequence: currentRun?.lastSeenSequence ?? sessionRun.lastSeenSequence,
+    });
+    yield* refreshChangeHead(current).pipe(Effect.ignore);
+    yield* sweepWorkspace(session.id);
+  });
+
+  /**
+   * Supervision lost the run for good (the control plane says it no longer exists, or the
+   * supervisor died): record the failure on the process that carried it, or on the bare run
+   * when no process row exists.
+   */
+  const failRun = (sessionId: SessionId, sealantRunId: SealantRunId, message: string) =>
+    Effect.gen(function* () {
+      const agentProcess = yield* agentProcessForRun(sessionId, sealantRunId);
+      if (agentProcess !== null) {
+        yield* observeAgentEnd(
+          agentProcess,
+          { how: "exited", exitCode: null, outcome: "failed", summary: message },
+          finishIfRecorded(agentProcess, "turn-boundary"),
+        );
+        return;
+      }
+      yield* sessionRuns.settle(sealantRunId, "failed", message);
+      yield* reconcileSession(sessionId, { sweep: false });
+      yield* sweepWorkspace(sessionId);
+    }).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void));
+
+  /** Supervise a session's run for as long as this process lives. */
+  const superviseExisting = (sessionId: SessionId, sealantRunId: SealantRunId) =>
+    Effect.gen(function* () {
+      const current = yield* sessions.byId(sessionId);
+      if (current.settledAt !== null) return;
+      const sessionRun = yield* sessionRuns.bySealantRunId(sealantRunId);
+      if (sessionRun === null) {
+        yield* settleSession(
+          sessionId,
+          "failed",
+          `run ${sealantRunId} is missing from the session record index`,
+        );
+        return;
+      }
+      // A session with no owner has nobody to read its run as; retrying would never succeed.
+      if (current.ownerUserId === null) {
+        return yield* failRun(
+          sessionId,
+          sealantRunId,
+          "this session has no owner to run as; start a new session",
+        );
+      }
+      yield* Effect.gen(function* () {
+        const process = yield* agentProcessForRun(sessionId, sealantRunId);
+        yield* Effect.gen(function* () {
+          // Picking the run up is a trace of its own, linked to what forked the supervisor;
+          // following it, which lasts the session, is not (`supervise`).
+          // The run read first: one sealant no longer knows settles the session here.
+          yield* sealant.readRun(sealantRunId).pipe(
+            inOwnTrace("mend.session.follow_run", {
+              attributes: { "mend.session_id": sessionId, "sealant.run_id": sealantRunId },
+            }),
+          );
+          yield* supervise(current, sessionRun);
+        }).pipe(
+          withSealantRequestPriority(() =>
+            process?.kind === "agent-protocol"
+              ? protocolHost.requestPriority(process.id)
+              : "normal",
+          ),
+        );
+      }).pipe(asSealantUser(current.ownerUserId));
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("session engine: supervision interrupted; retrying").pipe(
+          Effect.annotateLogs({ sessionId, error: error.message }),
+        ),
+      ),
+      Effect.retry({
+        while: (error) => error instanceof SealantPlatformError && !runIsGone(error),
+        schedule: SUPERVISE_RETRY,
+      }),
+      Effect.catchTag("SealantPlatformError", (error) =>
+        failRun(sessionId, sealantRunId, error.message),
+      ),
+      Effect.catchTag("SessionNotFoundError", () => Effect.void),
+      Effect.catchDefect((defect) =>
+        failRun(sessionId, sealantRunId, `supervision died: ${String(defect)}`),
+      ),
+    );
+
+  /** One supervisor per run: attaching a run already supervised here starts no second one. */
+  const forkSupervision = (sessionId: SessionId, sealantRunId: SealantRunId) =>
+    forkSessionBackground(
+      sessionId,
+      `supervise:${sealantRunId}`,
+      superviseExisting(sessionId, sealantRunId),
+    );
+
+  /**
+   * What a launch records once its PTY is open, by its role, wherever it runs. An agent is a
+   * run of the session's harness, named on the row, with its agent process, supervised; the
+   * session reads `running`. A hold records the owner's shell in the agent's place, which the
+   * row's PTY pointer makes the session's terminal, and nothing of an agent.
+   */
+  const launchRecords: Record<LaunchRole, LaunchRecords> = {
+    agent: {
+      recordsRun: true,
+      process: (agent: NewSessionProcess): NewSessionProcess => agent,
+      processEnv: (id: SessionProcessId) => ({ [MEND_AGENT_PROCESS_ENV]: id }),
+      opened: (sessionId: SessionId) => sessions.reopen(sessionId, "running"),
+      supervise: (sessionId: SessionId, sealantRunId: SealantRunId) =>
+        forkSupervision(sessionId, sealantRunId).pipe(Effect.asVoid),
+    },
+    hold: {
+      recordsRun: false,
+      process: (agent: NewSessionProcess): NewSessionProcess => ({
+        sessionId: agent.sessionId,
+        sealantWorkspaceId: agent.sealantWorkspaceId,
+        sealantSessionId: agent.sealantSessionId,
+        sealantRunId: agent.sealantRunId ?? null,
+        kind: "shell",
+        launchCorrelationId: agent.launchCorrelationId ?? null,
+        label: "shell 1",
+        argv: agent.argv,
+        runsAs: agent.runsAs ?? null,
+      }),
+      processEnv: () => ({}),
+      opened: (sessionId: SessionId) =>
+        reconcileSession(sessionId, { sweep: false }).pipe(Effect.asVoid),
+      supervise: () => Effect.void,
+    },
+  };
+
+  /**
+   * The session's screen runs while the session does (ADR 0020, D7): started beside each agent
+   * launched on its display, between the session's launches, and never in the launch's way. A
+   * start that fails leaves the agent running and the screen ended, for its owner to retry.
+   */
+  const screenBesideAgent = (sessionId: SessionId) =>
+    Effect.asVoid(
+      forkSealantBackground(
+        launchGate.runBetween(sessionId)(
+          owned(sessionId)(screenProcess.startWhile(sessionId, screenWanted(sessionId))).pipe(
+            inOwnTrace("mend.screen.start", { attributes: { "mend.session_id": sessionId } }),
+            Effect.catch((error) =>
+              Effect.logWarning("session engine: the session's screen did not start").pipe(
+                Effect.annotateLogs({ sessionId, cause: error.message || error._tag }),
+              ),
+            ),
+            Effect.asVoid,
+          ),
+        ),
+        scope,
+      ),
+    );
+
+  return { forkSupervision, screenBesideAgent, launchRecords };
+});
+
+export type Supervision = Effect.Success<typeof makeSupervision>;

@@ -71,15 +71,18 @@ export interface HubCells {
 }
 
 /**
- * What an early part of the hub runs and a later part sets, once its machinery exists: until
- * then each does nothing.
+ * What an early part of the hub runs, installed by the queue's owner once its machinery exists
+ * (`makeHubQueue`): until then each does nothing.
  */
 export interface HubHooks {
-  /** A session's steers take each read of it (set by `steers.ts`). */
+  /** A session's steers take each read of it (`steers.ts`, installed by the queue's owner). */
   steersRead: (sessionId: string, generation: number) => Effect.Effect<void>;
-  /** Moves every queue on after a read (set by `queue-settle.ts`). */
+  /** Moves every queue on after a read (`queue-settle.ts`, installed by the queue's owner). */
   settleQueues: Effect.Effect<void>;
-  /** What else must end with the hub: the queue (set by `queue-settle.ts`). */
+  /**
+   * What else must end with the hub: the queue (`queue-settle.ts`, installed by the queue's
+   * owner).
+   */
   onTeardown: Effect.Effect<void>;
 }
 

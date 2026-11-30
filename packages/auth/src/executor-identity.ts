@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 
 import { SecretCipher } from "@mend/store";
 import { fromNodeHeaders } from "better-auth/node";
-import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Config, Context, Effect, FiberSet, Layer, Redacted, Schema } from "effect";
 import { Pool, type PoolClient } from "pg";
 
 import { ExecutorAuthority, executorCertificates } from "./executor-certificates.ts";
@@ -76,6 +76,8 @@ export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, never, SecretCi
         Config.withDefault("unconfigured"),
         Effect.orDie,
       );
+      // The pool's listener logs with this layer's logger, and ends with its scope.
+      const runFork = yield* FiberSet.makeRuntime();
       const pool = yield* Effect.acquireRelease(
         Effect.sync(() => {
           const created = new Pool({
@@ -86,7 +88,7 @@ export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, never, SecretCi
             connectionTimeoutMillis: 10_000,
           });
           created.on("error", () =>
-            Effect.runFork(Effect.logError("Executor identity database connection ended")),
+            runFork(Effect.logError("Executor identity database connection ended")),
           );
           return created;
         }),
@@ -327,6 +329,8 @@ export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, never, SecretCi
           ? Effect.void
           : Effect.gen(function* () {
               const state = yield* authority();
+              // Each request runs with this context and is interrupted when the server goes.
+              const runPromise = yield* FiberSet.makeRuntimePromise();
               yield* Effect.acquireRelease(
                 attempt(
                   () =>
@@ -358,7 +362,7 @@ export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, never, SecretCi
                               }
                               chunks.push(chunk);
                             }
-                            const response = await Effect.runPromise(
+                            const response = await runPromise(
                               handle(
                                 new Request(url, {
                                   method: req.method ?? "GET",

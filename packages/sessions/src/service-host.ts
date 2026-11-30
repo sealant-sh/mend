@@ -289,6 +289,8 @@ export const ServiceHostLive: Layer.Layer<
     const observations = yield* ServiceObservationsRepo;
     const clock = yield* Clock.Clock;
     const scope = yield* Scope.Scope;
+    // The sockets' callbacks run their effects with this layer's logger, tracer and clock.
+    const runPromise = Effect.runPromiseWith(yield* Effect.context());
     const active = new Map<ServiceId, ActiveService>();
     const held = new Map<ServiceId, Set<(reason: ServiceSeverReason) => Effect.Effect<void>>>();
 
@@ -355,7 +357,7 @@ export const ServiceHostLive: Layer.Layer<
         return Promise.resolve();
       }
       entry.last = { state, error, httpStatus };
-      return Effect.runPromise(
+      return runPromise(
         observations
           .record({
             serviceId: input.serviceId,
@@ -550,7 +552,7 @@ export const ServiceHostLive: Layer.Layer<
       host: "127.0.0.1" | "docker",
       ownerUserId: string | null,
     ): Promise<WorkspaceForward | null> =>
-      Effect.runPromise(
+      runPromise(
         sealant.forwardUdp(workspaceId, workspacePort, host).pipe(
           asSealantUser(ownerUserId),
           Effect.map((forward): WorkspaceForward | null => forward),

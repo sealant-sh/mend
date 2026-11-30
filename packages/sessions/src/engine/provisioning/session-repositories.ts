@@ -1,0 +1,468 @@
+import { existsSync } from "node:fs";
+
+import {
+  SessionsRepo,
+  OrganizationsRepo,
+  ProjectsRepo,
+  WorktreesRepo,
+  SessionRepositoriesRepo,
+} from "@mend/db";
+import { type SessionId, type OrganizationId } from "@mend/domain";
+import {
+  type Project,
+  canUseLink,
+  type SessionRepository as SessionRepositoryRow,
+  type Session,
+  canNestRepository,
+  nestedRepositoryPath,
+  isRepositoryName,
+  repositoryPath,
+} from "@mend/domain/workbench";
+import { asSealantUser, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { refuseRemoteCredentials, unsupportedRepositoryReason, GitError } from "@mend/store";
+import { Effect } from "effect";
+
+import { workspaceRemoteUrl } from "../../capture-remotes.ts";
+import {
+  type AddableProject,
+  repositoryCloneScript,
+  REPOSITORY_EXISTS_EXIT,
+  REPOSITORY_PATH_OCCUPIED_EXIT,
+  REPOSITORY_OUTSIDE_EXIT,
+  failureReason,
+  repositoryRelinkScript,
+  parseRelinkReport,
+} from "../../session-repositories.ts";
+import { startFromBase } from "../../session-repository.ts";
+import { RepositoryAddError } from "../errors.ts";
+import { Executors } from "../executors.ts";
+import { SessionPrincipals } from "../principals.ts";
+import type { WorkspaceFiles } from "./workspace-files.ts";
+
+/**
+ * A project whose repository Mend does not support — SHA-256 objects (`unsupportedRepositoryReason`;
+ * owner, 2026-09-28) — starts no session: one adopted before adoption refused it is refused here,
+ * as a `GitError` whose `stderr` is the reason. A store git could not read is left to the step that
+ * needs it, which says why.
+ */
+export const refuseUnsupportedProject = (project: Project) =>
+  unsupportedRepositoryReason(project.storePath).pipe(
+    Effect.catch(() => Effect.succeed(null)),
+    Effect.flatMap((reason) =>
+      reason === null
+        ? Effect.void
+        : Effect.fail(
+            new GitError({
+              args: ["mend", "repository-format"],
+              cwd: project.storePath,
+              exitCode: null,
+              stderr: reason,
+            }),
+          ),
+    ),
+  );
+
+export type SessionRepositoryLinksDeps = Pick<WorkspaceFiles, "workspaceForSupportingProcess">;
+
+/**
+ * The repositories a session holds beside its own (ADR 0011): listed, added from another project,
+ * and linked again after a restore.
+ */
+export const makeSessionRepositoryLinks = (deps: SessionRepositoryLinksDeps) =>
+  Effect.gen(function* () {
+    const { workspaceForSupportingProcess } = deps;
+
+    const sealant = yield* SealantClient;
+
+    const sessions = yield* SessionsRepo;
+
+    const projects = yield* ProjectsRepo;
+
+    const worktreesRepo = yield* WorktreesRepo;
+
+    const sessionRepositories = yield* SessionRepositoriesRepo;
+
+    const organizations = yield* OrganizationsRepo;
+
+    const { detach } = yield* SessionPrincipals;
+
+    const { createWorktreeIn } = yield* Executors;
+
+    // ─── Repositories in a session (docs/adr/0011) ─────────────────────────────────────────
+
+    const viewerOf = Effect.fnUntraced(function* (
+      ownerUserId: string | null,
+      organizationId: OrganizationId,
+    ) {
+      if (ownerUserId === null) return null;
+      const membership = yield* organizations.membershipIn(organizationId, ownerUserId);
+      if (membership === null) return null;
+      return {
+        userId: ownerUserId,
+        organizationId: membership.organization.id,
+        role: membership.role,
+      };
+    });
+
+    const listRepositories = Effect.fnUntraced(function* (sessionId: SessionId) {
+      yield* sessions.byId(sessionId);
+      return yield* sessionRepositories.listForSession(sessionId);
+    });
+
+    /** The origins of the repositories a session holds beside its own (ADR 0011). */
+    const sessionRepositoryOrigins = Effect.fnUntraced(function* (sessionId: SessionId) {
+      const rows = yield* sessionRepositories.listForSession(sessionId);
+      const origins = yield* Effect.forEach(rows, (row) =>
+        projects.byId(row.projectId).pipe(
+          Effect.map((held) => held.originUrl),
+          Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)),
+        ),
+      );
+      return origins.filter((origin) => origin !== null);
+    });
+
+    const addableProjects = Effect.fnUntraced(function* (sessionId: SessionId) {
+      const session = yield* sessions.byId(sessionId);
+      const project = yield* projects.byId(session.projectId);
+      const viewer = yield* viewerOf(session.ownerUserId, project.organizationId);
+      if (viewer === null) return [];
+      const held = new Set(
+        (yield* sessionRepositories.listForSession(sessionId)).map((row) => row.projectId),
+      );
+      const candidates = yield* projects.listForOrganization(project.organizationId);
+      return candidates
+        .filter(
+          (candidate) =>
+            candidate.id !== project.id &&
+            !held.has(candidate.id) &&
+            canUseLink(project, candidate, viewer) &&
+            canNestRepository(project, candidate),
+        )
+        .map(
+          (candidate): AddableProject => ({
+            id: candidate.id,
+            name: candidate.name,
+            defaultBranch: candidate.defaultBranch,
+            // What `mend repo projects` prints inside the workspace: no credential of an adopted
+            // origin (review of mend#555, N-1).
+            originUrl:
+              candidate.originUrl === null ? null : workspaceRemoteUrl(candidate.originUrl),
+          }),
+        );
+    });
+
+    /**
+     * Bring the repository's files into the live workspace (ADR 0011 "How the worktree
+     * arrives", today): a clone of the project's origin through the workspace's own git
+     * transport, checked out on the session's branch at Mend's recorded base, nested inside the
+     * main worktree so the main worktree's captures carry it, and linked at its path. The row
+     * records what happened; a failure is its reason, never a thrown error.
+     */
+    const bringRepositoryIn = Effect.fnUntraced(function* (
+      session: Session,
+      workspace: WorkspaceRef,
+      row: SessionRepositoryRow,
+      originUrl: string,
+    ) {
+      const script = repositoryCloneScript({
+        originUrl,
+        name: row.name,
+        branch: row.branch,
+        baseSha: row.baseSha,
+      });
+      const result = yield* sealant
+        .exec(workspace.id, ["sh", "-c", script])
+        .pipe(
+          Effect.catch((error) =>
+            Effect.succeed({ exitCode: -1, stdout: "", stderr: error.message }),
+          ),
+        );
+      if (result.exitCode === 0) {
+        yield* sessionRepositories.setState(row.id, "ready", null);
+        yield* Effect.logInfo("session engine: repository added").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            repository: row.name,
+            path: row.path,
+            branch: row.branch,
+          }),
+        );
+        return;
+      }
+      const reason =
+        result.exitCode === REPOSITORY_EXISTS_EXIT
+          ? `${nestedRepositoryPath(row.name)} already holds files that are not this repository`
+          : result.exitCode === REPOSITORY_PATH_OCCUPIED_EXIT
+            ? `${row.path} is a directory that is not Mend's link · nothing was cloned`
+            : result.exitCode === REPOSITORY_OUTSIDE_EXIT
+              ? `/workspace/repo/.mend is a link, not a directory inside the worktree · nothing was cloned`
+              : failureReason(
+                  result.stderr,
+                  `the clone of ${originUrl} ended with exit ${String(result.exitCode)}`,
+                );
+      yield* sessionRepositories.setState(row.id, "failed", reason);
+      yield* Effect.logWarning("session engine: repository not added").pipe(
+        Effect.annotateLogs({ sessionId: session.id, repository: row.name, reason }),
+      );
+    });
+
+    const addRepository = Effect.fn("SessionEngine.addRepository")(function* (
+      sessionId: SessionId,
+      input: {
+        readonly project: string;
+        readonly name: string | null;
+        readonly worktree: string | null;
+      },
+    ) {
+      const session = yield* sessions.byId(sessionId);
+      const project = yield* projects.byId(session.projectId);
+      const refuse = (reason: RepositoryAddError["reason"], message: string) =>
+        new RepositoryAddError({ sessionId, reason, message });
+      const viewer = yield* viewerOf(session.ownerUserId, project.organizationId);
+      if (viewer === null) {
+        return yield* refuse(
+          "not-visible",
+          "this session has no owner in an organization, so no project can be added",
+        );
+      }
+      const target = yield* projects.byName(project.organizationId, input.project);
+      if (target === null) {
+        return yield* refuse(
+          "unknown-project",
+          `no project named "${input.project}" · mend repo projects lists what can be added`,
+        );
+      }
+      if (target.id === project.id) {
+        return yield* refuse(
+          "own-project",
+          `${target.name} is this session's own project · it is at /workspace/repo`,
+        );
+      }
+      if (!canUseLink(project, target, viewer)) {
+        return yield* refuse(
+          "not-visible",
+          `project ${target.name} is not visible to this session's owner`,
+        );
+      }
+      // Its files and history would ride this worktree's captures to whoever opens it: a private
+      // project goes only where nobody else can open the worktree (ADR 0011, decision 14).
+      if (!canNestRepository(project, target)) {
+        return yield* refuse(
+          "private-project",
+          project.visibility === "shared"
+            ? `${target.name} is private and ${project.name} is shared · its files and history would be saved with this session's worktree, which every member of the organization can open · add it from a session in a private project of yours, or ask an owner to share ${target.name}`
+            : `${target.name} is private and ${project.name} is another person's · its files and history would be saved with this session's worktree, which they can open · add it from a session in a private project of yours`,
+        );
+      }
+      const name = input.name ?? target.name;
+      if (!isRepositoryName(name)) {
+        return yield* refuse(
+          "bad-name",
+          `"${name}" is not a directory name · lowercase letters, digits, dots, underscores and dashes · name it with --as`,
+        );
+      }
+      if ((yield* sessionRepositories.byName(sessionId, name)) !== null) {
+        return yield* refuse(
+          "name-taken",
+          `this session already has a repository named ${name} · mend repo list shows it`,
+        );
+      }
+      if (target.originUrl === null) {
+        return yield* refuse("no-origin", `project ${target.name} has no origin to clone from`);
+      }
+      // The clone uses the project's clean origin, never its store; a project Mend refuses to run
+      // git with (`refuseRemoteCredentials`) is refused here too, for the same reason.
+      if (existsSync(target.storePath)) {
+        yield* refuseRemoteCredentials(target.storePath, `project ${target.name}`).pipe(
+          Effect.mapError((error) => refuse("store-credentials", error.stderr)),
+        );
+      }
+      const sessionWorktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
+      const worktreeName = input.worktree ?? sessionWorktree.name;
+      if (!isRepositoryName(worktreeName)) {
+        // Checked before anything is made: a bad name must never leave a branch, a worktree row
+        // or a capture 0 behind it.
+        return yield* refuse(
+          "bad-name",
+          `"${worktreeName}" is not a worktree name · lowercase letters, digits, dots, underscores and dashes · name it with --worktree`,
+        );
+      }
+      // The files go into the live workspace: without one there is nowhere to put them.
+      const workspace = yield* workspaceForSupportingProcess(session).pipe(
+        Effect.mapError(() =>
+          refuse("not-live", "this session has no live workspace to add a repository to"),
+        ),
+      );
+      // Last before the worktree is made, so the window in which another add could make the
+      // same worktree is the one between this read and the create, and the create's unique
+      // constraint on the name is the backstop. Joining an existing worktree would clone the
+      // base over work its chain already holds (ADR 0011 "Considered options"), so it is
+      // refused until the daemon materialises from the chain.
+      if ((yield* worktreesRepo.byName(target.id, worktreeName)) !== null) {
+        return yield* refuse(
+          "worktree-taken",
+          `project ${target.name} already has a worktree named ${worktreeName} · pick another with --worktree`,
+        );
+      }
+      // Create only, never join: a worktree made by another add in the same instant fails this
+      // create at the table's unique name rather than being handed over.
+      yield* refuseUnsupportedProject(target);
+      const worktree = yield* createWorktreeIn(
+        target,
+        { name: worktreeName, start: startFromBase(null) },
+        session.ownerUserId,
+      ).pipe(
+        Effect.catchTags({
+          WorktreeNameTakenError: () =>
+            Effect.fail(
+              refuse(
+                "worktree-taken",
+                `project ${target.name} already has a worktree named ${worktreeName} · pick another with --worktree`,
+              ),
+            ),
+          WorktreeStartUnsupportedError: Effect.die,
+        }),
+      );
+      const row = yield* sessionRepositories
+        .create({
+          sessionId,
+          projectId: target.id,
+          worktreeId: worktree.id,
+          name,
+          path: repositoryPath(name),
+          branch: worktree.branch,
+          baseSha: worktree.baseSha,
+          baseRef: worktree.baseRef,
+          capture: "nested",
+          source: "origin",
+          addedByUserId: session.ownerUserId,
+        })
+        .pipe(
+          Effect.mapError(() =>
+            refuse("name-taken", `this session already has a repository named ${name}`),
+          ),
+        );
+      yield* Effect.logInfo("session engine: repository adding").pipe(
+        Effect.annotateLogs({
+          sessionId,
+          repository: name,
+          project: target.name,
+          worktree: worktree.name,
+          origin: workspaceRemoteUrl(target.originUrl),
+        }),
+      );
+      // In the engine's lifetime, as the owner: the channel answers within its timeout, the
+      // clone takes what it takes, and the row says where it stands. A password in an adopted
+      // `https://user:token@host/…` origin never enters the workspace, nor the clone's argv,
+      // which the platform keeps: the clone asks without it, as the workspace's remotes do.
+      yield* detach(
+        bringRepositoryIn(session, workspace, row, workspaceRemoteUrl(target.originUrl)).pipe(
+          asSealantUser(session.ownerUserId),
+        ),
+      );
+      return row;
+    });
+
+    /**
+     * After a restore the nested directories are back and the symlinks are not (they sit
+     * outside the captured root): relink every repository that is there and mark the ones
+     * that are not `missing`, so the record says what the workspace holds.
+     */
+    const relinkRepositories = Effect.fn("SessionEngine.relinkRepositories")(function* (
+      session: Session,
+      workspace: WorkspaceRef,
+    ) {
+      // Every row: an add the server did not see end (a restart between the clone and the
+      // row's `ready`) is settled by what the workspace holds, never left `adding` for good, and
+      // a `failed` row whose files and ready mark are there after all (the clone's answer was
+      // lost, not the clone) comes back as `ready`.
+      const rows = yield* sessionRepositories.listForSession(session.id);
+      if (rows.length === 0) return rows;
+      const result = yield* sealant.exec(workspace.id, [
+        "sh",
+        "-c",
+        repositoryRelinkScript(rows.map((row) => row.name)),
+      ]);
+      const report = parseRelinkReport(result.stdout);
+      if (result.exitCode !== 0 || report.size < rows.length) {
+        yield* Effect.logWarning("session engine: repositories relink reported partly").pipe(
+          Effect.annotateLogs({
+            sessionId: session.id,
+            exitCode: result.exitCode,
+            reported: report.size,
+            asked: rows.length,
+            stderr: result.stderr.trim().slice(0, 500),
+          }),
+        );
+      }
+      // Only an explicit observation moves a row; an unreported row keeps what it said, and a
+      // `failed` row moves only to `ready` (its reason stands otherwise).
+      for (const row of rows) {
+        const nested = nestedRepositoryPath(row.name);
+        const observed = report.get(row.name);
+        if (row.state === "failed" && observed !== "ready") continue;
+        switch (observed) {
+          case "ready":
+            if (row.state !== "ready") yield* sessionRepositories.setState(row.id, "ready", null);
+            break;
+          case "outside":
+            yield* sessionRepositories.setState(
+              row.id,
+              row.state === "adding" ? "failed" : "missing",
+              `/workspace/repo/.mend is a link, so ${nested} is not inside the captured worktree · kept, not linked`,
+            );
+            break;
+          case "missing":
+            yield* sessionRepositories.setState(
+              row.id,
+              row.state === "adding" ? "failed" : "missing",
+              row.state === "adding"
+                ? "the add was interrupted before anything was brought in"
+                : `not found in the restored workspace at ${nested}`,
+            );
+            break;
+          case "partial":
+            yield* sessionRepositories.setState(
+              row.id,
+              row.state === "adding" ? "failed" : "missing",
+              row.state === "adding"
+                ? `the add was interrupted · what it brought in is kept at ${nested}`
+                : `its files are at ${nested} without their ready mark · kept, not linked`,
+            );
+            break;
+          case "occupied":
+            yield* sessionRepositories.setState(
+              row.id,
+              "failed",
+              `${row.path} is a directory that is not Mend's link · its files are kept at ${nested}`,
+            );
+            break;
+          case "unlinked":
+            yield* Effect.logWarning("session engine: repository not linked").pipe(
+              Effect.annotateLogs({ sessionId: session.id, repository: row.name }),
+            );
+            break;
+          case undefined:
+            break;
+        }
+      }
+      yield* Effect.logInfo("session engine: repositories relinked").pipe(
+        Effect.annotateLogs({
+          sessionId: session.id,
+          ready: rows.filter((row) => report.get(row.name) === "ready").length,
+          other: rows.filter((row) => report.get(row.name) !== "ready").length,
+        }),
+      );
+      return yield* sessionRepositories.listForSession(session.id);
+    });
+
+    return {
+      relinkRepositories,
+      listRepositories,
+      addableProjects,
+      addRepository,
+      sessionRepositoryOrigins,
+    };
+  });
+
+export type SessionRepositoryLinks = Effect.Success<ReturnType<typeof makeSessionRepositoryLinks>>;

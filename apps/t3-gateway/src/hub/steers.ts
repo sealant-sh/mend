@@ -15,7 +15,7 @@ import * as Queueing from "../queue.ts";
 import { threadModelOptionsOf } from "../shell.ts";
 import type { BearerSession } from "../state.ts";
 import * as Steering from "../steering.ts";
-import type { HubBase } from "./context.ts";
+import type { HubBase, HubHooks } from "./context.ts";
 import { type ThreadCommandFailure, ThreadCommandRefused } from "./errors.ts";
 import type { HubState } from "./hub-state.ts";
 import type { KeptChoices } from "./kept-choices.ts";
@@ -43,7 +43,6 @@ export const makeSteers = (
 ) => {
   const {
     cells,
-    hooks,
     archived,
     changeKept,
     conversations,
@@ -342,7 +341,8 @@ export const makeSteers = (
       );
       return done;
     });
-  hooks.steersRead = (sessionId, generation) =>
+  /** What a read of a session hands its steers (installed as `HubHooks.steersRead`). */
+  const steersRead: HubHooks["steersRead"] = (sessionId, generation) =>
     Effect.gen(function* () {
       releaseOnLaterRead(sessionId, generation);
       for (const record of queues.get(sessionId)?.steers ?? []) {
@@ -437,6 +437,7 @@ export const makeSteers = (
     replaySteer,
     startSteerWorker,
     steerOfMessage,
+    steersRead,
     stepSteer,
     tokenOfSender,
   };

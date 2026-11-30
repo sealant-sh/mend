@@ -605,10 +605,12 @@ const build = Effect.gen(function* () {
   // P1-1), so an exec that writes a secret carries a single-use ticket instead and redeems it
   // over the session channel (`pickup-tickets.ts`). Held in memory, by this process, which
   // also serves the channel of every session it launches.
+  // A ticket's expiry is forked with this service's context: its logger, tracer and clock.
+  const runSync = Effect.runSyncWith(yield* Effect.context());
   const pickups = makePickupTickets({
     now: () => clock.currentTimeMillisUnsafe(),
     schedule: (run, ms) => {
-      const fiber = Effect.runSync(
+      const fiber = runSync(
         clock
           .sleep(Duration.millis(ms))
           .pipe(Effect.andThen(Effect.sync(run)), forkSealantBackground(scope)),

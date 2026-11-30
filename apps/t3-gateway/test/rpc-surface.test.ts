@@ -3,6 +3,7 @@ import * as Arbitrary from "effect/Arbitrary";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
@@ -53,6 +54,7 @@ describe("the RPC surface", () => {
       session: testBearerSession,
       hub: emptyHub,
       clientAppVersion: undefined,
+      vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
     });
     assert.deepStrictEqual(Object.keys(handlers).toSorted(), groupMethods());
   });

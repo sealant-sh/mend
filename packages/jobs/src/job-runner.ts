@@ -1,4 +1,4 @@
-import { Clock, Config, Effect, Layer, Redacted, Schema } from "effect";
+import { Clock, Config, Effect, FiberSet, Layer, Redacted, Schema } from "effect";
 import * as Context from "effect/Context";
 import { Pool } from "pg";
 import { PgBoss, type Db } from "pg-boss";
@@ -111,6 +111,10 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
 
     const poolMax = yield* Config.Int("MEND_JOBS_POOL_MAX").pipe(Config.withDefault(3));
 
+    // pg-boss and the enqueue pool report through listeners: what those log runs with this
+    // layer's logger and tracer, and ends with its scope.
+    const runFork = yield* FiberSet.makeRuntime();
+
     const boss = yield* Effect.acquireRelease(
       Effect.promise(async () => {
         const instance = new PgBoss({
@@ -122,14 +126,14 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
         // its own. Node treats an `error` event with no listener as fatal, so without this a
         // refused connection ("remaining connection slots are reserved") exits the API.
         instance.on("error", (error) => {
-          Effect.runFork(
+          runFork(
             Effect.logError("jobs: pg-boss error").pipe(
               Effect.annotateLogs({ error: error.message }),
             ),
           );
         });
         instance.on("warning", (warning) => {
-          Effect.runFork(
+          runFork(
             Effect.logWarning("jobs: pg-boss warning").pipe(
               Effect.annotateLogs({ warning: warning.message }),
             ),
@@ -160,7 +164,7 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
           idle_in_transaction_session_timeout: 5000,
         });
         pool.on("error", (error) => {
-          Effect.runFork(
+          runFork(
             Effect.logError("jobs: enqueue pool error").pipe(
               Effect.annotateLogs({ error: error.message }),
             ),

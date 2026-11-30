@@ -14,6 +14,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -408,6 +409,7 @@ const configStreamOverSmallFeed = Effect.gen(function* () {
     session: testBearerSession,
     hub,
     clientAppVersion: undefined,
+    vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
   });
   const heard: Array<ServerConfigStreamEvent> = [];
   yield* handlers[WS_METHODS.subscribeServerConfig]().pipe(

@@ -254,15 +254,18 @@ describe("closed registration (docs/adr/0003)", () => {
       network,
       secret: "test-secret-with-at-least-thirty-two-bytes",
       registration: {
-        decide: ({ invitationToken }) =>
-          Effect.sync(() => {
-            decided.push(invitationToken);
-            return decide(invitationToken);
-          }),
-        registered: (user, token) =>
-          Effect.sync(() => {
-            registered.push({ email: user.email, token });
-          }),
+        policy: {
+          decide: ({ invitationToken }) =>
+            Effect.sync(() => {
+              decided.push(invitationToken);
+              return decide(invitationToken);
+            }),
+          registered: (user, token) =>
+            Effect.sync(() => {
+              registered.push({ email: user.email, token });
+            }),
+        },
+        runPromise: Effect.runPromise,
       },
     });
     const signUp = (email: string, invitation?: string) =>
