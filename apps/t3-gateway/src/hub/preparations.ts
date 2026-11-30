@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -271,7 +272,13 @@ export const makePreparations = (
           ),
       },
       preparation,
-    ).pipe(Effect.forkIn(hubScope), Effect.asVoid);
+    ).pipe(
+      logFailure("t3 gateway's preparation of a workspace failed", {
+        sessionId: preparation.sessionId,
+      }),
+      Effect.forkIn(hubScope),
+      Effect.asVoid,
+    );
   };
   /**
    * What a launch of the session names. A launched thread's options go with its launches only

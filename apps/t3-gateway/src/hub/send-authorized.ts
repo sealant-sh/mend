@@ -81,6 +81,7 @@ export const makeAuthorizedSends = (
     rememberPlanItems,
     replaySteer,
     requirePlanning,
+    requireQueuesLoaded,
     sendFeedback,
     sessionIdOf,
     sourceOf,
@@ -100,6 +101,7 @@ export const makeAuthorizedSends = (
   const sendAuthorized: ThreadCommands["send"] = (command) =>
     Effect.gen(function* () {
       yield* requirePlanning;
+      yield* requireQueuesLoaded;
       // Only those who may steer queue a message.
       yield* steerableBy(command.session, command.threadId, command.threadId);
       const catalog = yield* catalogFor(command.session, command.threadId, command.modelSelection);

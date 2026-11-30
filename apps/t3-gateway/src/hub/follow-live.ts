@@ -1,5 +1,5 @@
 import type { ConversationEvent } from "@mend/api-contracts/conversation-events";
-import { detachTrace } from "@mend/telemetry";
+import { detachTrace, logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
@@ -31,6 +31,7 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
             }),
           ),
         ),
+        logFailure("t3 gateway could not publish a streamed thread", { threadId }),
         Effect.forkIn(hubScope),
         Effect.asVoid,
       );
@@ -81,6 +82,7 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
             .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event))),
         ).pipe(
           Effect.catch(() => Effect.void),
+          logFailure("t3 gateway's follow of a live conversation failed", { threadId }),
           // It outlives the read that started it: what it reads is a trace of its own.
           detachTrace,
           Effect.forkIn(hubScope),

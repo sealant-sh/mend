@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
@@ -165,6 +166,9 @@ export const makeThreadLifecycle = (
           cause: error._tag,
         }),
       ),
+      logFailure("t3 gateway's stop of a settled thread's session failed", {
+        threadId: command.threadId,
+      }),
       Effect.forkIn(hubScope),
       Effect.asVoid,
     );

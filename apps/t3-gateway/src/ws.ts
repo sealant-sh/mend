@@ -7,6 +7,8 @@ import {
   WsRpcGroup,
 } from "@mend/t3-contracts";
 import { detachTrace } from "@mend/telemetry";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -40,7 +42,7 @@ export const WEBSOCKET_TICKET_QUERY_PARAM = "wsTicket";
 export const CLIENT_APP_VERSION_QUERY_PARAM = "clientAppVersion";
 
 /**
- * How long, at most, a socket whose device was revoked stays open for the calls in flight to be
+ * How long, at most, a socket whose device was revoked or whose bearer expired stays open for the calls in flight to be
  * answered: their typed refusals reach the client before the socket closes. A subscription that is
  * not refused stays open until then.
  */
@@ -192,17 +194,27 @@ export const WebSocketRouteLive: Layer.Layer<
           detachTrace,
           Effect.forkScoped,
         );
-        // Mend refusing the socket's device token (revoked) closes the socket, whichever token
-        // the person's hub reads with.
-        return yield* Effect.raceFirst(
-          detachTrace(httpEffect),
-          hub.refusal(bearer.session.deviceToken).pipe(
-            // The call that found the refusal, and any other in flight, is answered first: its
-            // typed refusal is written before the socket closes, never lost to the close.
-            Effect.andThen(answered.pipe(Effect.timeoutOption(REFUSED_SOCKET_GRACE))),
-            Effect.as(HttpServerResponse.empty({ status: 401 })),
-          ),
+        // The socket ends where its bearer does: when Mend refuses the bearer's device token
+        // (revoked), whichever token the person's hub reads with, or when the bearer expires.
+        // Either way the calls in flight are answered first: a typed refusal is written before
+        // the socket closes, never lost to the close.
+        const closing = answered.pipe(
+          Effect.timeoutOption(REFUSED_SOCKET_GRACE),
+          Effect.as(HttpServerResponse.empty({ status: 401 })),
         );
+        const now = yield* Clock.currentTimeMillis;
+        return yield* Effect.raceAllFirst([
+          detachTrace(httpEffect),
+          hub.refusal(bearer.session.deviceToken).pipe(Effect.andThen(closing)),
+          Effect.sleep(Math.max(0, DateTime.toEpochMillis(bearer.expiresAt) - now)).pipe(
+            Effect.andThen(
+              Effect.logInfo("t3 gateway closed a socket whose bearer expired", {
+                bearerSessionId: bearer.session.sessionId,
+              }),
+            ),
+            Effect.andThen(closing),
+          ),
+        ]);
       }).pipe(
         Effect.provide(RpcSerialization.layerJson),
         Effect.catchTags({

@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -170,7 +171,12 @@ export const makePublishAll = (
       settled = true;
     }
     if (unread && !cells.readingQuietWork) {
-      yield* Effect.forkIn(readQuietWork({ onTimer: false }), hubScope);
+      yield* Effect.forkIn(
+        readQuietWork({ onTimer: false }).pipe(
+          logFailure("t3 gateway's read of quiet threads failed"),
+        ),
+        hubScope,
+      );
     }
     return settled;
   });

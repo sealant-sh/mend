@@ -25,7 +25,7 @@ import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { bearer, gatewayTestLayer, PERSON, t3Client, tokenRequest } from "./support/gateway.ts";
 import { startMendProxy } from "./support/mend-proxy.ts";
-import { pairAndConnect, socketUrl } from "./support/rpc.ts";
+import { connectWsRpc, pairAndConnect, socketUrl } from "./support/rpc.ts";
 import { GatewayTimers, withGatewayTimers } from "./support/timers.ts";
 
 /**
@@ -347,6 +347,41 @@ describe("a device revoked in Mend", () => {
         assert.isAtLeast(proxy.deviceChecks() - before, 1, `checked on ${status}`);
         assert.deepStrictEqual(revokedAtOf(statePath, deviceIdOf(mend, 0)), [null]);
       }
+    });
+  });
+});
+
+describe("a bearer that expires", () => {
+  it.live("closes the socket it opened when it expires, with the device still paired", () => {
+    const statePath = statePathFor();
+    return Effect.gen(function* () {
+      const mend = yield* startFakeMend;
+      yield* Effect.gen(function* () {
+        mend.addPairingCode("EXPIRESOON", PERSON);
+        const client = yield* t3Client;
+        const access = yield* client.auth.token(tokenRequest("EXPIRESOON"));
+        // The bearer has a second and a half left when its socket opens.
+        const expiresAt = Date.now() + 1_500;
+        const database = new DatabaseSync(statePath);
+        try {
+          database.prepare("UPDATE bearer_sessions SET expires_at = ?").run(expiresAt);
+        } finally {
+          database.close();
+        }
+        const ticket = yield* client.auth.webSocketTicket({
+          headers: bearer(access.access_token),
+        });
+        const rpc = yield* connectWsRpc(yield* socketUrl(ticket.ticket));
+        assert.deepStrictEqual(yield* rpc[WS_METHODS.serverProbe]({}), {});
+
+        yield* Effect.sleep(Math.max(0, expiresAt - Date.now()) + 500);
+        const probe = yield* Effect.exit(
+          rpc[WS_METHODS.serverProbe]({}).pipe(Effect.timeout("2 seconds")),
+        );
+        assert.isTrue(Exit.isFailure(probe));
+        // Mend never refused the device: the bearer's own expiry closed the socket.
+        assert.deepStrictEqual(revokedAtOf(statePath, deviceIdOf(mend, 0)), [null]);
+      }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(mend.url, statePath)));
     });
   });
 });

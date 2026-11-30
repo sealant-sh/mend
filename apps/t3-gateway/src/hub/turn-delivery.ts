@@ -1,4 +1,5 @@
 import type { OrchestrationMessageContext, ThreadContextRecord } from "@mend/t3-contracts";
+import { logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
@@ -118,6 +119,7 @@ export const makeTurnDelivery = (
                 cause: error.message,
               }),
             ),
+            logFailure("t3 gateway's interrupt of a taken-back turn failed", { sessionId }),
           ),
           hubScope,
         );

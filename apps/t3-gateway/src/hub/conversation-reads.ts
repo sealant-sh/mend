@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 
 import type { MendActiveSession, MendWorkspaceRetirement } from "../mend-workbench.ts";
@@ -107,7 +108,13 @@ export const makeConversationReads = (
         Effect.catchTag("MendNotFound", () => Effect.succeed(null)),
       );
       return Effect.all(
-        [read, readNativeHistory(sessionId, generation).pipe(Effect.forkIn(hubScope))],
+        [
+          read,
+          readNativeHistory(sessionId, generation).pipe(
+            logFailure("t3 gateway could not read a session's native history", { sessionId }),
+            Effect.forkIn(hubScope),
+          ),
+        ],
         { concurrency: 2 },
       ).pipe(Effect.map(([conversation]) => conversation));
     });

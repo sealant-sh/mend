@@ -1,4 +1,5 @@
 import { AuthSessionId } from "@mend/t3-contracts";
+import { logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -92,6 +93,7 @@ export const makeQueueSettle = (
         Effect.andThen(
           projectId === undefined ? locked(publishAll) : requestRefresh(`project:${projectId}`),
         ),
+        logFailure("t3 gateway's wake of a queue failed", { sessionId }),
         Effect.forkIn(hubScope),
         Effect.asVoid,
       );
@@ -172,9 +174,15 @@ export const makeQueueSettle = (
                     return;
                   }
                   yield* Effect.forkIn(
-                    step.kind === "send"
+                    (step.kind === "send"
                       ? sendTurn(sessionId, step.entry)
-                      : launchAgain(sessionId, step.entry),
+                      : launchAgain(sessionId, step.entry)
+                    ).pipe(
+                      logFailure("t3 gateway could not carry out a queued message", {
+                        sessionId,
+                        step: step.kind,
+                      }),
+                    ),
                     hubScope,
                   );
                 });

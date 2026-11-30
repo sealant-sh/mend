@@ -19,7 +19,7 @@ import type * as Steering from "../steering.ts";
 import type { HubBase } from "./context.ts";
 import type { ThreadCommandFailure } from "./errors.ts";
 import type { KeptThreads } from "./kept-threads.ts";
-import { refused } from "./refusals.ts";
+import { QUEUES_NOT_READ, refused } from "./refusals.ts";
 
 /**
  * Each thread's queue as the state file kept it, with the steers it settled and the planning
@@ -88,14 +88,22 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
       }
       planItems.set(sessionId, kept);
     };
-    if (keeper !== null) {
-      for (const restored of yield* state.loadQueues(keeper.id).pipe(
-        Effect.catch((error) =>
-          Effect.logError("t3 gateway could not read its kept queues", {
-            cause: error.message,
-          }).pipe(Effect.as([])),
-        ),
-      )) {
+    // A queue read that failed leaves every queue unknown, not empty: writing one then would
+    // replace the rows the state file still holds, so `requireQueuesLoaded` refuses each change
+    // and `keepQueue` writes nothing until a restart reads them.
+    const queuesRead = yield* (
+      keeper === null
+        ? Effect.succeed([])
+        : state.loadQueues(keeper.id).pipe(
+            Effect.tapError((error) =>
+              Effect.logError("t3 gateway could not read its kept queues", {
+                cause: error.message,
+              }),
+            ),
+          )
+    ).pipe(Effect.exit);
+    if (Exit.isSuccess(queuesRead)) {
+      for (const restored of queuesRead.value) {
         const queue = Queueing.restoredQueue(
           restored.queue,
           (sender) => restored.senders.get(sender) ?? null,
@@ -122,19 +130,29 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
       unkept.set(clientSteerId, sent);
       unkeptSent.set(sessionId, unkept);
     };
-    if (keeper !== null) {
-      for (const { sessionId, steer } of yield* state.listSentSteers(keeper.id).pipe(
-        Effect.catch((error) =>
-          Effect.logError("t3 gateway could not read its settled steers", {
-            cause: error.message,
-          }).pipe(Effect.as([])),
-        ),
-      )) {
+    const sentSteersRead = yield* (
+      keeper === null
+        ? Effect.succeed([])
+        : state.listSentSteers(keeper.id).pipe(
+            Effect.tapError((error) =>
+              Effect.logError("t3 gateway could not read its settled steers", {
+                cause: error.message,
+              }),
+            ),
+          )
+    ).pipe(Effect.exit);
+    if (Exit.isSuccess(sentSteersRead)) {
+      for (const { sessionId, steer } of sentSteersRead.value) {
         const kept = sentSteers.get(sessionId) ?? new Map<string, Steering.SentSteer>();
         kept.set(steer.clientSteerId, steer);
         sentSteers.set(sessionId, kept);
       }
     }
+    /** Whether the state file's queues and settled steers were read: nothing is written if not. */
+    const queuesLoaded = Exit.isSuccess(queuesRead) && Exit.isSuccess(sentSteersRead);
+    const requireQueuesLoaded = Effect.suspend(() =>
+      queuesLoaded ? Effect.void : refused(QUEUES_NOT_READ),
+    );
     /**
      * Messages Mend took whose turn ids the state file refused (review 593-R2-2): each is still
      * kept as being sent, so after a restart it comes back as sent-before-restart and a retry of
@@ -172,6 +190,7 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
     ): Effect.Effect<boolean> =>
       Effect.gen(function* () {
         if (keeper === null) return true;
+        if (!queuesLoaded) return false;
         const tombstones = unrecorded.has(sessionId) ? yield* recordUnrecorded(sessionId) : [];
         const live = Queueing.storedOf(queue);
         const stored = { ...live, entries: [...tombstones, ...live.entries] };
@@ -210,9 +229,11 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
       planning,
       planningOf,
       queues,
+      queuesLoaded,
       releaseOnLaterRead,
       rememberPlanItems,
       requirePlanning,
+      requireQueuesLoaded,
       sentChange,
       sentSteers,
       steerReadBarriers,

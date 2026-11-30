@@ -29,6 +29,7 @@ export {
   TelemetrySettingsError,
   telemetrySettings,
 } from "./settings.ts";
+export { logFailure, survivePass } from "./forks.ts";
 export { QuietWhenIdle, quietIdlePasses, quietWhenIdle } from "./quiet-passes.ts";
 export { reportStrayCall, resetStrayCalls } from "./stray-calls.ts";
 export { carrierOf, currentTraceCarrier, spanOfCarrier, TraceCarrier } from "./trace-carrier.ts";

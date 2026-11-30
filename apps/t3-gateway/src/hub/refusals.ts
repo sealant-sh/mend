@@ -86,6 +86,10 @@ export const optionalRead = <A>(
 export const QUEUE_NOT_KEPT =
   "The gateway could not write this to its state file, so nothing changed. Try again.";
 
+/** Every queue change while the state file's queues could not be read when the gateway started. */
+export const QUEUES_NOT_READ =
+  "The gateway could not read its kept queues, so it changes none of them. Restart it once its state file can be read.";
+
 /** t3code's refusal of `queued-run.start` (`Orchestrator.ts`, v0.1.2), and Mend's for its own. */
 export const START_QUEUED_REFUSALS: Record<Exclude<Queueing.StartQueued, "started">, string> = {
   unknown: "Mend has not reported this thread's state yet. Try again in a moment.",

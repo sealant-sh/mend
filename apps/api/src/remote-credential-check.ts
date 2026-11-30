@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 
 import { ProjectsRepo, ReferencesRepo } from "@mend/db";
 import { logRemoteCredentialFindings, remoteCredentialFindings } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import { Effect, Layer } from "effect";
 
 /** One repository the check reads: a project's store or a reference clone. */
@@ -66,4 +67,9 @@ export const checkRemoteCredentials = Effect.gen(function* () {
 
 /** `checkRemoteCredentials` once per worker start, forked so nothing waits on it. */
 export const RemoteCredentialCheckLive: Layer.Layer<never, never, ProjectsRepo | ReferencesRepo> =
-  Layer.effectDiscard(Effect.forkScoped(checkRemoteCredentials));
+  Layer.effectDiscard(
+    checkRemoteCredentials.pipe(
+      logFailure("store: the check for logins in remote git config failed"),
+      Effect.forkScoped,
+    ),
+  );

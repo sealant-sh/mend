@@ -1,4 +1,4 @@
-import { inOwnTrace } from "@mend/telemetry";
+import { inOwnTrace, logFailure, survivePass } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -138,6 +138,7 @@ export const makeRefreshLoop = (
                       key === "all"
                         ? Effect.sleep(FULL_READ_RETRY).pipe(
                             Effect.andThen(requestRefresh("all")),
+                            logFailure("t3 gateway could not ask for a full read again"),
                             Effect.forkScoped,
                             Effect.asVoid,
                           )
@@ -146,7 +147,11 @@ export const makeRefreshLoop = (
                   ),
                 ),
               );
-            }),
+            }).pipe(
+              // A refresh that dies is logged, and the worker takes the next key: one bad read
+              // never stops every later refresh of the hub.
+              survivePass("t3 gateway's refresh failed", { key }),
+            ),
           ),
         ),
       ).pipe(Effect.forkScoped);
@@ -174,6 +179,7 @@ export const makeRefreshLoop = (
               inOwnTrace("mend.gateway.read_native_history", {
                 attributes: { "mend.session_id": sessionId },
               }),
+              logFailure("t3 gateway could not read a session's native history", { sessionId }),
               Effect.forkIn(hubScope),
               Effect.asVoid,
             ),
@@ -192,14 +198,14 @@ export const makeRefreshLoop = (
           yield* providerSignals.publish(["accounts"]);
         }
         const startedAt = yield* Clock.currentTimeMillis;
-        const outcome = yield* asPerson((token) =>
-          mend.events(token).pipe(Stream.runForEach(onPointer)),
-        ).pipe(Effect.result);
-        if (outcome._tag === "Failure") {
-          yield* Effect.logWarning("t3 gateway lost Mend's event stream", {
-            cause: outcome.failure.message,
-          });
-        }
+        yield* asPerson((token) => mend.events(token).pipe(Stream.runForEach(onPointer))).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("t3 gateway lost Mend's event stream", { cause: error.message }),
+          ),
+          // A pointer's handling that dies ends this subscription, logged; the loop subscribes
+          // again as it does after a lost stream.
+          survivePass("t3 gateway's reading of Mend's event stream failed"),
+        );
         const endedAt = yield* Clock.currentTimeMillis;
         failures = endedAt - startedAt > HEALTHY_STREAM_MS ? 0 : failures + 1;
         yield* Effect.sleep(Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** failures));
@@ -207,6 +213,7 @@ export const makeRefreshLoop = (
     }).pipe(Effect.forkScoped);
     const deviceChecks = yield* requestRefresh("devices").pipe(
       Effect.delay(DEVICE_CHECK_INTERVAL),
+      survivePass("t3 gateway could not ask for its device check"),
       Effect.forever,
       Effect.forkScoped,
     );
@@ -221,6 +228,7 @@ export const makeRefreshLoop = (
           ),
         ),
       ),
+      survivePass("t3 gateway could not ask to read its pending steers"),
       Effect.forever,
       Effect.forkScoped,
     );
@@ -234,7 +242,11 @@ export const makeRefreshLoop = (
       yield* Effect.suspend(() => hooks.onTeardown);
       yield* input.dispose ?? Effect.void;
     });
-    yield* tokens.noneLeft.pipe(Effect.andThen(teardown), Effect.forkScoped);
+    yield* tokens.noneLeft.pipe(
+      Effect.andThen(teardown),
+      logFailure("t3 gateway could not tear down a hub whose devices were all refused"),
+      Effect.forkScoped,
+    );
     return { ensureLoaded, loadLock };
   });
 
