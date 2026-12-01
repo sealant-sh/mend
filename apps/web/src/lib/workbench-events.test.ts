@@ -361,4 +361,37 @@ describe("a reconnect", () => {
       false,
     );
   });
+
+  // SLNT-1452: back on /welcome/first-project after more than a second on the step before it, the
+  // page re-read its stale list while the route's loader read it too, and the new stream's
+  // `opened` re-read cancelled that read under the loader: the page fell to "This page didn't load"
+  // with `CancelledError`. A `resync` re-reads through the same filters.
+  it.each([
+    ["opened", 1_000],
+    ["resync", undefined],
+  ] as const)(
+    "lets a read under way finish for every reader on %s, the loader among them",
+    async (_, readBefore) => {
+      const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
+      const { makeTrpcProxy } = await import("#/lib/trpc");
+      const { refreshAfterReconnect } = await import("#/lib/workbench-events");
+      const queryClient = new QueryClient();
+      const trpc = makeTrpcProxy(queryClient);
+      const queryKey = trpc.projects.list.queryKey();
+      const answers: Array<(projects: ReadonlyArray<string>) => void> = [];
+      const queryFn = () =>
+        new Promise<ReadonlyArray<string>>((resolve) => void answers.push(resolve));
+      // Read on the first visit, long enough ago to be stale.
+      queryClient.setQueryData(queryKey, [], { updatedAt: 1 });
+      // The page mounts on the cached match and re-reads the stale list…
+      const page = new QueryObserver(queryClient, { queryKey, queryFn, staleTime: 5_000 });
+      const unsubscribe = page.subscribe(() => undefined);
+      // …while the route's loader, running beside it, reads the same list.
+      const loader = queryClient.fetchQuery({ queryKey, queryFn });
+      refreshAfterReconnect(queryClient, trpc, readBefore === undefined ? undefined : Date.now());
+      for (const answer of answers) answer(["p-1"]);
+      await expect(loader).resolves.toEqual(["p-1"]);
+      unsubscribe();
+    },
+  );
 });

@@ -223,6 +223,11 @@ export const closeTabStream = () => tabStream?.close();
  * is read again once. A conversation reads on from the item cursor it already holds, so this
  * fetches only what changed while the stream was down. With `readBefore`, after `opened`, only
  * what was read before then is: a page opening with its stream reads nothing twice.
+ *
+ * A read already under way is let finish rather than started again (SLNT-1452). Starting it again
+ * cancels the one under way, and @tanstack/query-core 5.104 rejects every other reader waiting on
+ * it with `CancelledError`: a route's loader that read the same list beside its page then failed,
+ * and the page fell to "This page didn't load". A read under way is as fresh as this re-read.
  */
 export const refreshAfterReconnect = (
   queryClient: QueryClient,
@@ -263,6 +268,7 @@ export const refreshAfterReconnect = (
               query.state.dataUpdatedAt < readBefore &&
               (filter.predicate?.(query) ?? true),
           },
+      { cancelRefetch: false },
     );
 };
 
@@ -276,7 +282,9 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
     const apply = (event: WorkbenchEventDto) => {
       patchInbox(event);
       patchConversation.apply(event);
-      // The conversations' pages are patched above, never read again for an event.
+      // The conversations' pages are patched above, never read again for an event. Unlike a
+      // reconnect, a pointer starts a read under way again: it says something changed after that
+      // read may have been answered, and in a burst only the last read shows the last change.
       for (const filter of invalidationsFor(event, trpc, (query) =>
         isConversationKey(query.queryKey),
       ))
