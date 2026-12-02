@@ -203,7 +203,11 @@
 # before (left out, as `leaveNothingStuck` is); the hand-over's wait gives up at its unreported-work
 # deadline when its looks fail (the hand-over is left out). Full tlx run at 8fa4b25ca2, 4 workers:
 # every row as expected, 107 s, fix-sketch-slnt-466 at 52,725,404 distinct states.
-sync 8fa4b25ca2920451321c2cc2f535e7fcf13e19e4
+# 9feac88d92bf2ba95bfd80fc28d5ea0efa87d882 (SLNT-1463, after its check VM run): codex.ts answers a
+# sub-agent's approval `decline` rather than `cancel`. Server requests and their answers are left
+# out of the model, and the sub-agent's turns stay outside `out`, so no action changes. The full
+# run above, at 8fa4b25ca2, stands for it.
+sync 9feac88d92bf2ba95bfd80fc28d5ea0efa87d882
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
