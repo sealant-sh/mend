@@ -474,6 +474,16 @@ const commit = (cwd: string, file: string, text: string, message: string): strin
 };
 
 /**
+ * Git ends a commit, push or fetch by detaching `git maintenance run --auto`, which can still be
+ * repacking after the call returns and write into the root while `afterEach` removes it
+ * (SLNT-1465). Each repository's own config turns it off, so the git `fetchBundle` runs reads it.
+ */
+const withoutMaintenance = (repository: string): void => {
+  run(repository, ["config", "maintenance.auto", "false"]);
+  run(repository, ["config", "gc.auto", "0"]);
+};
+
+/**
  * A bare origin with one commit on main, a clone that stands in for Mend's store (where the
  * session's branch gets two commits past the base), and the person's own clone of origin.
  */
@@ -482,13 +492,16 @@ const world = () => {
   roots.push(root);
   const origin = path.join(root, "origin.git");
   run(root, ["init", "-q", "--bare", "-b", "main", origin]);
+  withoutMaintenance(origin);
   const seed = path.join(root, "seed");
   run(root, ["init", "-q", "-b", "main", seed]);
+  withoutMaintenance(seed);
   run(seed, ["remote", "add", "origin", origin]);
   const base = commit(seed, "README.md", "hello\n", "Start");
   run(seed, ["push", "-q", "origin", "HEAD:main"]);
   const store = path.join(root, "store");
   run(root, ["clone", "-q", origin, store]);
+  withoutMaintenance(store);
   run(store, ["switch", "-q", "-c", "mend/fix-login"]);
   commit(store, "login.ts", "export const login = 1;\n", "Fix the login redirect");
   const tip = commit(store, "login.test.ts", "test\n", "Mend: work left uncommitted");
@@ -496,6 +509,7 @@ const world = () => {
   run(store, ["bundle", "create", "-q", bundleFile, "mend/fix-login", `^${base}`]);
   const local = path.join(root, "local");
   run(root, ["clone", "-q", origin, local]);
+  withoutMaintenance(local);
   return {
     root,
     origin,
