@@ -1,8 +1,8 @@
 import type { InteractiveSession } from "@sealant/sdk";
-import { SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
+import { type AttachedSession, SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
 import { Effect, Option, Stream } from "effect";
 
-import type { AttachedPipe, ProtocolPipe } from "../../src/protocol-host.ts";
+import type { ProtocolPipe } from "../../src/protocol-host.ts";
 
 /** What a test pipe saw of its attachments: how many opened, and how many the host released. */
 export interface PipeAttachments {
@@ -23,7 +23,8 @@ const attachFailure = (sessionId: string, cause: unknown) =>
  * A test peer's `InteractiveSession` as the host attaches to it: its output replayed from the
  * attachment's sequence, writes sent to it, and `close` hanging it up. The attachment ends with the
  * scope the host holds it in, which `attachments` counts. `replayTarget`, when given, is the journal's
- * next sequence as the platform would report it on attach.
+ * next sequence as the platform would report it on attach; without it the pipe acts as a sealant
+ * that sends no boundary, whose `replayTarget` never settles for an idle session.
  */
 export const pipeOf = (
   session: InteractiveSession,
@@ -41,11 +42,10 @@ export const pipeOf = (
           abort.abort();
         }),
       );
-      const attached: AttachedPipe = {
+      const attached: AttachedSession = {
         sessionId: session.id,
-        ...(replayTarget === undefined
-          ? {}
-          : { replayTarget: Effect.succeed(Option.some(replayTarget)) }),
+        replayTarget:
+          replayTarget === undefined ? Effect.never : Effect.succeed(Option.some(replayTarget)),
         output: Stream.fromAsyncIterable(
           session.output({ from: fromSequence, signal: abort.signal }),
           (cause) =>

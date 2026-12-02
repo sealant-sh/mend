@@ -215,7 +215,12 @@
 # `replay` still gates DClaim and still counts what was printed before the restart; the model
 # assumes the platform sends that back to back. No action changes. Full tlx run at a011476a5, 4
 # workers: every row as expected, fix-sketch-slnt-466 at 52,725,404 distinct states.
-sync a011476a5ecd5239645e49ea2d5098247289598a
+# 8739593a9995067e74cf24a26b53c829a1dc4fa1 (SLNT-1475): Mend pins sealant 0.40.0-next.987, whose
+# AttachedSession carries replayTarget, so rehydrate reads it straight from the SDK instead of an
+# optional copy. It still waits at most REPLAY_QUIET for it and otherwise falls back to quiet
+# output, exactly as before. The gate's rule is unchanged, so no action changes. Full tlx run at
+# 8739593a99, 4 workers: every row as expected, fix-sketch-slnt-466 at 52,725,404 distinct states.
+sync 8739593a9995067e74cf24a26b53c829a1dc4fa1
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
