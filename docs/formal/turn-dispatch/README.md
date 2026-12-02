@@ -121,10 +121,13 @@ expected to hold uses every core; `MEND_FORMAL_WORKERS` caps that on a shared ma
 
 ### Last full run
 
-tlx at `59d4fa0666`, 4 workers, 2026-11-21 (SLNT-1237). Every row was as expected: the verdict and
-the distinct-state count on every row, at both bounds. The full bounds took about 100 seconds, the
-largest row being `fix-sketch-slnt-466` (41,244,564 distinct states, 42 s); `--quick` took about 5
-seconds. The start's variables grew every row's count, the start rows included.
+tlx at `8fa4b25ca2`, 4 workers, 2026-12-02 (SLNT-1463). Every row was as expected: the verdict and
+the distinct-state count on every row, at both bounds. The full bounds took 107 seconds, the largest
+row being `fix-sketch-slnt-466` (52,725,404 distinct states, 42 s); `--quick` took about 3 seconds.
+`recorded` (the turn ids a restart's replay knows) grew every row's count but the start rows'.
+
+Before that, 2026-11-21 (SLNT-1237), at `59d4fa0666`: about 100 seconds, `fix-sketch-slnt-466` at
+41,244,564 states. The start's variables grew every row's count, the start rows included.
 
 Before that, 2026-11-17 (SLNT-1081): 53 seconds, `fix-sketch-slnt-466` at 24,417,284 states. TLC on
 CI's four cores (run [43887573641](https://github.com/sealant-sh/mend/actions/runs/43887573641),
