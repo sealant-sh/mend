@@ -16,6 +16,8 @@ import type { KeptQueues } from "./kept-queues.ts";
 import {
   FULL_READ_RETRY,
   HEALTHY_STREAM_MS,
+  TARGETED_RETRY_BASE_MS,
+  TARGETED_RETRY_MAX_MS,
   RECONNECT_MAX_MS,
   RECONNECT_BASE_MS,
   DEVICE_CHECK_INTERVAL,
@@ -23,6 +25,7 @@ import {
 import type { PublishAll } from "./publish-all.ts";
 import { isRefreshKey, refreshSpanOf, refreshKeyOf } from "./refresh-keys.ts";
 import type { Refresh } from "./refresh.ts";
+import { isOutage } from "./refusals.ts";
 
 /**
  * The refresh loop: the first full read, the workers that run each refresh once however many
@@ -124,6 +127,22 @@ export const makeRefreshLoop = (
       if (key === "devices") return checkDevices;
       return Effect.void;
     };
+    /** Targeted refreshes Mend did not answer, by how many times in a row. */
+    const failedInARow = new Map<string, number>();
+    /** A targeted refresh Mend did not answer, asked for again after a growing wait. */
+    const retryLater = (key: string) =>
+      Effect.suspend(() => {
+        const failures = failedInARow.get(key) ?? 0;
+        failedInARow.set(key, failures + 1);
+        return Effect.sleep(
+          Math.min(TARGETED_RETRY_MAX_MS, TARGETED_RETRY_BASE_MS * 2 ** failures),
+        ).pipe(
+          Effect.andThen(requestRefresh(key)),
+          logFailure("t3 gateway could not ask for a refresh again", { key }),
+          Effect.forkScoped,
+          Effect.asVoid,
+        );
+      });
     const refreshWorker = (inbox: Queue.Queue<string>) =>
       Effect.forever(
         Queue.take(inbox).pipe(
@@ -137,6 +156,7 @@ export const makeRefreshLoop = (
                 return Effect.void;
               }
               return refreshTraced(key).pipe(
+                Effect.tap(() => Effect.sync(() => failedInARow.delete(key))),
                 Effect.catch((error) =>
                   Effect.logWarning("t3 gateway could not refresh from Mend", {
                     key,
@@ -152,7 +172,12 @@ export const makeRefreshLoop = (
                             Effect.forkScoped,
                             Effect.asVoid,
                           )
-                        : Effect.void,
+                        : // A targeted read Mend did not answer (a blip, a restart) is asked for
+                          // again; one it refused (a device revoked, a 4xx) would only be refused
+                          // again.
+                          error._tag === "MendUnavailable" && isOutage(error)
+                          ? retryLater(key)
+                          : Effect.void,
                     ),
                   ),
                 ),

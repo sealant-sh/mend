@@ -1,6 +1,10 @@
 import { MendEvent } from "@mend/api-contracts/events";
 import { subscribeSse } from "@mend/api-contracts/sse";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  type InvalidateQueryFilters,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import type { WorkbenchEventDto } from "./api.ts";
@@ -218,15 +222,39 @@ const theTabStream = () => {
 export const closeTabStream = () => tabStream?.close();
 
 /**
+ * `invalidateQueries` that lets a read already under way finish (`cancelRefetch: false`), then
+ * reads each such query once more: that read may have been answered before the change this
+ * invalidation announces, and finishing it would mark the query fresh with what is no longer so.
+ */
+export const invalidateLettingReadsFinish = async (
+  queryClient: QueryClient,
+  filters: InvalidateQueryFilters,
+): Promise<void> => {
+  const underWay = queryClient
+    .getQueryCache()
+    .findAll(filters)
+    .filter((query) => query.state.fetchStatus === "fetching");
+  await queryClient.invalidateQueries(filters, { cancelRefetch: false });
+  await Promise.all(
+    underWay.map((query) =>
+      queryClient.invalidateQueries(
+        { queryKey: query.queryKey, exact: true },
+        { cancelRefetch: false },
+      ),
+    ),
+  );
+};
+
+/**
  * After a `resync` (a reconnect, or pointers the server lost): SSE carries pointers, not replay,
  * so anything an event would have pointed at meanwhile (a finished turn, a question the agent asked, a review comment, a landing, a Service)
  * is read again once. A conversation reads on from the item cursor it already holds, so this
  * fetches only what changed while the stream was down. With `readBefore`, after `opened`, only
  * what was read before then is: a page opening with its stream reads nothing twice.
  *
- * A read already under way is let finish rather than started again: it is as fresh as this
- * re-read, and a reconnect re-reads many lists at once, so restarting them would only repeat
- * requests already in flight.
+ * A read already under way is let finish rather than started again, since a reconnect re-reads
+ * many lists at once; it is read once more after, as it may have been answered before what the
+ * stream missed (`invalidateLettingReadsFinish`).
  */
 export const refreshAfterReconnect = (
   queryClient: QueryClient,
@@ -245,6 +273,10 @@ export const refreshAfterReconnect = (
     trpc.projects.pathFilter(),
     trpc.organization.pathFilter(),
     trpc.organizations.list.queryFilter(),
+    // A device paired or revoked, or an access key made, on another device meanwhile; access
+    // keys share the paired-device store and its event (docs/adr/0023).
+    trpc.devices.pathFilter(),
+    trpc.accessKeys.pathFilter(),
     // The person's own switches and new-session defaults, saved on another device meanwhile.
     trpc.platform.automation.pathFilter(),
     trpc.platform.sessionDefaults.pathFilter(),
@@ -257,7 +289,8 @@ export const refreshAfterReconnect = (
     trpc.git.access.pathFilter(),
     trpc.boatKey.status.pathFilter(),
   ])
-    void queryClient.invalidateQueries(
+    void invalidateLettingReadsFinish(
+      queryClient,
       readBefore === undefined
         ? filter
         : {
@@ -267,7 +300,6 @@ export const refreshAfterReconnect = (
               query.state.dataUpdatedAt < readBefore &&
               (filter.predicate?.(query) ?? true),
           },
-      { cancelRefetch: false },
     );
 };
 

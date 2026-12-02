@@ -27,6 +27,13 @@ export const DEVICE_CHECK_INTERVAL = "15 seconds";
 
 /** How long a failed full read waits before it is tried again. */
 export const FULL_READ_RETRY = "3 seconds";
+/**
+ * A targeted refresh (a project, a conversation) Mend did not answer is asked for again after this
+ * wait, doubled each time it fails again up to `TARGETED_RETRY_MAX_MS`: its pointer will not come
+ * again, so dropping it would leave the thread or project stale until something else moves.
+ */
+export const TARGETED_RETRY_BASE_MS = 3_000;
+export const TARGETED_RETRY_MAX_MS = 30_000;
 
 /** A stream that lasted this long resets the backoff: it was a drop, not a refusal loop. */
 export const HEALTHY_STREAM_MS = 30_000;

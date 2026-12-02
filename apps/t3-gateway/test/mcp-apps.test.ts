@@ -387,4 +387,33 @@ describe("MCP apps through the pinned gateway protocol", () => {
           }),
         ),
     );
+
+  it.live("keeps a thread's captures when Mend does not answer for them for a moment", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const turn = mend.workbench.addTurn("session-1", "Show a chart", "completed");
+        const item = mend.workbench.addItem(turn, { kind: "tool-call", title: "charts.show" });
+        capture(mend, item.id);
+        const { rpc } = yield* pairAndConnect(mend, "MCPBLIP");
+        const captured = () =>
+          rpc[V2.getThreadProjection]({ threadId: THREAD }).pipe(
+            Effect.map((projection) => {
+              const projected = projection.turnItems.find((each) => each.id === item.id);
+              return (
+                projected?.type === "dynamic_tool" && mcpAppFromToolItem(projected) !== undefined
+              );
+            }),
+          );
+        assert.isTrue(yield* captured());
+
+        // Mend comes back from a restart: its captures answer 503 while the conversation moves.
+        mend.mcpApps.status = 503;
+        const reads = mend.mcpApps.calls.length;
+        mend.workbench.conversationChanged("session-1");
+        yield* eventually(() => mend.mcpApps.calls.length > reads);
+        yield* Effect.sleep("200 millis");
+        assert.isTrue(yield* captured(), "the capture is still on the thread");
+      }),
+    ),
+  );
 });

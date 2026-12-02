@@ -2,6 +2,7 @@ import { MendEvent } from "@mend/api-contracts/events";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isFollowed } from "@/data/conversation-stream";
+import { invalidateLettingReadsFinish } from "@/data/invalidate";
 import type { Machine } from "@/data/machine";
 
 /**
@@ -38,7 +39,8 @@ const changeQueries = (changeId: string): ReadonlyArray<Invalidation> =>
  * The queries one event can have staled. `session-progress` names nothing but the session's
  * record: it comes per line while an agent works. A conversation's items (`agent-conversation`)
  * move its conversation alone, not the session's detail. A `resync` (the stream came back, or
- * the server lost pointers) re-reads everything shown. `opened` (the stream is subscribed)
+ * the server lost pointers) re-reads everything shown. Every event type is named, so one added to
+ * the contract is placed here before it compiles. `opened` (the stream is subscribed)
  * re-reads what was read before it was asked for, at `askedAt`: a cache kept from the last launch,
  * or read while no stream was open, may have missed a change meanwhile.
  */
@@ -65,6 +67,9 @@ export const invalidationsFor = (
       return [{ queryKey: ["transcript", event.sessionId] }];
     case "agent-conversation":
       return [{ queryKey: ["session", event.sessionId, "conversation"] }];
+    case "conversation-wait":
+      // What holds the session's next turn (a person's background work) moved.
+      return [{ queryKey: ["session", event.sessionId, "conversation", "waiting"], exact: true }];
     case "session-change":
       return [
         sessionQueries(event.sessionId),
@@ -85,13 +90,44 @@ export const invalidationsFor = (
         { queryKey: ["organization"] },
         { queryKey: ["organization-members"] },
       ];
+    case "user":
+      // `mend connect github` or an agent login in a terminal: the repositories and models the
+      // phone offers come from those logins. Devices, Git access and access move nothing it shows.
+      return event.facet === "accounts"
+        ? [
+            { queryKey: ["github-status"] },
+            { queryKey: ["github-repos"] },
+            { queryKey: ["harness-models"] },
+          ]
+        : [];
     case "resync":
       return [{ queryKey: [] }];
     case "opened":
       return [{ queryKey: [], readBefore: askedAt }];
-    default:
+    // Nothing the phone shows: the retired queue's pointers, a screen, Executor calls, warm
+    // workspaces, clones and sessions queued behind them, a Boat key, the web's sign-in switch.
+    case "issue":
+    case "run":
+    case "run-progress":
+    case "brief":
+    case "brief-comment":
+    case "sign-in-organization":
+    case "screen":
+    case "executor-call":
+    case "hot-workspaces":
+    case "adoption":
+    case "queued-session":
+    case "boat-key":
       return [];
+    default:
+      // A type added to `MendEvent` fails to compile here until it is placed above.
+      return unhandled(event);
   }
+};
+
+const unhandled = (event: never): ReadonlyArray<Invalidation> => {
+  void event;
+  return [];
 };
 
 /**
@@ -112,7 +148,10 @@ export const FOLLOWED_SETTLE_MS = 3_000;
  */
 export const RECORD_SETTLE_MS = 1_500;
 
-/** Re-reads gathered for `settleMs`, each once, a read under way let finish. */
+/**
+ * Re-reads gathered for `settleMs`, each once. A read under way is let finish, then read once
+ * more (`invalidateLettingReadsFinish`).
+ */
 const gathered = (client: QueryClient, settleMs: number) => {
   const pending = new Map<string, Invalidation>();
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -121,7 +160,8 @@ const gathered = (client: QueryClient, settleMs: number) => {
     const due = [...pending.values()];
     pending.clear();
     for (const { readBefore, ...invalidation } of due)
-      void client.invalidateQueries(
+      void invalidateLettingReadsFinish(
+        client,
         readBefore === undefined
           ? invalidation
           : {
@@ -129,7 +169,6 @@ const gathered = (client: QueryClient, settleMs: number) => {
               predicate: (query) =>
                 query.state.dataUpdatedAt > 0 && query.state.dataUpdatedAt < readBefore,
             },
-        { cancelRefetch: false },
       );
   };
   return {
