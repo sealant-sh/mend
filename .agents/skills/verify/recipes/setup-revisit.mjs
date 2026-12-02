@@ -497,6 +497,8 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
   const landed = new URL(page.url()).pathname;
   note(`signing in again as the member landed on ${landed}`);
   expect("signing in lands on Git access", landed === "/welcome", landed);
+  // Its reads finish before the drive closes the browser, or one still in the route above rejects.
+  await heading("Git access");
   await page.context().clearCookies();
   await page.context().addCookies(owner);
 };

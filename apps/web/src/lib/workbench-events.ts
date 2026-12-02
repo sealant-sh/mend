@@ -224,10 +224,9 @@ export const closeTabStream = () => tabStream?.close();
  * fetches only what changed while the stream was down. With `readBefore`, after `opened`, only
  * what was read before then is: a page opening with its stream reads nothing twice.
  *
- * A read already under way is let finish rather than started again (SLNT-1452). Starting it again
- * cancels the one under way, and @tanstack/query-core 5.104 rejects every other reader waiting on
- * it with `CancelledError`: a route's loader that read the same list beside its page then failed,
- * and the page fell to "This page didn't load". A read under way is as fresh as this re-read.
+ * A read already under way is let finish rather than started again: it is as fresh as this
+ * re-read, and a reconnect re-reads many lists at once, so restarting them would only repeat
+ * requests already in flight.
  */
 export const refreshAfterReconnect = (
   queryClient: QueryClient,

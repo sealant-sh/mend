@@ -362,15 +362,14 @@ describe("a reconnect", () => {
     );
   });
 
-  // SLNT-1452: back on /welcome/first-project after more than a second on the step before it, the
-  // page re-read its stale list while the route's loader read it too, and the new stream's
-  // `opened` re-read cancelled that read under the loader: the page fell to "This page didn't load"
-  // with `CancelledError`. A `resync` re-reads through the same filters.
+  // Back on /welcome/first-project after more than a second on the step before it, the page
+  // re-reads its stale list while the route's loader reads it too, and the new stream's `opened`
+  // re-read lands on that read. A `resync` re-reads through the same filters.
   it.each([
     ["opened", 1_000],
     ["resync", undefined],
   ] as const)(
-    "lets a read under way finish for every reader on %s, the loader among them",
+    "lets a read under way finish for every reader on %s, without asking again",
     async (_, readBefore) => {
       const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
       const { makeTrpcProxy } = await import("#/lib/trpc");
@@ -389,9 +388,38 @@ describe("a reconnect", () => {
       // …while the route's loader, running beside it, reads the same list.
       const loader = queryClient.fetchQuery({ queryKey, queryFn });
       refreshAfterReconnect(queryClient, trpc, readBefore === undefined ? undefined : Date.now());
-      for (const answer of answers) answer(["p-1"]);
+      expect(answers).toHaveLength(1);
+      answers[0]?.(["p-1"]);
       await expect(loader).resolves.toEqual(["p-1"]);
       unsubscribe();
     },
   );
+});
+
+describe("an event pointer", () => {
+  // A pointer restarts a read under way, so a loader that joined that read while its page
+  // re-read the same list must follow the restart, not fail the route with `CancelledError`.
+  it("hands a loader that joined the read under way the read it restarts", async () => {
+    const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
+    const { makeTrpcProxy } = await import("#/lib/trpc");
+    const { invalidationsFor } = await import("#/lib/event-scope");
+    const queryClient = new QueryClient();
+    const trpc = makeTrpcProxy(queryClient);
+    const queryKey = trpc.projects.list.queryKey();
+    const answers: Array<(projects: ReadonlyArray<string>) => void> = [];
+    const queryFn = () =>
+      new Promise<ReadonlyArray<string>>((resolve) => void answers.push(resolve));
+    queryClient.setQueryData(queryKey, [], { updatedAt: 1 });
+    const page = new QueryObserver(queryClient, { queryKey, queryFn, staleTime: 5_000 });
+    const unsubscribe = page.subscribe(() => undefined);
+    const loader = queryClient.fetchQuery({ queryKey, queryFn });
+    // A project renamed elsewhere, with the default `cancelRefetch` the stream's `apply` uses.
+    for (const filter of invalidationsFor({ type: "project", projectId: "p-1" }, trpc))
+      void queryClient.invalidateQueries(filter);
+    expect(answers).toHaveLength(2);
+    answers[0]?.(["p-1"]);
+    answers[1]?.(["p-1 renamed"]);
+    await expect(loader).resolves.toEqual(["p-1 renamed"]);
+    unsubscribe();
+  });
 });
