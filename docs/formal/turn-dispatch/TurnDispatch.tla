@@ -52,7 +52,7 @@ VARIABLES
   pending,    \* the turn whose turn/start call waits for its answer
   acur,       \* the adapter's currentTurnId
   recorded,   \* a rehydrate adapter's replayProviderTurnIds: the ids Mend recorded before the restart
-  replay,     \* messages a rehydrate replay must read before dispatch (entry.gate, high water)
+  replay,     \* messages a rehydrate replay must read before dispatch (entry.gate)
   \* Codex
   creq,       \* turn/start requests in Codex's stdin, in order
   ccur,       \* the turn Codex runs
@@ -252,7 +252,7 @@ Retry(t) ==
 \* claimNextTurn: no running turn on the process, then a queued one becomes running.
 DClaim ==
   /\ pc = "idle" /\ live
-  /\ replay = 0   \* dispatchNext awaits entry.gate: the replay reached its high water
+  /\ replay = 0   \* dispatchNext awaits entry.gate: the replay has been read
   /\ ~\E u \in Turns : status[u] = "running"
   /\ \E t \in Turns :
        /\ status[t] = "queued" /\ placed[t]

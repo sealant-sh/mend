@@ -520,15 +520,11 @@ export const STREAMED_ITEM_WRITE_DELAY = Duration.millis(400);
 /**
  * How long a rehydrate's output must stay quiet, with every record handled, before its replay is
  * taken as over when the platform does not say where it ends. The platform sends the recorded
- * output back to back, so a pause this long means the replay is done and the agent is idle.
+ * output back to back, so a pause this long means the replay is done. An agent still streaming
+ * across the restart holds turns until it pauses this long, which it does between steps; it has
+ * a turn running meanwhile, so none would start anyway.
  */
 export const REPLAY_QUIET = Duration.millis(300);
-
-/**
- * The longest a rehydrate holds turns and steers behind its replay. An agent that streams with no
- * quiet pause across the restart would otherwise hold them until it stops.
- */
-export const REPLAY_MAX_WAIT = Duration.seconds(30);
 
 /** How often a rehydrate checks whether its replay is over. */
 const REPLAY_POLL = Duration.millis(50);
@@ -2294,7 +2290,6 @@ export const ProtocolHostLive: Layer.Layer<
       const stillHosted = () => hosted.get(input.process.id) === entry;
       yield* forkSealantBackground(
         Effect.gen(function* () {
-          const since = yield* Clock.currentTimeMillis;
           // A server that predates the boundary sends nothing to an idle session: bounded.
           const end =
             attached.replayTarget === undefined
@@ -2309,14 +2304,7 @@ export const ProtocolHostLive: Layer.Layer<
               : now - waitingSince >= Duration.toMillis(REPLAY_QUIET));
           for (;;) {
             if (!stillHosted()) break;
-            const now = yield* Clock.currentTimeMillis;
-            if (replayOver(now)) break;
-            if (now - since >= Duration.toMillis(REPLAY_MAX_WAIT)) {
-              yield* Effect.logWarning(
-                "protocol host: the agent's output never paused after a restart; turns and steers go ahead",
-              ).pipe(Effect.annotateLogs({ processId: input.process.id }));
-              break;
-            }
+            if (replayOver(yield* Clock.currentTimeMillis)) break;
             yield* Effect.sleep(REPLAY_POLL);
           }
           // What the replay queued lands before anything new reaches the agent.

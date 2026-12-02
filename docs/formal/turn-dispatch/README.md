@@ -188,7 +188,11 @@ explored, with symmetry over the messages. `--quick` uses one message.
 - A Mend restart forgets the dispatch, its held ends and any Stop in flight. `rehydrate` fails
   running turns with no provider turn id before anything is dispatched. Dispatch waits until the
   output Codex printed before the restart has been read (`entry.gate`). The new adapter knows
-  Codex's current turn from the replay.
+  Codex's current turn from the replay. The gate takes the replay as read once the adapter has
+  handled every record below the journal's end, when the platform says where that is, or else once
+  it has waited 300 ms for a record (`REPLAY_QUIET`). The model assumes the platform sends the
+  recorded output back to back, with no pause that long inside it. Until SLNT-1469 the gate waited
+  for the run's telemetry sequence, which an idle session's replay never reaches.
 - The claim takes any queued message. The code takes the lowest ordinal; ordering is not part of any
   property here.
 
