@@ -261,9 +261,10 @@ describe("the shared event stream client", () => {
   );
 });
 
-describe("following a stream that does not stay stopped", () => {
-  const tick = (id: string, n: number) => `id: ${id}\ndata: {"type":"tick","n":${n}}\n\n`;
+/** One frame with an id, as the server sends it. */
+const tick = (id: string, n: number) => `id: ${id}\ndata: {"type":"tick","n":${n}}\n\n`;
 
+describe("following a stream that does not stay stopped", () => {
   /** A `fetch` that answers each connection in turn and notes when each was opened. */
   const timed = (answers: ReadonlyArray<SseResponse>) => {
     const { fetch, sent } = scripted(answers);
