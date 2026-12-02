@@ -66,6 +66,7 @@ import {
   ProtocolHost,
   type ProtocolPipe,
   ProtocolHostLive,
+  REPLAY_QUIET,
   STREAMED_ITEM_WRITE_DELAY,
   type MessageSendError,
   type TurnSteerError,
@@ -2407,7 +2408,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             onRequestChanged: () => Effect.void,
             onTurnCompleted: (turn: AgentTurn) => Effect.sync(() => void completed.push(turn.id)),
           },
-          highWater: 0n,
         };
         yield* host.rehydrate(input);
         // A turn dispatched but never acknowledged cannot be correlated with the
@@ -2463,7 +2463,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           onRequestChanged: () => Effect.void,
           onTurnCompleted: (turn) => Effect.sync(() => void completed.push(turn.id)),
         },
-        highWater: 0n,
       });
       expect(world.turns.get(orphan.id)).toMatchObject({ status: "cancelled", error: null });
       expect(completed).toEqual([]);
@@ -2622,18 +2621,17 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   const rehydrateCodex = (
     host: ProtocolHost["Service"],
     pipe: InteractiveSession,
-    highWater: bigint,
+    replayTarget?: bigint,
   ) =>
     host.rehydrate({
       process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-      pipe: pipeOf(pipe),
+      pipe: pipeOf(pipe, undefined, replayTarget),
       cwd: "/workspace/repo",
       permissionMode: "bypass",
       model: "gpt-test",
       effort: "medium",
       launchedWithLoginOf: "owner-1",
       hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
-      highWater,
     });
 
   it.live("dispatches a rehydrated session that never steers behind a partial final record", () => {
@@ -2650,9 +2648,146 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     peer.pushRaw('{"id":"bef');
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
-      yield* rehydrateCodex(host, peer.pipe, 1n);
+      yield* rehydrateCodex(host, peer.pipe);
       yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-b");
       expect(world.turns.get(queued.id)?.status).toBe("running");
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
+  // SLNT-1469: the gate waited for the run's telemetry sequence, which counts every event of the
+  // run and never matches the records an attachment replays. An idle session's replay stops
+  // below it, so after `mend server restart` every message sat queued.
+  const earlierTurns = (peer: ReturnType<typeof makePipe>) => {
+    for (const id of ["turn-a", "turn-b"]) {
+      peer.push({ method: "turn/started", params: { threadId: "thread-1", turn: { id } } });
+      peer.push({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: id,
+          item: { id: `msg-${id}`, type: "agentMessage", text: "done" },
+        },
+      });
+      peer.push({
+        method: "turn/completed",
+        params: { threadId: "thread-1", turn: { id, status: "completed" } },
+      });
+    }
+  };
+  for (const replay of [
+    { name: "six records", push: earlierTurns },
+    { name: "no records", push: () => undefined },
+  ]) {
+    it.live(
+      `runs a message sent to an idle Codex after a restart, replaying ${replay.name}`,
+      () => {
+        const world = makeConversationWorld();
+        for (const id of ["turn-a", "turn-b"]) {
+          const row = world.seed(id);
+          world.turns.set(
+            row.id,
+            new AgentTurn({ ...row, status: "completed", providerTurnId: id }),
+          );
+        }
+        const peer = makePipe(["turn-c"]);
+        replay.push(peer);
+        return Effect.gen(function* () {
+          const host = yield* ProtocolHost;
+          yield* rehydrateCodex(host, peer.pipe);
+          const sent = yield* host.submitTurn(sessionId, "after the restart", "user-1");
+          yield* waitUntil(() => world.turns.get(sent.id)?.providerTurnId === "turn-c");
+          peer.push({
+            method: "turn/completed",
+            params: { threadId: "thread-1", turn: { id: "turn-c", status: "completed" } },
+          });
+          yield* waitUntil(() => world.turns.get(sent.id)?.status === "completed");
+          yield* host.detach(processId);
+        }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+      },
+    );
+  }
+
+  /** Real time for the host's fibers and the peer's promises between two steps of the test clock. */
+  const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  const replayedDelta = {
+    method: "item/agentMessage/delta",
+    params: { threadId: "thread-1", turnId: "turn-b", itemId: "msg-turn-b", delta: "replayed" },
+  };
+
+  it.effect(
+    "holds a rehydrate's turns until its replay goes quiet, then streams only what follows",
+    () => {
+      const world = makeConversationWorld();
+      for (const id of ["turn-a", "turn-b"]) {
+        const row = world.seed(id);
+        world.turns.set(row.id, new AgentTurn({ ...row, status: "completed", providerTurnId: id }));
+      }
+      const peer = makePipe(["turn-c"]);
+      earlierTurns(peer);
+      peer.push(replayedDelta);
+      const starts = () => peer.written.filter((request) => request.method === "turn/start");
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        const scopes = yield* SessionScopeRegistry;
+        yield* rehydrateCodex(host, peer.pipe);
+        yield* settle;
+        // A send waits for the replay itself: it returns once the turn reached the agent.
+        const sending = yield* host
+          .submitTurn(sessionId, "after the restart", "user-1")
+          .pipe(Effect.forkChild);
+        yield* settle;
+        // The replay has not been quiet long enough to be over: nothing reaches the agent.
+        yield* TestClock.adjust("100 millis");
+        yield* settle;
+        expect(starts()).toEqual([]);
+        yield* TestClock.adjust(REPLAY_QUIET);
+        const sent = yield* Fiber.join(sending);
+        yield* waitUntil(() => world.turns.get(sent.id)?.providerTurnId === "turn-c");
+        peer.push({
+          method: "item/agentMessage/delta",
+          params: { threadId: "thread-1", turnId: "turn-c", itemId: "msg-c", delta: "live" },
+        });
+        const epoch = yield* scopes.conversation(sessionId, null).pipe(
+          Stream.runHead,
+          Effect.map((frame) => Option.getOrThrow(frame).cursor.epoch),
+        );
+        const [first] = yield* scopes.conversation(sessionId, { epoch, seq: 0 }).pipe(
+          Stream.filterMap((frame) =>
+            frame.event.type === "item.delta" ? Result.succeed(frame.event) : Result.failVoid,
+          ),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        expect(first?.delta).toBe("live");
+        yield* host.detach(processId);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(hostLayer(world.layer).pipe(Layer.provideMerge(SessionScopeRegistry.layer))),
+      );
+    },
+  );
+
+  it.effect("dispatches once a rehydrate has handled every record before the journal's end", () => {
+    const world = makeConversationWorld();
+    for (const id of ["turn-a", "turn-b"]) {
+      const row = world.seed(id);
+      world.turns.set(row.id, new AgentTurn({ ...row, status: "completed", providerTurnId: id }));
+    }
+    const peer = makePipe(["turn-c"]);
+    earlierTurns(peer);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* rehydrateCodex(host, peer.pipe, 6n);
+      yield* settle;
+      const sending = yield* host
+        .submitTurn(sessionId, "after the restart", "user-1")
+        .pipe(Effect.forkChild);
+      yield* settle;
+      // Well inside the quiet window: the platform said where the replay ends.
+      yield* TestClock.adjust("100 millis");
+      const sent = yield* Fiber.join(sending);
+      yield* waitUntil(() => world.turns.get(sent.id)?.providerTurnId === "turn-c");
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
@@ -2693,7 +2828,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const steerFrames = () => peer.written.filter((request) => request.method === "turn/steer");
       return Effect.gen(function* () {
         const host = yield* ProtocolHost;
-        yield* rehydrateCodex(host, peer.pipe, 0n);
+        yield* rehydrateCodex(host, peer.pipe);
         peer.pushRaw(replay.recorded);
         const steering = yield* sendSteer(host, {
           turnId: target.id,
@@ -2735,7 +2870,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const starts = () => peer.written.filter((request) => request.method === "turn/start");
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
-      yield* rehydrateCodex(host, peer.pipe, 1n);
+      yield* rehydrateCodex(host, peer.pipe);
       const steering = yield* sendSteer(host, {
         turnId: ended.id,
         sender: "user-1",
@@ -2765,7 +2900,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     peer.pushRaw('{"id":"bef');
     return Effect.gen(function* () {
       const host = yield* ProtocolHost;
-      yield* rehydrateCodex(host, peer.pipe, 1n);
+      yield* rehydrateCodex(host, peer.pipe);
       const steering = yield* sendSteer(host, {
         turnId: target.id,
         sender: "user-1",
@@ -4317,7 +4452,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             cwd: "/workspace/repo",
             permissionMode: "bypass",
             launchedWithLoginOf: "owner-1",
-            highWater: 4n,
             hooks: {
               onRequestChanged: () => Effect.void,
               onTurnCompleted: (row) => Effect.sync(() => void completed.push(row)),
@@ -4400,7 +4534,6 @@ describe("ProtocolHost Codex turn durability", () => {
         permissionMode: "bypass",
         launchedWithLoginOf: "owner-1",
         hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
-        highWater: 0n,
       });
       // The recorded turn's start and end, replayed: nothing new.
       peer.push({
@@ -4596,7 +4729,6 @@ describe("ProtocolHost native Plan file permissions", () => {
           permissionMode: "ask",
           launchedWithLoginOf: "owner-1",
           claudePlanFile: planFileCheck,
-          highWater: 0n,
           hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
         });
         yield* consumed;

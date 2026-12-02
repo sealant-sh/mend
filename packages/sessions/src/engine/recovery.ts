@@ -2796,11 +2796,12 @@ const build = Effect.gen(function* () {
     const probed = yield* sealant
       .sessionStatus(protocolProcess.sealantWorkspaceId, sealantSessionId)
       .pipe(
-        Effect.map((status) =>
-          Option.some({
-            pipe: protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
-            highWater: BigInt(status.outputHighWater),
-          }),
+        // Only whether it answers: its `outputHighWater` is the run's telemetry sequence, not a
+        // position in the output the attachment replays (SLNT-1469).
+        Effect.as(
+          Option.some(
+            protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
+          ),
         ),
         Effect.tapError((error) =>
           runIsGone(error)
@@ -2858,9 +2859,9 @@ const build = Effect.gen(function* () {
           // this agent here and leave its shells or Services out of that reconciliation.
           return;
         }
-        const { pipe, highWater } = probed.value;
+        const pipe = probed.value;
         yield* protocolHost
-          .rehydrate(yield* rehydrateInputOf(protocolProcess, pipe, highWater))
+          .rehydrate(yield* rehydrateInputOf(protocolProcess, pipe))
           .pipe(
             Effect.tapError(() => relaunchProtocolProcess(protocolProcess).pipe(Effect.ignore)),
           );

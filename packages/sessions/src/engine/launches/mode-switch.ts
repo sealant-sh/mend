@@ -237,15 +237,12 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
 
     const reattachConversation = Effect.fnUntraced(function* (conversation: SessionProcess) {
       if (conversation.sealantSessionId === null) return;
-      const status = yield* sealant.sessionStatus(
-        conversation.sealantWorkspaceId,
-        conversation.sealantSessionId,
-      );
+      // The session must still answer; its replay's end comes from the attachment (SLNT-1469).
+      yield* sealant.sessionStatus(conversation.sealantWorkspaceId, conversation.sealantSessionId);
       yield* protocolHost.rehydrate(
         yield* rehydrateInputOf(
           conversation,
           protocolPipeOf(sealant, conversation.sealantWorkspaceId, conversation.sealantSessionId),
-          BigInt(status.outputHighWater),
         ),
       );
     });
