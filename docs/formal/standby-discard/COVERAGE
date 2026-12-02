@@ -334,7 +334,13 @@
 # or reordered: an abandoned executor drains (stopWorkspaceIfUnleased) or stops as before,
 # never a discard, so no action changes. Full tlx run at 17fc673c42: every row as expected
 # (`code` 129,386,795 states, 171 s on eight workers).
-sync 17fc673c4215eb26098a492407c3692eda4460e3
+# a011476a5ecd5239645e49ea2d5098247289598a (SLNT-1469): rehydrateProtocolProcess and the mode
+# switch's reattach still probe the session's status but no longer pass its run-wide telemetry
+# sequence to the protocol host as a replay high water; rehydrateInputOf takes the pipe alone. No
+# hot-pool, claim, retire, drain, discard, stop or session-process call is added, removed or
+# reordered, so no action changes. Full tlx run at a011476a5: every row as expected (`code`
+# 129,386,795 states, 258 s on four workers).
+sync a011476a5ecd5239645e49ea2d5098247289598a
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
