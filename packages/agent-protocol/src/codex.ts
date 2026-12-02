@@ -552,8 +552,10 @@ export const CodexAdapter: AgentAdapter = {
 
       /**
        * A sub-agent's approval or question. Mend shows a person only the conversation's own, and a
-       * sub-agent's would wait for an answer nobody can give, so it is answered at once as a
-       * request with no turn is: cancelled, or with no answers.
+       * sub-agent's would wait for an answer nobody can give, so it is answered at once: declined,
+       * or with no answers. Declined, not cancelled: a cancel interrupts the sub-agent's turn with
+       * no final answer, and the parent's `wait` for it never returned (check VM, 2 Dec 2026);
+       * declined, the sub-agent carries on knowing the command did not run and reports back.
        */
       const answerChildRequest = (
         method: string,
@@ -564,7 +566,7 @@ export const CodexAdapter: AgentAdapter = {
         const answer =
           kind === "unknown"
             ? send({ id, error: { code: -32601, message: `Method not found: ${method}` } })
-            : sendResponse(id, kind === "user-input" ? { answers: {} } : { decision: "cancel" });
+            : sendResponse(id, kind === "user-input" ? { answers: {} } : { decision: "decline" });
         return answer.pipe(
           Effect.catch(() => Effect.void),
           Effect.andThen(
@@ -572,7 +574,7 @@ export const CodexAdapter: AgentAdapter = {
               ? Effect.void
               : publish({
                   _tag: "runtime.warning",
-                  message: `Codex sub-agent ${child} asked for ${method}; Mend cancelled it, as only the conversation's own requests reach a person.`,
+                  message: `Codex sub-agent ${child} asked for ${method}; Mend declined it, as only the conversation's own requests reach a person.`,
                 }),
           ),
         );

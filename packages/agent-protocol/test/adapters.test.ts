@@ -1430,7 +1430,7 @@ describe("Codex sub-agent threads", () => {
               message["id"] === 41 || message["id"] === 42 ? [message] : [],
             ),
           ).toEqual([
-            { id: 41, result: { decision: "cancel" } },
+            { id: 41, result: { decision: "decline" } },
             { id: 42, result: { answers: {} } },
           ]);
           // Its turn still holds a new sender's turn back, until it ends.
