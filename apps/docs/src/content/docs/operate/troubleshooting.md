@@ -241,7 +241,7 @@ recovered workspace saves, and `saved at … · capture N` once Mend observes th
 ### The database runs out of connections
 
 Each Mend server instance opens four connection pools to its database, plus one connection for
-`LISTEN`:
+`LISTEN` and one that holds its engine lock:
 
 | Pool                           | Variable                      | Default |
 | ------------------------------ | ----------------------------- | ------- |
@@ -250,7 +250,7 @@ Each Mend server instance opens four connection pools to its database, plus one 
 | Keyed enqueues                 | `MEND_JOBS_ENQUEUE_POOL_MAX`  | 1       |
 | Sign-in sessions (Better Auth) | `MEND_AUTH_DATABASE_POOL_MAX` | 3       |
 
-At full load that is 14 connections per instance. Sealant's API and worker open their own pools to
+At full load that is 15 connections per instance. Sealant's API and worker open their own pools to
 their database. When both databases live on one Postgres server, both sets of caps must fit under
 its `max_connections`, less the connections reserved for superusers. When they do not, Postgres
 refuses connections with `remaining connection slots are reserved`, the requests and jobs that asked
@@ -280,6 +280,12 @@ that names it. These appear in `mend server logs` (or the API Pod's log):
 - `MEND_SESSION_ENDPOINT_URL (the address workspaces use to reach the session channel) must be set with MEND_SESSION_ENDPOINT_LISTEN.`
 - `MEND_BLOB_STORE must be dir:// or s3://, got "<value>".` and
   `MEND_BLOB_STORE s3:// needs a bucket.`
+- `Another Mend server's session engine is running against this database. …` Each database takes one
+  Mend engine at a time, held by a Postgres advisory lock, so two servers never launch, recover or
+  stop the same sessions. Stop the other server first (a deploy that starts the new one before the
+  old one ends meets this; let the old one end), or give this server its own database. A server that
+  loses the lock to another while running logs
+  `engine lease: This Mend server lost its database's engine lock …` and shuts down.
 
 A server started with `MEND_SESSION_STORE=colocated` still starts, and logs that the co-located
 store is deprecated and to unset the variable.

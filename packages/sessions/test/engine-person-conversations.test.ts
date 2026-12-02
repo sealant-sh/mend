@@ -446,6 +446,7 @@ const resumingHost = (
   checkPlan: (input: AttachProtocolProcessInput) => Effect.Effect<void> = () => Effect.void,
 ) =>
   Layer.succeed(ProtocolHost, {
+    detachAfter: (_processId, stop) => stop,
     attach: (input) =>
       Effect.sync(() => {
         attached.push({ process: input.process, resumePath: input.resumePath ?? null });
@@ -1277,6 +1278,7 @@ const steeringHost = (
   stops: Array<string>,
 ) =>
   Layer.succeed(ProtocolHost, {
+    detachAfter: (_processId, stop) => stop,
     attach: (input) =>
       Effect.sync(() => {
         attached.push({
@@ -2449,6 +2451,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           { exec: answerLayout(LAYOUT_READY) },
         ),
         protocolHostLayer: Layer.succeed(ProtocolHost, {
+          detachAfter: (_processId, stop) => stop,
           attach: (input) =>
             Effect.sync(() => {
               attached.push({ process: input.process, hooks: input.hooks, resumePath: null });
@@ -2628,6 +2631,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         /** The boot pass restored the process: the host's rehydrate is the signal. */
         const restoredOnce = yield* Deferred.make<void>();
         const host = Layer.succeed(ProtocolHost, {
+          detachAfter: (_processId, stop) => stop,
           attach: () => Effect.die("not in test"),
           rehydrate: (input) =>
             Effect.sync(() => {

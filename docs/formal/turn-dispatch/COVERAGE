@@ -180,7 +180,15 @@
 # failure. No claim, bind, put-back, completion, cancel or interrupt is added, removed or reordered,
 # so no action changes. Full tlx run at 1cdf9c8425: every row as expected. c42b798af3 only logs
 # those fibers' failures by name (logFailureByName); full tlx run there: every row as expected.
-sync c42b798af3e15b2701589eb6f06c9853544da7b4
+# 17fc673c4215eb26098a492407c3692eda4460e3 (SLNT-1462) adds the host's detachAfter: a process is marked stopping (no dispatch
+# takes it), stopped, and detached only once the stop observed its end; a refused stop leaves it
+# hosted as it was. stopHistoryReplacement, the session Stop and the rollback's stopWriters use
+# it, so Stop closes the PTY before StopDetach, then cancels (StopCancel) as before. The close is
+# not modelled; the stopping window only removes dispatch steps between StopAsk and StopDetach,
+# and a refused close is a behaviour that never reaches StopDetach, a prefix the model already
+# explores. No claim, bind, put-back, completion, cancel or interrupt is added, removed or
+# reordered, so no action changes. Full tlx run at 17fc673c42: every row as expected.
+sync 17fc673c4215eb26098a492407c3692eda4460e3
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

@@ -102,6 +102,8 @@ interface Started {
  */
 const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) => {
   const started: Started[] = [];
+  /** How each launch waits for one of the account's launch slots (`LaunchAnswer.slot`). */
+  const slots: Array<string> = [];
   const launched = await reposRuntime.runPromise(Deferred.make<SessionId>());
   const sessionStart = Layer.effect(
     SessionStart,
@@ -145,8 +147,9 @@ const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) =>
             });
             return session;
           }),
-        launchAs: (_userId, session, launch) =>
+        launchAs: (_userId, session, launch, answer) =>
           Effect.gen(function* () {
+            slots.push(answer?.slot ?? "now");
             const at = started.findIndex((entry) => entry.sessionId === session.id);
             const entry = started[at];
             if (entry !== undefined) started[at] = { ...entry, launch };
@@ -164,7 +167,7 @@ const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) =>
   );
   const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
   await runtime.runPromise(Effect.void);
-  return { runtime, started, launched };
+  return { runtime, started, slots, launched };
 };
 type Process = Awaited<ReturnType<typeof makeProcess>>;
 
@@ -342,6 +345,9 @@ describe.skipIf(postgres.skip)("sessions started while their project clones, in 
         launch: asked.launch,
       },
     ]);
+    // Started with the sessions queued on the same clone: past the account's launches in flight,
+    // its launch waits for a slot rather than fail.
+    expect(process.slots).toEqual(["when-free"]);
     // Started, it is a session: not in the list of ones still to start, and not to cancel.
     expect(await call(process, (queued) => queued.list(ADA))).toEqual([]);
     expect(await failureOf(process, (queued) => queued.cancel(ADA, asked.id))).toMatchObject({

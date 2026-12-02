@@ -323,7 +323,18 @@
 # it sees for such a shell as stopped rather than exited. No hot-pool, claim, retire, drain,
 # discard, stop or session-process call is added, removed or reordered, so no action changes. Full
 # tlx run at 28e8360ad1: every row as expected (`code` 129,386,795 states, 240 s on four workers).
-sync 28e8360ad19d18dd02b1cc37b1fa21a47f0cb872
+# 17fc673c4215eb26098a492407c3692eda4460e3 (ypanagidis/slnt-1462-launches-stops-and-recovery-never, SLNT-1462) moves a fresh
+# launch's cleanup between its provision and its process row into one exit handler: the
+# per-step abandonAfter and settle calls go, and the one handler runs the same abandonAfter
+# (an interruption leaves an executor a row names) and settle on any failure, defect or
+# interruption. A claimed standby's dotfiles fiber is interrupted once its replan fails or
+# answers nothing; a refused PTY close no longer records an agent ended (endBrokenStart); Stop
+# detaches a protocol agent only after its close (detachAfter); recovery retries an unanswered
+# probe. No hot-pool, claim, retire, drain, discard or session-process call is added, removed
+# or reordered: an abandoned executor drains (stopWorkspaceIfUnleased) or stops as before,
+# never a discard, so no action changes. Full tlx run at 17fc673c42: every row as expected
+# (`code` 129,386,795 states, 171 s on eight workers).
+sync 17fc673c4215eb26098a492407c3692eda4460e3
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

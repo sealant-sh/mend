@@ -183,7 +183,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
 
     const { closeProcessPty } = yield* WorkspaceServices;
 
-    const { settleSession, observeAgentEnd, finishIfRecorded, watchProcess } = yield* CaptureDrains;
+    const { settleSession, endBrokenStart, finishIfRecorded, watchProcess } = yield* CaptureDrains;
 
     const launchInRetainedWorkspace: typeof launchInRetainedWorkspaceBody = (sessionId, ...rest) =>
       whileAdmitted(removalFences, sessionId, launchInRetainedWorkspaceBody(sessionId, ...rest));
@@ -754,31 +754,34 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
         if (inConversation !== null && inConversation.fence !== null) {
           yield* bindConversationProcess(agentProcess, inConversation.fence).pipe(
             onFailureOrDefect((cause) =>
-              closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
-                Effect.andThen(
-                  observeAgentEnd(
-                    agentProcess,
-                    // Refused: another start took this conversation. A bind that died is a
-                    // failed resume.
-                    Option.isSome(Cause.findErrorOption(cause))
-                      ? {
-                          how: "stopped",
-                          exitCode: null,
-                          outcome: "stopped",
-                          summary: "another start took this conversation",
-                        }
-                      : {
-                          how: "exited",
-                          exitCode: null,
-                          outcome: "failed",
-                          summary: `resume failed: ${failureWords(cause)}`,
-                        },
-                    () => Effect.void,
-                  ),
-                ),
+              endBrokenStart(
+                agentProcess,
+                pty.id,
+                // Refused: another start took this conversation. A bind that died is a failed
+                // resume.
+                Option.isSome(Cause.findErrorOption(cause))
+                  ? {
+                      how: "stopped",
+                      exitCode: null,
+                      outcome: "stopped",
+                      summary: "another start took this conversation",
+                    }
+                  : {
+                      how: "exited",
+                      exitCode: null,
+                      outcome: "failed",
+                      summary: `resume failed: ${failureWords(cause)}`,
+                    },
+                () => Effect.void,
+              ).pipe(
                 // A hand-over's own failure is its waiting turn's, never the session's (review of
-                // mend#572, P3-5).
-                Effect.andThen(settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`)),
+                // mend#572, P3-5). An agent its close did not end still runs: its watcher settles
+                // the session when it ends.
+                Effect.flatMap((ended) =>
+                  ended
+                    ? settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`)
+                    : Effect.void,
+                ),
                 Effect.ignore,
               ),
             ),
@@ -823,23 +826,25 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
               // A defect too. An interruption (a shutdown) leaves the process row for recovery.
               onFailureOrDefect((cause) =>
                 Effect.gen(function* () {
-                  yield* protocolHost.detach(agentProcess.id);
-                  yield* conversations.cancelOpenForProcess(agentProcess.id);
-                  yield* closeProcessPty(agentProcess.sealantWorkspaceId, pty.id).pipe(
-                    Effect.ignore,
+                  // Hosted, if the attach got that far, until its end is observed (`detachAfter`).
+                  yield* protocolHost.detachAfter(
+                    agentProcess.id,
+                    endBrokenStart(
+                      agentProcess,
+                      pty.id,
+                      {
+                        how: stoppedDuringLaunch(sessionId) ? "stopped" : "exited",
+                        exitCode: null,
+                        outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
+                        summary: stoppedDuringLaunch(sessionId)
+                          ? null
+                          : `protocol initialization failed: ${failureWords(cause)}`,
+                      },
+                      finishIfRecorded(agentProcess, "turn-boundary"),
+                      conversations.cancelOpenForProcess(agentProcess.id),
+                    ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
+                    (ended) => ended,
                   );
-                  yield* observeAgentEnd(
-                    agentProcess,
-                    {
-                      how: stoppedDuringLaunch(sessionId) ? "stopped" : "exited",
-                      exitCode: null,
-                      outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
-                      summary: stoppedDuringLaunch(sessionId)
-                        ? null
-                        : `protocol initialization failed: ${failureWords(cause)}`,
-                    },
-                    finishIfRecorded(agentProcess, "turn-boundary"),
-                  ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void));
                 }).pipe(Effect.ignore),
               ),
             );

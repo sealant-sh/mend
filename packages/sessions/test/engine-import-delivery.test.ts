@@ -208,6 +208,7 @@ const resumingHost = (
   attached: Array<{ readonly process: SessionProcess; readonly resumePath: string | null }>,
 ) =>
   Layer.succeed(ProtocolHost, {
+    detachAfter: (_processId, stop) => stop,
     attach: (input) =>
       Effect.sync(() => {
         attached.push({ process: input.process, resumePath: input.resumePath ?? null });

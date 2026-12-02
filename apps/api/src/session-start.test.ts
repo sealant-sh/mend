@@ -51,7 +51,13 @@ import { describe, expect, it } from "vitest";
 
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets, type BudgetLimits } from "./budgets.ts";
+import {
+  Budgets,
+  budgetMessage,
+  DEFAULT_BUDGET_LIMITS,
+  makeBudgets,
+  type BudgetLimits,
+} from "./budgets.ts";
 import { PreviewSetupConfig, type PreviewSetup } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
 import { SessionStart, SessionStartLive, type StartSessionInput } from "./session-start.ts";
@@ -1015,6 +1021,66 @@ describe("API-owned pre-workspace launch failure settlement", () => {
           "reused",
         );
       }).pipe(Effect.provide(world.layer), Effect.ensuring(world.cleanup)),
+    );
+  });
+});
+
+/** Alice's one launch slot, held by another start until `release`. */
+const holdTheSlot = (world: ReturnType<typeof startWorld>, release: Deferred.Deferred<void>) =>
+  world.budgets.withLaunchSlot("alice", Deferred.await(release)).pipe(Effect.forkChild);
+
+describe("a start that finds no launch slot", () => {
+  it("settles the session it would have started in the budget's words, never leaving it Starting", async () => {
+    const row = unlaunched();
+    const world = startWorld({ initial: row, limits: { accountLaunchesInFlight: 1 } });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        yield* holdTheSlot(world, release);
+        const start = yield* SessionStart;
+        const result = yield* start.launchAs("alice", row, launchInput()).pipe(Effect.result);
+        expect(result._tag === "Failure" ? result.failure : null).toMatchObject({
+          _tag: "BudgetExceeded",
+          budget: "accountLaunchesInFlight",
+        });
+        expect(world.settlements).toEqual([
+          [SESSION, "failed", `launch failed: ${budgetMessage("accountLaunchesInFlight", 1)}`],
+        ]);
+        expect(world.current()?.status).toBe("failed");
+        yield* Deferred.succeed(release, undefined);
+      }).pipe(Effect.scoped, Effect.provide(world.layer), Effect.ensuring(world.cleanup)),
+    );
+  });
+
+  it("waits for a slot when it may, and launches once one is given back", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const row = unlaunched();
+        const world = startWorld({
+          initial: row,
+          limits: { accountLaunchesInFlight: 1 },
+          launchEntered: entered,
+        });
+        return yield* Effect.gen(function* () {
+          const release = yield* Deferred.make<void>();
+          const holder = yield* holdTheSlot(world, release);
+          const start = yield* SessionStart;
+          // A queued start: answered at once, its launch waiting for the slot.
+          const answered = yield* start.launchAs("alice", row, launchInput(), {
+            within: Duration.zero,
+            slot: "when-free",
+          });
+          expect(answered).toEqual(row);
+          yield* Effect.yieldNow;
+          expect(yield* Deferred.isDone(entered)).toBe(false);
+          expect(world.settlements).toEqual([]);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holder);
+          yield* Deferred.await(entered);
+          expect(world.settlements).toEqual([]);
+        }).pipe(Effect.provide(world.layer), Effect.ensuring(world.cleanup));
+      }).pipe(Effect.scoped),
     );
   });
 });

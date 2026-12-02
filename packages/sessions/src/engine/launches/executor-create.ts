@@ -235,7 +235,7 @@ export const makeExecutorCreates = Effect.gen(function* () {
         // The words first: a restart between the two writes leaves `starting` saying what was
         // observed, never `stopping` with an older run's words.
         yield* sessions.setSummary(sessionId, LAUNCH_STOP_UNOBSERVED_SUMMARY);
-        yield* sessions.setStatus(sessionId, "stopping");
+        yield* sessions.setStatus(sessionId, "stopping", [session.status]);
         yield* Effect.logWarning(
           "session engine: capture mode · executor create · its answer was lost · stop requested · end not observed yet · stopping",
         ).pipe(Effect.annotateLogs({ sessionId, workspaceId, outcome }));

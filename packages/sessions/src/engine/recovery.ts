@@ -186,7 +186,13 @@ import {
   CaptureEvidence,
 } from "./capture.ts";
 import { ConversationState } from "./conversation-state.ts";
-import { LAUNCH_STOP_UNOBSERVED_SUMMARY, type EndRecording, CaptureDrains } from "./drains.ts";
+import {
+  LAUNCH_STOP_UNOBSERVED_SUMMARY,
+  type EndRecording,
+  CaptureDrains,
+  runIsGone,
+  SUPERVISE_RETRY,
+} from "./drains.ts";
 import {
   NothingUnsavedError,
   ReplacementNotSavedError,
@@ -2783,18 +2789,38 @@ const build = Effect.gen(function* () {
     yield* conversations.recoverSendingSteers(protocolProcess.id);
     const sealantSessionId = protocolProcess.sealantSessionId;
     if (sealantSessionId === null) return;
+    // Only the platform's word that the run is gone (`runIsGone`) is an end. A probe it did not
+    // answer (an outage, a daemon restarting, a timeout) says nothing of the agent, which may still
+    // run: asked again on the watcher's schedule until it answers either way, so a blip at boot
+    // never leaves a live agent with nothing hosting it.
     const probed = yield* sealant
       .sessionStatus(protocolProcess.sealantWorkspaceId, sealantSessionId)
       .pipe(
-        Effect.map((status) => ({
-          pipe: protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
-          highWater: BigInt(status.outputHighWater),
-        })),
-        Effect.option,
+        Effect.map((status) =>
+          Option.some({
+            pipe: protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
+            highWater: BigInt(status.outputHighWater),
+          }),
+        ),
+        Effect.tapError((error) =>
+          runIsGone(error)
+            ? Effect.void
+            : Effect.logWarning(
+                "session engine: protocol process unreachable at boot · asking again",
+              ).pipe(
+                Effect.annotateLogs({
+                  processId: protocolProcess.id,
+                  status: error.status,
+                  error: error.message,
+                }),
+              ),
+        ),
+        Effect.retry({ while: (error) => !runIsGone(error), schedule: SUPERVISE_RETRY }),
+        Effect.catchTag("SealantPlatformError", () => Effect.succeed(Option.none())),
       );
-    if (probed._tag === "None") {
-      // Workspace or pipe beyond reach — the boot watcher records the
-      // end (and the sweep releases the lease); nothing to rehydrate.
+    if (Option.isNone(probed)) {
+      // The workspace or the pipe is gone: the boot watcher records the end (and the sweep
+      // releases the lease); nothing to rehydrate.
       return;
     }
     // Under the launch gate (SLNT-167): the relaunch behind a failed rehydrate ends this

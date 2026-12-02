@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
@@ -145,5 +145,58 @@ describe("launch slots", () => {
       budgets.withLaunchSlot("alice", Effect.fail("boom")).pipe(Effect.ignore),
     );
     expect(await Effect.runPromise(budgets.withLaunchSlot("alice", Effect.succeed("z")))).toBe("z");
+  });
+
+  it("lets a start that may wait take the next slot given back, instead of answering none", async () => {
+    const budgets = makeBudgets({ ...DEFAULT_BUDGET_LIMITS, accountLaunchesInFlight: 1 });
+    const gate = Promise.withResolvers<void>();
+    const order: Array<string> = [];
+    const first = Effect.runPromise(
+      budgets.withLaunchSlot(
+        "alice",
+        Effect.promise(() => gate.promise).pipe(
+          Effect.andThen(Effect.sync(() => order.push("first"))),
+        ),
+      ),
+    );
+    const waiting = Effect.runPromise(
+      budgets.withLaunchSlotWhenFree(
+        "alice",
+        Effect.sync(() => order.push("waited")).pipe(Effect.as("launched")),
+      ),
+    );
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    gate.resolve();
+    await first;
+    expect(await waiting).toBe("launched");
+    expect(order).toEqual(["first", "waited"]);
+    // Its slot came back too.
+    expect(await Effect.runPromise(budgets.withLaunchSlot("alice", Effect.succeed("y")))).toBe("y");
+  });
+
+  it("gives a waiter's place up when it is interrupted, and the slot to the next", async () => {
+    const budgets = makeBudgets({ ...DEFAULT_BUDGET_LIMITS, accountLaunchesInFlight: 1 });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        const holder = yield* budgets
+          .withLaunchSlot("alice", Deferred.await(release))
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        const gaveUp = yield* budgets
+          .withLaunchSlotWhenFree("alice", Effect.succeed("never"))
+          .pipe(Effect.forkChild);
+        const next = yield* budgets
+          .withLaunchSlotWhenFree("alice", Effect.succeed("next"))
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(gaveUp);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        return yield* Fiber.join(next);
+      }),
+    );
+    expect(result).toBe("next");
   });
 });

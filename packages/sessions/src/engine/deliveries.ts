@@ -939,11 +939,18 @@ const build = Effect.gen(function* () {
                   Effect.gen(function* () {
                     yield* check();
                     for (const process of rows) {
-                      yield* protocolHost.detach(process.id);
-                      if (
-                        process.sealantSessionId !== null &&
-                        !(yield* closeProcessPty(workspaceId, process.sealantSessionId))
-                      )
+                      const ptyId = process.sealantSessionId;
+                      // Detached once its close is observed (`detachAfter`): a process the
+                      // platform would not close stays hosted, as it still runs.
+                      const closed =
+                        ptyId === null
+                          ? yield* protocolHost.detach(process.id).pipe(Effect.as(true))
+                          : yield* protocolHost.detachAfter(
+                              process.id,
+                              closeProcessPty(workspaceId, ptyId),
+                              (ended) => ended,
+                            );
+                      if (!closed)
                         return yield* rollbackRefused(
                           "authority_uncertain",
                           "Mend has not observed this conversation's process exit. No replacement was published.",

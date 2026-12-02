@@ -1399,17 +1399,25 @@ const build = Effect.gen(function* () {
         : folded;
     if (liveness === "waiting") {
       if (session.settledAt !== null) yield* sessions.reopen(sessionId, "running");
-      if (session.status !== "waiting") yield* sessions.setStatus(sessionId, "waiting");
+      // From what this read, or from the `running` the reopen just wrote.
+      if (session.status !== "waiting" || session.settledAt !== null)
+        yield* sessions.setStatus(
+          sessionId,
+          "waiting",
+          session.settledAt === null ? [session.status] : ["running"],
+        );
       return liveness;
     }
     if (liveness === "running") {
       if (session.settledAt !== null) yield* sessions.reopen(sessionId, "running");
-      else if (session.status !== "running") yield* sessions.setStatus(sessionId, "running");
+      else if (session.status !== "running")
+        yield* sessions.setStatus(sessionId, "running", [session.status]);
       return liveness;
     }
     if (liveness === "idle") {
       if (session.settledAt !== null) yield* sessions.reopen(sessionId, "idle");
-      else if (session.status !== "idle") yield* sessions.setStatus(sessionId, "idle");
+      else if (session.status !== "idle")
+        yield* sessions.setStatus(sessionId, "idle", [session.status]);
       return liveness;
     }
     if (session.settledAt === null) {
@@ -1557,7 +1565,7 @@ const build = Effect.gen(function* () {
         foldSessionLiveness(rows) === "settled" &&
         !endOwnership.pinsLiveness(agentProcess.id)
       ) {
-        yield* sessions.setStatus(sessionId, "stopping");
+        yield* sessions.setStatus(sessionId, "stopping", [session.status]);
       }
     });
     // Capture mode: an agent that "exited" because its executor went away did not complete
@@ -1603,7 +1611,7 @@ const build = Effect.gen(function* () {
       // without that word and without Mend ending it — the looks above yield to any drain.
       const settled = yield* sessions.byId(agentProcess.sessionId);
       if (settled.settledAt !== null && settled.status !== lost.outcome) {
-        yield* sessions.setStatus(settled.id, lost.outcome);
+        yield* sessions.setStatus(settled.id, lost.outcome, [settled.status]);
       }
       if (settled.settledAt !== null && settled.summary !== lost.summary) {
         yield* sessions.setSummary(settled.id, lost.summary);
@@ -1857,6 +1865,32 @@ const build = Effect.gen(function* () {
     );
   };
 
+  /**
+   * Ends an agent whose start broke after its process row was recorded (a refused bind, a protocol
+   * host that did not come up): its PTY closed, then its end observed as `end`. A close the
+   * platform would not make leaves the agent running, so its end is never recorded on the
+   * strength of it: the session line says it could not be stopped (`notStopped`), as a Stop's
+   * does, and a watcher records its end when it really comes. True when it ended here.
+   */
+  const endBrokenStart = <E, R>(
+    agentProcess: SessionProcess,
+    ptyId: string,
+    end: AgentEnd,
+    after: (recording: EndRecording) => Effect.Effect<void, E, R>,
+    /** Runs once the close is observed, before the end is recorded. */
+    closed: Effect.Effect<void> = Effect.void,
+  ): Effect.Effect<boolean, E | SessionNotFoundError, R> =>
+    Effect.gen(function* () {
+      if (!(yield* closeProcessPty(agentProcess.sealantWorkspaceId, ptyId))) {
+        yield* notStopped(agentProcess);
+        yield* forkSealantBackground(watchProcess(agentProcess), scope);
+        return false;
+      }
+      yield* closed;
+      yield* observeAgentEnd(agentProcess, end, after);
+      return true;
+    });
+
   const stopShell = Effect.fn("SessionEngine.stopShell")(function* (processId: SessionProcessId) {
     const shell = yield* processes.byId(processId);
     if (shell === null || shell.kind !== "shell") {
@@ -1955,6 +1989,7 @@ const build = Effect.gen(function* () {
     settleSession,
     stopWorkspaceIfUnleased,
     observeAgentEnd,
+    endBrokenStart,
     finishIfRecorded,
     sweepWorkspace,
     screenProcess,

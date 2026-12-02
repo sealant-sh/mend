@@ -114,3 +114,4 @@ export * from "./repos/history-fence.ts";
 
 export type { RollbackWorker } from "./repos/session-history-rollback.ts";
 export * from "./repos/mcp-apps.ts";
+export * from "./engine-lease.ts";

@@ -42,6 +42,8 @@ import {
   MendDBLive,
   MigratorLive,
   PgLive,
+  engineLeaseLayer,
+  type EngineLeaseHeldError,
   ProjectClusterBindingsRepoLive,
   ProjectLocalWorktreesRepoLive,
   ProjectEnvironmentRepoLive,
@@ -617,7 +619,19 @@ const MendMcpWorkerLayer: Layer.Layer<
 // identity-keyed worktree reads are selected at the boundary by MEND_SESSION_STORE (below):
 // the capture store by default, the deprecated co-located adapters only on request. The engine
 // takes them as requirements and never knows which adapter answers.
+/**
+ * This server's engine is its database's one engine (`EngineLease`): a second server started
+ * against the same database refuses to start, and one that loses the lock to another server stops,
+ * through the graceful shutdown a SIGTERM gets (`main.ts`).
+ */
+const EngineLeaseLive = engineLeaseLayer({
+  onLost: () =>
+    Effect.sync(() => {
+      process.kill(process.pid, "SIGTERM");
+    }),
+});
 const SessionEngineLayer = SessionEngineBaseLive.pipe(
+  Layer.provide(EngineLeaseLive),
   // docs/adr/0002, "Stop drains, then terminates": MEND_CAPTURE_DRAIN_STALL_SECONDS,
   // MEND_EXECUTOR_MAX_SECONDS and the planning margins.
   Layer.provide(CaptureDrainPolicyLive),
@@ -1085,8 +1099,9 @@ export const MendModeConfig: Config.Config<MendMode> = Config.schema(
 
 /**
  * Why the root does not build: configuration, the database and its migrations, the instance's
- * gates (tenancy, exposure, previews), a port that does not listen, and the boot-time reads of
- * the executor identity, the push sender and the sessions a restart picks up.
+ * gates (tenancy, exposure, previews), a port that does not listen, the boot-time reads of the
+ * executor identity, the push sender and the sessions a restart picks up, and another server's
+ * engine already running against the same database.
  */
 export type AppError =
   | Config.ConfigError
@@ -1099,7 +1114,8 @@ export type AppError =
   | HttpServerError.ServeError
   | ExecutorIdentityFailure
   | PushSendError
-  | SessionNotFoundError;
+  | SessionNotFoundError
+  | EngineLeaseHeldError;
 
 /**
  * The whole process for one mode over one store kind. The layers that differ by store kind are

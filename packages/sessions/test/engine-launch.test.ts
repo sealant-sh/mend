@@ -1033,10 +1033,93 @@ describe("SessionEngine", () => {
     );
   });
 
+  it("keeps a protocol process live, saying so, when its initialization fails and the platform will not close it", async () => {
+    const created: CreateOptions[] = [];
+    const attached: SessionProcess[] = [];
+    const failingHost = Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      rehydrate: () => Effect.die("not in test"),
+      attach: (input) =>
+        Effect.sync(() => attached.push(input.process)).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new SealantPlatformError({
+                code: "protocol-init-failed",
+                status: null,
+                message: "initialize failed",
+                cause: null,
+              }),
+            ),
+          ),
+        ),
+      submitTurn: () => Effect.die("not in test"),
+      sendMessage: () => Effect.die("message send not in this test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.die("not in test"),
+      respondRequest: () => Effect.die("not in test"),
+      detach: () => Effect.void,
+      has: () => Effect.succeed(false),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: () => Effect.void,
+    });
+    // The daemon cannot be reached: the close is refused, and the agent may still run.
+    const refusingCloses = Layer.effect(
+      SealantClient,
+      Effect.map(SealantClient, (client) => ({
+        ...client,
+        closeSession: () =>
+          Effect.fail(
+            new SealantPlatformError({
+              code: "daemon-unreachable",
+              status: 503,
+              message: "the workspace daemon did not answer",
+              cause: null,
+            }),
+          ),
+      })),
+    ).pipe(Layer.provide(sealantLaunchLayer(created)));
+    await withEngine(
+      (world, tmp) =>
+        Effect.gen(function* () {
+          const project = yield* setup(tmp, world);
+          const engine = yield* SessionEngine;
+          const session = yield* engine.provision({
+            projectId: project.id,
+            harness: "codex",
+            label: null,
+            name: null,
+            ownerUserId: "user-fixture",
+            start: { kind: "base", base: null },
+          });
+
+          const error = yield* engine
+            .launchProtocol(session.id, { mode: "protocol", permissionMode: "ask" }, "user-1")
+            .pipe(Effect.flip);
+          expect(error).toMatchObject({ code: "protocol-init-failed" });
+          const attempted = attached[0];
+          if (attempted === undefined) throw new Error("protocol adapter was not attached");
+          // Not recorded as ended on the strength of a close that never happened.
+          expect(world.processes.get(attempted.id)).toMatchObject({ exitedAt: null });
+          expect(world.sessions.get(session.id)?.summary ?? "").toContain(
+            "the platform did not close it",
+          );
+          expect(world.sessions.get(session.id)?.settledAt ?? null).toBeNull();
+        }),
+      {
+        sealantLayer: refusingCloses,
+        protocolHostLayer: failingHost,
+      },
+    );
+  });
+
   it("records an exited protocol process and failed run when adapter initialization fails", async () => {
     const created: CreateOptions[] = [];
     const attached: SessionProcess[] = [];
     const failingHost = Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
       rehydrate: () => Effect.die("not in test"),
       attach: (input) =>
         Effect.gen(function* () {

@@ -41,6 +41,7 @@ import {
   presetDefinition,
   PresetVersion,
   ResourceName,
+  SessionStatus,
   type Viewer,
   type ServiceDependency,
 } from "@mend/domain/workbench";
@@ -1228,7 +1229,11 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
             [shell, "shell only", "shell"],
           ] as const) {
             yield* sessions.create({ ...original, id, label, baseRef: original.baseRef ?? "main" });
-            yield* sessions.setStatus(id, id === "s-stopped" ? "stopped" : "running");
+            yield* sessions.setStatus(
+              id,
+              id === "s-stopped" ? "stopped" : "running",
+              SessionStatus.literals,
+            );
             const process = yield* (yield* SessionProcessesRepo).create({
               sessionId: id,
               sealantWorkspaceId: SealantWorkspaceId.make(`ws-${id}`),
@@ -1240,7 +1245,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
             if (id === "s-exited")
               yield* (yield* SessionProcessesRepo).markExited(process.id, "exited", 0);
           }
-          yield* sessions.setStatus(SESSION, "running");
+          yield* sessions.setStatus(SESSION, "running", SessionStatus.literals);
           const live = WorktreeServiceRestartsLive.pipe(
             Layer.provide(
               Layer.mock(SessionEngine, {

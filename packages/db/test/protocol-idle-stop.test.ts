@@ -1,5 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { ProjectId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import { SessionStatus } from "@mend/domain/workbench";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -94,7 +95,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
         };
         for (const id of [IDLE, RECLAIM, TURNING, ASKING, SETTLED, QUIET, DRAINED, ...RACES]) {
           yield* sessions.create({ ...base, id });
-          yield* sessions.setStatus(id, "running");
+          yield* sessions.setStatus(id, "running", SessionStatus.literals);
           yield* sql`
             INSERT INTO session_processes (id, session_id, sealant_workspace_id, kind, status)
             VALUES (${`agent-${id}`}, ${id}, 'ws-1', 'agent-protocol', 'running')`;

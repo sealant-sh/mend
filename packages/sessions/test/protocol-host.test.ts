@@ -536,7 +536,7 @@ const sessionsLayer = Layer.succeed(SessionsRepo, {
   setProviderSessionId: () => Effect.void,
   setReferenceMounts: () => Effect.void,
   setExtraMounts: () => Effect.void,
-  setStatus: () => Effect.void,
+  setStatus: () => Effect.succeed(true),
   nativeIngestCursor: () => Effect.succeed(null),
   setNativeIngestCursor: () => Effect.void,
   setMode: () => Effect.void,
@@ -970,6 +970,79 @@ it.effect("retains a stopped verified candidate without reopening its dispatch g
     expect(result?._tag).toBe("Failure");
     expect(commitObserved).toBe(true);
     expect(turnStarts(peer)).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+});
+
+it.effect(
+  "keeps a candidate hosted while its Stop runs, and after a Stop that did not end it",
+  () => {
+    const world = makeConversationWorld();
+    const peer = makePipe(["native-turn"]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* host.attach({
+        process: agentProcess,
+        pipe: pipeOf(peer.pipe),
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        launchedWithLoginOf: "user-1",
+        historyCandidate,
+        hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+      });
+      // The platform would not close it: the candidate still runs, and the host still manages it.
+      let hostedDuringStop: boolean | null = null;
+      const refused = yield* (
+        host
+          .stopHistoryReplacement?.(
+            agentProcess.id,
+            host.has(agentProcess.id).pipe(
+              Effect.tap((hosted) =>
+                Effect.sync(() => {
+                  hostedDuringStop = hosted;
+                }),
+              ),
+              Effect.as(false),
+            ),
+          )
+          .pipe(Effect.result) ?? Effect.succeed(null)
+      );
+      expect(refused?._tag).toBe("Failure");
+      expect(hostedDuringStop).toBe(true);
+      expect(yield* host.has(agentProcess.id)).toBe(true);
+      // A Stop that observed it end detaches it.
+      yield* host.stopHistoryReplacement?.(agentProcess.id, Effect.succeed(true)) ?? Effect.void;
+      expect(yield* host.has(agentProcess.id)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  },
+);
+
+it.effect("detaches a process only once the stop it is given ended it", () => {
+  const world = makeConversationWorld();
+  const peer = makePipe(["native-turn"]);
+  return Effect.gen(function* () {
+    const host = yield* ProtocolHost;
+    yield* host.attach({
+      process: agentProcess,
+      pipe: pipeOf(peer.pipe),
+      cwd: "/workspace/repo",
+      permissionMode: "bypass",
+      launchedWithLoginOf: "user-1",
+      hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+    });
+    const refusedClose = yield* host.detachAfter(
+      agentProcess.id,
+      Effect.succeed(false),
+      (closed) => closed,
+    );
+    expect(refusedClose).toBe(false);
+    expect(yield* host.has(agentProcess.id)).toBe(true);
+    const failedClose = yield* Effect.exit(
+      host.detachAfter(agentProcess.id, Effect.fail("unreachable"), () => true),
+    );
+    expect(failedClose._tag).toBe("Failure");
+    expect(yield* host.has(agentProcess.id)).toBe(true);
+    yield* host.detachAfter(agentProcess.id, Effect.succeed(true), (closed) => closed);
+    expect(yield* host.has(agentProcess.id)).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
 });
 

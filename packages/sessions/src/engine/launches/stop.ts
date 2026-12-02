@@ -272,15 +272,27 @@ export const makeStops = Effect.gen(function* () {
     // Agents the platform would not close: still live, so this stop ends nothing more.
     const notEnded: Array<SessionProcess> = [];
     for (const agent of rows.filter(isLiveAgentProcess)) {
-      if (agent.kind === "agent-protocol") {
+      const ptyId = agent.sealantSessionId;
+      const protocol = agent.kind === "agent-protocol";
+      if (protocol && ptyId === null) {
         yield* protocolHost.detach(agent.id);
         yield* conversations.cancelOpenForProcess(agent.id);
       }
-      if (agent.sealantSessionId !== null) {
-        const closed = yield* closeProcessPty(
-          agent.sealantWorkspaceId,
-          agent.sealantSessionId,
-        ).pipe(Effect.timeoutOption(STOP_CLOSE_DEADLINE));
+      if (ptyId !== null) {
+        const close = closeProcessPty(agent.sealantWorkspaceId, ptyId).pipe(
+          Effect.timeoutOption(STOP_CLOSE_DEADLINE),
+        );
+        // A protocol agent stays hosted until its close is observed, or until the drain that
+        // ends its executor is what ends it (`detachAfter`): one the platform would not close
+        // still runs, and the host still manages it.
+        const closed = protocol
+          ? yield* protocolHost.detachAfter(agent.id, close, (answer) =>
+              Option.isNone(answer) ? drainEndsExecutor : answer.value,
+            )
+          : yield* close;
+        if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
+          yield* conversations.cancelOpenForProcess(agent.id);
+        }
         if (Option.isNone(closed) && drainEndsExecutor) {
           // The tail's sweep reaps it and the drain's terminate ends it with its executor.
           yield* Effect.logWarning(
@@ -403,7 +415,7 @@ export const makeStops = Effect.gen(function* () {
       yield* Effect.logWarning("session engine: stop healed an active-but-settled row").pipe(
         Effect.annotateLogs({ sessionId, settledAt: String(afterSettle.settledAt) }),
       );
-      yield* sessions.setStatus(sessionId, "stopped");
+      yield* sessions.setStatus(sessionId, "stopped", [afterSettle.status]);
     }
     // The settle carries the summary through the agent's run; a stopped session whose run
     // said otherwise (or that had none) still reads the one asked for.

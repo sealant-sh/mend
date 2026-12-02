@@ -577,6 +577,18 @@ export class ProtocolHost extends Context.Service<
       ProtocolHostNotLiveError | AgentRequestNotFoundError | AgentRequestAlreadyResolvedError
     >;
     readonly detach: (processId: SessionProcessId) => Effect.Effect<void>;
+    /**
+     * Stops a hosted process with `stop` and detaches it only once `stopped` says the stop ended
+     * it. Until then the host keeps it, told it is stopping: nothing more is dispatched to it, and
+     * an output the stop ends is not settled as its own end. A stop that fails, or that did not end
+     * it (a close the platform refused), leaves it hosted as it was, never running with nothing
+     * managing it. A process this host does not hold is only stopped.
+     */
+    readonly detachAfter: <A, E, R>(
+      processId: SessionProcessId,
+      stop: Effect.Effect<A, E, R>,
+      stopped: (result: A) => boolean,
+    ) => Effect.Effect<A, E, R>;
     readonly has: (processId: SessionProcessId) => Effect.Effect<boolean>;
     /** Read at dispatch so a retained stream follows completion, Stop and the next turn. */
     readonly requestPriority: (processId: SessionProcessId) => SealantRequestPriority;
@@ -2476,6 +2488,28 @@ export const ProtocolHostLive: Layer.Layer<
       yield* entry.flushItems;
     });
 
+    const detachAfter = <A, E, R>(
+      processId: SessionProcessId,
+      stop: Effect.Effect<A, E, R>,
+      stopped: (result: A) => boolean,
+    ): Effect.Effect<A, E, R> =>
+      Effect.gen(function* () {
+        const entry = hosted.get(processId);
+        if (entry === undefined) return yield* stop;
+        const wasStopping = entry.stopping;
+        entry.stopping = true;
+        const keep = Effect.sync(() => {
+          if (hosted.get(processId) === entry) entry.stopping = wasStopping;
+        });
+        const result = yield* stop.pipe(Effect.onError(() => keep));
+        if (!stopped(result)) {
+          yield* keep;
+          return result;
+        }
+        yield* detach(processId);
+        return result;
+      });
+
     const quiescence = Effect.fnUntraced(function* (processId: SessionProcessId) {
       const entry = hosted.get(processId);
       if (entry === undefined) return null;
@@ -2584,8 +2618,9 @@ export const ProtocolHostLive: Layer.Layer<
               code: "authority_uncertain",
               message: "The candidate has no verified native identity.",
             });
-          yield* detach(processId);
-          if (!(yield* stop))
+          // Hosted until its writers are observed stopped (`detachAfter`): a Stop that fails or
+          // cannot say leaves the candidate hosted, never running with nothing managing it.
+          if (!(yield* detachAfter(processId, stop, (stopped) => stopped)))
             return yield* new RollbackRefusedError({
               code: "authority_uncertain",
               message: "The native candidate's writers have not been observed stopped.",
@@ -2629,6 +2664,7 @@ export const ProtocolHostLive: Layer.Layer<
       interruptTurn,
       respondRequest,
       detach,
+      detachAfter,
       has: (processId) => Effect.succeed(hosted.has(processId)),
       quiescence,
       awaitQuiescent,

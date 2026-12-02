@@ -118,7 +118,12 @@ import {
 } from "../refusals.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { Standbys } from "../standbys.ts";
-import { failureWords, onFailureOrDefect, untilRecorded } from "../unrecorded.ts";
+import {
+  failureWords,
+  onFailureOrDefect,
+  untilRecorded,
+  warnUnlessInterrupted,
+} from "../unrecorded.ts";
 import { isLegacyBench, WorkspaceServices } from "../workspace-services.ts";
 import type { ExecutorCreates } from "./executor-create.ts";
 import {
@@ -169,6 +174,15 @@ export const launchEndWords = (error: unknown): string => {
 /** The key an executor create is asked under: the session, when it was asked, a nonce. */
 const executorCreateKeyFor = (sessionId: SessionId, askedAt: Date) =>
   `launch:${sessionId}:${askedAt.getTime()}:${crypto.randomUUID()}`;
+
+/**
+ * The executor a launch holds between its provision and its process row: what the launch's one exit
+ * handler ends when the launch does not reach the row (`launchInternalBody`). Null outside that
+ * window.
+ */
+interface UnrecordedExecutor {
+  cleanup: ((cause: Cause.Cause<unknown>) => Effect.Effect<void>) | null;
+}
 
 /** An exit that is nothing but an interruption: a shutdown, not an outcome. */
 const interruptedOnly = <A, E>(exit: Exit.Exit<A, E>): boolean =>
@@ -377,15 +391,16 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
     const {
       settleSession,
       stopWorkspaceIfUnleased,
-      observeAgentEnd,
+      endBrokenStart,
       finishIfRecorded,
       stopWorkspaceQuietly,
       watchProcess,
     } = yield* CaptureDrains;
 
-    const launchInternalBody = Effect.fnUntraced(function* (
+    const launchBody = Effect.fnUntraced(function* (
       sessionId: SessionId,
       requested: LaunchPlan,
+      unrecorded: UnrecordedExecutor,
     ) {
       const waking = isWorkspaceWakeLaunch(requested.launchCorrelationId);
       const plan: LaunchPlan = waking ? { ...requested, role: "hold", state: null } : requested;
@@ -957,6 +972,29 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       // The capture this launch's setup commands were skipped for (`prepareExecutor`): said on
       // the session line once the launch starts.
       let setupSkippedFrom: number | null = null;
+      // The fence of the take on the session's conversation this launch holds once it has one
+      // (`startInConversation`), until its process row is recorded with it.
+      let heldFence: number | null = null;
+      /**
+       * From the moment a provision answers with its executor until the process row names it, the
+       * executor is this launch's alone, and one handler (`launchInternalBody`) ends what it holds
+       * however the launch stops short, at whichever step: the take on its conversation given back,
+       * the executor abandoned as after any failed launch (`abandonAfter`: an interruption leaves
+       * one a row names for the next start), and the session settled failed unless the launch was
+       * interrupted or its owner stopped it. A step that settles in its own words settles first.
+       */
+      const holdUnrecorded = (workspace: WorkspaceRef) => {
+        unrecorded.cleanup = (cause) =>
+          Effect.gen(function* () {
+            const fence = heldFence;
+            if (fence !== null) yield* harnessLayouts.releaseConversation(sessionId, { fence });
+            yield* abandonAfter(workspace, cause);
+            if (Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)) return;
+            yield* settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
+              Effect.ignore,
+            );
+          });
+      };
       const provisionCold = (key: string) => {
         // One launch per physical executor: a fresh key, or — for a create whose answer was
         // lost and that nothing is on record for yet — the same key asked again, which can
@@ -975,6 +1013,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           Effect.tap((provisioned) =>
             Effect.sync(() => {
               setupSkippedFrom = provisioned.setupSkippedFrom;
+              holdUnrecorded(provisioned.workspace);
             }),
           ),
         );
@@ -1120,11 +1159,16 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                   : dotfilesNotPerPerson(project, provisioned.workspaceImage, ownerUserId),
               )
             : null;
+        // Its dotfiles serve only this standby's prepare: a replan that fails, or answers nothing
+        // and leaves the standby, ends them, rather than leave them resolving beside a cold launch.
+        const endStandbyDotfiles =
+          standbyDotfiles === null ? Effect.void : Fiber.interrupt(standbyDotfiles);
         const replanned = yield* replanClaimedStandby(
           session,
           provisioned.workspace,
           launchLayout.layout === "person" ? standbyOwnerMapOf(launchLayout.launcher) : null,
-        );
+        ).pipe(Effect.onError(() => endStandbyDotfiles));
+        if (replanned === null) yield* endStandbyDotfiles;
         // Stopped while it was asked: the Stop ends the standby with its own drain, and the
         // launch starts nothing (SLNT-1053).
         if (replanned === null && stoppedDuringLaunch(sessionId)) {
@@ -1274,6 +1318,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       // resolved at claim; anything else as provisioned.
       const launched = claimedPerson === null ? provisioned : { ...provisioned, ...claimedPerson };
       const { workspace, workspaceImage, environmentManifest } = provisioned;
+      holdUnrecorded(workspace);
       // A standby claimed outside capture mode is the session's from here on, as a cold create
       // is from its accepted create (`acceptExecutor`).
       if (capture !== null && !executorCreated) {
@@ -1391,12 +1436,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           );
           if (manifest.harness === session.harness) {
             yield* restore.pipe(
-              Effect.onError((cause) =>
-                settleFailedUnlessInterrupted(cause, "resume failed").pipe(
-                  Effect.andThen(abandonAfter(workspace, cause)),
-                  Effect.ignore,
-                ),
-              ),
+              Effect.onError((cause) => settleFailedUnlessInterrupted(cause, "resume failed")),
             );
           } else {
             yield* restore.pipe(
@@ -1432,14 +1472,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           worktree,
           nativeImport.files,
           ".mend-native-import",
-        ).pipe(
-          Effect.onError((cause) =>
-            settleFailedUnlessInterrupted(cause, "resume failed").pipe(
-              Effect.andThen(abandonAfter(workspace, cause)),
-              Effect.ignore,
-            ),
-          ),
-        );
+        ).pipe(Effect.onError((cause) => settleFailedUnlessInterrupted(cause, "resume failed")));
       }
 
       // The conversation lands EVERYWHERE: the workspace image carries every
@@ -1514,11 +1547,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 manifest !== null && manifest.harness === session.harness
                   ? manifest.providerSessionId
                   : protocolResumeId,
-            }).pipe(
-              timeLaunchStep(sessionId, "person-delivery"),
-              Effect.onError((cause) => abandonAfter(workspace, cause)),
-              settleOnFailure,
-            )
+            }).pipe(timeLaunchStep(sessionId, "person-delivery"))
           : null;
       // A restored opencode database of anyone prepare made: scrubbed as them, off the launch
       // path (decision 8a); the launcher's own opencode was scrubbed before it starts above.
@@ -1553,10 +1582,6 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       if (!personExecutor) {
         yield* evictReservedSecretFiles(session, workspace).pipe(
           timeLaunchStep(sessionId, "reserved-secret-eviction"),
-          Effect.onError((cause) =>
-            capture === null ? Effect.void : abandonAfter(workspace, cause),
-          ),
-          settleOnFailure,
         );
       }
       // In a person executor nothing personal is relocated into `/root`'s place: each person's
@@ -1575,10 +1600,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           ),
         );
       } else if (!personExecutor) {
-        yield* relocation.pipe(
-          Effect.onError((cause) => abandonAfter(workspace, cause)),
-          settleOnFailure,
-        );
+        yield* relocation;
         // Capture mode mounts nothing: the skills the co-located store writes beside the
         // mounted harness home go into this workspace's own, now that it is in place.
         yield* deliverSkillsToWorkspace(session, project, workspace).pipe(
@@ -1596,8 +1618,6 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       if (!personExecutor) {
         yield* handOverAgentMemory(session, workspace).pipe(
           timeLaunchStep(sessionId, "memory-handover"),
-          Effect.onError((cause) => abandonAfter(workspace, cause)),
-          settleOnFailure,
         );
         yield* deliverAgentMemory(session, project, workspace).pipe(
           timeLaunchStep(sessionId, "memory-delivery"),
@@ -1609,11 +1629,10 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         );
         const carried = yield* carryCodexConversations(session, project, workspace).pipe(
           timeLaunchStep(sessionId, "codex-conversations"),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("session engine: codex conversations were not carried").pipe(
-              Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-              Effect.as([]),
-            ),
+          warnUnlessInterrupted(
+            "session engine: codex conversations were not carried",
+            sessionId,
+            [],
           ),
         );
         codexMemoryOn = yield* withholdCodexThreads(session, workspace, shapedArgv, carried).pipe(
@@ -1626,11 +1645,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           project,
           workspace,
           ownerUserId === session.ownerUserId ? ownerUserId : null,
-        ).pipe(
-          timeLaunchStep(sessionId, "pi-profile"),
-          Effect.onError((cause) => abandonAfter(workspace, cause)),
-          settleOnFailure,
-        );
+        ).pipe(timeLaunchStep(sessionId, "pi-profile"));
         // The owner's secret files (docs/adr/0010): into the executor's own home, which no
         // capture root covers, before the harness starts.
         yield* deliverSecretFiles(session, workspace).pipe(
@@ -1655,13 +1670,10 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         timeLaunchStep(sessionId, "repository-links"),
         // Every cause but the launch's own interruption: a platform error, a store that did not
         // answer, a defect. None of them is the launch's to fail on.
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("session engine: repositories were not relinked").pipe(
-                Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-                Effect.as(noRepositories),
-              ),
+        warnUnlessInterrupted(
+          "session engine: repositories were not relinked",
+          sessionId,
+          noRepositories,
         ),
       );
       // Prepare resources before the note observes them, including tables first adopted on launch.
@@ -1675,21 +1687,16 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       const layoutFallback: string | null = launched.layoutFallback;
       const startAs =
         executorLayout === "person"
-          ? yield* layoutSteps
-              .processAs({
-                workspace,
-                launchId,
-                accountId: ownerUserId,
-                sessionId,
-                worktreeId: session.worktreeId,
-                harness: interactiveShell ? "shell" : session.harness,
-                live: peopleLiveIn(SealantWorkspaceId.make(workspace.id)),
-                onSshReset: remoteSshResetLine(sessionId),
-              })
-              .pipe(
-                Effect.onError((cause) => abandonAfter(workspace, cause)),
-                settleOnFailure,
-              )
+          ? yield* layoutSteps.processAs({
+              workspace,
+              launchId,
+              accountId: ownerUserId,
+              sessionId,
+              worktreeId: session.worktreeId,
+              harness: interactiveShell ? "shell" : session.harness,
+              live: peopleLiveIn(SealantWorkspaceId.make(workspace.id)),
+              onSshReset: remoteSshResetLine(sessionId),
+            })
           : null;
 
       // Capture mode: the dependency tree for THIS executor's platform, before the harness.
@@ -1738,11 +1745,10 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 ? personalPlaceOf(session.ownerUserId)
                 : SHARED_PLACE,
             ).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("session engine: opencode launch snapshot not read").pipe(
-                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-                  Effect.as(null),
-                ),
+              warnUnlessInterrupted(
+                "session engine: opencode launch snapshot not read",
+                sessionId,
+                null,
               ),
             )
           : null;
@@ -1811,10 +1817,8 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                       : null)),
               model: protocolStart?.model ?? null,
               stop: null,
-            }).pipe(
-              Effect.onError((cause) => abandonAfter(workspace, cause)),
-              settleOnFailure,
-            );
+            });
+      heldFence = inConversation?.fence ?? null;
       const homeArgv =
         conversation === null || inConversation === null
           ? launchedArgv
@@ -1829,18 +1833,13 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
               login: inConversation.login,
               mcp: personal.mcp,
             });
-      const releaseTake = Effect.suspend(() =>
-        inConversation === null || inConversation.fence === null
-          ? Effect.void
-          : harnessLayouts.releaseConversation(sessionId, { fence: inConversation.fence }),
-      );
       const nativeBootstrap = yield* prepareNativeFork(
         session,
         workspace,
         protocolStart !== null,
         conversation?.owner ?? null,
         inConversation?.resumePath ?? null,
-      ).pipe(Effect.onError(() => releaseTake));
+      );
       const importedDelivery =
         nativeBootstrap === undefined && pendingImport !== null
           ? yield* prepareImportedConversation(
@@ -1848,7 +1847,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
               workspace,
               protocolStart !== null,
               conversation?.owner ?? null,
-            ).pipe(Effect.onError(() => releaseTake))
+            )
           : undefined;
       const startedArgv =
         nativeBootstrap === undefined ? homeArgv : nativeBootstrapArgv(homeArgv, nativeBootstrap);
@@ -1896,13 +1895,11 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             }),
           ),
         ),
+        // A failure here ends the executor as any before it (`holdUnrecorded`). Co-located: the
+        // workspace's id is not on the row yet — reaped, or it burns until the platform TTL.
+        // Capture mode: the row names it (`acceptExecutor`), and it drains before it goes. A stop
+        // that came first leaves the same executor behind.
         timeLaunchStep(sessionId, "open-process"),
-        Effect.onError(() => releaseTake),
-        // Co-located: the workspace's id is not on the row yet — reap it here or it burns
-        // until the platform TTL. Capture mode: the row names it (`acceptExecutor`), and it
-        // drains before it goes. A stop that came first leaves the same executor behind.
-        Effect.onError((cause) => abandonAfter(workspace, cause)),
-        settleOnFailure,
       );
       const sealantRunId = SealantRunId.make(pty.runId);
       const claudeSessionFlag = startedArgv.indexOf("--session-id");
@@ -1911,15 +1908,11 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           ? (startedArgv.at(claudeSessionFlag + 1) ?? null)
           : null;
       // The PTY just opened is this launch's until its process row names it. Any end before that
-      // — a refusal, a write that died, a shutdown — closes it, and its executor goes as after
-      // any failed launch (`abandonAfter`): nothing else would ever end either.
+      // — a refusal, a write that died, a shutdown — closes it, and its executor goes after it as
+      // after any failed launch (`holdUnrecorded`): nothing else would ever end either.
       const launchedProcess = yield* untilRecorded(
-        (cause) =>
-          closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
-            Effect.ignore,
-            Effect.andThen(abandonAfter(workspace, cause)),
-          ),
-        (unrecorded) =>
+        () => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(Effect.ignore),
+        (recorded) =>
           Effect.gen(function* () {
             if (records.recordsRun) {
               // Refused in words only over a run of the session still live, which the gates
@@ -1956,73 +1949,96 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             // The plural record: the agent is one process in this workspace, not
             // its owner. The singular pointer above is a compatibility mirror of
             // this row's PTY id while list readers migrate to `currentAgent`.
-            return yield* unrecorded.record(
-              processes.create(
-                records.process({
-                  id: processId,
-                  sessionId,
-                  sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
-                  sealantSessionId: pty.id,
-                  sealantRunId,
-                  launchCorrelationId: correlationId,
-                  kind: protocolStart === null ? "agent-pty" : "agent-protocol",
-                  harness: interactiveShell ? "shell" : session.harness,
-                  providerSessionId: interactiveShell
-                    ? null
-                    : (nativeImport?.providerSessionId ??
-                      (manifest !== null && manifest.harness === session.harness
-                        ? manifest.providerSessionId
-                        : (protocolProviderSessionId ?? protocolResumeId)) ??
-                      claudePin.providerSessionId),
-                  protocolOptions:
-                    protocolStart === null
+            return yield* recorded.record(
+              processes
+                .create(
+                  records.process({
+                    id: processId,
+                    sessionId,
+                    sealantWorkspaceId: SealantWorkspaceId.make(workspace.id),
+                    sealantSessionId: pty.id,
+                    sealantRunId,
+                    launchCorrelationId: correlationId,
+                    kind: protocolStart === null ? "agent-pty" : "agent-protocol",
+                    harness: interactiveShell ? "shell" : session.harness,
+                    providerSessionId: interactiveShell
                       ? null
-                      : {
-                          model: protocolStart.model ?? null,
-                          effort: protocolStart.effort ?? null,
-                          permissionMode: protocolStart.permissionMode ?? "bypass",
-                        },
-                  label: session.harness,
-                  argv: shapedArgv,
-                  // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
-                  runsAs: inConversation?.runsAs ?? (startAs === null ? null : ownerUserId),
-                }),
-              ),
+                      : (nativeImport?.providerSessionId ??
+                        (manifest !== null && manifest.harness === session.harness
+                          ? manifest.providerSessionId
+                          : (protocolProviderSessionId ?? protocolResumeId)) ??
+                        claudePin.providerSessionId),
+                    protocolOptions:
+                      protocolStart === null
+                        ? null
+                        : {
+                            model: protocolStart.model ?? null,
+                            effort: protocolStart.effort ?? null,
+                            permissionMode: protocolStart.permissionMode ?? "bypass",
+                          },
+                    label: session.harness,
+                    argv: shapedArgv,
+                    // The person a process runs as is recorded on it (docs/adr/0016, decision 1).
+                    runsAs: inConversation?.runsAs ?? (startAs === null ? null : ownerUserId),
+                  }),
+                )
+                .pipe(
+                  // Recorded: the row names the executor and the process, and holds the take; the
+                  // launch's exit handler has nothing of them left to end. Cleared as the write
+                  // lands, so no interruption between the two runs it.
+                  Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                      if (Exit.isSuccess(exit)) unrecorded.cleanup = null;
+                    }),
+                  ),
+                ),
             );
           }),
-      ).pipe(Effect.onError(() => releaseTake));
+      );
       // The session runs this way from here on (SLNT-1235): its agent has started.
       const startedMode = launchModeOf(plan);
       if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
       if (inConversation !== null && inConversation.fence !== null) {
+        // An agent its close did not end still runs: nothing settles while it does
+        // (`endBrokenStart`), and its watcher settles the session when it ends.
+        let stillRunning = false;
         yield* bindConversationProcess(launchedProcess, inConversation.fence).pipe(
           onFailureOrDefect((cause) =>
-            closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
-              Effect.andThen(
-                observeAgentEnd(
-                  launchedProcess,
-                  // Refused: another start took this conversation. A bind that died is a failed
-                  // launch.
-                  Option.isSome(Cause.findErrorOption(cause))
-                    ? {
-                        how: "stopped",
-                        exitCode: null,
-                        outcome: "stopped",
-                        summary: "another start took this conversation",
-                      }
-                    : {
-                        how: "exited",
-                        exitCode: null,
-                        outcome: "failed",
-                        summary: `launch failed: ${failureWords(cause)}`,
-                      },
-                  () => Effect.void,
-                ),
+            endBrokenStart(
+              launchedProcess,
+              pty.id,
+              // Refused: another start took this conversation. A bind that died is a failed
+              // launch.
+              Option.isSome(Cause.findErrorOption(cause))
+                ? {
+                    how: "stopped",
+                    exitCode: null,
+                    outcome: "stopped",
+                    summary: "another start took this conversation",
+                  }
+                : {
+                    how: "exited",
+                    exitCode: null,
+                    outcome: "failed",
+                    summary: `launch failed: ${failureWords(cause)}`,
+                  },
+              () => Effect.void,
+            ).pipe(
+              Effect.tap((ended) =>
+                Effect.sync(() => {
+                  stillRunning = !ended;
+                }),
               ),
               Effect.ignore,
             ),
           ),
-          settleOnFailure,
+          Effect.tapCause((cause) =>
+            stillRunning || Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)
+              ? Effect.void
+              : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
+                  Effect.ignore,
+                ),
+          ),
         );
       }
       if (opencodeAtLaunch !== null) {
@@ -2065,23 +2081,25 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             // A defect too. An interruption (a shutdown) leaves the process row for recovery.
             onFailureOrDefect((cause) =>
               Effect.gen(function* () {
-                yield* protocolHost.detach(launchedProcess.id);
-                yield* conversations.cancelOpenForProcess(launchedProcess.id);
-                yield* closeProcessPty(launchedProcess.sealantWorkspaceId, pty.id).pipe(
-                  Effect.ignore,
+                // Hosted, if the attach got that far, until its end is observed (`detachAfter`).
+                yield* protocolHost.detachAfter(
+                  launchedProcess.id,
+                  endBrokenStart(
+                    launchedProcess,
+                    pty.id,
+                    {
+                      how: stoppedDuringLaunch(sessionId) ? "stopped" : "exited",
+                      exitCode: null,
+                      outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
+                      summary: stoppedDuringLaunch(sessionId)
+                        ? null
+                        : `protocol initialization failed: ${failureWords(cause)}`,
+                    },
+                    finishIfRecorded(launchedProcess, "turn-boundary"),
+                    conversations.cancelOpenForProcess(launchedProcess.id),
+                  ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
+                  (ended) => ended,
                 );
-                yield* observeAgentEnd(
-                  launchedProcess,
-                  {
-                    how: stoppedDuringLaunch(sessionId) ? "stopped" : "exited",
-                    exitCode: null,
-                    outcome: stoppedDuringLaunch(sessionId) ? "stopped" : "failed",
-                    summary: stoppedDuringLaunch(sessionId)
-                      ? null
-                      : `protocol initialization failed: ${failureWords(cause)}`,
-                  },
-                  finishIfRecorded(launchedProcess, "turn-boundary"),
-                ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void));
               }).pipe(Effect.ignore),
             ),
           );
@@ -2170,6 +2188,22 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       }
       return yield* sessions.byId(sessionId);
     });
+
+    /**
+     * A launch, with one exit handler over every step between its executor's provision and its
+     * process row (`holdUnrecorded`): however the launch ends there — a failure, a defect, an
+     * interruption — what it holds is ended by construction, not by each step remembering to.
+     */
+    const launchInternalBody = (sessionId: SessionId, requested: LaunchPlan) =>
+      Effect.suspend(() => {
+        const unrecorded: UnrecordedExecutor = { cleanup: null };
+        return launchBody(sessionId, requested, unrecorded).pipe(
+          Effect.onExit((exit) => {
+            const cleanup = unrecorded.cleanup;
+            return Exit.isFailure(exit) && cleanup !== null ? cleanup(exit.cause) : Effect.void;
+          }),
+        );
+      });
 
     /**
      * A launch, and the end of any relaunch it planned: once it has run its course — launched,
