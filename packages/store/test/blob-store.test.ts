@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Readable } from "node:stream";
@@ -816,22 +817,43 @@ describe("upload length binding (docs/adr/0003, multi mode gate)", () => {
   });
 });
 
-// A bucket that does not answer the overwrite probe is treated as one that replaces objects, so
-// both windows count here: the one after this store started, and each minted PUT URL's life.
+// A bucket whose overwrite probe fails, unanswered or refused, is treated as one that replaces
+// objects, so both windows count here: the one after this store started, and each minted PUT
+// URL's life.
 describe("replacement windows on the Effect clock", () => {
   const startupWindowMs = (PUT_URL_TTL_MAX_SECONDS + 5 * 60) * 1000;
-  const unreachable = makeS3BlobStore({
-    bucket: "captures",
-    endpoint: "https://s3.example.invalid",
-    region: "us-east-1",
-    forcePathStyle: true,
-    credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
+  // The bucket refuses every request, on loopback. An endpoint whose name never resolves fails the
+  // probe too, but through the host's resolver and the SDK's real-time retries: about a dozen
+  // lookups per test, and one slow refusal timed the test out on a runner (SLNT-1459).
+  let endpoint = "";
+  const bucket = http.createServer((request, response) => {
+    request.resume();
+    response.writeHead(403, { "content-type": "application/xml" });
+    response.end("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>");
   });
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => bucket.listen(0, "127.0.0.1", resolve));
+    const address = bucket.address();
+    if (address === null || typeof address === "string") throw new Error("no TCP address");
+    endpoint = `http://127.0.0.1:${address.port}`;
+  });
+  afterAll(async () => {
+    await new Promise<void>((resolve) => bucket.close(() => resolve()));
+  });
+  const refusingStore = Effect.suspend(() =>
+    makeS3BlobStore({
+      bucket: "captures",
+      endpoint,
+      region: "us-east-1",
+      forcePathStyle: true,
+      credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
+    }),
+  );
 
   effectIt.effect("the startup window runs from when the store was made", () =>
     Effect.gen(function* () {
       yield* TestClock.adjust(1_000);
-      const store = yield* unreachable;
+      const store = yield* refusingStore;
       yield* TestClock.adjust(60_000);
       expect(yield* store.startupUntil).toBe(1_000 + startupWindowMs);
       expect(yield* store.replaceableUntil("captures/w/1/packs/never-minted")).toBe(
@@ -842,7 +864,7 @@ describe("replacement windows on the Effect clock", () => {
 
   effectIt.effect("a minted PUT URL keeps its key replaceable until it expires", () =>
     Effect.gen(function* () {
-      const store = yield* unreachable;
+      const store = yield* refusingStore;
       yield* TestClock.adjust(startupWindowMs + 7_000);
       yield* store.presign("captures/w/1/packs/minted", "PUT", 60);
       expect(yield* store.replaceableUntil("captures/w/1/packs/minted")).toBe(
