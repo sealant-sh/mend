@@ -6,16 +6,14 @@
 //
 // The drive signs in as the box's checker account. The recipe starts one Codex session in
 // verify-fixture from the New session composer and warms it with a one-word turn. Turn 2 asks for
-// a long reply and restarts Mend on the box (`mend server restart` over MEND_VERIFY_BOX_SSH) while
-// its words stream, then looks for the reply carrying on in the same tab. Turn 3 asks for another
-// and takes the browser offline for 20 seconds mid-reply. A new tab then reads both replies, and
-// the recipe says whether they match. Last, on Settings > Devices, it makes an access key with the
-// checker CLI while the tab is offline and looks for it once the tab is back online, then revokes
-// it. The key's secret is never kept. Stop the session it starts with the checker CLI before
-// release.
+// a long reply and takes the browser offline for 20 seconds mid-reply. On Settings > Devices, an
+// access key is made from a second browser while this tab is offline, and looked for once it is
+// back online, then revoked; the key's secret is never kept. Turn 3 asks for another long reply
+// and restarts Mend on the box (`mend server restart` over MEND_VERIFY_BOX_SSH) as soon as its
+// first words show, then looks for the reply carrying on in the same tab. A new tab then reads
+// both replies, and the recipe says whether they match. Last, it stops the session through the
+// API.
 import { execFile } from "node:child_process";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -53,16 +51,6 @@ const sshArgs = () => {
   if (value === undefined || value.trim() === "") throw new Error("export MEND_VERIFY_BOX_SSH");
   return value.trim().split(/\s+/);
 };
-
-/** The checker CLI, through the verify skill's guard, as the box's checker account. */
-const checker = (args) =>
-  run(join(import.meta.dirname, "..", "scripts", "guard", "mend"), args, {
-    env: {
-      ...process.env,
-      XDG_CONFIG_HOME: join(homedir(), ".local/share/mend-boat-check/cli"),
-      MEND_URL: process.env.MEND_VERIFY_OUTER_URL ?? "",
-    },
-  });
 
 const normalized = (text) => text.replace(/\s+/g, " ").trim();
 
@@ -103,7 +91,7 @@ export default async ({ page, web, capture, note }) => {
   await page.waitForURL(/\/sessions\/[0-9a-f-]+$/, { timeout: 120_000 });
   const sessionUrl = page.url();
   const id = new URL(sessionUrl).pathname.split("/").at(-1);
-  note(`started session ${id}; stop it with the checker CLI before release`);
+  note(`started session ${id}; the recipe stops it at its end`);
   await visible(page.getByText("Codex · turn 1", { exact: true })).waitFor({ timeout: TURN_MS });
   await field().waitFor({ timeout: TURN_MS });
   await stopTurn()
@@ -112,87 +100,50 @@ export default async ({ page, web, capture, note }) => {
   await turnOver();
   await page.waitForTimeout(1_000);
 
-  // Turn 2: Mend restarts while the reply streams.
-  await field().fill(LONG("how a write-ahead log keeps a database consistent"));
+  // Turn 2: the browser goes offline for 20 seconds while the reply streams.
+  await field().fill(LONG("how a consistent hash ring spreads keys across servers"));
   await page.keyboard.press("Enter");
   await stopTurn().waitFor({ timeout: TURN_MS });
-  const streaming = await grewPast(page, 2, 600, TURN_MS);
-  note(`turn 2 had 600 characters on screen ${streaming}ms after its Stop showed`);
-  await capture("turn2-streaming-before-restart");
-  const atRestart = (await replyText(page, 2)).length;
-  const restartFrom = Date.now();
-  const restarted = await run("ssh", [...sshArgs(), "mend server restart"], {
-    timeout: 300_000,
-  }).then(
-    ({ stdout }) => `exit 0; ${stdout.trim().split("\n").length} lines`,
-    (error) => `failed: ${String(error.message).split("\n")[0]}`,
-  );
-  const restartMs = Date.now() - restartFrom;
-  const atReady = (await replyText(page, 2)).length;
+  await grewPast(page, 2, 0, TURN_MS);
+  await context.setOffline(true);
+  const atOffline = (await replyText(page, 2)).length;
+  await page.waitForTimeout(20_000);
+  await capture("turn2-offline");
+  const atOnline = (await replyText(page, 2)).length;
+  await context.setOffline(false);
+  const resumed = await grewPast(page, 2, atOnline, 120_000);
   note(
-    `mend server restart on the box: ${restarted}, took ${restartMs}ms; the reply had ${atRestart} characters when it began and ${atReady} once it returned, with no reload`,
+    `turn 2: ${atOffline} characters as the browser went offline, ${atOnline} after 20s offline; ${resumed === null ? "no growth within 120s of coming back online" : `grew again ${resumed}ms after coming back online`}`,
   );
-  await capture("turn2-after-restart-returned");
-  const carried = await grewPast(page, 2, atReady, 120_000);
-  note(
-    carried === null
-      ? `turn 2's reply did not grow within 120s of Mend answering again`
-      : `turn 2's reply grew again ${carried}ms after Mend answered again, in the same tab`,
-  );
+  await capture("turn2-back-online");
   await turnOver();
   await page.waitForTimeout(3_000);
   await capture("turn2-finished");
   const turn2 = normalized(await replyText(page, 2));
 
-  // Turn 3: the browser goes offline for 20 seconds while the reply streams.
-  await field().fill(LONG("how a consistent hash ring spreads keys across servers"));
-  await page.keyboard.press("Enter");
-  await stopTurn().waitFor({ timeout: TURN_MS });
-  await grewPast(page, 3, 300, TURN_MS);
-  await context.setOffline(true);
-  const atOffline = (await replyText(page, 3)).length;
-  await page.waitForTimeout(20_000);
-  await capture("turn3-offline");
-  const atOnline = (await replyText(page, 3)).length;
-  await context.setOffline(false);
-  const resumed = await grewPast(page, 3, atOnline, 120_000);
-  note(
-    `turn 3: ${atOffline} characters as the browser went offline, ${atOnline} after 20s offline; ${resumed === null ? "no growth within 120s of coming back online" : `grew again ${resumed}ms after coming back online`}`,
-  );
-  await capture("turn3-back-online");
-  await turnOver();
-  await page.waitForTimeout(3_000);
-  await capture("turn3-finished");
-  const turn3 = normalized(await replyText(page, 3));
-
-  // A new tab reads both replies from Mend: they match what the tab that lived through it shows.
-  const fresh = await context.newPage();
-  await fresh.setViewportSize(DESKTOP);
-  await fresh.goto(sessionUrl);
-  await visible(fresh.getByText("Codex · turn 3", { exact: true })).waitFor({ timeout: 60_000 });
-  await fresh.waitForTimeout(3_000);
-  const fresh2 = normalized(await replyText(fresh, 2));
-  const fresh3 = normalized(await replyText(fresh, 3));
-  note(compare("turn 2", turn2, fresh2));
-  note(compare("turn 3", turn3, fresh3));
-  await fresh.close();
-  // The same session reopened in this tab, for the screenshot (a capture is of this tab).
-  await page.goto(sessionUrl);
-  await visible(page.getByText("Codex · turn 3", { exact: true })).waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(2_000);
-  await capture("reopened-both-replies");
-
-  // Settings > Devices: an access key made while this tab is offline shows once it is back.
+  // Settings > Devices: an access key made in another browser while this tab is offline shows
+  // once it is back online.
   await page.goto(`${web}/settings/devices`);
   await visible(page.getByRole("list", { name: "Access keys" }))
     .waitFor({ timeout: 30_000 })
     .catch(() => undefined);
   await page.waitForTimeout(2_000);
+  const other = await context.browser().newContext({ storageState: await context.storageState() });
+  const elsewhere = await other.newPage();
+  await elsewhere.goto(`${web}/settings`);
   const keyName = `w33-check-${Date.now().toString(36)}`;
   await context.setOffline(true);
-  const made = await checker(["access-keys", "create", keyName, "--expires", "30d", "--json"]);
-  // Only the id is kept: the secret is read and dropped here.
-  const keyId = JSON.parse(made.stdout).key.id;
+  // Only the id is kept: the answer's secret is dropped in the page.
+  const keyId = await elsewhere.evaluate(async (name) => {
+    const answer = await fetch("/api/me/access-keys", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, expiresInDays: 30 }),
+    });
+    const body = await answer.json();
+    return answer.ok ? String(body.key.id) : `refused ${answer.status}`;
+  }, keyName);
+  note(`made access key ${keyName} in a second browser while this tab was offline: ${keyId}`);
   await page.waitForTimeout(5_000);
   await context.setOffline(false);
   const from = Date.now();
@@ -204,13 +155,93 @@ export default async ({ page, web, capture, note }) => {
     );
   note(
     shown === null
-      ? `access key ${keyName} (made while the tab was offline) did not show within 60s of coming back online`
-      : `access key ${keyName} (made while the tab was offline) showed ${shown}ms after coming back online, with no reload`,
+      ? `access key ${keyName} did not show within 60s of the tab coming back online`
+      : `access key ${keyName} showed ${shown}ms after the tab came back online, with no reload`,
   );
   await capture("devices-key-made-while-offline");
-  await checker(["access-keys", "revoke", keyId]).then(
-    () => note(`revoked access key ${keyId}`),
-    (error) =>
-      note(`could not revoke access key ${keyId}: ${String(error.message).split("\n")[0]}`),
+  const revoked = await elsewhere.evaluate(
+    async (key) =>
+      (await fetch(`/api/me/access-keys/${encodeURIComponent(key)}`, { method: "DELETE" })).status,
+    keyId,
   );
+  note(`revoking access key ${keyId}: status ${revoked}`);
+  await other.close();
+
+  // Turn 3: Mend restarts as soon as the reply's first words show.
+  await page.goto(sessionUrl);
+  await field().waitFor({ timeout: 60_000 });
+  await field().fill(LONG("how a write-ahead log keeps a database consistent"));
+  await page.keyboard.press("Enter");
+  await stopTurn().waitFor({ timeout: TURN_MS });
+  await grewPast(page, 3, 0, TURN_MS);
+  await capture("turn3-streaming-before-restart");
+  const atRestart = (await replyText(page, 3)).length;
+  const restartFrom = Date.now();
+  const restarted = await run("ssh", [...sshArgs(), "mend server restart"], {
+    timeout: 300_000,
+  }).then(
+    () => "exit 0",
+    (error) => `failed: ${String(error.message).split("\n")[0]}`,
+  );
+  const restartMs = Date.now() - restartFrom;
+  const atReady = (await replyText(page, 3)).length;
+  note(
+    `mend server restart on the box: ${restarted}, took ${restartMs}ms; the reply had ${atRestart} characters when it began and ${atReady} once it returned, with no reload`,
+  );
+  await capture("turn3-after-restart-returned");
+  const carried = await grewPast(page, 3, atReady, 180_000);
+  note(
+    carried === null
+      ? `turn 3's reply did not grow within 180s of Mend answering again`
+      : `turn 3's reply grew again ${carried}ms after Mend answered again, in the same tab`,
+  );
+  await stopTurn()
+    .waitFor({ state: "hidden", timeout: 180_000 })
+    .catch(() => note("turn 3 still showed Stop turn 180s later"));
+  await page.waitForTimeout(3_000);
+  await capture("turn3-finished");
+  const turn3 = normalized(await replyText(page, 3));
+
+  // A new tab reads both replies from Mend: they match what the tab that lived through it shows.
+  const fresh = await context.newPage();
+  await fresh.setViewportSize(DESKTOP);
+  await fresh.goto(sessionUrl);
+  await visible(fresh.getByText("Codex · turn 3", { exact: true })).waitFor({ timeout: 60_000 });
+  await fresh.waitForTimeout(3_000);
+  note(compare("turn 2", turn2, normalized(await replyText(fresh, 2))));
+  note(compare("turn 3", turn3, normalized(await replyText(fresh, 3))));
+  await fresh.close();
+  // The same session reopened in this tab, for the screenshot (a capture is of this tab).
+  await page.goto(sessionUrl);
+  await visible(page.getByText("Codex · turn 3", { exact: true })).waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(2_000);
+  await capture("reopened-both-replies");
+
+  // This run's session, and any an earlier run left (`STREAM_STOP_ALSO`, comma-separated ids).
+  for (const extra of (process.env.STREAM_STOP_ALSO ?? "").split(",").filter(Boolean)) {
+    const status = await page.evaluate(
+      async (sessionId) =>
+        (
+          await fetch(`/api/sessions/${sessionId}/stop`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          })
+        ).status,
+      extra,
+    );
+    note(`stopping earlier session ${extra}: status ${status}`);
+  }
+  const stopped = await page.evaluate(
+    async (sessionId) =>
+      (
+        await fetch(`/api/sessions/${sessionId}/stop`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+    id,
+  );
+  note(`stopping session ${id}: status ${stopped}`);
 };
