@@ -722,6 +722,24 @@ const nativeCompleted = (status: string) => ({
   params: { threadId: "thread-1", turn: { id: "native", status } },
 });
 
+/** Codex's record of two turns it ran and answered before a restart: six output records. */
+const earlierTurns = (peer: ReturnType<typeof makePipe>) => {
+  for (const id of ["turn-a", "turn-b"]) {
+    peer.push({ method: "turn/started", params: { threadId: "thread-1", turn: { id } } });
+    peer.push({
+      method: "item/completed",
+      params: {
+        threadId: "thread-1",
+        turnId: id,
+        item: { id: `msg-${id}`, type: "agentMessage", text: "done" },
+      },
+    });
+    peer.push({
+      method: "turn/completed",
+      params: { threadId: "thread-1", turn: { id, status: "completed" } },
+    });
+  }
+};
 const waitUntil = (predicate: () => boolean) =>
   Effect.gen(function* () {
     for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -2658,23 +2676,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   // SLNT-1469: the gate waited for the run's telemetry sequence, which counts every event of the
   // run and never matches the records an attachment replays. An idle session's replay stops
   // below it, so after `mend server restart` every message sat queued.
-  const earlierTurns = (peer: ReturnType<typeof makePipe>) => {
-    for (const id of ["turn-a", "turn-b"]) {
-      peer.push({ method: "turn/started", params: { threadId: "thread-1", turn: { id } } });
-      peer.push({
-        method: "item/completed",
-        params: {
-          threadId: "thread-1",
-          turnId: id,
-          item: { id: `msg-${id}`, type: "agentMessage", text: "done" },
-        },
-      });
-      peer.push({
-        method: "turn/completed",
-        params: { threadId: "thread-1", turn: { id, status: "completed" } },
-      });
-    }
-  };
   for (const replay of [
     { name: "six records", push: earlierTurns },
     { name: "no records", push: () => undefined },
