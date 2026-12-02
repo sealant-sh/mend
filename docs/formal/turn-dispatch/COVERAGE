@@ -207,7 +207,15 @@
 # sub-agent's approval `decline` rather than `cancel`. Server requests and their answers are left
 # out of the model, and the sub-agent's turns stay outside `out`, so no action changes. The full
 # run above, at 8fa4b25ca2, stands for it.
-sync 9feac88d92bf2ba95bfd80fc28d5ea0efa87d882
+# a011476a5ecd5239645e49ea2d5098247289598a (SLNT-1469): rehydrate's entry.gate opens once the
+# replay has been read, judged by the adapter having handled every record below the journal's end
+# when the platform says where it is, or else by 300 ms with no record after the last one handled,
+# no longer by the run's telemetry sequence (which an idle session's replay never reached, so no
+# turn dispatched after a restart). The steer gate waits for that and a line boundary, as before.
+# `replay` still gates DClaim and still counts what was printed before the restart; the model
+# assumes the platform sends that back to back. No action changes. Full tlx run at a011476a5, 4
+# workers: every row as expected, fix-sketch-slnt-466 at 52,725,404 distinct states.
+sync a011476a5ecd5239645e49ea2d5098247289598a
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

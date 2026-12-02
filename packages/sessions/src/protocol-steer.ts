@@ -65,18 +65,6 @@ type SteerTarget<P> =
   | { readonly _tag: "Carry"; readonly reason: TurnSteerQueueReason }
   | { readonly _tag: "Running"; readonly turn: AgentTurn; readonly entry: P };
 
-export const openSteerGate = (
-  gate: Deferred.Deferred<void>,
-  projected: () => boolean,
-  stillHosted: () => boolean,
-): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    while (stillHosted() && !projected()) {
-      yield* Effect.sleep("100 millis");
-    }
-    yield* Deferred.succeed(gate, undefined);
-  });
-
 /** A failure named for a log, never quoted: a query error's message carries a person's words. */
 export const failureName = (cause: Cause.Cause<unknown>): string => {
   const failure = Cause.squash(cause);

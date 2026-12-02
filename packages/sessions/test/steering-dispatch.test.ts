@@ -1011,7 +1011,6 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
           launchedWithLoginOf: ALICE,
           runsAs: ALICE,
           hooks: steered.hooksFor(ALICE, Effect.void),
-          highWater: 0n,
         });
         const bobs = yield* host.submitTurn(sessionId, "Bob's request", BOB);
         yield* waitUntil(

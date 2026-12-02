@@ -133,9 +133,10 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 3. `start-session.boat-turn`, `review-change.web-review`, `now-and-sessions.web-now`,
    `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`
 4. `start-session.boat-run`, `tui.dashboard`, `start-session.composer`, `start-session.web-write`,
-   `start-session.web-answer`, `review-change.web-comments`, `land-change.panel-read`,
-   `pull-change.boat-run`, `attach-resume.rename-web`, then `start-session.antigravity-conversation`
-   last: its turns run in boat-run's worktree, which the flows before it read as boat-run left it
+   `start-session.restart-idle-conversation`, `start-session.web-answer`,
+   `review-change.web-comments`, `land-change.panel-read`, `pull-change.boat-run`,
+   `attach-resume.rename-web`, then `start-session.antigravity-conversation` last: its turns run in
+   boat-run's worktree, which the flows before it read as boat-run left it
 5. `start-session.docker-run`, then `session-shell.docker-isolation`
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
@@ -1139,6 +1140,24 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 - **Areas:** `apps/web/src/components/session/composer.tsx`, `apps/web/src/lib/outbox.ts`,
   `apps/web/src/lib/session-composer.ts`, `apps/web/src/lib/conversation-rows.ts`,
   `apps/web/src/components/session/conversation-tile.tsx`
+
+### start-session.restart-idle-conversation
+
+- **Map:** server.md `server-lifecycle`; start-session.md `session-page`
+- **Needs:** Boat; real turn (codex); web; `start-session.web-write` (its session, idle after its
+  stopped turn)
+- **Do:** With that session idle (its tab reads `Replied`) and its workspace running, run
+  `mend server restart` on the box over `MEND_VERIFY_BOX_SSH` and wait for `$WEB/api/health`. Open
+  `/sessions/<id>` and, in the composer (`Message Codex`), send
+  `Reply with the single word back and change nothing.`; wait for the turn with
+  `M wait <id> --turn --timeout 8m`.
+- **See:** after the restart the conversation shows each earlier message and reply once, and the
+  session does not read as working; the new message starts its turn within seconds (the session
+  shows working), Codex answers `back`, and the tab reads `Replied` again. Broken (SLNT-1469): the
+  message stays queued with the session reading working and no answer, until someone stops it.
+- **Mode:** `agent`
+- **Box-only:** `boat`, `real-agent-turn`
+- **Areas:** `packages/sessions/src/protocol-host.ts`, `packages/sessions/src/engine/recovery.ts`
 
 ### start-session.antigravity-conversation
 

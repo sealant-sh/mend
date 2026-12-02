@@ -112,7 +112,6 @@ import { McpAppConnections } from "./mcp-app-connections.ts";
 import {
   failureName,
   makeTurnSteering,
-  openSteerGate,
   type InvalidTurnSteerError,
   type TurnSteerForbiddenError,
   type TurnSteerKeyConflictError,
@@ -288,9 +287,22 @@ export interface ProtocolPipe {
   /** Attach for the scope's lifetime, replaying output from `fromSequence`. */
   readonly attach: (
     fromSequence: bigint,
-  ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
+  ) => Effect.Effect<AttachedPipe, SessionAttachError | SealantPlatformError, Scope.Scope>;
   /** Hang the session up: its process ends. A failure is logged, never raised. */
   readonly close: Effect.Effect<void>;
+}
+
+/** An attachment to the agent's pipe session, and where its replay ends when the platform says. */
+export interface AttachedPipe extends AttachedSession {
+  /**
+   * The journal's next sequence when the attachment opened, in the numbering its output counts
+   * (0-based records): a rehydrate's replay is over once every record before it has been handled.
+   * sealant's `AttachedSession.replayTarget` once Mend pins it (sealant#752); absent, None or
+   * still pending after `REPLAY_QUIET`, the host takes the replay as over once the output goes
+   * quiet. Never the run's telemetry sequence (`outputHighWater`): that counts every event of the
+   * run and stays above any record (SLNT-1469).
+   */
+  readonly replayTarget?: Effect.Effect<Option.Option<bigint>>;
 }
 
 /** A platform `pipe` session in `workspaceId` as a `ProtocolPipe`, through the principal's client. */
@@ -366,11 +378,9 @@ export interface AttachProtocolProcessInput {
  * Re-attach to a pipe that survived a Mend restart (restart policy v2). The
  * harness never observed the disconnect; the adapter rebuilds its correlation
  * state from the durable record plus a full replay of the recorded output.
+ * Dispatch and steers wait until the replay is over (`AttachedPipe.replayTarget`).
  */
-export interface RehydrateProtocolProcessInput extends AttachProtocolProcessInput {
-  /** Recorded output high water at probe time; dispatch stays gated until replay passes it. */
-  readonly highWater: bigint;
-}
+export type RehydrateProtocolProcessInput = AttachProtocolProcessInput;
 
 interface ProviderEventPosition {
   readonly outputSequence: bigint;
@@ -506,6 +516,18 @@ const loginForTurn = (entry: HostedProcess): Effect.Effect<TurnPayer> =>
  * once, with every snapshot waiting before them.
  */
 export const STREAMED_ITEM_WRITE_DELAY = Duration.millis(400);
+
+/**
+ * How long a rehydrate's output must stay quiet, with every record handled, before its replay is
+ * taken as over when the platform does not say where it ends. The platform sends the recorded
+ * output back to back, so a pause this long means the replay is done. An agent still streaming
+ * across the restart holds turns until it pauses this long, which it does between steps; it has
+ * a turn running meanwhile, so none would start anyway.
+ */
+export const REPLAY_QUIET = Duration.millis(300);
+
+/** How often a rehydrate checks whether its replay is over. */
+const REPLAY_POLL = Duration.millis(50);
 
 /** How long a closing host waits for each process's waiting snapshots to be written. */
 const SHUTDOWN_ITEM_FLUSH = Duration.seconds(5);
@@ -1755,7 +1777,7 @@ export const ProtocolHostLive: Layer.Layer<
 
     const attachInternal = Effect.fnUntraced(function* (
       input: AttachProtocolProcessInput,
-      rehydrateInput: (AgentRehydrateOptions & { readonly highWater: bigint }) | null,
+      rehydrateInput: AgentRehydrateOptions | null,
     ) {
       const abort = new AbortController();
       const activeTurns = new Set(
@@ -1799,8 +1821,19 @@ export const ProtocolHostLive: Layer.Layer<
         Effect.mapError((cause) => protocolFailed("attach", cause)),
       );
       let currentOutputSequence = 0n;
-      let projectedOutputSequence: bigint | null = null;
+      // The last record the adapter handled to a line boundary: its state is whole there.
+      let acknowledgedSequence: bigint | null = null;
       let currentEventIndex = 0;
+      // When the adapter last finished handling a record and asked for the next one; null while
+      // it handles one. A rehydrate's replay is over once the adapter has waited long enough.
+      let waitingSince: number | null = yield* Clock.currentTimeMillis;
+      const handled = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Effect.sync(() => {
+          waitingSince = now;
+        }),
+      );
+      // A rehydrate's replay is still running: none of what it brings back is news.
+      let replaying = rehydrateInput !== null;
       // The sequence the next record should carry. A record past it means the journal no longer
       // held the records between (a cold prefix it dropped): the adapter rebuilds an item that
       // began before the gap from its tail alone, which must not replace the fuller text stored.
@@ -1829,11 +1862,17 @@ export const ProtocolHostLive: Layer.Layer<
             : Effect.void,
         ),
         Stream.map((chunk) => {
+          waitingSince = null;
           currentOutputSequence = chunk.sequence;
           if (chunk.sequence >= expectedSequence) expectedSequence = chunk.sequence + 1n;
           currentEventIndex = 0;
           return chunk.data;
         }),
+        // The empty tail after each record runs when the adapter asks for the next one, so only
+        // once it has handled this one: a record still being handled never reads as quiet.
+        Stream.flatMap((data) =>
+          Stream.succeed(data).pipe(Stream.concat(Stream.fromEffectDrain(handled))),
+        ),
         // A detached process stops reading at once, whatever the socket is doing.
         Stream.interruptWhen(aborted(abort.signal)),
       );
@@ -1869,7 +1908,7 @@ export const ProtocolHostLive: Layer.Layer<
           (rehydrateInput === null ? Effect.void : flushItems).pipe(
             Effect.andThen(
               Effect.sync(() => {
-                projectedOutputSequence = currentOutputSequence;
+                acknowledgedSequence = currentOutputSequence;
               }),
             ),
           ),
@@ -1889,9 +1928,7 @@ export const ProtocolHostLive: Layer.Layer<
       );
       // A rehydrate replays the process's whole output to rebuild its state: none of it is news.
       const live = (event: ConversationLiveEvent): Effect.Effect<void> =>
-        rehydrateInput !== null && currentOutputSequence < rehydrateInput.highWater
-          ? Effect.void
-          : conversation.publish(event);
+        replaying ? Effect.void : conversation.publish(event);
       // Each item's text length as its adapter last reported it: where its next delta goes.
       const textLengths = new Map<string, number>();
       // Items whose latest snapshot only added a delta's text: their write may wait.
@@ -2244,31 +2281,51 @@ export const ProtocolHostLive: Layer.Layer<
         yield* dispatchJoined(entry);
         return;
       }
-      // Rehydrate returns immediately; a watcher opens the gate once replay
-      // passes the probe-time high water (or the stream ends and the entry is
-      // gone), then runs the dispatch every blocked caller queued behind.
-      // `currentOutputSequence` advances in the stream's map — another fiber.
-      const replayCaughtUp = () => currentOutputSequence >= rehydrateInput.highWater;
+      // Rehydrate returns immediately; a watcher opens the turn gate once the replay is over (or
+      // the entry is gone), then runs the dispatch every blocked caller queued behind. The replay
+      // is over once the adapter has handled every record before the journal's end, when the
+      // platform says where that is (`replayTarget`), or else once it has waited `REPLAY_QUIET`
+      // for a record that did not come: the platform sends the recorded output back to back, so a
+      // pause means it is done. `waitingSince` and `expectedSequence` move in the output's fiber.
+      const stillHosted = () => hosted.get(input.process.id) === entry;
       yield* forkSealantBackground(
         Effect.gen(function* () {
-          while (hosted.get(input.process.id) === entry && !replayCaughtUp()) {
-            yield* Effect.sleep("100 millis");
+          // A server that predates the boundary sends nothing to an idle session: bounded.
+          const end =
+            attached.replayTarget === undefined
+              ? Option.none<bigint>()
+              : Option.flatten(
+                  yield* attached.replayTarget.pipe(Effect.timeoutOption(REPLAY_QUIET)),
+                );
+          const replayOver = (now: number) =>
+            waitingSince !== null &&
+            (Option.isSome(end)
+              ? expectedSequence >= end.value
+              : now - waitingSince >= Duration.toMillis(REPLAY_QUIET));
+          for (;;) {
+            if (!stillHosted()) break;
+            if (replayOver(yield* Clock.currentTimeMillis)) break;
+            yield* Effect.sleep(REPLAY_POLL);
           }
-          // The last chunk's projection may still be in flight when the
-          // sequence catches up; a short settle keeps dispatch behind it.
-          yield* Effect.sleep("50 millis");
+          // What the replay queued lands before anything new reaches the agent.
+          if (stillHosted()) yield* flushItems;
+          replaying = false;
           yield* Deferred.succeed(gate, undefined);
-          if (hosted.get(input.process.id) === entry) yield* dispatchNext(entry);
+          if (stillHosted()) yield* dispatchNext(entry);
         }),
         scope,
       );
+      // A steer also waits for the adapter to stand at a line boundary: a record it holds half
+      // of may end the turn the steer is for. One that never completes holds steers until each
+      // gives up and is queued (`STEER_REPLAY_WAIT`); turns still dispatch.
+      const atLineBoundary = () =>
+        expectedSequence === 0n || acknowledgedSequence === currentOutputSequence;
       yield* forkSealantBackground(
-        openSteerGate(
-          steerGate,
-          () =>
-            projectedOutputSequence !== null && projectedOutputSequence >= rehydrateInput.highWater,
-          () => hosted.get(input.process.id) === entry,
-        ),
+        Effect.gen(function* () {
+          yield* Deferred.await(gate);
+          while (stillHosted() && !atLineBoundary()) yield* Effect.sleep(REPLAY_POLL);
+          yield* Deferred.succeed(steerGate, undefined);
+        }),
         scope,
       );
     });
@@ -2325,7 +2382,6 @@ export const ProtocolHostLive: Layer.Layer<
               : [],
           ),
         ),
-        highWater: input.highWater,
       });
     });
 

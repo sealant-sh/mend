@@ -615,7 +615,6 @@ export const makeHandOvers = (deps: HandOversDeps) =>
     const rehydrateInputOf = Effect.fnUntraced(function* (
       protocolProcess: SessionProcess,
       pipe: RehydrateProtocolProcessInput["pipe"],
-      highWater: RehydrateProtocolProcessInput["highWater"],
     ) {
       yield* requireReplacementSender(
         yield* sessions.byId(protocolProcess.sessionId),
@@ -633,7 +632,6 @@ export const makeHandOvers = (deps: HandOversDeps) =>
         hooks: protocolHooksFor(protocolProcess),
         launchedWithLoginOf: yield* launchLoginOfProcess(protocolProcess),
         runsAs: protocolProcess.runsAs,
-        highWater,
       } satisfies RehydrateProtocolProcessInput;
     });
 
