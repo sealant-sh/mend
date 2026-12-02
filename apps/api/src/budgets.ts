@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { CONVERSATION_BYTES_DEFAULT, HANDOFF_FILE_BYTES_DEFAULT } from "@mend/domain/workbench";
 import { makeWindowLimiter, type WindowLimiter } from "@mend/network";
-import { Config, Effect, Layer, type Scope, Struct } from "effect";
+import { Config, Deferred, Effect, Layer, type Scope, Struct } from "effect";
 import * as Context from "effect/Context";
 
 /**
@@ -217,6 +217,15 @@ export class Budgets extends Context.Service<
       userId: string,
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A | null, E, R>;
+    /**
+     * As `withLaunchSlot`, but when the account has `accountLaunchesInFlight` starting already it
+     * waits for one of them to end instead of answering null: for starts nobody is waiting on, such
+     * as the sessions queued on a clone, which all start together when it finishes.
+     */
+    readonly withLaunchSlotWhenFree: <A, E, R>(
+      userId: string,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     readonly withHandoffSlot: <A, E, R>(
       userId: string,
       effect: Effect.Effect<A, E, R>,
@@ -239,21 +248,62 @@ export class Budgets extends Context.Service<
 
 const makeSlots = (ceiling: number) => {
   const held = new Map<string, number>();
-  return <A, E, R>(userId: string, effect: Effect.Effect<A, E, R>) =>
+  /** Who waits for one of the account's slots to come back (`whenFree`). */
+  const waiting = new Map<string, Set<Deferred.Deferred<void>>>();
+  /** Takes a slot when the account has room; synchronous, so nothing lands between look and take. */
+  const tryTake = (userId: string): boolean => {
+    const current = held.get(userId) ?? 0;
+    if (overCeiling(current, ceiling)) return false;
+    held.set(userId, current + 1);
+    return true;
+  };
+  /** Gives a slot back, and tells every waiter of the account to look again. */
+  const giveBack = (userId: string) =>
+    Effect.sync(() => {
+      const now = (held.get(userId) ?? 1) - 1;
+      if (now <= 0) held.delete(userId);
+      else held.set(userId, now);
+      const waiters = waiting.get(userId);
+      waiting.delete(userId);
+      for (const waiter of waiters ?? []) Deferred.doneUnsafe(waiter, Effect.void);
+    });
+  /** Runs `effect` in a slot taken now, given back however it ends; null when there is none. */
+  const takeNow = <A, E, R>(userId: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.suspend(() =>
+        tryTake(userId)
+          ? restore(effect).pipe(
+              Effect.map((value) => ({ value })),
+              Effect.ensuring(giveBack(userId)),
+            )
+          : Effect.succeed(null),
+      ),
+    );
+  const now = <A, E, R>(userId: string, effect: Effect.Effect<A, E, R>) =>
+    takeNow(userId, effect).pipe(Effect.map((ran) => (ran === null ? null : ran.value)));
+  const whenFree = <A, E, R>(
+    userId: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
     Effect.suspend(() => {
-      const current = held.get(userId) ?? 0;
-      if (overCeiling(current, ceiling)) return Effect.succeed(null);
-      held.set(userId, current + 1);
-      return effect.pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            const now = (held.get(userId) ?? 1) - 1;
-            if (now <= 0) held.delete(userId);
-            else held.set(userId, now);
-          }),
-        ),
+      if (!overCeiling(held.get(userId) ?? 0, ceiling))
+        return takeNow(userId, effect).pipe(
+          Effect.flatMap((ran) =>
+            ran === null ? whenFree(userId, effect) : Effect.succeed(ran.value),
+          ),
+        );
+      // Registered in the same synchronous step as the look that found no room: a slot given back
+      // after it wakes this waiter.
+      const freed = Deferred.makeUnsafe<void>();
+      const waiters = waiting.get(userId) ?? new Set();
+      waiters.add(freed);
+      waiting.set(userId, waiters);
+      return Deferred.await(freed).pipe(
+        Effect.ensuring(Effect.sync(() => waiting.get(userId)?.delete(freed))),
+        Effect.andThen(whenFree(userId, effect)),
       );
     });
+  return { now, whenFree };
 };
 
 const makeScopedSlots = (ceiling: number) => {
@@ -305,6 +355,11 @@ const makeRawReadSlots = (limits: BudgetLimits) => {
     );
 };
 
+const launchSlotsOf = (slots: ReturnType<typeof makeSlots>) => ({
+  withLaunchSlot: slots.now,
+  withLaunchSlotWhenFree: slots.whenFree,
+});
+
 export const makeBudgets = (limits: BudgetLimits) => ({
   limits,
   addresses: makeWindowLimiter(),
@@ -313,8 +368,8 @@ export const makeBudgets = (limits: BudgetLimits) => ({
   originChecks: makeWindowLimiter(),
   previewStarts: makeWindowLimiter(),
   previewAddresses: makeWindowLimiter(),
-  withLaunchSlot: makeSlots(limits.accountLaunchesInFlight),
-  withHandoffSlot: makeSlots(limits.accountHandoffsInFlight),
+  ...launchSlotsOf(makeSlots(limits.accountLaunchesInFlight)),
+  withHandoffSlot: makeSlots(limits.accountHandoffsInFlight).now,
   rawReadSlot: makeRawReadSlots(limits),
   previewStartSlot: makeScopedSlots(limits.accountPreviewStartsInFlight),
 });

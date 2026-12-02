@@ -34,7 +34,7 @@ import {
   Sha,
   WorktreeId,
 } from "@mend/domain";
-import { AgentWait, type SessionProcessKind, type SessionStatus } from "@mend/domain/workbench";
+import { AgentWait, type SessionProcessKind, SessionStatus } from "@mend/domain/workbench";
 import { CaptureRuntimeOff, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
 import {
   ConfigProvider,
@@ -151,7 +151,7 @@ const seedSession = (
     });
     // The change's mirror, as the engine records it: a pass row's write notifies through it.
     yield* sql`UPDATE worktree_changes SET session_id = ${sessionId} WHERE id = ${change.id}`;
-    yield* sessions.setStatus(sessionId, status);
+    yield* sessions.setStatus(sessionId, status, SessionStatus.literals);
     const create = (kind: SessionProcessKind) =>
       processes.create({
         sessionId,
@@ -317,7 +317,7 @@ const resumedAgentExits = Effect.fn("resumedAgentExits")(function* (
 /** A resumed turn whose agent exits, leaving the session idle with its shell. */
 const turnThatEnds = Effect.fn("turnThatEnds")(function* (seeded: Seeded, turn: string) {
   yield* resumedAgentExits(seeded, turn);
-  yield* (yield* SessionsRepo).setStatus(seeded.sessionId, "idle");
+  yield* (yield* SessionsRepo).setStatus(seeded.sessionId, "idle", SessionStatus.literals);
 });
 
 /** A resumed turn with nothing else live: its agent's exit settles the session `completed`. */
@@ -452,7 +452,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
             finishedTurn(),
           );
           expect(set).toBe(true);
-          yield* sessions.setStatus(finishing.sessionId, "idle");
+          yield* sessions.setStatus(finishing.sessionId, "idle", SessionStatus.literals);
           // Each worker handles its events in NOTIFY order: once the marker's exit is handled, the
           // finished turn's events before it have been handled too.
           yield* processes.markExited(marker.agentId, "exited", 0);
@@ -490,7 +490,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
 
           yield* processes.markExited(seeded.agentId, "exited", 0);
           yield* eventually(() => jobsFor(workers.observed(), seeded.changeId).length >= 2);
-          yield* sessions.setStatus(seeded.sessionId, "stopping");
+          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
           yield* sessions.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
 
@@ -531,7 +531,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
           expect(jobsFor(first, seeded.changeId)).toEqual(reviewPasses(seeded.changeId));
 
           const restarted = yield* startWorkers();
-          yield* sessions.setStatus(seeded.sessionId, "stopping");
+          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
           yield* sessions.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
 
@@ -562,7 +562,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
               const workers = yield* startWorkers();
               yield* processes.markExited(seeded.agentId, "exited", 0);
               yield* eventually(() => jobsFor(workers.observed(), seeded.changeId).length >= 2);
-              yield* sessions.setStatus(seeded.sessionId, "stopping");
+              yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
               return workers.observed();
             }),
           );
@@ -570,7 +570,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
 
           // A stopping session is not in the baseline; the drain's next write is its first event.
           const restarted = yield* startWorkers();
-          yield* sessions.setStatus(seeded.sessionId, "stopping");
+          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
           yield* sessions.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
 
@@ -697,7 +697,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
           diff = `${BILLING_DIFF}+export const ceiling = 99;\n`;
           yield* lag.close;
           yield* turnThatEnds(seeded, "an edit");
-          yield* sessions.setStatus(seeded.sessionId, "stopping");
+          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
           yield* processes.markExited(seeded.shellId, "stopped", null);
           yield* sessions.settle(seeded.sessionId, "stopped", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
@@ -732,7 +732,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
           diff = `${BILLING_DIFF}+export const ceiling = 99;\n`;
           yield* lag.close;
           // `attachRun`'s session write; its run is supervised with no process row of its own.
-          yield* sessions.setStatus(seeded.sessionId, "running");
+          yield* sessions.setStatus(seeded.sessionId, "running", SessionStatus.literals);
           yield* sessions.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
           yield* lag.open;
@@ -896,7 +896,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
           yield* turnThatEnds(seeded, "an edit");
           yield* eventually(() => jobsFor(workers.observed(), seeded.changeId).length >= 4);
           // The Stop: a Service writes while the session drains. Its settle is the idle one before.
-          yield* sessions.setStatus(seeded.sessionId, "stopping");
+          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
           diff = `${diff}+export const drained = true;\n`;
           yield* sessions.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);

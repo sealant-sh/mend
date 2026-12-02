@@ -98,6 +98,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
   const quiescentHost = (busy: () => boolean) =>
     Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
       attach: () => Effect.void,
       rehydrate: () => Effect.void,
       submitTurn: (sessionId, input, author) =>

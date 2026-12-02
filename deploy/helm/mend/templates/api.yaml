@@ -3,7 +3,8 @@
 # The Mend API server (apps/api): the typed contract, auth, the WebSocket data planes, the
 # session engine, and the workers — MEND_MODE=all in ONE replica (Recreate). The engine holds
 # live in-memory state (process supervision, service listeners, leases), so this tier stays a
-# singleton until it grows leases/leader election; the stateless web tier scales separately.
+# singleton: one engine per database, held by a Postgres advisory lock, so a second replica's engine
+# refuses to start (Recreate lets the old Pod end first). The stateless web tier scales separately.
 # It is the only Pod that mounts the store claim; sessions live in the capture store (a bucket).
 apiVersion: v1
 kind: Service

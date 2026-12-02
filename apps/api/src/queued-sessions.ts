@@ -161,9 +161,12 @@ const make: Effect.Effect<
       const session = created.success;
       yield* repo.change(row.id, ["starting"], { _tag: "Started", sessionId: session.id });
       // The launch runs detached in the engine and settles the session itself when it fails, as
-      // a launch from a client does; this only hands it over.
+      // a launch from a client does; this only hands it over. Every session queued on one clone
+      // starts as it finishes: one past the account's launches in flight waits for a slot, and
+      // starts then, rather than fail for having been queued with the others.
       yield* sessionStart.launchAs(row.ownerUserId, session, request.launch, {
         within: Duration.zero,
+        slot: "when-free",
       });
     },
     (effect, row) =>

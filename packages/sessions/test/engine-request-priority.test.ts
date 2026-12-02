@@ -82,6 +82,19 @@ describe("person workflows with normal owner allowance exhausted", () => {
             Effect.sync(() => {
               active = "normal";
             }),
+          // A Stop detaches once its close is observed, as the host does.
+          detachAfter: <A, E, R>(
+            _processId: SessionProcessId,
+            stop: Effect.Effect<A, E, R>,
+            stopped: (result: A) => boolean,
+          ) =>
+            stop.pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  if (stopped(result)) active = "normal";
+                }),
+              ),
+            ),
         })),
       ).pipe(Layer.provide(recordingProtocolHostLayer([], [])));
       return withEngineEffect(

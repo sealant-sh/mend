@@ -43,6 +43,7 @@ const liveAgents = (world: World, sessionId: SessionId) =>
 /** Whose adapter never comes back after the restart: Mend relaunches the agent by provider id. */
 const unrecoverableHost = (attached: Array<SessionProcess>) =>
   Layer.succeed(ProtocolHost, {
+    detachAfter: (_processId, stop) => stop,
     attach: (input) => Effect.sync(() => void attached.push(input.process)),
     rehydrate: () =>
       Effect.fail(

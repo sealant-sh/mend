@@ -820,7 +820,7 @@ const build = Effect.gen(function* () {
       if (!recorded) return;
     }
     yield* sessions.setSealantIds(sessionId, sealantRunId, workspaceId);
-    yield* sessions.setStatus(sessionId, "running");
+    yield* sessions.setStatus(sessionId, "running", [session.status]);
     yield* forkSupervision(sessionId, sealantRunId);
   });
 

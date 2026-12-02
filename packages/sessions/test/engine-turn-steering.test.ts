@@ -195,6 +195,7 @@ describe.each(["steer", "message"] as const)("SessionEngine %s admission", (via)
             byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
           }),
           protocolHostLayer: Layer.succeed(ProtocolHost, {
+            detachAfter: (_processId, stop) => stop,
             attach: () => Effect.void,
             rehydrate: () => Effect.void,
             submitTurn: () => Effect.die("not in test"),

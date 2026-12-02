@@ -13,6 +13,7 @@ import {
   RemovalFencesRepo,
   SessionAdmissionId,
   makeEventPublisherMemory,
+  EngineLease,
 } from "@mend/db";
 import {
   ProjectId,
@@ -1053,7 +1054,8 @@ describe("SessionEngine", () => {
     const storeLayer = Store.layer.pipe(
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
-    const engineLayer = SessionEngineLive.pipe(
+    // One engine over the fake database, alone by construction.
+    const engineLayer = SessionEngineLive.pipe(Layer.provide(EngineLease.unshared)).pipe(
       Layer.provide(
         Layer.mergeAll(
           AccessPoliciesStandard,

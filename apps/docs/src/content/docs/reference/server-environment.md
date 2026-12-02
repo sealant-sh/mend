@@ -17,18 +17,18 @@ project, in [Environment variables](/guides/environment-variables/).
 
 ## Origins, secrets and processes
 
-| Variable                      | Default                    | What it does                                                                                                                                                   |
-| ----------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `APP_URL`                     | `http://localhost:3105`    | The exact browser origin, with no path or trailing slash. Links use it, cookies are `Secure` when it is `https`, and every workspace gets it as `MEND_ORIGIN`. |
-| `MEND_ALLOWED_ORIGINS`        | `[]`                       | A JSON array of further exact browser origins. No wildcards.                                                                                                   |
-| `MEND_TRUSTED_PROXIES`        | empty                      | Comma-separated CIDRs of the proxy hops whose `X-Forwarded-For` entries Mend believes.                                                                         |
-| `BETTER_AUTH_SECRET`          | a development value        | The secret sign-in sessions are signed with. Set it in every deployment.                                                                                       |
-| `BETTER_AUTH_TRUSTED_ORIGINS` | unset                      | Must stay unset or empty; any other value refuses to start. Origins come from `APP_URL` and `MEND_ALLOWED_ORIGINS` only.                                       |
-| `MEND_MODE`                   | `all`                      | Which halves of the API process run: `all`, `api` (HTTP only) or `worker`. `web` is read as `api`.                                                             |
-| `PORT`                        | `3101` (API), `3105` (web) | The port the process listens on.                                                                                                                               |
-| `MEND_API_URL`                | `http://localhost:3101`    | Web tier: the API it proxies `/api` to.                                                                                                                        |
-| `MEND_APP_URL`                | unset                      | Web tier: an app server already running. Unset, the web tier starts its own on `127.0.0.1:3210`.                                                               |
-| `MEND_VERSION`                | `dev`                      | The version `/health` reports and the reassessment gate item compares. Release images set it.                                                                  |
+| Variable                      | Default                    | What it does                                                                                                                                                                                                                                                                                                         |
+| ----------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_URL`                     | `http://localhost:3105`    | The exact browser origin, with no path or trailing slash. Links use it, cookies are `Secure` when it is `https`, and every workspace gets it as `MEND_ORIGIN`.                                                                                                                                                       |
+| `MEND_ALLOWED_ORIGINS`        | `[]`                       | A JSON array of further exact browser origins. No wildcards.                                                                                                                                                                                                                                                         |
+| `MEND_TRUSTED_PROXIES`        | empty                      | Comma-separated CIDRs of the proxy hops whose `X-Forwarded-For` entries Mend believes.                                                                                                                                                                                                                               |
+| `BETTER_AUTH_SECRET`          | a development value        | The secret sign-in sessions are signed with. Set it in every deployment.                                                                                                                                                                                                                                             |
+| `BETTER_AUTH_TRUSTED_ORIGINS` | unset                      | Must stay unset or empty; any other value refuses to start. Origins come from `APP_URL` and `MEND_ALLOWED_ORIGINS` only.                                                                                                                                                                                             |
+| `MEND_MODE`                   | `all`                      | Which halves of the API process run: `all`, `api` (HTTP only) or `worker`. `web` is read as `api`. Every mode runs the session engine, and one database takes one engine: a second server against the same database refuses to start (see [Troubleshooting](/operate/troubleshooting/#the-server-refuses-to-start)). |
+| `PORT`                        | `3101` (API), `3105` (web) | The port the process listens on.                                                                                                                                                                                                                                                                                     |
+| `MEND_API_URL`                | `http://localhost:3101`    | Web tier: the API it proxies `/api` to.                                                                                                                                                                                                                                                                              |
+| `MEND_APP_URL`                | unset                      | Web tier: an app server already running. Unset, the web tier starts its own on `127.0.0.1:3210`.                                                                                                                                                                                                                     |
+| `MEND_VERSION`                | `dev`                      | The version `/health` reports and the reassessment gate item compares. Release images set it.                                                                                                                                                                                                                        |
 
 ## Database
 
@@ -40,9 +40,9 @@ project, in [Environment variables](/guides/environment-variables/).
 | `MEND_JOBS_ENQUEUE_POOL_MAX`  | `1`                                        | Connections in the separate pool for keyed enqueues. Must be a positive integer.        |
 | `MEND_AUTH_DATABASE_POOL_MAX` | `3`                                        | Connections in the sign-in (Better Auth) pool.                                          |
 
-Mend also holds one connection for `LISTEN`, so the caps above total 14 per server instance at full
-load. They must fit under the Postgres server's `max_connections` together with Sealant's pools when
-both databases share a server. See
+Mend also holds one connection for `LISTEN` and one for its engine lock, so the caps above total 15
+per server instance at full load. They must fit under the Postgres server's `max_connections`
+together with Sealant's pools when both databases share a server. See
 [Troubleshooting](/operate/troubleshooting/#the-database-runs-out-of-connections).
 
 Keyed enqueues use this separate pool to exclude concurrent live jobs with the same name and key.

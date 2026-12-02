@@ -3101,7 +3101,7 @@ const build = Effect.gen(function* () {
         current.status === "idle" ||
         current.status === "starting")
     ) {
-      yield* sessions.setStatus(sessionId, "stopping");
+      yield* sessions.setStatus(sessionId, "stopping", [current.status]);
     }
     yield* sessions.recordCaptureObservation(sessionId, {
       pending: current.capturePending ?? 0,

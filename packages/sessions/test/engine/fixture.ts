@@ -81,6 +81,7 @@ import {
   RemovalFencesRepo,
   SessionAdmissionId,
   makeEventPublisherMemory,
+  EngineLease,
 } from "@mend/db";
 import { defaultWorkspaceImage, type WorkspaceImage } from "@mend/domain";
 import {
@@ -1221,6 +1222,7 @@ export const agentConversationStubLayer = Layer.succeed(
 
 /** Shared protocolHostStubLayer fixture for engine scenarios. */
 export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
+  detachAfter: (_processId, stop) => stop,
   attach: () => Effect.die("not in test"),
   rehydrate: () => Effect.die("not in test"),
   submitTurn: () => Effect.die("not in test"),
@@ -1248,6 +1250,7 @@ export const recordingProtocolHostLayer = (
   beforeAttach: () => Effect.Effect<void, SealantPlatformError> = () => Effect.void,
 ) =>
   Layer.succeed(ProtocolHost, {
+    detachAfter: (_processId, stop) => stop,
     attach: (input) =>
       beforeAttach().pipe(
         Effect.andThen(
@@ -3114,15 +3117,17 @@ export const sessionsLayer = (world: World) => {
     setProviderSessionId: (id, providerSessionId) =>
       Effect.sync(() => update(id, { providerSessionId })),
     // As SessionsRepo: the first `running` stamps `started_at`, whichever verb writes it.
-    setStatus: (id, status) =>
-      Effect.sync(() =>
+    // Only from a status the caller names, as SessionsRepo moves it.
+    setStatus: (id, status, from) =>
+      Effect.sync(() => {
+        const current = world.sessions.get(id);
+        if (current === undefined || !from.includes(current.status)) return false;
         update(id, {
           status,
-          ...(status === "running"
-            ? { startedAt: world.sessions.get(id)?.startedAt ?? world.clock.now() }
-            : {}),
-        }),
-      ),
+          ...(status === "running" ? { startedAt: current.startedAt ?? world.clock.now() } : {}),
+        });
+        return true;
+      }),
     setMode: (id, mode) => Effect.sync(() => update(id, { mode })),
     nativeIngestCursor: () => Effect.succeed(null),
     setNativeIngestCursor: () => Effect.void,
@@ -4424,7 +4429,8 @@ export const withPreparedEngineEffect = <B, A, E>(
               : { executorTransport: options.executorTransport }),
           });
     const preferences = options.messageSettings ?? new Map<string, MessageSettings>();
-    const engineLayer = SessionEngineLive.pipe(
+    // One engine over the fake database, alone by construction.
+    const engineLayer = SessionEngineLive.pipe(Layer.provide(EngineLease.unshared)).pipe(
       Layer.provide(
         Layer.mock(RemovalFencesRepo, {
           admit: (sessionId) =>

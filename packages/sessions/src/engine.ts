@@ -47,6 +47,7 @@ import {
   type InstanceRolesRepo,
   type HarnessLayoutsRepo,
   type EventPublisher,
+  EngineLease,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { WAITING_TURN_IN_TERMINAL } from "@mend/domain/workbench";
@@ -622,27 +623,39 @@ export const SessionEngineNoDeps: Layer.Layer<
   | Recovery
 > = Layer.effect(SessionEngine, make);
 
-/** The engine with its own services and per-session registry; the rest is the composition root's to provide. */
-export const SessionEngineLive: Layer.Layer<SessionEngine, never, SessionEngineRequirements> =
-  SessionEngineNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        CaptureEvidence.layer,
-        Executors.layer,
-        WorkspaceProvisioning.layer,
-        ConversationState.layer,
-        WorkspaceServices.layer,
-        CaptureDrains.layer,
-        ServiceStarts.layer,
-        SessionLaunches.layer,
-        HotPool.layer,
-        SessionProvisioning.layer,
-        Conversations.layer,
-        Deliveries.layer,
-        ServicesAndPreviews.layer,
-        Recovery.layer,
+/**
+ * The engine with its own services and per-session registry; the rest is the composition root's to
+ * provide. Built only once this process holds the database's engine lock (`EngineLease`): boot
+ * recovery, the reapers and every launch run under it, never beside another server's engine.
+ */
+export const SessionEngineLive: Layer.Layer<
+  SessionEngine,
+  never,
+  SessionEngineRequirements | EngineLease
+> = Layer.unwrap(
+  Effect.gen(function* () {
+    yield* EngineLease;
+    return SessionEngineNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          CaptureEvidence.layer,
+          Executors.layer,
+          WorkspaceProvisioning.layer,
+          ConversationState.layer,
+          WorkspaceServices.layer,
+          CaptureDrains.layer,
+          ServiceStarts.layer,
+          SessionLaunches.layer,
+          HotPool.layer,
+          SessionProvisioning.layer,
+          Conversations.layer,
+          Deliveries.layer,
+          ServicesAndPreviews.layer,
+          Recovery.layer,
+        ),
       ),
-    ),
-    Layer.provide(SessionScopeRegistry.layer),
-  );
+      Layer.provide(SessionScopeRegistry.layer),
+    );
+  }),
+);

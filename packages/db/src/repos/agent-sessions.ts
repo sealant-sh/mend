@@ -408,7 +408,17 @@ export class SessionsRepo extends Context.Service<
       id: SessionId,
       mounts: ReadonlyArray<SessionExtraMount>,
     ) => Effect.Effect<void>;
-    readonly setStatus: (id: SessionId, status: SessionStatus) => Effect.Effect<void>;
+    /**
+     * Move the session to `status`, only from one of `from`: the status the caller read and acted
+     * on. A write that read a status since changed (a settle, a stop, a newer transition landed in
+     * between) changes nothing, so a stale writer can never move a session backwards. True when
+     * the row moved.
+     */
+    readonly setStatus: (
+      id: SessionId,
+      status: SessionStatus,
+      from: ReadonlyArray<SessionStatus>,
+    ) => Effect.Effect<boolean>;
     readonly saveLastSeenSequence: (id: SessionId, sequence: bigint) => Effect.Effect<void>;
     /** Live progress pointer for the Now feed and session page (plan §9.4). */
     readonly notifyProgress: (id: SessionId, sequence: bigint, line: string) => Effect.Effect<void>;
@@ -1438,8 +1448,13 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .pipe(Effect.orDie);
       });
 
-      const setStatus = Effect.fnUntraced(function* (id: SessionId, status: SessionStatus) {
-        yield* db
+      const setStatus = Effect.fnUntraced(function* (
+        id: SessionId,
+        status: SessionStatus,
+        from: ReadonlyArray<SessionStatus>,
+      ) {
+        if (from.length === 0) return false;
+        const moved = yield* db
           .update(agentSessions)
           .set({
             status,
@@ -1449,9 +1464,12 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
               ? { startedAt: sql`COALESCE(${agentSessions.startedAt}, now())` }
               : {}),
           })
-          .where(eq(agentSessions.id, id))
+          .where(and(eq(agentSessions.id, id), inArray(agentSessions.status, [...from])))
+          .returning({ id: agentSessions.id })
           .pipe(Effect.orDie);
+        if (moved.length === 0) return false;
         yield* notify(id);
+        return true;
       });
 
       const saveLastSeenSequence = Effect.fnUntraced(function* (id: SessionId, sequence: bigint) {

@@ -47,7 +47,7 @@ import { Cause, Duration, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 
 import { type Actor, ProjectAccess } from "./access.ts";
-import { Budgets } from "./budgets.ts";
+import { Budgets, budgetMessage } from "./budgets.ts";
 import { engineFailureAsStoreFailure } from "./engine-failure.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { fixedProjectPreviewOrigin } from "./preview-urls.ts";
@@ -102,6 +102,12 @@ export interface LaunchAnswer {
    * recorded then (SLNT-1237). A start that answers as soon as its launch is under way waits on it.
    */
   readonly onAdmitted?: Effect.Effect<void>;
+  /**
+   * When the account has its `accountLaunchesInFlight` starting already: `now` (absent) refuses the
+   * launch, and the session it would have started settles in the budget's words, never left reading
+   * Starting; `when-free` waits for one of them to end, for a start nobody is waiting on.
+   */
+  readonly slot?: "now" | "when-free";
 }
 
 /** A new session in an existing worktree: the worktree create route's payload. */
@@ -516,63 +522,80 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       // number at once; a launch already under way is never touched. The slot is held for the
       // launch's whole course, in the background too: it is taken and given back inside the
       // detached fiber, never by the caller's answer.
-      const running = budgets.withLaunchSlot(
-        userId,
-        launch.pipe(
-          Effect.tap(() => (inlineNamePrompt === null ? queueAutoName : Effect.void)),
-          Effect.catchTag("SessionNotFoundError", () =>
-            Effect.fail(new NotFound({ id: session.id })),
-          ),
-          Effect.catchTag("LegacyBenchReadOnlyError", () =>
-            Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
-          ),
-          Effect.catchTag("ProjectNotFoundError", () =>
-            Effect.fail(new NotFound({ id: session.id })),
-          ),
-          engineFailureAsStoreFailure,
-          Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
-            Effect.fail(new StoreFailure({ message: error.message })),
-          ),
-          Effect.catchTags({
-            SessionMovedOnError: (error) =>
-              Effect.fail(
-                new SessionMovedOn({
-                  sessionId: session.id,
-                  status: error.status,
-                  settledAt: error.settledAt,
-                  reason: error.reason,
-                  message: error.message,
-                }),
-              ),
-            SessionAgentLiveError: (error) =>
-              Effect.fail(
-                new SessionAgentLive({
-                  sessionId: session.id,
-                  status: error.status,
-                  settledAt: error.settledAt,
-                  message: error.message,
-                }),
-              ),
-          }),
-          // A launch that ends without its agent never leaves the session reading Starting: a
-          // refusal settles it in the refusal's words, a defect in the server's, logged here since
-          // nothing may be waiting for it. An interruption is the engine shutting down, whose
-          // restart picks the session up.
-          Effect.onError((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-            const refusal = Cause.findErrorOption(cause);
-            if (Option.isSome(refusal)) {
-              return refusal.value._tag === "StoreFailure"
-                ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore)
-                : Effect.void;
-            }
-            return Effect.logError("session start: the launch broke").pipe(
-              Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
-              Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore)),
-            );
-          }),
+      const attempt = launch.pipe(
+        Effect.tap(() => (inlineNamePrompt === null ? queueAutoName : Effect.void)),
+        Effect.catchTag("SessionNotFoundError", () =>
+          Effect.fail(new NotFound({ id: session.id })),
         ),
+        Effect.catchTag("LegacyBenchReadOnlyError", () =>
+          Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
+        ),
+        Effect.catchTag("ProjectNotFoundError", () =>
+          Effect.fail(new NotFound({ id: session.id })),
+        ),
+        engineFailureAsStoreFailure,
+        Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
+          Effect.fail(new StoreFailure({ message: error.message })),
+        ),
+        Effect.catchTags({
+          SessionMovedOnError: (error) =>
+            Effect.fail(
+              new SessionMovedOn({
+                sessionId: session.id,
+                status: error.status,
+                settledAt: error.settledAt,
+                reason: error.reason,
+                message: error.message,
+              }),
+            ),
+          SessionAgentLiveError: (error) =>
+            Effect.fail(
+              new SessionAgentLive({
+                sessionId: session.id,
+                status: error.status,
+                settledAt: error.settledAt,
+                message: error.message,
+              }),
+            ),
+        }),
+        // A launch that ends without its agent never leaves the session reading Starting: a
+        // refusal settles it in the refusal's words, a defect in the server's, logged here since
+        // nothing may be waiting for it. An interruption is the engine shutting down, whose
+        // restart picks the session up.
+        Effect.onError((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+          const refusal = Cause.findErrorOption(cause);
+          if (Option.isSome(refusal)) {
+            return refusal.value._tag === "StoreFailure"
+              ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore)
+              : Effect.void;
+          }
+          return Effect.logError("session start: the launch broke").pipe(
+            Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
+            Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore)),
+          );
+        }),
       );
+      // A start with no slot never ran its launch, which settles a session it fails: the new
+      // session it would have started settles here instead, in the budget's words.
+      const running =
+        answer.slot === "when-free"
+          ? budgets.withLaunchSlotWhenFree(userId, attempt)
+          : budgets
+              .withLaunchSlot(userId, attempt)
+              .pipe(
+                Effect.tap((launched) =>
+                  launched === null
+                    ? settleUnlaunched(
+                        session,
+                        budgetMessage(
+                          "accountLaunchesInFlight",
+                          budgets.limits.accountLaunchesInFlight,
+                        ),
+                      ).pipe(Effect.ignore)
+                    : Effect.void,
+                ),
+              );
       // Detached from the caller: a client that goes away, or an answer given before the launch
       // ended, never cuts the launch short.
       // Its own span, parented on the caller's explicitly: it outlives the request that started it.
