@@ -160,10 +160,10 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
     `start-session.new-web-instant-start` (Boat), `adopt-project.new-web-project-page`,
     `session-page.new-web-checks`, `session-page.new-web-record`, `session-page.new-web-screen`,
     `start-session.new-web-steer-taken`, `start-session.new-web-streaming`,
-    `start-session.new-web-impatient-start`, `start-session.new-web-cut-short-start`,
-    `review-change.new-web-second-look`, `now-and-sessions.new-web-session-states`,
-    `session-page.new-web-tiles`, `session-page.new-web-layouts`, `session-page.new-web-terminal`,
-    `session-page.new-web-details`.
+    `start-session.new-web-stream-recovers`, `start-session.new-web-impatient-start`,
+    `start-session.new-web-cut-short-start`, `review-change.new-web-second-look`,
+    `now-and-sessions.new-web-session-states`, `session-page.new-web-tiles`,
+    `session-page.new-web-layouts`, `session-page.new-web-terminal`, `session-page.new-web-details`.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.*` but `adopt-project.new-web-project-page`, `settings.new-web-*` but
@@ -1227,6 +1227,23 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 - **Areas:** `apps/web/src/components/session/rich-text.tsx`,
   `apps/web/src/components/session/agent-turn.tsx`, `apps/web/src/lib/text-reveal.ts`,
   `apps/web/src/lib/markdown-blocks.ts`
+
+### start-session.new-web-stream-recovers
+
+- **Map:** start-session.md `session-page`
+- **Needs:** real turn (codex); web; the project `verify-fixture`; `MEND_VERIFY_BOX_SSH`
+- **Do:** In the owner's browser, start a Codex session in `verify-fixture` from the New session
+  composer, asking for a reply of about 800 words. Once its words are streaming, restart Mend on the
+  box over `MEND_VERIFY_BOX_SSH` (server.md `server-lifecycle`), leaving the tab open; screenshot
+  the reply as it stops and again once it carries on. Ask for a second long reply, and while it
+  streams take the browser offline for 20 seconds, then back online. Once each turn ends, open the
+  session in a new tab and compare. Stop the session with `M stop <id8>`.
+- **See:** after the restart the reply carries on in the same tab, with no reload, within about half
+  a minute of Mend answering again, and ends whole; back online, the second reply carries on at
+  once; each finished reply reads the same as in the new tab, with nothing missing or doubled.
+- **Mode:** `agent`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `apps/web/src/lib/conversation-stream.ts`, `packages/api-contracts/src/sse.ts`
 
 ### start-session.new-web-code-colours
 
