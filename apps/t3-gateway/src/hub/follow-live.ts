@@ -2,6 +2,7 @@ import type { ConversationEvent } from "@mend/api-contracts/conversation-events"
 import { detachTrace, logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import type { HubBase } from "./context.ts";
@@ -9,6 +10,28 @@ import type { HubState } from "./hub-state.ts";
 import { STREAMED_PUBLISH } from "./limits.ts";
 import { type Watch, takeStreamedItem, mendItemOf, takeStreamedDelta } from "./model.ts";
 import type { Publishing } from "./publish.ts";
+
+/**
+ * Forks `follow` into `scope` and holds its fiber in `holder.following` while it runs. However it
+ * ends (refused, interrupted, a defect), the holder no longer names it, so the next pointer can
+ * follow the thread again; a later follow already held there is left alone.
+ */
+export const followHeld = (
+  holder: { following: Fiber.Fiber<void> | null },
+  follow: Effect.Effect<void>,
+  scope: Scope.Scope,
+): Effect.Effect<void> =>
+  follow.pipe(
+    Effect.forkIn(scope),
+    Effect.map((started) => {
+      holder.following = started;
+      // An observer, not `Effect.ensuring`: a fiber interrupted before it ran never runs its
+      // finalizers, and would stay held. The observer runs at once for one that already ended.
+      started.addObserver(() => {
+        if (holder.following === started) holder.following = null;
+      });
+    }),
+  );
 
 /**
  * Following a live conversation: the words Mend streams for a watched thread, gathered for a beat
@@ -68,27 +91,30 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
    * one counts against the person's budget. A stream Mend refuses (a Mend from before it) ends,
    * and the pointers keep the thread current as before.
    */
+  /**
+   * Threads whose stream Mend refused while their session was live (a Mend from before the
+   * stream, a session it no longer has): not asked for again on every pointer, only once the
+   * session has been not live and is live again.
+   */
+  const refusedFollows = new Set<string>();
   const followLive = (threadId: string) =>
     Effect.suspend(() => {
       const watch = watches.get(threadId);
       if (watch === undefined) return Effect.void;
       const live = cells.active.has(threadId);
-      if (live && watch.following === null) {
-        // A stream that ends on its own (Mend refused it) stays the watch's until the session
-        // is no longer live: it is not asked for again on every pointer.
+      if (!live) refusedFollows.delete(threadId);
+      if (live && watch.following === null && !refusedFollows.has(threadId)) {
         return asPerson((token) =>
           mend
             .conversation(token, threadId)
             .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event))),
         ).pipe(
-          Effect.catch(() => Effect.void),
+          // The stream fails only when Mend refuses it: that answer stands while the session does.
+          Effect.catch(() => Effect.sync(() => void refusedFollows.add(threadId))),
           logFailure("t3 gateway's follow of a live conversation failed", { threadId }),
           // It outlives the read that started it: what it reads is a trace of its own.
           detachTrace,
-          Effect.forkIn(hubScope),
-          Effect.map((started) => {
-            watch.following = started;
-          }),
+          (follow) => followHeld(watch, follow, hubScope),
         );
       }
       if (!live && watch.following !== null) {
@@ -98,9 +124,11 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
       }
       return Effect.void;
     });
-  const followEveryLive = Effect.suspend(() =>
-    Effect.forEach([...watches.keys()], followLive, { discard: true }),
-  );
+  const followEveryLive = Effect.suspend(() => {
+    for (const threadId of refusedFollows)
+      if (!watches.has(threadId)) refusedFollows.delete(threadId);
+    return Effect.forEach([...watches.keys()], followLive, { discard: true });
+  });
   return { followEveryLive, followLive };
 };
 

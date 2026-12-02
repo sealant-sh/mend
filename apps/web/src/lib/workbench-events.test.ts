@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { WorkbenchEventDto } from "#/lib/api";
 import { LINGER_MS, makeWorkbenchStream, type WorkbenchStreamMember } from "#/lib/workbench-events";
@@ -340,6 +340,9 @@ describe("a reconnect", () => {
       trpc.projects.list.queryKey(),
       // Saved on another device while this one's stream was down.
       trpc.platform.automation.queryKey(),
+      // A phone paired, or an access key made, meanwhile.
+      trpc.devices.list.queryKey(),
+      trpc.accessKeys.list.queryKey(),
       // The reads that once polled: their pointers may be among those the stream missed.
       trpc.screens.log.queryKey({ id: "s-1" }),
       [...trpc.executor.calls.queryKey({ sessionId: "s-1" }), "history"],
@@ -369,7 +372,7 @@ describe("a reconnect", () => {
     ["opened", 1_000],
     ["resync", undefined],
   ] as const)(
-    "lets a read under way finish for every reader on %s, without asking again",
+    "lets a read under way finish for every reader on %s, then reads once more after it",
     async (_, readBefore) => {
       const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
       const { makeTrpcProxy } = await import("#/lib/trpc");
@@ -391,6 +394,12 @@ describe("a reconnect", () => {
       expect(answers).toHaveLength(1);
       answers[0]?.(["p-1"]);
       await expect(loader).resolves.toEqual(["p-1"]);
+      // That read may have been answered before what the stream missed: it is read once more,
+      // and the list settles on the newer answer rather than the one under way.
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      answers[1]?.(["p-1", "p-2"]);
+      await vi.waitFor(() => expect(queryClient.getQueryData(queryKey)).toEqual(["p-1", "p-2"]));
+      expect(answers).toHaveLength(2);
       unsubscribe();
     },
   );

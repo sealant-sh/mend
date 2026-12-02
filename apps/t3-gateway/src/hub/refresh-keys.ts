@@ -14,6 +14,8 @@ export const refreshKeyOf = (pointer: MendEventPointer): string | null => {
     case "shared-control-off":
       return pointer.projectId === undefined ? null : `project:${pointer.projectId}`;
     case "agent-conversation":
+    // What holds the session's next turn moved: its conversation's read takes the waiting line.
+    case "conversation-wait":
       return pointer.sessionId === undefined ? null : `conversation:${pointer.sessionId}`;
     // A device revoked, or the account removed from its organization.
     case "user":
@@ -21,7 +23,28 @@ export const refreshKeyOf = (pointer: MendEventPointer): string | null => {
     case "organization":
     case "resync":
       return "all";
+    // Nothing a t3code client shows moves: a record line, a review comment, the retired queue's
+    // pointers, a screen, Executor calls, warm workspaces, clones and what waits behind them, a
+    // Boat key, the web's sign-in switch. `opened` is the stream's own (`onPointer`).
+    case "session-progress":
+    case "review-comment":
+    case "issue":
+    case "run":
+    case "run-progress":
+    case "brief":
+    case "brief-comment":
+    case "sign-in-organization":
+    case "screen":
+    case "executor-call":
+    case "hot-workspaces":
+    case "adoption":
+    case "queued-session":
+    case "boat-key":
+    case "opened":
+      return null;
     default:
+      // A type Mend added after this gateway: nothing is read for it (test/refresh-keys.test.ts
+      // fails until it is placed above).
       return null;
   }
 };

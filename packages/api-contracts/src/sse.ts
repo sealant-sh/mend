@@ -11,7 +11,18 @@
  * something. It stops when the server refuses the stream (a 4xx other than 408 and 429), when the
  * caller interrupts it, or when the caller's `AbortSignal` fires.
  */
-import { type Duration, Effect, Fiber, Ref, Result, Schedule, Schema, Stream } from "effect";
+import {
+  Cause,
+  type Duration,
+  Effect,
+  Fiber,
+  Option,
+  Ref,
+  Result,
+  Schedule,
+  Schema,
+  Stream,
+} from "effect";
 import { Sse } from "effect/encoding";
 
 /** What the client reads of a `fetch` response; the platform's and `expo/fetch`'s both fit. */
@@ -120,6 +131,22 @@ class SseEnded extends Schema.TaggedError<SseEnded>()("SseEnded", {}) {}
 
 /** Why a stream stopped for good: refused, or a frame larger than the parser allows. */
 export type SseStreamError = SseRefusedError | Sse.SseError;
+
+/**
+ * A subscription stopped on a defect: a throw in its own callback, or a bug in the client. It is
+ * logged where it happens and told to `onError`, never swallowed.
+ */
+export class SseStoppedUnexpectedly extends Schema.TaggedError<SseStoppedUnexpectedly>()(
+  "SseStoppedUnexpectedly",
+  { cause: Schema.Defect() },
+) {
+  override get message() {
+    return "the event stream stopped unexpectedly";
+  }
+}
+
+/** What `subscribeSse` tells `onError`: the stream stopped for good, or on a defect. */
+export type SseSubscriptionError = SseStreamError | SseStoppedUnexpectedly;
 
 type Attempt = SseStreamError | SseConnectionError | SseEnded | Sse.Retry;
 
@@ -258,14 +285,15 @@ export interface SseSubscription {
 
 /**
  * `sseStream` for code outside Effect (a React effect, a CLI loop). `onMessage` runs for each frame
- * in order; `onError` once, when the stream stops for good. Aborting `signal`, or `close()`, ends
- * it without calling `onError`.
+ * in order; `onError` once, when the stream stops for good: refused, a frame too large, or a defect
+ * (a throw in `onMessage`, a bug here), each logged too. Only aborting `signal`, or `close()`, ends
+ * it without calling `onError`: a subscription never stops unseen.
  */
 export const subscribeSse = <A>(
   options: Omit<SseOptions<A>, "onConnection"> & {
     readonly signal?: AbortSignal | undefined;
     readonly onMessage: (message: SseMessage<A>) => void;
-    readonly onError?: ((error: SseStreamError) => void) | undefined;
+    readonly onError?: ((error: SseSubscriptionError) => void) | undefined;
     readonly onConnection?: ((event: SseConnectionEvent) => void) | undefined;
   },
 ): SseSubscription => {
@@ -277,7 +305,30 @@ export const subscribeSse = <A>(
         onConnection === undefined ? undefined : (event) => Effect.sync(() => onConnection(event)),
     }).pipe(
       Stream.runForEach((message) => Effect.sync(() => options.onMessage(message))),
-      Effect.catch((error) => Effect.sync(() => options.onError?.(error))),
+      Effect.catchCause((cause) => {
+        // Closed by its caller: nothing to tell.
+        if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+        const failure = Cause.findErrorOption(cause);
+        const error: SseSubscriptionError = Option.isSome(failure)
+          ? failure.value
+          : new SseStoppedUnexpectedly({ cause: Cause.squash(cause) });
+        const logged = Option.isSome(failure)
+          ? Effect.logWarning("an event stream stopped", { cause: error.message })
+          : Effect.logError("an event stream stopped on a defect", { cause: Cause.pretty(cause) });
+        return logged.pipe(
+          Effect.annotateLogs({ url: options.url }),
+          Effect.andThen(Effect.sync(() => options.onError?.(error))),
+        );
+      }),
+      // A throw in `onError` itself is logged, not lost with the fiber.
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logError("an event stream's onError threw", {
+              url: options.url,
+              cause: Cause.pretty(cause),
+            }),
+      ),
     ),
   );
   const close = () => {
@@ -292,4 +343,105 @@ export const subscribeSse = <A>(
     });
   });
   return { close, done };
+};
+
+/**
+ * The waits before `followSse` subscribes again after a stop, the last repeated: long enough that
+ * a server refusing the stream is not asked twice a second, short enough that a sign-in made good
+ * or a server back from a restart is followed again within half a minute.
+ */
+export const RESUBSCRIBE_MS: ReadonlyArray<number> = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+
+export interface SseFollow {
+  /** Ends it for good; the same as aborting the `signal` it was given. */
+  readonly close: () => void;
+  /**
+   * The app is back (focus, online, foreground): a stopped subscription is made again now rather
+   * than after its wait. With `restart`, an open one is too: a connection held across a sleep can
+   * be dead without knowing it.
+   */
+  readonly wake: (options?: { readonly restart?: boolean }) => void;
+}
+
+/**
+ * `subscribeSse` that does not stay stopped. A stream that stops for good (refused, a frame too
+ * large, a defect) is told to `onStopped` and subscribed again after a growing wait
+ * (`RESUBSCRIBE_MS`), or at once on `wake`. Each later subscription says where the last got to in
+ * `Last-Event-ID` (`0` before any frame had an id), so the server replays what was missed or says
+ * `resync`. Only `close()`, or aborting `signal`, ends it.
+ */
+export const followSse = <A>(
+  options: Omit<Parameters<typeof subscribeSse<A>>[0], "onError"> & {
+    readonly onStopped?: ((error: SseSubscriptionError) => void) | undefined;
+    /** The waits between subscriptions; defaults to `RESUBSCRIBE_MS`. */
+    readonly retryMs?: ReadonlyArray<number> | undefined;
+  },
+): SseFollow => {
+  const { signal, onStopped, retryMs = RESUBSCRIBE_MS, onMessage, ...rest } = options;
+  let running = true;
+  let current: SseSubscription | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let attempt = 0;
+  let lastEventId = options.lastEventId;
+  let subscribedBefore = false;
+  // Which subscription is the live one: a callback of any other is stale.
+  let generation = 0;
+
+  const open = () => {
+    if (!running) return;
+    timer = null;
+    const mine = ++generation;
+    const resumeFrom = lastEventId ?? (subscribedBefore ? "0" : undefined);
+    subscribedBefore = true;
+    let stopped = false;
+    const subscription = subscribeSse({
+      ...rest,
+      lastEventId: resumeFrom,
+      onMessage: (message) => {
+        if (mine !== generation) return;
+        attempt = 0;
+        if (message.id !== undefined) lastEventId = message.id;
+        onMessage(message);
+      },
+      onError: (error) => {
+        if (!running || mine !== generation) return;
+        stopped = true;
+        current = null;
+        onStopped?.(error);
+        const delay = retryMs[Math.min(attempt, retryMs.length - 1)] ?? 1_000;
+        attempt += 1;
+        timer = setTimeout(open, delay);
+      },
+    });
+    if (!stopped && mine === generation) current = subscription;
+  };
+
+  const close = () => {
+    running = false;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    generation += 1;
+    current?.close();
+    current = null;
+  };
+
+  const wake = (wakeOptions?: { readonly restart?: boolean }) => {
+    if (!running) return;
+    if (current !== null && wakeOptions?.restart !== true) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    const old = current;
+    current = null;
+    generation += 1;
+    old?.close();
+    attempt = 0;
+    open();
+  };
+
+  if (signal?.aborted === true) running = false;
+  else {
+    signal?.addEventListener("abort", close, { once: true });
+    open();
+  }
+  return { close, wake };
 };

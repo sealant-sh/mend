@@ -1,7 +1,7 @@
 import type { AgentConversationDto } from "@mend/agent-conversation";
 import { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import type { MendEvent } from "@mend/api-contracts/events";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +35,18 @@ describe("what a machine's event reads again on the phone", () => {
     expect(
       invalidationsFor({ type: "session-progress", ...at, sequence: "4", line: "…" }, 0),
     ).toEqual([{ queryKey: ["transcript", "s1"] }]);
+  });
+
+  it("re-reads the waiting line when what holds the next turn moved, as the web does", () => {
+    expect(invalidationsFor({ type: "conversation-wait", ...at }, 0)).toEqual([
+      { queryKey: ["session", "s1", "conversation", "waiting"], exact: true },
+    ]);
+  });
+
+  it("re-reads what a terminal's login changes, and nothing for a device's", () => {
+    const accounts = invalidationsFor({ type: "user", userId: "u1", facet: "accounts" }, 0);
+    expect(accounts.map((each) => each.queryKey)).toContainEqual(["github-status"]);
+    expect(invalidationsFor({ type: "user", userId: "u1", facet: "devices" }, 0)).toEqual([]);
   });
 
   it("re-reads a change's screens but never opens its review again", () => {
@@ -248,5 +260,32 @@ describe("a conversation followed from its stream on the phone", () => {
     );
     expect(invalidate).toHaveBeenCalledTimes(3);
     expect(items()).toEqual([]);
+  });
+
+  it("reads once more after a read under way when the stream says it missed something", async () => {
+    const client = new QueryClient();
+    const key = conversationKey("s1");
+    const answers: Array<(conversation: AgentConversationDto) => void> = [];
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      queryFn: () => new Promise<AgentConversationDto>((resolve) => void answers.push(resolve)),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    answers[0]?.(conversation);
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(conversation));
+    // A read begins (a pointer), and before it is answered the stream says events were missed.
+    void client.refetchQueries({ queryKey: key, exact: true });
+    expect(answers).toHaveLength(2);
+    applyStreamed(client, "s1", decode({ type: "resync", reason: "expired" }));
+    answers[1]?.(conversation);
+    // The read under way may have been answered before what was missed: it is read once more.
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    const later: AgentConversationDto = {
+      ...conversation,
+      turns: conversation.turns.map((turn) => ({ ...turn, status: "completed" })),
+    };
+    answers[2]?.(later);
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(later));
+    unsubscribe();
   });
 });

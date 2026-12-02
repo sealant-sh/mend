@@ -96,6 +96,11 @@ export const invalidationsFor = (
             trpc.services.list.pathFilter(),
             trpc.worktrees.previews.pathFilter(),
           ];
+    case "shared-control-off":
+      // Its owner turned shared control off: who may steer the session moved.
+      return sessionId === undefined
+        ? []
+        : [...session(sessionId), ...(projectId === undefined ? [] : project(projectId))];
     case "worktree":
       return worktreeId === undefined
         ? []

@@ -143,26 +143,63 @@ export const ProjectionsLive: Layer.Layer<
           return Effect.void;
         });
 
+    /**
+     * A person whose hub has closed (idle, or torn down) and not been asked for again: what the
+     * gateway held for them goes, so it does not grow with everyone who ever connected. Refusals
+     * Mend made stay (`isDeviceRefused` answers for the gateway's whole run); one not made yet
+     * has nobody left waiting on it.
+     */
+    const forget = (userId: string) =>
+      RcMap.has(hubs, userId).pipe(
+        Effect.flatMap((held) => {
+          if (held) return Effect.void;
+          for (const token of known.get(userId) ?? []) {
+            if (!isRefused(token)) refusals.delete(token);
+          }
+          known.delete(userId);
+          viewers.delete(userId);
+          exhausted.delete(userId);
+          // No keeper is left: one holds the hub, which would not have closed.
+          return Effect.void;
+        }),
+      );
+
     const hubs: RcMap.RcMap<string, PersonHub> = yield* RcMap.make({
       lookup: (userId: string) => {
         const tokens = tokensOf(userId);
         // Built inside the request that first asked for it, and living on long after: everything
         // the hub does on its own starts its own trace, linked to that request (SLNT-1404).
-        return makePersonHub({
-          // Every call the hub makes with a device token goes through the gate.
-          mend: gateDeviceCalls(mend, tokens.refuse),
-          viewer: viewers.get(userId) ?? null,
-          state,
-          tokens,
-          parser,
-          retain: retainFor(userId),
-          queueTimings: { ...Queueing.DEFAULT_QUEUE_TIMINGS, ...config.queueTimings },
-          mendUrl: config.mendUrl,
-          dispose: RcMap.invalidate(hubs, userId),
-        }).pipe(detachTrace);
+        // The first finalizer added runs last, once the hub has torn itself down.
+        return Effect.addFinalizer(() => forget(userId)).pipe(
+          Effect.andThen(
+            makePersonHub({
+              // Every call the hub makes with a device token goes through the gate.
+              mend: gateDeviceCalls(mend, tokens.refuse),
+              viewer: viewers.get(userId) ?? null,
+              state,
+              tokens,
+              parser,
+              retain: retainFor(userId),
+              queueTimings: { ...Queueing.DEFAULT_QUEUE_TIMINGS, ...config.queueTimings },
+              mendUrl: config.mendUrl,
+              dispose: RcMap.invalidate(hubs, userId),
+            }),
+          ),
+          detachTrace,
+        );
       },
       idleTimeToLive: config.hubIdleTimeToLive ?? HUB_IDLE_TTL,
     });
+    // Each hub a message holds is let go of before the registry closes every hub.
+    yield* Effect.addFinalizer(() =>
+      Effect.suspend(() => {
+        const held = Array.from(keepers.values());
+        keepers.clear();
+        return Effect.forEach(held, (keeper) => Scope.close(keeper, Exit.void), {
+          discard: true,
+        });
+      }),
+    );
 
     /** Makes the gateway hold a bearer's device token for its person. */
     const know = (session: BearerSession) => {
@@ -179,7 +216,12 @@ export const ProjectionsLive: Layer.Layer<
       return userId;
     };
 
-    const hub = (session: BearerSession) => Effect.suspend(() => RcMap.get(hubs, know(session)));
+    // Known again once the hub is held: a hub closing as this one was asked for may have
+    // forgotten the device in between.
+    const hub = (session: BearerSession) =>
+      Effect.suspend(() => RcMap.get(hubs, know(session))).pipe(
+        Effect.tap(() => Effect.sync(() => know(session))),
+      );
 
     /**
      * After a restart, every person with a kept message that can still reach Mend gets their hub

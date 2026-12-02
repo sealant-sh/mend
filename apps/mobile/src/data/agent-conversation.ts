@@ -2,7 +2,6 @@ import {
   AgentItemCursorStalled,
   latestItemSeq,
   readAgentItemsAfter,
-  type AgentConversationDto,
   type AgentInputOptionDto,
   type AgentInputQuestionDto,
   type AgentItemDto,
@@ -12,11 +11,16 @@ import {
   type AgentTurnDto,
   type AgentTurnSteerDto,
 } from "@mend/agent-conversation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import type { LocalImage } from "@/data/conversation-rows";
-import { conversationKey, followConversation, mergeItems } from "@/data/conversation-stream";
+import {
+  conversationKey,
+  followConversation,
+  type HeldConversation,
+  mergeItems,
+} from "@/data/conversation-stream";
 import { ApiError, type Machine } from "@/data/machine";
 import { usePairing } from "@/data/pairing-scope";
 import { uuidV4 } from "@/data/random";
@@ -246,39 +250,46 @@ const loadAgentItems = (machine: Machine, sessionId: string, initialAfter: numbe
   });
 
 /**
+ * One read of a session's conversation: its turns and requests, and the items after the held
+ * conversation's `feed`, merged into what is held so words the stream added after an item was
+ * stored stay. The feed moves to the newest item this read took, never to a streamed one.
+ */
+export const readConversation = async (
+  machine: Machine,
+  queryClient: QueryClient,
+  sessionId: string,
+): Promise<HeldConversation> => {
+  const queryKey = conversationKey(sessionId);
+  const after = queryClient.getQueryData<HeldConversation>(queryKey)?.feed ?? 0;
+  const [turns, updates, requests] = await Promise.all([
+    machine.read<unknown>(`/sessions/${sessionId}/turns`),
+    loadAgentItems(machine, sessionId, after),
+    machine.read<unknown>(`/sessions/${sessionId}/requests`),
+  ]);
+  return {
+    turns: parseArray(turns, "agent turns", parseTurn),
+    items: mergeItems(queryClient.getQueryData<HeldConversation>(queryKey)?.items ?? [], updates),
+    requests: parseArray(requests, "agent requests", parseRequest),
+    feed: Math.max(after, latestItemSeq(updates)),
+  };
+};
+
+/**
  * A session's conversation: read once, then kept current by its stream while the agent runs
  * (`followConversation`, the words as they are said) and by the machine's events (a turn, a
- * request, an item nothing streams), each read taking only the items after the newest held.
+ * request, an item nothing streams), each read taking only the items after its `feed`.
  */
 export const useAgentConversation = (sessionId: string, enabled: boolean, live: boolean) => {
   const { machine } = usePairing();
   const queryClient = useQueryClient();
-  const queryKey = conversationKey(sessionId);
   useEffect(() => {
     if (!enabled || !live) return;
     return followConversation(machine, queryClient, sessionId);
   }, [enabled, live, machine, queryClient, sessionId]);
   return useQuery({
-    queryKey,
+    queryKey: conversationKey(sessionId),
     enabled,
-    queryFn: async (): Promise<AgentConversationDto> => {
-      const previous = queryClient.getQueryData<AgentConversationDto>(queryKey);
-      const after = latestItemSeq(previous?.items ?? []);
-      const [turns, updates, requests] = await Promise.all([
-        machine.read<unknown>(`/sessions/${sessionId}/turns`),
-        loadAgentItems(machine, sessionId, after),
-        machine.read<unknown>(`/sessions/${sessionId}/requests`),
-      ]);
-      return {
-        turns: parseArray(turns, "agent turns", parseTurn),
-        // Words the stream added after an item was stored stay.
-        items: mergeItems(
-          queryClient.getQueryData<AgentConversationDto>(queryKey)?.items ?? [],
-          updates,
-        ),
-        requests: parseArray(requests, "agent requests", parseRequest),
-      };
-    },
+    queryFn: (): Promise<HeldConversation> => readConversation(machine, queryClient, sessionId),
   });
 };
 
@@ -337,10 +348,7 @@ const parseReceipt = (
 };
 
 /** The conversation with what a receipt recorded in it, so it shows before the next read. */
-const withRecorded = (
-  conversation: AgentConversationDto,
-  recorded: Recorded,
-): AgentConversationDto => {
+const withRecorded = (conversation: HeldConversation, recorded: Recorded): HeldConversation => {
   if (recorded._tag === "Turn") {
     const { turn } = recorded;
     return conversation.turns.some((existing) => existing.id === turn.id)
@@ -441,7 +449,7 @@ export const useMessageSender = (sessionId: string): MessageSender => {
           attempt.images,
         );
       }
-      queryClient.setQueryData<AgentConversationDto>(cached, (conversation) =>
+      queryClient.setQueryData<HeldConversation>(cached, (conversation) =>
         conversation === undefined ? conversation : withRecorded(conversation, recorded),
       );
       const next = draftAfter(receipt, attempt);

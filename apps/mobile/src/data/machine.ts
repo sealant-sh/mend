@@ -1,6 +1,7 @@
-import { subscribeSse } from "@mend/api-contracts/sse";
+import { followSse, type SseFollow } from "@mend/api-contracts/sse";
 import { Effect, type Schema } from "effect";
 import { fetch as streamingFetch } from "expo/fetch";
+import { AppState } from "react-native";
 
 import { failureLogLine, failureWords, NO_ANSWER } from "@/data/failure-words";
 import type { Connection } from "@/data/pairing-config";
@@ -73,8 +74,11 @@ export interface Machine {
   /**
    * Follows one of the machine's event streams (`/events`, `/sessions/:id/stream`) over the shared
    * client and `expo/fetch`, the fetch that streams on a phone: each frame's data to `onMessage`,
-   * in order, across reconnects, until the returned stop is called, the server refuses it, or the
-   * pairing ends; `onEnd` runs once it has stopped. A frame that does not decode is dropped.
+   * in order, across reconnects, until the returned stop is called or the pairing ends. A stream
+   * the server refuses, or that breaks, is subscribed again after a growing wait, and at once when
+   * the app comes back to the foreground, from where it got to. `onEnd` runs each time it stops
+   * delivering: on such a stop, and once when it is stopped. A frame that does not decode is
+   * dropped.
    */
   readonly subscribe: <A>(
     route: string,
@@ -89,6 +93,12 @@ export interface Machine {
  * is dead, as a phone's connection is after a network change, and opened again.
  */
 const STREAM_IDLE = "50 seconds";
+
+/**
+ * Away this long, a stream held open across the background may be dead without knowing it (iOS
+ * suspends the app's sockets): it is opened again on return rather than left to its idle timeout.
+ */
+export const FOREGROUND_RESTART_MS = 5_000;
 
 const parsedOrNull = (raw: string): unknown => {
   try {
@@ -231,6 +241,21 @@ export const openMachine = (
     return { result, abort: callOff };
   };
 
+  /** Every stream followed now, woken together when the app comes back to the foreground. */
+  const follows = new Set<SseFollow>();
+  let backgroundedAt: number | null = null;
+  const foreground = AppState.addEventListener("change", (state) => {
+    if (state === "background" || state === "inactive") {
+      backgroundedAt ??= Date.now();
+      return;
+    }
+    if (state !== "active") return;
+    const away = backgroundedAt === null ? 0 : Date.now() - backgroundedAt;
+    backgroundedAt = null;
+    for (const follow of follows) follow.wake({ restart: away >= FOREGROUND_RESTART_MS });
+  });
+  ended.addEventListener("abort", () => foreground.remove(), { once: true });
+
   const subscribe = <A>(
     route: string,
     schema: Schema.Decoder<A>,
@@ -241,26 +266,31 @@ export const openMachine = (
       onEnd?.();
       return () => undefined;
     }
-    const following = new AbortController();
-    const stop = () => following.abort();
-    ended.addEventListener("abort", stop, { once: true });
-    void subscribeSse({
+    let stopped = false;
+    const follow = followSse({
       url: address(route),
       schema,
       fetch: streamingFetch,
       headers: { authorization: bearer },
       idleTimeout: STREAM_IDLE,
       onMalformed: () => Effect.void,
-      signal: following.signal,
       // An answer is the machine heard; a drop says nothing a read would not say better.
       onConnection: (event) => {
         if (event._tag === "opened") heardWhilePaired(true);
       },
       onMessage: (message) => onMessage(message.data),
-    }).done.finally(() => {
-      ended.removeEventListener("abort", stop);
-      onEnd?.();
+      onStopped: () => onEnd?.(),
     });
+    follows.add(follow);
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      follows.delete(follow);
+      ended.removeEventListener("abort", stop);
+      follow.close();
+      onEnd?.();
+    };
+    ended.addEventListener("abort", stop, { once: true });
     return stop;
   };
 

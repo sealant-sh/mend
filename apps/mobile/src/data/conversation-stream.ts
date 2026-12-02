@@ -7,7 +7,18 @@ import {
 import type { AgentItem } from "@mend/domain/workbench";
 import type { QueryClient } from "@tanstack/react-query";
 
+import { invalidateLettingReadsFinish } from "@/data/invalidate";
 import type { Machine } from "@/data/machine";
+
+/**
+ * A conversation as the phone holds it. `feed` is the newest item sequence a read took, and the
+ * next read takes the items after it. Items the stream brought never move it: an item stored
+ * meanwhile that nothing streamed (a page, a proof) has a lower sequence than a streamed one, and
+ * a read from the newest held would skip it. The web keeps its pages' `feed` the same way.
+ */
+export interface HeldConversation extends AgentConversationDto {
+  readonly feed: number;
+}
 
 /** Where a session's conversation is held: its turns, items and requests. */
 export const conversationKey = (sessionId: string) =>
@@ -68,21 +79,20 @@ export const applyStreamed = (
   event: ConversationEvent,
 ): void => {
   const queryKey = conversationKey(sessionId);
-  const readAgain = () =>
-    void client.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
-  const held = client.getQueryData<AgentConversationDto>(queryKey);
+  const readAgain = () => void invalidateLettingReadsFinish(client, { queryKey, exact: true });
+  const held = client.getQueryData<HeldConversation>(queryKey);
   if (held === undefined) return;
   switch (event.type) {
     case "item.delta": {
       const items = withItemDelta(held.items, event);
-      if (items !== null) client.setQueryData<AgentConversationDto>(queryKey, { ...held, items });
+      if (items !== null) client.setQueryData<HeldConversation>(queryKey, { ...held, items });
       return;
     }
     case "item.upsert":
     case "item.completed": {
       const item = itemOfStream(event.item);
       if (!held.turns.some((turn) => turn.id === item.turnId)) return readAgain();
-      client.setQueryData<AgentConversationDto>(queryKey, {
+      client.setQueryData<HeldConversation>(queryKey, {
         ...held,
         items: mergeItems(held.items, [item]),
       });

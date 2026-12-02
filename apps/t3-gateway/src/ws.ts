@@ -6,7 +6,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   WsRpcGroup,
 } from "@mend/t3-contracts";
-import { detachTrace } from "@mend/telemetry";
+import { detachTrace, logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -191,6 +191,11 @@ export const WebSocketRouteLive: Layer.Layer<
           Effect.provideService(GatewayEnvironment, environment),
           Effect.provideService(AssetUrls, assetUrls),
           Effect.provideService(AttachmentUploads, attachmentUploads),
+          // It runs for the socket's life; one that fails or dies leaves every call unanswered,
+          // so how is logged, with its whole cause. The socket closing interrupts it: silent.
+          logFailure("t3 gateway's RPC server for a socket stopped", {
+            bearerSessionId: bearer.session.sessionId,
+          }),
           detachTrace,
           Effect.forkScoped,
         );

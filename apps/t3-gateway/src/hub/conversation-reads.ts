@@ -1,3 +1,4 @@
+import type { McpAppRef } from "@mend/domain/workbench";
 import { logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 
@@ -67,22 +68,34 @@ export const makeConversationReads = (
     Effect.suspend(() => {
       const generation = ++cells.appReadGeneration;
       return asPerson((token) => mend.listMcpApps(token, sessionId)).pipe(
+        Effect.map((refs): ReadonlyArray<McpAppRef> | null => refs),
+        // Mend's answer that there are none (refused, or the session is gone) clears them.
         Effect.catchTag("McpAppError", () => Effect.succeed([])),
         Effect.catchTag("MendNotFound", () => Effect.succeed([])),
-        Effect.catchTag("MendUnavailable", () => Effect.succeed([])),
+        // Mend not answering says nothing about the captures: those held stay, and the next
+        // read (a pointer, a reconnect's full read) takes them again.
+        Effect.catchTag("MendUnavailable", (error) =>
+          Effect.logWarning("t3 gateway could not read a session's MCP app captures", {
+            sessionId,
+            cause: error.message,
+          }).pipe(Effect.as(null)),
+        ),
         Effect.flatMap((refs) =>
-          locked(
-            Effect.gen(function* () {
-              if (
-                !isKnownThread(sessionId) ||
-                (appReferences.get(sessionId)?.generation ?? 0) > generation
-              )
-                return;
-              const previous = appReferences.get(sessionId);
-              appReferences.set(sessionId, { generation, refs });
-              if (JSON.stringify(previous?.refs ?? []) !== JSON.stringify(refs)) yield* publishAll;
-            }),
-          ),
+          refs === null
+            ? Effect.void
+            : locked(
+                Effect.gen(function* () {
+                  if (
+                    !isKnownThread(sessionId) ||
+                    (appReferences.get(sessionId)?.generation ?? 0) > generation
+                  )
+                    return;
+                  const previous = appReferences.get(sessionId);
+                  appReferences.set(sessionId, { generation, refs });
+                  if (JSON.stringify(previous?.refs ?? []) !== JSON.stringify(refs))
+                    yield* publishAll;
+                }),
+              ),
         ),
       );
     });

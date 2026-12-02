@@ -1,3 +1,4 @@
+import { MendEvent } from "@mend/api-contracts/events";
 import { QueryClient, QueryObserver, type QueryKey } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -162,6 +163,7 @@ describe("what one event reads again, from a tab holding 13 projects and 5 sessi
       "review-comment",
       "organization",
       "session-progress",
+      "shared-control-off",
       "user",
       "screen",
       "executor-call",
@@ -230,5 +232,56 @@ describe("what the pointers that replaced polls read again", () => {
       "queuedSessions.list()",
     ]);
     expect(await live({ type: "boat-key", organizationId: "o1" })).toEqual(["boatKey.status()"]);
+  });
+});
+
+/**
+ * The types a workbench read never follows, each read elsewhere or nowhere: `user` and
+ * `sign-in-organization` by the stream's own switch, `session-progress` by the pages that show
+ * live lines, `opened` by the stream, and the retired queue's pointers by nothing.
+ */
+const READ_ELSEWHERE = new Set([
+  "user",
+  "sign-in-organization",
+  "session-progress",
+  "opened",
+  "issue",
+  "run",
+  "run-progress",
+  "brief",
+  "brief-comment",
+]);
+
+describe("every pointer the contract carries", () => {
+  it("reads something on the web, or is named as read elsewhere", () => {
+    for (const type of Object.keys(MendEvent.cases)) {
+      const reads = invalidationsFor(
+        {
+          type,
+          sessionId: "s1",
+          projectId: "p1",
+          worktreeId: "w1",
+          changeId: "c1",
+          organizationId: "o1",
+          adoptionId: "a1",
+        },
+        trpc,
+      );
+      expect(
+        reads.length > 0 || READ_ELSEWHERE.has(type),
+        `${type} reads nothing on the web and is not named as read elsewhere`,
+      ).toBe(true);
+    }
+  });
+
+  it("shared control turned off: that session's reads and its project's page", async () => {
+    expect(
+      await requestsFor({ type: "shared-control-off", sessionId: "s1", projectId: "p1" }),
+    ).toEqual([
+      'projects.detail({"id":"p1"})',
+      'screens.read({"id":"s1"})',
+      'sessions.detail({"id":"s1"})',
+      'sessions.pendingFollowUp({"id":"s1"})',
+    ]);
   });
 });
