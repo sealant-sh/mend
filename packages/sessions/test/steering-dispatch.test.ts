@@ -12,9 +12,14 @@ import {
   SessionId,
   SessionProcessId,
 } from "@mend/domain";
-import { AgentItem, AgentTurn, SessionProcess } from "@mend/domain/workbench";
+import {
+  AgentItem,
+  AgentTurn,
+  SessionProcess,
+  UNREPORTED_WORK_REFUSAL,
+} from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import { it } from "@mend/test-ci/effect-vitest";
+import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { InteractiveSession } from "@sealant/sdk";
 import { Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
@@ -1123,6 +1128,60 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
           status: "cancelled",
           error: null,
         });
+        yield* host.detach(steered.processA.id);
+      }).pipe(Effect.scoped, Effect.provide(steered.host));
+    },
+  );
+
+  /**
+   * A Codex whose `thread/backgroundTerminals/list` fails every time, without refusing the method:
+   * Bob's hand-over asked again every 250 ms for good, and his turn sat queued. It now gives up at
+   * the deadline an agent that refuses to say gets, the same way.
+   */
+  it.effect(
+    "a hand-over whose Codex keeps failing to say what it runs gives up at the deadline, and nothing is stopped",
+    () => {
+      const steered = steeredWorld("codex");
+      let lists = 0;
+      const alice = scriptedPipe("pipe-a", (message, push) => {
+        const rpc = message["id"];
+        if (typeof rpc !== "number" && typeof rpc !== "string") return;
+        switch (message["method"]) {
+          case "thread/start":
+          case "thread/resume":
+            push({ id: rpc, result: { thread: { id: "thread-1" } } });
+            return;
+          case "thread/backgroundTerminals/list":
+            lists += 1;
+            push({
+              id: rpc,
+              error: { code: -32603, message: "the terminal registry is unavailable" },
+            });
+            return;
+          default:
+            push({ id: rpc, result: {} });
+        }
+      });
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
+        const bobs = yield* host.submitTurn(sessionId, "Bob's request", BOB);
+        yield* waitUntil(() => lists > 0, "a failed look");
+        let elapsed = 0;
+        while (steered.world.turns.get(bobs.id)?.status === "queued" && elapsed < 90) {
+          yield* TestClock.adjust("1 second");
+          elapsed += 1;
+          yield* pause(5);
+        }
+        expect(steered.world.turns.get(bobs.id)).toMatchObject({
+          status: "failed",
+          error: UNREPORTED_WORK_REFUSAL,
+        });
+        // The deadline (60 s from the first failed look), and no sleep past it.
+        expect(elapsed).toBeGreaterThanOrEqual(60);
+        expect(elapsed).toBeLessThanOrEqual(61);
+        expect(steered.handOvers).toEqual([]);
+        expect(steered.live.has(steered.processA.id)).toBe(true);
         yield* host.detach(steered.processA.id);
       }).pipe(Effect.scoped, Effect.provide(steered.host));
     },

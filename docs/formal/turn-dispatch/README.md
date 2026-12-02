@@ -62,9 +62,11 @@ The model also finds a wider window than the ticket states, through the same bin
   `sendInFlight` is true.
 - After a Mend restart, a bound turn stays running and the replayed output ends it
   (`code-completed-only-if-taken`'s shortest trace).
-- An adapter made by `rehydrate` reports every turn as `turn.started` (`ownTurn` needs
-  `rehydrate === undefined`). So any turn Codex starts on its own that is read while a dispatch is
-  Writing binds to the message, even with no send in flight.
+- Until SLNT-1463, an adapter made by `rehydrate` reported every turn as `turn.started` (`ownTurn`
+  needed `rehydrate === undefined`), so any turn Codex started on its own that was read while a
+  dispatch was Writing bound to the message, even with no send in flight. Now only a turn Mend
+  recorded before the restart replays as `turn.started`; one Codex starts since is its own, as
+  before a restart (`recorded`, set by `Restart`).
 - The other turn need not be Codex's own. An earlier message whose send timed out with nothing bound
   fails "unconfirmed", and the next message is sent. If Codex then takes the earlier message late,
   its `turn/started` binds to the next message, which reads completed with the earlier message's

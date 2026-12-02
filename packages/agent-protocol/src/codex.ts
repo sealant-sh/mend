@@ -297,12 +297,18 @@ export const CodexAdapter: AgentAdapter = {
       let nextId = 0;
       const mintRpcId = (): JsonRpcId =>
         rpcIdPrefix === null ? nextId++ : `${rpcIdPrefix}:${nextId++}`;
-      let threadId: string | null = null;
+      // Known before the output reader starts on a rehydrate, so a replayed sub-agent's message is
+      // told from this conversation's own from the first line.
+      let threadId: string | null =
+        rehydrate === undefined ? null : (options.providerSessionId ?? null);
       let nativeFormat: {
         readonly historyMode: "legacy" | "paginated";
         readonly version: string;
       } | null = null;
       let currentTurnId: string | null = null;
+      // Turns Mend already recorded for this process, before a restart: a replayed start of one is
+      // not news. Any other turn that starts with no send out is one Codex started on its own.
+      const recordedTurns = new Set(rehydrate?.replayProviderTurnIds ?? []);
       // What a new sender's turn waits for (docs/adr/0016, decision 6): turns on the threads this
       // one spawned (sub-agents, reported as `turn/*` for their own thread ids), and when Codex
       // last finished something, for the settle.
@@ -421,14 +427,12 @@ export const CodexAdapter: AgentAdapter = {
        * history, under the id `turn/steer` sent as `clientUserMessageId` (Codex 0.146 and later).
        * The model reads them in its next request: Codex 0.160.1 recorded them 0.3 s after the
        * steer, while a command the model had started still ran. Mend sends no such id with
-       * `turn/start`, so a user message of this thread's own that carries one is a steer Codex
-       * has taken.
+       * `turn/start`, so a user message that carries one is a steer Codex has taken. A sub-agent's
+       * messages never get here (`handleMessage`).
        */
       const steerTaken = (params: JsonObject): Effect.Effect<void> => {
         const item = objectField(params, "item");
-        if (childThreadOf(params) !== null || stringField(item, "type") !== "userMessage") {
-          return Effect.void;
-        }
+        if (stringField(item, "type") !== "userMessage") return Effect.void;
         const steerId = stringField(item, "clientId");
         return steerId === null ? Effect.void : publish({ _tag: "steer.taken", steerId });
       };
@@ -505,28 +509,88 @@ export const CodexAdapter: AgentAdapter = {
         });
       };
 
-      /** A notification about a thread other than this conversation's own: one it spawned. */
+      /** A message about a thread other than this conversation's own: one it spawned. */
       const childThreadOf = (params: JsonObject): string | null => {
         const about = stringField(params, "threadId");
         return about !== null && threadId !== null && about !== threadId ? about : null;
+      };
+
+      /**
+       * A sub-agent's notification. Codex reports its turns, items and text under its own thread
+       * id; the conversation is the parent's, so only when the sub-agent's turns start and end is
+       * kept, for what a new sender's turn waits for (`quiescence`). Its items and text are not
+       * this conversation's, and the parent's items show the sub-agent's spawn and result.
+       */
+      const handleChildNotification = (
+        method: string,
+        params: JsonObject,
+        child: string,
+      ): Effect.Effect<void> => {
+        switch (method) {
+          case "turn/started": {
+            lastStartedAt = Date.now();
+            const childTurn = turnIdFrom(params, null);
+            if (childTurn !== null) childTurns.set(child, childTurn);
+            return Effect.void;
+          }
+          case "turn/completed":
+            lastFinishedAt = Date.now();
+            childTurns.delete(child);
+            return Effect.void;
+          case "error": {
+            // Logged, never the process's own failure: a sub-agent's error ends no parent turn.
+            const message =
+              stringField(params["error"], "message") ?? stringField(params, "message");
+            return message === null
+              ? Effect.void
+              : publish({ _tag: "runtime.warning", message: `A Codex sub-agent: ${message}` });
+          }
+          default:
+            return Effect.void;
+        }
+      };
+
+      /**
+       * A sub-agent's approval or question. Mend shows a person only the conversation's own, and a
+       * sub-agent's would wait for an answer nobody can give, so it is answered at once as a
+       * request with no turn is: cancelled, or with no answers.
+       */
+      const answerChildRequest = (
+        method: string,
+        id: JsonRpcId,
+        child: string,
+      ): Effect.Effect<void> => {
+        const kind = requestKind(method);
+        const answer =
+          kind === "unknown"
+            ? send({ id, error: { code: -32601, message: `Method not found: ${method}` } })
+            : sendResponse(id, kind === "user-input" ? { answers: {} } : { decision: "cancel" });
+        return answer.pipe(
+          Effect.catch(() => Effect.void),
+          Effect.andThen(
+            kind === "unknown"
+              ? Effect.void
+              : publish({
+                  _tag: "runtime.warning",
+                  message: `Codex sub-agent ${child} asked for ${method}; Mend cancelled it, as only the conversation's own requests reach a person.`,
+                }),
+          ),
+        );
       };
 
       const handleNotification = (method: string, params: JsonObject): Effect.Effect<void> => {
         switch (method) {
           case "turn/started": {
             lastStartedAt = Date.now();
-            const child = childThreadOf(params);
-            if (child !== null) {
-              const childTurn = turnIdFrom(params, null);
-              if (childTurn !== null) childTurns.set(child, childTurn);
-              return Effect.void;
-            }
             const providerTurnId = turnIdFrom(params, currentTurnId);
             if (providerTurnId === null) return Effect.void;
-            // A turn Mend did not send: a goal continuing, a queued prompt, the mailbox.
-            const ownTurn = !sendInFlight && currentTurnId === null && rehydrate === undefined;
+            // A turn Mend did not send: a goal continuing, a queued prompt, the mailbox. After a
+            // restart too: one Mend recorded before it replays as before, and one Codex started
+            // since (while Mend was away, or once it is back) is Codex's own, never dropped.
+            const codexsOwn =
+              !sendInFlight && currentTurnId === null && !recordedTurns.has(providerTurnId);
             currentTurnId = providerTurnId;
-            const started = ownTurn
+            const started = codexsOwn
               ? publish({
                   _tag: "harness-turn.started",
                   providerTurnId,
@@ -543,11 +607,6 @@ export const CodexAdapter: AgentAdapter = {
           }
           case "turn/completed": {
             lastFinishedAt = Date.now();
-            const child = childThreadOf(params);
-            if (child !== null) {
-              childTurns.delete(child);
-              return Effect.void;
-            }
             const turn = objectField(params, "turn");
             const providerTurnId = stringField(turn, "id") ?? currentTurnId;
             if (providerTurnId === null) return Effect.void;
@@ -590,13 +649,7 @@ export const CodexAdapter: AgentAdapter = {
             return contentDelta(params);
           case "turn/plan/updated": {
             const providerTurnId = turnIdFrom(params, currentTurnId);
-            if (
-              childThreadOf(params) !== null ||
-              providerTurnId === null ||
-              !isUnknownArray(params["plan"])
-            ) {
-              return Effect.void;
-            }
+            if (providerTurnId === null || !isUnknownArray(params["plan"])) return Effect.void;
             // This notification has no item id. Reuse one per native turn so each update
             // replaces the recorded checklist instead of adding another tool row.
             return updateItem({
@@ -614,7 +667,6 @@ export const CodexAdapter: AgentAdapter = {
             });
           }
           case "thread/tokenUsage/updated": {
-            if (childThreadOf(params) !== null) return Effect.void;
             const providerTurnId = turnIdFrom(params, currentTurnId);
             if (providerTurnId !== null) {
               latestUsage = { turnId: providerTurnId, usage: usageFrom(params["tokenUsage"]) };
@@ -671,9 +723,19 @@ export const CodexAdapter: AgentAdapter = {
             yield* Deferred.succeed(pending.deferred, result);
           });
         }
-        if (id !== null && method !== null) return handleServerRequest(value, method, id);
-        if (method !== null) return handleNotification(method, objectField(value, "params") ?? {});
-        return Effect.void;
+        if (method === null) return Effect.void;
+        // Sorted once, here: a sub-agent's messages carry its own thread id, and none of them
+        // reaches what the conversation's turns are made of.
+        const params = objectField(value, "params") ?? {};
+        const child = childThreadOf(params);
+        if (id !== null) {
+          return child === null
+            ? handleServerRequest(value, method, id)
+            : answerChildRequest(method, id, child);
+        }
+        return child === null
+          ? handleNotification(method, params)
+          : handleChildNotification(method, params, child);
       };
 
       const handleLine = (line: string): Effect.Effect<void> => {
@@ -839,8 +901,7 @@ export const CodexAdapter: AgentAdapter = {
             null,
           );
         }
-        threadId = options.providerSessionId;
-        yield* publish({ _tag: "session.ready", providerSessionId: threadId });
+        yield* publish({ _tag: "session.ready", providerSessionId: options.providerSessionId });
       }
 
       const sendTurn = Effect.fn("CodexAdapter.sendTurn")(function* (

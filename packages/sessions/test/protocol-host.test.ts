@@ -4346,6 +4346,141 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   );
 });
 
+describe("ProtocolHost Codex turn durability", () => {
+  const sentTurnEnded = {
+    method: "turn/completed",
+    params: { threadId: "thread-1", turn: { id: "turn-b", status: "completed" } },
+  };
+  const collectLogs = () => {
+    const logs: Array<string> = [];
+    const layer = Logger.layer([
+      Logger.make((options) => {
+        logs.push(String(options.message));
+      }),
+    ]);
+    return { logs, layer };
+  };
+  /** Real time for the host's fibers to run between two steps of the test clock. */
+  const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+
+  it.live("records a turn Codex starts on its own after a restart, with its items and end", () => {
+    // Mend restarted under a running Codex. A turn a goal started afterwards bound to nothing
+    // (every start after a restart was read as Mend's own send), so it, its items and its end
+    // were dropped.
+    const world = makeConversationWorld();
+    const earlier = world.seed("earlier");
+    world.turns.set(
+      earlier.id,
+      new AgentTurn({ ...earlier, status: "completed", providerTurnId: "turn-a" }),
+    );
+    const peer = makePipe([]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* host.rehydrate({
+        process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
+        pipe: pipeOf(peer.pipe),
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        launchedWithLoginOf: "owner-1",
+        hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+        highWater: 0n,
+      });
+      // The recorded turn's start and end, replayed: nothing new.
+      peer.push({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "turn-a" } },
+      });
+      peer.push({
+        method: "turn/completed",
+        params: { threadId: "thread-1", turn: { id: "turn-a", status: "completed" } },
+      });
+      peer.push(autonomousStarted);
+      peer.push({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "autonomous",
+          item: { id: "goal-msg", type: "agentMessage", text: "Carried on with the goal" },
+        },
+      });
+      peer.push(autonomousCompleted);
+      yield* waitUntil(autonomousEnded(world));
+      const own = [...world.turns.values()].find((turn) => turn.providerTurnId === "autonomous");
+      // Recorded as Codex's own turn, under its reason.
+      expect(own?.input).toBe("Codex started a turn on its own");
+      expect(world.items.get("goal-msg")).toMatchObject({
+        turnId: own?.id,
+        text: "Carried on with the goal",
+      });
+      expect(
+        [...world.turns.values()].filter((turn) => turn.providerTurnId === "turn-a"),
+      ).toHaveLength(1);
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
+  it.effect("completes a turn whose end storage refused twice, and keeps its process", () => {
+    // A storage blip as a turn ended killed the output reader: the process ended, and its turn
+    // was cancelled instead of completed.
+    const { logs, layer } = collectLogs();
+    const world = makeConversationWorld();
+    const peer = makePipe(["turn-b"]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* attachCodex(host, peer.pipe);
+      const turn = yield* host.submitTurn(sessionId, "finish the work", "user-1");
+      yield* waitUntil(() => world.turns.get(turn.id)?.providerTurnId === "turn-b");
+      let attempts = 0;
+      world.admission.beforeComplete = Effect.suspend(() => {
+        attempts += 1;
+        return attempts <= 2 ? storageAway("connection terminated unexpectedly") : Effect.void;
+      });
+      peer.push(sentTurnEnded);
+      for (let step = 0; step < 20 && world.turns.get(turn.id)?.status === "running"; step++) {
+        yield* settle;
+        yield* TestClock.adjust("250 millis");
+      }
+      expect(world.turns.get(turn.id)?.status).toBe("completed");
+      expect(attempts).toBe(3);
+      expect(yield* host.has(processId)).toBe(true);
+      expect(logs.filter((line) => line.includes("was not saved · retrying"))).toHaveLength(2);
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(layer));
+  });
+
+  it.effect(
+    "ends only its process, and says so, once storage refuses a turn's end for good",
+    () => {
+      const { logs, layer } = collectLogs();
+      const world = makeConversationWorld();
+      const peer = makePipe(["turn-b"]);
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* attachCodex(host, peer.pipe);
+        const turn = yield* host.submitTurn(sessionId, "finish the work", "user-1");
+        yield* waitUntil(() => world.turns.get(turn.id)?.providerTurnId === "turn-b");
+        let attempts = 0;
+        world.admission.beforeComplete = Effect.suspend(() => {
+          attempts += 1;
+          return storageAway("the database is gone");
+        });
+        peer.push(sentTurnEnded);
+        for (let step = 0; step < 100 && (yield* host.has(processId)); step++) {
+          yield* settle;
+          yield* TestClock.adjust("1 second");
+        }
+        // The first save and its 15 retries, about a minute: then the process ends, its turn with it.
+        expect(attempts).toBe(16);
+        expect(yield* host.has(processId)).toBe(false);
+        expect(world.turns.get(turn.id)?.status).toBe("cancelled");
+        expect(
+          logs.filter((line) => line.includes("not saved after its retries; its process ends")),
+        ).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)), Effect.provide(layer));
+    },
+  );
+});
+
 describe("ProtocolHost native Plan file permissions", () => {
   const planFile = "/home/person/.claude/plans/mellow-planet.md";
   const savedFile = "/workspace/harness-home/people/person/.claude/plans/mellow-planet.md";

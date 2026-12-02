@@ -51,7 +51,7 @@ VARIABLES
   inFlight,   \* the adapter's sendInFlight
   pending,    \* the turn whose turn/start call waits for its answer
   acur,       \* the adapter's currentTurnId
-  rehydrated, \* the adapter was made by rehydrate (options.rehydrate, for its whole life)
+  recorded,   \* a rehydrate adapter's replayProviderTurnIds: the ids Mend recorded before the restart
   replay,     \* messages a rehydrate replay must read before dispatch (entry.gate, high water)
   \* Codex
   creq,       \* turn/start requests in Codex's stdin, in order
@@ -71,12 +71,12 @@ VARIABLES
 
 vars == <<status, ptid, holder, placed, attached, took, launchEnded, settled, wsend, pc, dt,
           started, held, result, resId, toApply, live, closed,
-          inFlight, pending, acur, rehydrated, replay, creq, ccur, ownUsed, intr, out, sp, ss, restarted, retried,
+          inFlight, pending, acur, recorded, replay, creq, ccur, ownUsed, intr, out, sp, ss, restarted, retried,
           accepts, stopSaw, badWrite>>
 turnVars == <<status, ptid, holder>>
 startVars == <<placed, attached, took, launchEnded, settled, wsend>>
 dispVars == <<pc, dt, started, held, result, resId, toApply>>
-hostVars == <<live, closed, inFlight, pending, acur, rehydrated, replay>>
+hostVars == <<live, closed, inFlight, pending, acur, recorded, replay>>
 codexVars == <<creq, ccur, ownUsed, intr, out>>
 otherVars == <<sp, ss, restarted, retried>>
 ghostVars == <<accepts, stopSaw, badWrite>>
@@ -100,7 +100,7 @@ TypeOK ==
   /\ live \in BOOLEAN /\ closed \in BOOLEAN /\ inFlight \in BOOLEAN
   /\ pending \in Turns \cup {NoId}
   /\ acur \in Ids \cup {NoId}
-  /\ rehydrated \in BOOLEAN /\ replay \in Nat
+  /\ recorded \subseteq Ids /\ replay \in Nat
   /\ creq \in Seq(Turns)
   /\ ccur \in Ids \cup {NoId}
   /\ ownUsed \subseteq OwnTurns
@@ -121,7 +121,7 @@ Init ==
   /\ pc = "idle" /\ dt = NoId /\ started = NoId /\ held = {} /\ result = "none"
   /\ resId = NoId /\ toApply = {}
   /\ live = ~Starts /\ closed = FALSE /\ inFlight = FALSE /\ pending = NoId /\ acur = NoId
-  /\ rehydrated = FALSE /\ replay = 0
+  /\ recorded = {} /\ replay = 0
   /\ creq = <<>> /\ ccur = NoId /\ ownUsed = {} /\ intr = {} /\ out = <<>>
   /\ sp = [t \in Turns |-> "idle"] /\ ss = "no" /\ restarted = FALSE
   /\ retried = [t \in Turns |-> FALSE]
@@ -213,7 +213,7 @@ Attach ==
   /\ ~attached /\ ~launchEnded /\ ss \in {"no", "asked"}
   /\ attached' = TRUE /\ live' = TRUE
   /\ UNCHANGED <<turnVars, placed, took, launchEnded, settled, wsend, dispVars, closed,
-                 inFlight, pending, acur, rehydrated, replay, codexVars, otherVars, ghostVars>>
+                 inFlight, pending, acur, recorded, replay, codexVars, otherVars, ghostVars>>
 
 ATake ==
   /\ attached /\ ~took
@@ -281,14 +281,14 @@ DWrite ==
             /\ inFlight' = TRUE /\ pending' = dt /\ pc' = "out"
             /\ badWrite' = (badWrite \/ closed \/ stopSaw[dt])
             /\ UNCHANGED result
-  /\ UNCHANGED <<startVars, turnVars, dt, started, held, resId, toApply, live, closed, acur, rehydrated, replay,
+  /\ UNCHANGED <<startVars, turnVars, dt, started, held, resId, toApply, live, closed, acur, recorded, replay,
                  ccur, ownUsed, intr, out, otherVars, accepts, stopSaw>>
 
 \* The call fails uncertain: no answer within 60 s, or the output ended or the adapter closed.
 DTimeout ==
   /\ pc = "out"
   /\ result' = "uncertain" /\ pc' = "result" /\ inFlight' = FALSE /\ pending' = NoId
-  /\ UNCHANGED <<startVars, turnVars, dt, started, held, resId, toApply, live, closed, acur, rehydrated, replay,
+  /\ UNCHANGED <<startVars, turnVars, dt, started, held, resId, toApply, live, closed, acur, recorded, replay,
                  codexVars, otherVars, ghostVars>>
 
 \* finishSend's bind (retried until it lands, so one step), then the interrupt when it bound
@@ -347,10 +347,11 @@ Read ==
   /\ LET m == Head(out) IN
      /\ out' = Tail(out)
      /\ CASE m.k = "started" ->
-               \* ownTurn = !sendInFlight && currentTurnId === null && rehydrate === undefined:
+               \* codexsOwn = !sendInFlight && currentTurnId === null && !recordedTurns.has(id):
                \* a harness turn, whose row the model leaves out. Otherwise turn.started, bound
-               \* while a send is Writing.
-               LET own == ~inFlight /\ acur = NoId /\ ~rehydrated
+               \* while a send is Writing. After a restart, a replayed turn Mend recorded is
+               \* turn.started as before; one Codex started since is its own (SLNT-1463).
+               LET own == ~inFlight /\ acur = NoId /\ m.id \notin recorded
                    bindNow == ~own /\ Writing /\ started = NoId
                IN /\ acur' = m.id
                   /\ started' = IF bindNow THEN m.id ELSE started
@@ -379,7 +380,7 @@ Read ==
                  ELSE UNCHANGED <<status, ptid, started, held, pc, result, resId, inFlight,
                                   pending, acur>>
   /\ replay' = IF replay > 0 THEN replay - 1 ELSE 0
-  /\ UNCHANGED <<startVars, holder, dt, toApply, live, closed, rehydrated, creq, ccur, ownUsed, intr,
+  /\ UNCHANGED <<startVars, holder, dt, toApply, live, closed, recorded, creq, ccur, ownUsed, intr,
                  otherVars, ghostVars>>
 
 -----------------------------------------------------------------------------
@@ -474,7 +475,7 @@ StopAsk ==
 StopDetach ==
   /\ ss = "asked"
   /\ ss' = "detached" /\ live' = FALSE /\ closed' = TRUE
-  /\ UNCHANGED <<turnVars, startVars, dispVars, inFlight, pending, acur, rehydrated, replay,
+  /\ UNCHANGED <<turnVars, startVars, dispVars, inFlight, pending, acur, recorded, replay,
                  codexVars, sp, restarted, retried, ghostVars>>
 
 StopCancel ==
@@ -505,7 +506,12 @@ Restart ==
   /\ holder' = [u \in Turns |-> IF holder[u] = "cur" THEN "old" ELSE holder[u]]
   /\ pc' = "idle" /\ dt' = NoId /\ started' = NoId /\ held' = {} /\ result' = "none"
   /\ resId' = NoId /\ toApply' = {}
-  /\ inFlight' = FALSE /\ pending' = NoId /\ acur' = ccur /\ rehydrated' = TRUE
+  /\ inFlight' = FALSE /\ pending' = NoId /\ acur' = ccur
+  \* rehydrate's replayProviderTurnIds: every provider turn id of the process's rows, and the
+  \* harness rows of Codex's own turns. The code has a row for an own turn only once the host read
+  \* its start; one still unread at the restart is read in the replay, while nothing dispatches
+  \* (replay > 0 holds DClaim back), so whether it counts here changes no binding.
+  /\ recorded' = ({ptid[u] : u \in Turns} \cup {<<o, 1>> : o \in ownUsed}) \ {NoId}
   /\ replay' = Len(out)
   /\ sp' = [u \in Turns |-> IF sp[u] \in {"q", "r"} THEN "done" ELSE sp[u]]
   /\ UNCHANGED <<startVars, ptid, live, closed, codexVars, ss, retried, ghostVars>>
