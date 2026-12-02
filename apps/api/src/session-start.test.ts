@@ -1025,11 +1025,11 @@ describe("API-owned pre-workspace launch failure settlement", () => {
   });
 });
 
-describe("a start that finds no launch slot", () => {
-  /** Alice's one launch slot, held by another start until `release`. */
-  const holdTheSlot = (world: ReturnType<typeof startWorld>, release: Deferred.Deferred<void>) =>
-    world.budgets.withLaunchSlot("alice", Deferred.await(release)).pipe(Effect.forkChild);
+/** Alice's one launch slot, held by another start until `release`. */
+const holdTheSlot = (world: ReturnType<typeof startWorld>, release: Deferred.Deferred<void>) =>
+  world.budgets.withLaunchSlot("alice", Deferred.await(release)).pipe(Effect.forkChild);
 
+describe("a start that finds no launch slot", () => {
   it("settles the session it would have started in the budget's words, never leaving it Starting", async () => {
     const row = unlaunched();
     const world = startWorld({ initial: row, limits: { accountLaunchesInFlight: 1 } });
