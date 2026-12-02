@@ -4346,6 +4346,21 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   );
 });
 
+/**
+ * A query that failed because storage went away, as drizzle reports it: its error's cause is an
+ * Effect `Cause` holding the SqlError (`EffectDrizzleQueryError`, pg-core's session).
+ */
+const queryAway = (message: string) =>
+  Effect.die(
+    Object.assign(new Error(`Failed query: ${message}`), {
+      cause: Cause.fail(
+        new SqlError.SqlError({
+          reason: new SqlError.ConnectionError({ cause: new Error(message), message }),
+        }),
+      ),
+    }),
+  );
+
 /** Every log line's message, and the layer that collects them. */
 const collectLogs = () => {
   const logs: Array<string> = [];
@@ -4435,7 +4450,7 @@ describe("ProtocolHost Codex turn durability", () => {
       let attempts = 0;
       world.admission.beforeComplete = Effect.suspend(() => {
         attempts += 1;
-        return attempts <= 2 ? storageAway("connection terminated unexpectedly") : Effect.void;
+        return attempts <= 2 ? queryAway("getaddrinfo EAI_AGAIN postgres") : Effect.void;
       });
       peer.push(sentTurnEnded);
       for (let step = 0; step < 20 && world.turns.get(turn.id)?.status === "running"; step++) {
