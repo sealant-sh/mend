@@ -23,8 +23,8 @@ export const conversationStreamUrl = (sessionId: string): string =>
  * streams (a page, a proof, a server whose agent runs in another process) arrives as before.
  *
  * A stream that stops for good (refused while the server restarts, a defect) is subscribed again
- * after a growing wait, and at once when the tab regains focus or comes back online, from where it
- * got to: the server replays what was missed or says `resync`, and the pages read on from there.
+ * after a growing wait, and at once when the tab regains focus; coming back online opens it again
+ * whatever its state. Each time it carries on from where it got to: the server replays what was missed or says `resync`, and the pages read on from there.
  *
  * Only while `live`: a settled session has no feed, and an open stream holds the session's scope.
  */
@@ -41,12 +41,15 @@ export const useConversationStream = (sessionId: string, live: boolean): void =>
       idleTimeout: STREAM_IDLE,
       onMessage: (message) => liveUpdate(() => patcher.streamed(sessionId, message.data)),
     });
-    const wake = () => follow.wake();
-    window.addEventListener("focus", wake);
-    window.addEventListener("online", wake);
+    // Back on the tab, a stopped stream opens now. Back online, an open one is opened again too:
+    // the connection from before the network went is likely dead, and its retry may be waiting.
+    const onFocus = () => follow.wake();
+    const onOnline = () => follow.wake({ restart: true });
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
     return () => {
-      window.removeEventListener("focus", wake);
-      window.removeEventListener("online", wake);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
       follow.close();
     };
   }, [sessionId, live, queryClient, trpc, client]);
