@@ -23,6 +23,7 @@ import {
   Effect,
   Layer,
   ManagedRuntime,
+  Option,
   Queue,
   type Scope,
   Stream,
@@ -79,6 +80,7 @@ const makeJournal = (first: bigint) => {
       );
       return {
         sessionId: "platform-session",
+        replayTarget: Effect.succeed(Option.none()),
         output: Stream.fromQueue(queue),
         write: (data) =>
           Effect.sync(() => {

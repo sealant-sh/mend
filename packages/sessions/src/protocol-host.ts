@@ -284,25 +284,18 @@ const WAIT_ABANDONED: WaitOutcome = { outcome: "abandoned", endedCrons: 0 };
  */
 export interface ProtocolPipe {
   readonly sessionId: string;
-  /** Attach for the scope's lifetime, replaying output from `fromSequence`. */
+  /**
+   * Attach for the scope's lifetime, replaying output from `fromSequence`. Its `replayTarget` is
+   * the journal's next sequence when the attachment opened, in the numbering its output counts
+   * (0-based records): a rehydrate's replay is over once every record before it has been handled.
+   * Never the run's telemetry sequence (`outputHighWater`): that counts every event of the run and
+   * stays above any record (SLNT-1469).
+   */
   readonly attach: (
     fromSequence: bigint,
-  ) => Effect.Effect<AttachedPipe, SessionAttachError | SealantPlatformError, Scope.Scope>;
+  ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
   /** Hang the session up: its process ends. A failure is logged, never raised. */
   readonly close: Effect.Effect<void>;
-}
-
-/** An attachment to the agent's pipe session, and where its replay ends when the platform says. */
-export interface AttachedPipe extends AttachedSession {
-  /**
-   * The journal's next sequence when the attachment opened, in the numbering its output counts
-   * (0-based records): a rehydrate's replay is over once every record before it has been handled.
-   * sealant's `AttachedSession.replayTarget` once Mend pins it (sealant#752); absent, None or
-   * still pending after `REPLAY_QUIET`, the host takes the replay as over once the output goes
-   * quiet. Never the run's telemetry sequence (`outputHighWater`): that counts every event of the
-   * run and stays above any record (SLNT-1469).
-   */
-  readonly replayTarget?: Effect.Effect<Option.Option<bigint>>;
 }
 
 /** A platform `pipe` session in `workspaceId` as a `ProtocolPipe`, through the principal's client. */
@@ -378,7 +371,7 @@ export interface AttachProtocolProcessInput {
  * Re-attach to a pipe that survived a Mend restart (restart policy v2). The
  * harness never observed the disconnect; the adapter rebuilds its correlation
  * state from the durable record plus a full replay of the recorded output.
- * Dispatch and steers wait until the replay is over (`AttachedPipe.replayTarget`).
+ * Dispatch and steers wait until the replay is over (`AttachedSession.replayTarget`).
  */
 export type RehydrateProtocolProcessInput = AttachProtocolProcessInput;
 
@@ -2290,13 +2283,11 @@ export const ProtocolHostLive: Layer.Layer<
       const stillHosted = () => hosted.get(input.process.id) === entry;
       yield* forkSealantBackground(
         Effect.gen(function* () {
-          // A server that predates the boundary sends nothing to an idle session: bounded.
-          const end =
-            attached.replayTarget === undefined
-              ? Option.none<bigint>()
-              : Option.flatten(
-                  yield* attached.replayTarget.pipe(Effect.timeoutOption(REPLAY_QUIET)),
-                );
+          // A sealant older than 0.40.0-next.987 sends no boundary, so an idle session's
+          // `replayTarget` never settles: bounded, and the replay ends once the output is quiet.
+          const end = Option.flatten(
+            yield* attached.replayTarget.pipe(Effect.timeoutOption(REPLAY_QUIET)),
+          );
           const replayOver = (now: number) =>
             waitingSince !== null &&
             (Option.isSome(end)
