@@ -290,13 +290,25 @@ describe("mend land", spawning, () => {
 });
 
 describe("mend pull", spawning, () => {
+  /**
+   * Git ends a commit, push or fetch by detaching `git maintenance run --auto`, which can still be
+   * repacking after `mend pull` exits and write into the root while the test removes it
+   * (SLNT-1465). Each repository's own config turns it off, so the CLI's git reads it.
+   */
+  const withoutMaintenance = (repository: string): void => {
+    git(repository, ["config", "maintenance.auto", "false"]);
+    git(repository, ["config", "gc.auto", "0"]);
+  };
+
   /** A bare origin, a store clone holding the session's branch, a bundle of it, and two clones. */
   const repositories = () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "mend-cli-pull-e2e-"));
     const origin = path.join(root, "origin.git");
     git(root, ["init", "-q", "--bare", "-b", "main", origin]);
+    withoutMaintenance(origin);
     const store = path.join(root, "store");
     git(root, ["init", "-q", "-b", "main", store]);
+    withoutMaintenance(store);
     git(store, ["remote", "add", "origin", origin]);
     fs.writeFileSync(path.join(store, "README.md"), "hello\n");
     git(store, ["add", "-A"]);
@@ -312,8 +324,10 @@ describe("mend pull", spawning, () => {
     git(store, ["bundle", "create", "-q", file, "mend/fix-login", `^${base}`]);
     const local = path.join(root, "local");
     git(root, ["clone", "-q", origin, local]);
+    withoutMaintenance(local);
     const other = path.join(root, "other");
     git(root, ["init", "-q", "-b", "main", other]);
+    withoutMaintenance(other);
     git(other, ["remote", "add", "origin", "https://github.com/someone/else.git"]);
     return { root, origin, local, other, base, tip, bytes: fs.readFileSync(file) };
   };
