@@ -4346,19 +4346,21 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   );
 });
 
+/** Every log line's message, and the layer that collects them. */
+const collectLogs = () => {
+  const logs: Array<string> = [];
+  const layer = Logger.layer([
+    Logger.make((options) => {
+      logs.push(String(options.message));
+    }),
+  ]);
+  return { logs, layer };
+};
+
 describe("ProtocolHost Codex turn durability", () => {
   const sentTurnEnded = {
     method: "turn/completed",
     params: { threadId: "thread-1", turn: { id: "turn-b", status: "completed" } },
-  };
-  const collectLogs = () => {
-    const logs: Array<string> = [];
-    const layer = Logger.layer([
-      Logger.make((options) => {
-        logs.push(String(options.message));
-      }),
-    ]);
-    return { logs, layer };
   };
   /** Real time for the host's fibers to run between two steps of the test clock. */
   const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
