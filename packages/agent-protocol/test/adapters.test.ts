@@ -1251,6 +1251,208 @@ describe("rehydrate (restart policy v2)", () => {
       }),
     ),
   );
+
+  it.effect(
+    "codex records a turn it started on its own after a restart, and replays a recorded one as before",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeTransport((message, push) => {
+            const id = message["id"];
+            if (typeof id !== "string" || message["method"] !== "turn/start") return;
+            // Codex says the turn started before it answers the send.
+            push({
+              method: "turn/started",
+              params: { threadId: "thread-1", turn: { id: "sent" } },
+            });
+            push({ id, result: { turn: { id: "sent" } } });
+          });
+          const recorded: Array<AgentEvent> = [];
+          const session = yield* CodexAdapter.start(fake.transport, {
+            cwd: "/workspace/repo",
+            permissionMode: "bypass",
+            providerSessionId: "thread-1",
+            onEvent: (event) => Effect.sync(() => void recorded.push(event)),
+            rehydrate: { replayProviderTurnIds: ["before"], resolvedProviderRequestIds: new Set() },
+          });
+          // Replay of the turn Mend recorded before the restart.
+          fake.push({
+            method: "turn/started",
+            params: { threadId: "thread-1", turn: { id: "before" } },
+          });
+          fake.push({
+            method: "turn/completed",
+            params: { threadId: "thread-1", turn: { id: "before", status: "completed" } },
+          });
+          // A goal continues: Codex opens a turn nobody sent, once Mend is back.
+          fake.push({
+            method: "turn/started",
+            params: { threadId: "thread-1", turn: { id: "goal" } },
+          });
+          fake.push({
+            method: "item/completed",
+            params: {
+              threadId: "thread-1",
+              turnId: "goal",
+              item: { id: "goal-msg", type: "agentMessage", text: "Still on it" },
+            },
+          });
+          fake.push({
+            method: "turn/completed",
+            params: { threadId: "thread-1", turn: { id: "goal", status: "completed" } },
+          });
+          yield* fake.drain();
+          expect(yield* session.sendTurn("next")).toBe("sent");
+          const starts = recorded.flatMap((event) =>
+            event._tag === "turn.started" || event._tag === "harness-turn.started"
+              ? [[event._tag, event.providerTurnId]]
+              : [],
+          );
+          expect(starts).toEqual([
+            ["turn.started", "before"],
+            ["harness-turn.started", "goal"],
+            ["turn.started", "sent"],
+          ]);
+          expect(
+            recorded.flatMap((event) =>
+              event._tag === "item.updated" ? [[event.item.providerTurnId, event.item.text]] : [],
+            ),
+          ).toEqual([["goal", "Still on it"]]);
+          expect(
+            recorded.flatMap((event) =>
+              event._tag === "turn.completed" ? [event.providerTurnId] : [],
+            ),
+          ).toEqual(["before", "goal"]);
+        }),
+      ),
+  );
+});
+
+describe("Codex sub-agent threads", () => {
+  it.effect(
+    "keeps a sub-agent's items, text and requests out of the conversation's turn, and answers its requests at once",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = yield* makeTransport((message, push) => {
+            const id = message["id"];
+            if (typeof id !== "number") return;
+            switch (message["method"]) {
+              case "thread/start":
+                push({ id, result: { thread: { id: "thread-1" } } });
+                return;
+              case "turn/start":
+                push({ id, result: { turn: { id: "turn-1" } } });
+                return;
+              case "thread/backgroundTerminals/list":
+                push({ id, result: { data: [], nextCursor: null } });
+                return;
+              case "model/list":
+                return;
+              default:
+                push({ id, result: {} });
+            }
+          });
+          const recorded: Array<AgentEvent> = [];
+          const session = yield* CodexAdapter.start(fake.transport, {
+            cwd: "/workspace/repo",
+            permissionMode: "ask",
+            onEvent: (event) => Effect.sync(() => void recorded.push(event)),
+          });
+          yield* session.sendTurn("Split the work");
+          const child = { threadId: "child-thread" };
+          fake.push({ method: "turn/started", params: { ...child, turn: { id: "child-turn" } } });
+          fake.push({
+            method: "item/started",
+            params: {
+              ...child,
+              turnId: "child-turn",
+              item: { id: "child-msg", type: "agentMessage", text: "" },
+            },
+          });
+          fake.push({
+            method: "item/agentMessage/delta",
+            params: { ...child, turnId: "child-turn", itemId: "child-msg", delta: "sub-agent" },
+          });
+          // No turn id: it would have landed in the parent's running turn.
+          fake.push({
+            method: "item/completed",
+            params: {
+              ...child,
+              item: { id: "child-cmd", type: "commandExecution", command: "ls" },
+            },
+          });
+          fake.push({
+            method: "item/reasoning/textDelta",
+            params: { ...child, itemId: "child-think", delta: "hmm" },
+          });
+          fake.push({
+            id: 41,
+            method: "item/commandExecution/requestApproval",
+            params: {
+              ...child,
+              turnId: "child-turn",
+              itemId: "child-cmd",
+              command: "rm -rf build",
+            },
+          });
+          fake.push({
+            id: 42,
+            method: "item/tool/requestUserInput",
+            params: { ...child, turnId: "child-turn", itemId: "child-ask", questions: [] },
+          });
+          // Turnless, it would have been the process's own failure.
+          fake.push({
+            method: "error",
+            params: { ...child, error: { message: "sub-agent broke" } },
+          });
+          // The conversation's own item still lands.
+          fake.push({
+            method: "item/completed",
+            params: {
+              threadId: "thread-1",
+              turnId: "turn-1",
+              item: { id: "own-msg", type: "agentMessage", text: "Spawned a helper" },
+            },
+          });
+          yield* fake.drain();
+
+          expect(
+            recorded.flatMap((event) =>
+              event._tag === "item.updated" ? [event.item.providerItemId] : [],
+            ),
+          ).toEqual(["own-msg"]);
+          expect(recorded.filter((event) => event._tag === "content.delta")).toEqual([]);
+          expect(recorded.filter((event) => event._tag === "request.opened")).toEqual([]);
+          expect(recorded.filter((event) => event._tag === "runtime.error")).toEqual([]);
+          expect(
+            fake.sent.flatMap((message) =>
+              message["id"] === 41 || message["id"] === 42 ? [message] : [],
+            ),
+          ).toEqual([
+            { id: 41, result: { decision: "decline" } },
+            { id: 42, result: { answers: {} } },
+          ]);
+          // Its turn still holds a new sender's turn back, until it ends.
+          const busy = yield* session.quiescence();
+          expect(busy.work.map((work) => `${work.kind}:${work.id}`)).toContain(
+            "sub-agent:child-thread",
+          );
+          fake.push({
+            method: "turn/completed",
+            params: { ...child, turn: { id: "child-turn", status: "completed" } },
+          });
+          yield* fake.drain();
+          const after = yield* session.quiescence();
+          expect(after.work.map((work) => work.kind)).not.toContain("sub-agent");
+          // The parent's turn is untouched by the sub-agent's end.
+          expect(recorded.filter((event) => event._tag === "turn.completed")).toEqual([]);
+          // Nothing of the sub-agent's is held open for close to answer again.
+          yield* session.close();
+          expect(fake.sent.filter((message) => message["id"] === 41)).toHaveLength(1);
+        }),
+      ),
+  );
 });
 
 describe("regression: reviewer findings", () => {

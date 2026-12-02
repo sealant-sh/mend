@@ -22,8 +22,8 @@ says, and keep it true to the code.
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat 5e97ae3e2e -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff 5e97ae3e2e -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat 8fa4b25ca2 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff 8fa4b25ca2 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are

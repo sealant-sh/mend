@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import { SqlError } from "effect/sql";
 
 export class IssueNotFoundError extends Schema.TaggedError<IssueNotFoundError>()(
@@ -38,9 +38,16 @@ const sqlStateOf = (error: unknown): string | null => {
  * past later: a lost or refused connection, a deadlock, a serialization failure, a lock or
  * statement timeout, or a server shutting down or out of resources. A syntax error, a constraint
  * violation, or anything that is not a SQL error is deterministic and is not.
+ *
+ * drizzle wraps a failed query's error in an Effect `Cause` (`EffectDrizzleQueryError`'s `cause`
+ * is `Cause.fail(error)`), so a `Cause` is looked inside: it passes when every failure and defect
+ * in it does. Before, the walk stopped at the `Cause`, so no failed drizzle query read as transient
+ * and a Postgres restart ended a Codex process instead of being waited out (SLNT-1463).
  */
-export const isTransientStorageFailure = (error: unknown): boolean => {
-  const seen = new Set<unknown>();
+export const isTransientStorageFailure = (error: unknown): boolean =>
+  transientIn(error, new Set<unknown>());
+
+const transientIn = (error: unknown, seen: Set<unknown>): boolean => {
   for (let current = error; typeof current === "object" && current !== null; ) {
     if (seen.has(current)) return false;
     seen.add(current);
@@ -48,6 +55,16 @@ export const isTransientStorageFailure = (error: unknown): boolean => {
       if (current.isRetryable) return true;
       const code = sqlStateOf(current.cause.cause);
       return code !== null && TRANSIENT_SQLSTATE.test(code);
+    }
+    if (Cause.isCause(current)) {
+      const wrapped = current.reasons.flatMap((reason) =>
+        Cause.isFailReason(reason)
+          ? [reason.error]
+          : Cause.isDieReason(reason)
+            ? [reason.defect]
+            : [],
+      );
+      return wrapped.length > 0 && wrapped.every((inner) => transientIn(inner, seen));
     }
     current = "cause" in current ? current.cause : undefined;
   }

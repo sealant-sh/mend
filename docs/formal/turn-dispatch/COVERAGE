@@ -188,7 +188,26 @@
 # and a refused close is a behaviour that never reaches StopDetach, a prefix the model already
 # explores. No claim, bind, put-back, completion, cancel or interrupt is added, removed or
 # reordered, so no action changes. Full tlx run at 17fc673c42: every row as expected.
-sync 17fc673c4215eb26098a492407c3692eda4460e3
+# 8fa4b25ca2920451321c2cc2f535e7fcf13e19e4 (SLNT-1463). codex.ts: a turn that starts with no send out and no turn open is Codex's
+# own unless rehydrate's replayProviderTurnIds holds its id. Before, an adapter made by rehydrate
+# read every start as turn.started, so a turn Codex started after a restart bound to nothing, or to
+# a message being Written. Read's `own` now tests `recorded`, which Restart sets to the process's
+# provider turn ids (it replaces `rehydrated`); every count grew, every verdict stayed. codex.ts
+# also sorts a sub-agent's messages once, in handleMessage: its turn/started and turn/completed
+# were already kept apart for quiescence, and its items, deltas, requests and errors, which the
+# model leaves out, no longer reach the conversation's handlers; `out` holds only the
+# conversation's own messages, as before. protocol-host.ts: projectDurably saves an agent event
+# again with backoff while storage is away (CompleteTurn, the bind, a harness turn's row each land
+# as the one step they model once they land; the model has no storage failures), and once its
+# retries run out the reader ends and the runtime.error path ends the process, as a defect did
+# before (left out, as `leaveNothingStuck` is); the hand-over's wait gives up at its unreported-work
+# deadline when its looks fail (the hand-over is left out). Full tlx run at 8fa4b25ca2, 4 workers:
+# every row as expected, 107 s, fix-sketch-slnt-466 at 52,725,404 distinct states.
+# 9feac88d92bf2ba95bfd80fc28d5ea0efa87d882 (SLNT-1463, after its check VM run): codex.ts answers a
+# sub-agent's approval `decline` rather than `cancel`. Server requests and their answers are left
+# out of the model, and the sub-agent's turns stay outside `out`, so no action changes. The full
+# run above, at 8fa4b25ca2, stands for it.
+sync 9feac88d92bf2ba95bfd80fc28d5ea0efa87d882
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

@@ -1,5 +1,5 @@
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expect, it } from "vitest";
 
@@ -26,12 +26,19 @@ describe("which storage failures pass", () => {
     ["too many connections", failed(new SqlError.UnknownError({ cause: pgError("53300") }))],
   ])("%s is transient", (_, error) => {
     expect(isTransientStorageFailure(error)).toBe(true);
-    // drizzle wraps a failed query's SqlError.
     expect(
       isTransientStorageFailure(
         new EffectDrizzleQueryError({ query: "select 1", params: [], cause: error }),
       ),
     ).toBe(true);
+    // As drizzle's pg-core session wraps a failed query: its cause is `Cause.fail(error)`. A
+    // Postgres restart reached Mend this way and read as not transient (check VM, 2 Dec 2026).
+    expect(
+      isTransientStorageFailure(
+        new EffectDrizzleQueryError({ query: "select 1", params: [], cause: Cause.fail(error) }),
+      ),
+    ).toBe(true);
+    expect(isTransientStorageFailure(Cause.die(error))).toBe(true);
   });
 
   it.each([
@@ -47,6 +54,20 @@ describe("which storage failures pass", () => {
     ["a string", "agent item insert returned no row"],
   ])("%s is not", (_, error) => {
     expect(isTransientStorageFailure(error)).toBe(false);
+    expect(
+      isTransientStorageFailure(
+        new EffectDrizzleQueryError({ query: "select 1", params: [], cause: Cause.fail(error) }),
+      ),
+    ).toBe(false);
+  });
+
+  it("reads a cause as transient only when everything in it is", () => {
+    const lost = failed(new SqlError.ConnectionError({ cause: new Error("EAI_AGAIN") }));
+    const syntax = failed(new SqlError.SqlSyntaxError({ cause: pgError("42601") }));
+    expect(isTransientStorageFailure(Cause.combine(Cause.fail(lost), Cause.fail(syntax)))).toBe(
+      false,
+    );
+    expect(isTransientStorageFailure(Cause.interrupt())).toBe(false);
   });
 
   it("keeps a transient failure typed and makes any other a defect", () => {

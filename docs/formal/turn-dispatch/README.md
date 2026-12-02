@@ -62,9 +62,11 @@ The model also finds a wider window than the ticket states, through the same bin
   `sendInFlight` is true.
 - After a Mend restart, a bound turn stays running and the replayed output ends it
   (`code-completed-only-if-taken`'s shortest trace).
-- An adapter made by `rehydrate` reports every turn as `turn.started` (`ownTurn` needs
-  `rehydrate === undefined`). So any turn Codex starts on its own that is read while a dispatch is
-  Writing binds to the message, even with no send in flight.
+- Until SLNT-1463, an adapter made by `rehydrate` reported every turn as `turn.started` (`ownTurn`
+  needed `rehydrate === undefined`), so any turn Codex started on its own that was read while a
+  dispatch was Writing bound to the message, even with no send in flight. Now only a turn Mend
+  recorded before the restart replays as `turn.started`; one Codex starts since is its own, as
+  before a restart (`recorded`, set by `Restart`).
 - The other turn need not be Codex's own. An earlier message whose send timed out with nothing bound
   fails "unconfirmed", and the next message is sent. If Codex then takes the earlier message late,
   its `turn/started` binds to the next message, which reads completed with the earlier message's
@@ -119,10 +121,13 @@ expected to hold uses every core; `MEND_FORMAL_WORKERS` caps that on a shared ma
 
 ### Last full run
 
-tlx at `59d4fa0666`, 4 workers, 2026-11-21 (SLNT-1237). Every row was as expected: the verdict and
-the distinct-state count on every row, at both bounds. The full bounds took about 100 seconds, the
-largest row being `fix-sketch-slnt-466` (41,244,564 distinct states, 42 s); `--quick` took about 5
-seconds. The start's variables grew every row's count, the start rows included.
+tlx at `8fa4b25ca2`, 4 workers, 2026-12-02 (SLNT-1463). Every row was as expected: the verdict and
+the distinct-state count on every row, at both bounds. The full bounds took 107 seconds, the largest
+row being `fix-sketch-slnt-466` (52,725,404 distinct states, 42 s); `--quick` took about 3 seconds.
+`recorded` (the turn ids a restart's replay knows) grew every row's count but the start rows'.
+
+Before that, 2026-11-21 (SLNT-1237), at `59d4fa0666`: about 100 seconds, `fix-sketch-slnt-466` at
+41,244,564 states. The start's variables grew every row's count, the start rows included.
 
 Before that, 2026-11-17 (SLNT-1081): 53 seconds, `fix-sketch-slnt-466` at 24,417,284 states. TLC on
 CI's four cores (run [43887573641](https://github.com/sealant-sh/mend/actions/runs/43887573641),

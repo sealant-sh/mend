@@ -146,8 +146,9 @@ export interface AgentRehydrateOptions {
   /**
    * Provider turn ids of already-started turns, in the order they started — the ones Mend
    * dispatched and the ones the harness opened itself. Claude turn ids are client-minted and
-   * never appear on the wire, so replay correlates results back to turns through this queue;
-   * codex carries turn ids in its notifications and ignores it.
+   * never appear on the wire, so replay correlates results back to turns through this queue.
+   * Codex carries turn ids in its notifications: a turn that starts with no send out and is not
+   * among these is one Codex started on its own.
    */
   readonly replayProviderTurnIds: ReadonlyArray<string>;
   /**

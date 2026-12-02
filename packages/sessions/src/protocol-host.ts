@@ -229,6 +229,20 @@ export const INTERRUPTED_BY_HAND_OVER = "interrupted by the hand-over";
 const WAIT_POLL = "250 millis";
 
 /**
+ * Since when a hand-over has not heard what its process runs (the agent refused to say, or could
+ * not answer), in clock millis; null while it says. One per hand-over, across its attempts.
+ */
+interface UnreportedClock {
+  since: number | null;
+}
+
+/** What is left of a hand-over's wait for unreported work (`CONVERSATION_UNREPORTED_WAIT_MS`). */
+const unreportedLeft = (unreported: UnreportedClock, now: number): number =>
+  unreported.since === null
+    ? CONVERSATION_UNREPORTED_WAIT_MS
+    : unreported.since + CONVERSATION_UNREPORTED_WAIT_MS - now;
+
+/**
  * The quiescence a waiting turn acts on: a session cron, or work the harness would not say anything
  * about, is waited for at most its bound from when this wait first saw it (review of mend#572, P3-2
  * and P3-3); the waiting line says the bound. `firstSeen` is the wait's own.
@@ -702,6 +716,33 @@ const retried = <A>(
     Effect.retry({ schedule: Schedule.spaced("1 second"), while: failedForStorage }),
     Effect.catch(Effect.failCause),
   );
+
+/**
+ * How often a projected agent event is saved again while storage is away: soon at first, then
+ * every 5 s, about a minute in all (0.25 + 0.5 + 1 + 2 + 4 s, then ten times 5 s). Long enough
+ * for a Postgres restart or failover; a process whose events still cannot be saved then ends.
+ */
+const PROJECTION_RETRY = Schedule.max([
+  Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")]),
+  Schedule.recurs(15),
+]);
+
+/** The provider turn an agent event is about, for a log line; null for a process-wide one. */
+const providerTurnOf = (event: AgentEvent): string | null => {
+  switch (event._tag) {
+    case "turn.started":
+    case "harness-turn.started":
+    case "turn.completed":
+    case "content.delta":
+      return event.providerTurnId;
+    case "item.updated":
+      return event.item.providerTurnId;
+    case "request.opened":
+      return event.request.providerTurnId;
+    default:
+      return null;
+  }
+};
 
 /** `retried`, given up once `live` says the process it is for is gone. */
 const untilItLands = (
@@ -1203,28 +1244,46 @@ export const ProtocolHostLive: Layer.Layer<
       /**
        * A hand-over's wait: the process leaving the host (a takeover detached it, or it ended) is
        * not "quiescent" for it, and the turn keeps its place for the conversation's next process
-       * (review 2 of mend#572, P3-1).
+       * (review 2 of mend#572, P3-1). Its `unreported` clock outlives each wait, so the hand-over's
+       * deadline holds across its attempts.
        */
-      forHandOver = false,
+      handOver: { readonly unreported: UnreportedClock } | null = null,
     ): Effect.Effect<WaitOutcome> =>
       Effect.gen(function* () {
+        const forHandOver = handOver !== null;
         let decided = false;
         /** When this wait first saw each bounded piece of work (`CONVERSATION_WAIT_BOUNDS_MS`). */
         const firstSeen = new Map<string, number>();
-        /** When this wait first saw the agent not say what it runs. */
-        let unreportedSince: number | null = null;
+        /** Since when the agent has not said what it runs: it refused to, or could not answer. */
+        const unreported: UnreportedClock = handOver?.unreported ?? { since: null };
         /** One look at the process: what the wait decided, or null to look again after a pause. */
         const look: Effect.Effect<WaitOutcome | null> = Effect.gen(function* () {
           if (hosted.get(entry.process.id) !== entry) {
             return forHandOver ? WAIT_ABANDONED : { outcome: "quiescent" as const, endedCrons: 0 };
           }
           if (!(yield* stillWanted)) return WAIT_ABANDONED;
+          const asked = yield* Clock.currentTimeMillis;
+          // Past a hand-over's deadline nothing is asked again: one more question to an agent
+          // that has not answered could take its whole RPC timeout.
+          if (forHandOver && unreported.since !== null && unreportedLeft(unreported, asked) <= 0)
+            return { outcome: "cannot-tell", endedCrons: 0 };
           const looked = yield* entry.adapter.quiescence().pipe(Effect.result);
           // A process that went away has nothing left to wait for (it leaves the host); one that
-          // could not answer this time is asked again: nothing is stopped on a guess.
+          // could not answer this time is asked again: nothing is stopped on a guess. A hand-over
+          // asks again only until its deadline: Codex failing `thread/backgroundTerminals/list`
+          // every time says no more than one refusing it, and the waiting turn fails the same way.
           if (looked._tag === "Failure") {
             decided = false;
-            yield* Effect.sleep(WAIT_POLL);
+            if (!forHandOver) {
+              yield* Effect.sleep(WAIT_POLL);
+              return null;
+            }
+            unreported.since ??= asked;
+            const left = unreportedLeft(unreported, yield* Clock.currentTimeMillis);
+            if (left <= 0) return { outcome: "cannot-tell", endedCrons: 0 };
+            yield* Effect.sleep(
+              Duration.min(Duration.fromInputUnsafe(WAIT_POLL), Duration.millis(left)),
+            );
             return null;
           }
           const now = yield* Clock.currentTimeMillis;
@@ -1232,10 +1291,11 @@ export const ProtocolHostLive: Layer.Layer<
           // waiting turn fails with words while the agent goes on (review 2 of mend#572, P2-1).
           // The owner's own takeover of their agent is held by it for as long, no longer.
           if (looked.success.work.some((work) => work.kind === "unknown")) {
-            unreportedSince ??= now;
+            unreported.since ??= now;
           } else {
-            unreportedSince = null;
+            unreported.since = null;
           }
+          const unreportedSince = unreported.since;
           const unreportedOver =
             unreportedSince !== null && now - unreportedSince >= CONVERSATION_UNREPORTED_WAIT_MS;
           if (unreportedOver && forHandOver) return { outcome: "cannot-tell", endedCrons: 0 };
@@ -1261,10 +1321,15 @@ export const ProtocolHostLive: Layer.Layer<
           }
           decided = false;
           yield* waiting(quiescence);
-          yield* Effect.sleep(
+          const pause =
             quiescence.settleMs > 0 && !quiescence.openTurn && quiescence.work.length === 0
-              ? `${Math.max(quiescence.settleMs, 50)} millis`
-              : WAIT_POLL,
+              ? Duration.millis(Math.max(quiescence.settleMs, 50))
+              : Duration.fromInputUnsafe(WAIT_POLL);
+          // A hand-over waiting on unreported work looks again no later than its deadline.
+          yield* Effect.sleep(
+            forHandOver && unreportedSince !== null
+              ? Duration.min(pause, Duration.millis(Math.max(0, unreportedLeft(unreported, now))))
+              : pause,
           );
           return null;
         });
@@ -1290,6 +1355,8 @@ export const ProtocolHostLive: Layer.Layer<
         if (entry.handingOverTo !== null) return;
         entry.handingOverTo = sender;
         handingOver.set(entry.process.sessionId, entry.process.id);
+        /** The hand-over's one deadline for an agent that does not say what it runs. */
+        const unreported: UnreportedClock = { since: null };
         /**
          * The waiting turn still waits for this sender: queued, and its decision still a hand-over
          * to them. Withdrawn, cancelled (control turned off, the sender removed), or decided
@@ -1350,7 +1417,7 @@ export const ProtocolHostLive: Layer.Layer<
                         work: quiescence.work,
                       }),
                 stillWanted,
-                true,
+                { unreported },
               );
               if (waited.outcome === "cannot-tell") {
                 yield* failWaiting(UNREPORTED_WORK_REFUSAL);
@@ -1370,8 +1437,13 @@ export const ProtocolHostLive: Layer.Layer<
               const stillQuiescent = Effect.gen(function* () {
                 if (hosted.get(entry.process.id) !== entry || entry.steerHolds > 0) return false;
                 if (!(yield* stillWanted)) return false;
+                const asked = yield* Clock.currentTimeMillis;
                 const looked = yield* entry.adapter.quiescence().pipe(Effect.result);
-                if (looked._tag === "Failure") return false;
+                if (looked._tag === "Failure") {
+                  // Counts toward the hand-over's deadline, as a failed look while it waits does.
+                  unreported.since ??= asked;
+                  return false;
+                }
                 const work = looked.success.work.filter((item) => item.kind !== "cron");
                 return (
                   entry.steerHolds === 0 &&
@@ -1976,6 +2048,57 @@ export const ProtocolHostLive: Layer.Layer<
           delta: event.delta,
         });
       };
+      /**
+       * One event's projection, saved again with backoff (`PROJECTION_RETRY`) while it fails only
+       * because storage is away and the process is still hosted. A blip as a turn ended used to
+       * kill the output reader, and with it the process and its turn. Once the retries run out it
+       * fails as before: the reader ends and only this process ends, its turns settled by the
+       * runtime.error path, logged with the event that could not be saved.
+       */
+      const projectDurably = (
+        entry: HostedProcess,
+        event: AgentEvent,
+        position: ProviderEventPosition,
+      ): Effect.Effect<void> => {
+        const providerTurnId = providerTurnOf(event);
+        const about = {
+          processId: entry.process.id,
+          event: event._tag,
+          ...(providerTurnId === null ? {} : { providerTurnId }),
+        };
+        const stillHosted = () => hosted.get(entry.process.id) === entry;
+        return projectEvent(entry, event, position).pipe(
+          Effect.sandbox,
+          Effect.tapError((cause) =>
+            failedForStorage(cause) && stillHosted()
+              ? Effect.logWarning("protocol host: an agent event was not saved · retrying").pipe(
+                  Effect.annotateLogs({ ...about, failure: failureName(cause) }),
+                )
+              : Effect.void,
+          ),
+          Effect.retry({
+            schedule: PROJECTION_RETRY,
+            while: (cause) => failedForStorage(cause) && stillHosted(),
+          }),
+          Effect.catch((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            // Stopped or handed over meanwhile: whoever detached the process settles its turns.
+            if (failedForStorage(cause) && !stillHosted())
+              return Effect.logWarning(
+                "protocol host: an agent event was not saved before its process ended",
+              ).pipe(Effect.annotateLogs(about));
+            return Effect.logError(
+              failedForStorage(cause)
+                ? "protocol host: an agent event was not saved after its retries; its process ends"
+                : "protocol host: an agent event could not be saved, not for storage; its process ends",
+            ).pipe(
+              Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
+              Effect.andThen(Effect.failCause(cause)),
+            );
+          }),
+          Effect.orDie,
+        );
+      };
       // Each event is projected untraced: an agent reports many per turn, and a span each would
       // be one per token. The turn's own stages are spans of its trace (turn-trace.ts).
       const onEvent = (event: AgentEvent): Effect.Effect<void> =>
@@ -2003,8 +2126,7 @@ export const ProtocolHostLive: Layer.Layer<
         const entry = activeEntry;
         // Requests, completions and other lifecycle events cannot overtake their items.
         return itemPermit.withPermits(1)(
-          // Only an item write fails typed, and items take the `queueItem` path above.
-          drainItems(true).pipe(Effect.andThen(Effect.orDie(projectEvent(entry, event, position)))),
+          drainItems(true).pipe(Effect.andThen(projectDurably(entry, event, position))),
         );
       };
       // Only Claude replays its controls; Codex acknowledges a steer on the wire.
@@ -2109,7 +2231,7 @@ export const ProtocolHostLive: Layer.Layer<
         const buffered = pendingEvents.splice(0);
         yield* Effect.forEach(
           buffered,
-          ({ event, position }) => Effect.orDie(projectEvent(entry, event, position)),
+          ({ event, position }) => projectDurably(entry, event, position),
           { discard: true },
         );
       }
