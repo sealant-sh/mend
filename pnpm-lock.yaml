@@ -55,11 +55,11 @@ catalogs:
       specifier: ^1.2.12
       version: 1.3.1
     '@sealant/api-contracts':
-      specifier: npm:@sealant/api-contracts-next@0.40.0-next.987
-      version: 0.40.0-next.987
+      specifier: npm:@sealant/api-contracts-next@0.40.0-next.988
+      version: 0.40.0-next.988
     '@sealant/sdk':
-      specifier: npm:@sealant/sdk-next@0.40.0-next.987
-      version: 0.40.0-next.987
+      specifier: npm:@sealant/sdk-next@0.40.0-next.988
+      version: 0.40.0-next.988
     '@sentry/browser':
       specifier: 11.17.0
       version: 11.17.0
@@ -437,7 +437,7 @@ importers:
         version: link:../../tooling/typescript
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.0
@@ -1400,7 +1400,7 @@ importers:
         version: 2.2.0
       '@sealant/api-contracts':
         specifier: 'catalog:'
-        version: '@sealant/api-contracts-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/api-contracts-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -1449,7 +1449,7 @@ importers:
         version: link:../store
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -1507,7 +1507,7 @@ importers:
         version: link:../telemetry
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -1565,7 +1565,7 @@ importers:
         version: link:../store
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -1667,7 +1667,7 @@ importers:
         version: link:../telemetry
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -1728,7 +1728,7 @@ importers:
         version: link:../telemetry
       '@sealant/sdk':
         specifier: 'catalog:'
-        version: '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)'
+        version: '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)'
       effect:
         specifier: 'catalog:'
         version: 4.0.5
@@ -6015,14 +6015,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@sealant/api-contracts-next@0.40.0-next.987':
-    resolution: {integrity: sha512-4JcyjVhK0F6C/Abi+WkbB1Z3+bt47oIi4iZdrZ5kcQs5mDI514uGlDFZrwx59K7YW5K04LXeTFZL5e8r3gK7uA==}
+  '@sealant/api-contracts-next@0.40.0-next.988':
+    resolution: {integrity: sha512-f7Y658G+ZpVL1hbMp/hKHIpN7WgdBPwKgyU2H2A1VFv9NzxoLSfNhh97awqN4pyLUbQP3vr33TujqfO3lkbHCw==}
     engines: {node: '>=20'}
     peerDependencies:
       effect: ^4.0.5
 
-  '@sealant/sdk-next@0.40.0-next.987':
-    resolution: {integrity: sha512-Sat9msjgB5+Gt7BEJ/Uo0jVBwH0aqyXaBMq7ReDDApDNrNjh/9bgm/G1IEiVP4Ari8sVYOWLBIzbQchNFuLqkg==}
+  '@sealant/sdk-next@0.40.0-next.988':
+    resolution: {integrity: sha512-srB4znT697Si29eplms4BGhZ8N+Jexfc8aRuCOaPohlLZRhbdnYTjYw9Fp/RqbTUexMDgmrr4SEG7UqazDBsrg==}
     engines: {node: '>=20'}
     peerDependencies:
       effect: ^4.0.5
@@ -17742,13 +17742,13 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.62.2':
     optional: true
 
-  '@sealant/api-contracts-next@0.40.0-next.987(effect@4.0.5)':
+  '@sealant/api-contracts-next@0.40.0-next.988(effect@4.0.5)':
     dependencies:
       effect: 4.0.5
 
-  '@sealant/sdk-next@0.40.0-next.987(effect@4.0.5)':
+  '@sealant/sdk-next@0.40.0-next.988(effect@4.0.5)':
     dependencies:
-      '@sealant/api-contracts': '@sealant/api-contracts-next@0.40.0-next.987(effect@4.0.5)'
+      '@sealant/api-contracts': '@sealant/api-contracts-next@0.40.0-next.988(effect@4.0.5)'
       effect: 4.0.5
 
   '@secretlint/config-creator@10.2.2':
