@@ -1,4 +1,3 @@
-import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -6,6 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 
 import { followHeld } from "../src/hub/follow-live.ts";
+import { assert, describe, it } from "./support/effect-vitest.ts";
 
 describe("a watch's follow of a live conversation", () => {
   it.live("is let go when the follow dies, so the thread can be followed again", () =>

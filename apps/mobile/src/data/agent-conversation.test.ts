@@ -1,12 +1,12 @@
 import { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import { QueryClient } from "@tanstack/react-query";
 import { Schema } from "effect";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readConversation } from "@/data/agent-conversation";
 import { applyStreamed, conversationKey } from "@/data/conversation-stream";
-import type { Machine } from "@/data/machine";
-import { pairingKeyOf } from "@/data/pairing-key";
+import { openMachine } from "@/data/machine";
+import { requestUrl } from "@/test/fake-fetch";
 
 vi.mock("@react-native-async-storage/async-storage", async () => ({
   default: (await import("@/test/memory-storage")).storage,
@@ -39,34 +39,27 @@ const item = (seq: number, kind = "assistant-message") => ({
   updatedAt: at,
 });
 
-/** A machine whose items are `stored`, noting where each read of them started. */
+/** A paired machine whose items are `stored`, noting where each read of them started. */
 const machineWith = (stored: Array<ReturnType<typeof item>>) => {
   const readsAfter: Array<number> = [];
-  const refused = () => Promise.reject(new Error("only reads are made here"));
-  const machine: Machine = {
-    key: pairingKeyOf({ url: "https://a.example", token: "t" }),
-    connection: { url: "https://a.example", token: "t" },
-    read: <T>(route: string): Promise<T> => {
-      const url = new URL(route, "https://a.example");
-      let answer: unknown = [];
-      if (url.pathname.endsWith("/turns")) answer = [turn];
-      if (url.pathname.endsWith("/items")) {
-        const after = Number(url.searchParams.get("after"));
-        readsAfter.push(after);
-        answer = stored.filter((each) => each.seq > after);
-      }
-      // The fake answers what the real machine would; the caller parses it.
-      return Promise.resolve(answer as T);
-    },
-    write: refused,
-    writeNoContent: refused,
-    upload: () => ({ result: refused(), abort: () => undefined }),
-    subscribe: () => () => undefined,
-  };
+  vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    let answer: unknown = [];
+    if (url.pathname.endsWith("/turns")) answer = [turn];
+    if (url.pathname.endsWith("/items")) {
+      const after = Number(url.searchParams.get("after"));
+      readsAfter.push(after);
+      answer = stored.filter((each) => each.seq > after);
+    }
+    return Promise.resolve(new Response(JSON.stringify(answer)));
+  });
+  const { machine } = openMachine({ url: "https://a.example", token: "t" });
   return { machine, readsAfter };
 };
 
 describe("the phone's read of a conversation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("reads on from the last item a read took, not past an item only the stream brought", async () => {
     const stored = [item(1), item(2)];
     const { machine, readsAfter } = machineWith(stored);
