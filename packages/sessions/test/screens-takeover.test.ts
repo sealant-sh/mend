@@ -195,7 +195,12 @@ describe.skipIf(postgres.skip || !dockerReady)("the Screens service, against Tig
             _tag: "Paused",
             reason: "lease-lapsed",
           });
-          expect(keysDown()).toBe(0);
+          // The row reads Paused before the hand lets go of what the holder held, so the key is
+          // released on Xvnc a moment after the pause, not with it.
+          yield* eventually(
+            () => Effect.sync(() => keysDown() === 0),
+            "the key the holder held was never released",
+          );
           const paused = (yield* logOf(screen.id)).at(-1);
           expect(paused?.body).toEqual({ _tag: "Paused", reason: "lease-lapsed" });
           expect(paused?.frame).not.toBeNull();
