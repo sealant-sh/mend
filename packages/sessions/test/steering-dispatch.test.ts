@@ -1010,7 +1010,8 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         // Mend restarted over it: the process is taken over, not initialized again.
         yield* host.rehydrate({
           process: steered.processA,
-          pipe: pipeOf(alice.pipe),
+          // A current sealant: its ready frame says the journal holds nothing to replay.
+          pipe: pipeOf(alice.pipe, undefined, 0n),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: ALICE,
