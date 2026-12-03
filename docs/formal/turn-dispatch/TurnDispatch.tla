@@ -150,9 +150,13 @@ Bindable(t, id, replacing) ==
      \/ /\ status[t] = "running"
         /\ (ptid[t] = NoId \/ (replacing /= NoId /\ ptid[t] = replacing))
 
-\* completeTurn: WHERE providerTurnId = id. No status condition.
-Matches(id) == \E u \in Turns : ptid[u] = id
-CompleteTurn(id, st) == status' = [u \in Turns |-> IF ptid[u] = id THEN st ELSE status[u]]
+\* completeTurn: WHERE providerTurnId = id AND status IN ('queued', 'running') (SLNT-1478): a turn
+\* that already ended keeps its end. applyCompletion returns null for it, so settleCompletion goes
+\* on as for a completion no turn matches.
+Open(u) == status[u] \in {"queued", "running"}
+Matches(id) == \E u \in Turns : ptid[u] = id /\ Open(u)
+CompleteTurn(id, st) ==
+  status' = [u \in Turns |-> IF ptid[u] = id /\ Open(u) THEN st ELSE status[u]]
 
 Writing == pc \in {"ready", "out", "result"}
 

@@ -197,7 +197,13 @@ export const buildAgentConversation = <
         })),
       ...conversation.items
         .filter((item) => item.turnId === turn.id && item.kind !== "user-message")
-        .map((item) => ({ kind: "item" as const, at: item.createdAt, id: item.id, item })),
+        .map((item) => ({
+          kind: "item" as const,
+          at: item.createdAt,
+          id: item.id,
+          seq: item.seq,
+          item,
+        })),
       ...conversation.requests
         .filter((request) => request.turnId === turn.id)
         .map((request) => ({
@@ -207,9 +213,14 @@ export const buildAgentConversation = <
           request,
         })),
     ];
+    // Items written in one transaction share a time (history imported from a transcript):
+    // their cursor keeps the order they were written in, where their ids are random.
     const orderedChildren = sortedCopy(
       children,
-      (a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id),
+      (a, b) =>
+        a.at.localeCompare(b.at) ||
+        (a.kind === "item" && b.kind === "item" ? a.seq - b.seq : 0) ||
+        a.id.localeCompare(b.id),
     );
 
     for (const child of orderedChildren) {

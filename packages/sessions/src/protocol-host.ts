@@ -2,8 +2,10 @@ import {
   AgentProtocolError,
   AgentSelectionRequiresReplacementError,
   AntigravityAdapter,
+  capItemText,
   ClaudeAdapter,
   CodexAdapter,
+  ITEM_TEXT_LIMIT,
   type AgentAdapter,
   type AgentAdapterName,
   type AgentBackgroundWork,
@@ -16,8 +18,6 @@ import {
 import {
   AgentConversationRepo,
   AgentTurnNotFoundError,
-  ConversationStorageError,
-  isTransientStorageFailure,
   type AgentRequestAlreadyResolvedError,
   type AgentRequestNotFoundError,
   type DispatchClaim,
@@ -117,6 +117,8 @@ import {
   type TurnSteerKeyConflictError,
   type SteerTurnInput,
 } from "./protocol-steer.ts";
+import { openResumableAttachment, type PipeStatus } from "./resumable-attachment.ts";
+import { failedForStorage, retried } from "./storage-retry.ts";
 import { makeTurnTraces } from "./turn-trace.ts";
 
 /** A live protocol process or provider request cannot be addressed by this Mend process. */
@@ -296,6 +298,8 @@ export interface ProtocolPipe {
   ) => Effect.Effect<AttachedSession, SessionAttachError | SealantPlatformError, Scope.Scope>;
   /** Hang the session up: its process ends. A failure is logged, never raised. */
   readonly close: Effect.Effect<void>;
+  /** What sealant says of the session now; asked while the output cannot be attached. */
+  readonly status: Effect.Effect<PipeStatus>;
 }
 
 /** A platform `pipe` session in `workspaceId` as a `ProtocolPipe`, through the principal's client. */
@@ -315,6 +319,18 @@ export const protocolPipeOf = (
         ),
       ),
     ),
+  status: sealant.sessionStatus(workspaceId, sessionId).pipe(
+    Effect.map(
+      (session): PipeStatus =>
+        session.status === "exited" || session.status === "failed" ? "ended" : "running",
+    ),
+    // Only sealant's word that the session is gone is an end; an outage says nothing.
+    Effect.catch((error) =>
+      Effect.succeed<PipeStatus>(
+        error.status === 404 || error.status === 410 ? "ended" : "unknown",
+      ),
+    ),
+  ),
 });
 
 /** Options needed to initialize a protocol adapter after the pipe process starts. */
@@ -519,6 +535,14 @@ export const STREAMED_ITEM_WRITE_DELAY = Duration.millis(400);
  */
 export const REPLAY_QUIET = Duration.millis(300);
 
+/**
+ * How long a rehydrate waits for the attachment's first frame, which says where the replay ends
+ * (`replayTarget`), before it reads a silent attachment as an older sealant's idle session.
+ * sealant sends `ready` once it has read where its journal stands, which a cold or busy daemon
+ * can take a second or two to do.
+ */
+export const REPLAY_READY_WAIT = Duration.seconds(5);
+
 /** How often a rehydrate checks whether its replay is over. */
 const REPLAY_POLL = Duration.millis(50);
 
@@ -533,6 +557,14 @@ const aborted = (signal: AbortSignal): Effect.Effect<void> =>
     signal.addEventListener("abort", onAbort, { once: true });
     return Effect.sync(() => signal.removeEventListener("abort", onAbort));
   });
+
+/** An item's update with its text within `ITEM_TEXT_LIMIT`; any other event as it is. */
+const withItemTextCapped = (event: AgentEvent): AgentEvent =>
+  event._tag === "item.updated" &&
+  event.item.text !== null &&
+  event.item.text.length > ITEM_TEXT_LIMIT
+    ? { ...event, item: { ...event.item, text: capItemText(event.item.text) } }
+    : event;
 
 /** The live event for a turn's end, by how it ended. */
 const turnEnded = (processId: SessionProcessId, ended: TurnCompleted): ConversationLiveEvent => {
@@ -683,54 +715,6 @@ const protocolFailed = (operation: string, cause: unknown): ProtocolProcessError
 const SETTLED = "settled" as const;
 const AGAIN = "again" as const;
 const isSettled = (step: typeof SETTLED | typeof AGAIN): boolean => step === SETTLED;
-
-/**
- * Whether an attempt failed only because storage was away (a lost connection, a deadlock, a
- * timeout, a server restarting), so the same attempt can land later. A repo method that turns
- * its SQL errors into defects still carries the SQL error, so this reads defects too. Anything
- * else, a TypeError or a broken invariant, fails the same way every time.
- */
-export const failedForStorage = (cause: Cause.Cause<unknown>): boolean =>
-  cause.reasons.length > 0 &&
-  cause.reasons.every((reason) =>
-    Cause.isFailReason(reason)
-      ? reason.error instanceof ConversationStorageError || isTransientStorageFailure(reason.error)
-      : Cause.isDieReason(reason)
-        ? isTransientStorageFailure(reason.defect)
-        : true,
-  ) &&
-  !Cause.hasInterruptsOnly(cause);
-
-/**
- * Runs `attempt` again, a second apart, while it fails only because storage is away, so it
- * lands once storage answers. Any other failure would fail the same way on every pass: it is
- * logged as an error and returned at once, never retried.
- */
-const retried = <A>(
-  attempt: Effect.Effect<A>,
-  warning: string,
-  about: Readonly<Record<string, string>>,
-): Effect.Effect<A> =>
-  attempt.pipe(
-    Effect.sandbox,
-    Effect.tapError((cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.void
-        : failedForStorage(cause)
-          ? Effect.logWarning(warning).pipe(
-              Effect.annotateLogs({ ...about, failure: failureName(cause) }),
-            )
-          : Effect.logError(`${warning} · not retried: it is not a storage failure`).pipe(
-              Effect.annotateLogs({
-                ...about,
-                failure: failureName(cause),
-                cause: Cause.pretty(cause),
-              }),
-            ),
-    ),
-    Effect.retry({ schedule: Schedule.spaced("1 second"), while: failedForStorage }),
-    Effect.catch(Effect.failCause),
-  );
 
 /**
  * How often a projected agent event is saved again while storage is away: soon at first, then
@@ -1372,6 +1356,13 @@ export const ProtocolHostLive: Layer.Layer<
         handingOver.set(entry.process.sessionId, entry.process.id);
         /** The hand-over's one deadline for an agent that does not say what it runs. */
         const unreported: UnreportedClock = { since: null };
+        // Read until storage answers: a read lost to a storage blip used to end the hand-over's
+        // fiber with `handingOverTo` still set, and the conversation's queue held for good.
+        const waitingTurn = retried(
+          Effect.suspend(() => conversations.byTurnId(turn.id)),
+          "protocol host: a hand-over's waiting turn was not read · retrying",
+          { processId: entry.process.id, turnId: turn.id },
+        );
         /**
          * The waiting turn still waits for this sender: queued, and its decision still a hand-over
          * to them. Withdrawn, cancelled (control turned off, the sender removed), or decided
@@ -1379,7 +1370,7 @@ export const ProtocolHostLive: Layer.Layer<
          * them (review of mend#572, P2-1).
          */
         const stillWanted = Effect.gen(function* () {
-          const now = yield* conversations.byTurnId(turn.id);
+          const now = yield* waitingTurn;
           if (now === null || now.status !== "queued") return false;
           if (replacingSelection) return true;
           const decision = yield* steering.decide(now);
@@ -1402,7 +1393,7 @@ export const ProtocolHostLive: Layer.Layer<
               handingOver.delete(entry.process.sessionId);
             }
             yield* steering.waiting(null);
-            const waiting = yield* conversations.byTurnId(turn.id);
+            const waiting = yield* waitingTurn;
             if (waiting !== null && waiting.status === "queued")
               yield* failTurnAndReport(entry, turn.id, words);
             if (hosted.get(entry.process.id) === entry) yield* dispatchNext(entry);
@@ -1506,6 +1497,27 @@ export const ProtocolHostLive: Layer.Layer<
             Effect.catchCause((cause) =>
               Effect.logError("protocol host: a hand-over ended unexpectedly").pipe(
                 Effect.annotateLogs({ processId: entry.process.id, cause: String(cause) }),
+                // Whatever ended it, the queue goes on here: a hand-over that is gone holds no turn.
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    if (entry.handingOverTo !== sender) return Effect.void;
+                    entry.handingOverTo = null;
+                    if (handingOver.get(entry.process.sessionId) === entry.process.id)
+                      handingOver.delete(entry.process.sessionId);
+                    return steering
+                      .waiting(null)
+                      .pipe(
+                        Effect.andThen(
+                          Effect.suspend(() =>
+                            hosted.get(entry.process.id) === entry && !entry.stopping
+                              ? dispatchNext(entry)
+                              : Effect.void,
+                          ),
+                        ),
+                      );
+                  }),
+                ),
+                Effect.catchCause(() => Effect.void),
               ),
             ),
           ),
@@ -1795,21 +1807,27 @@ export const ProtocolHostLive: Layer.Layer<
       // partial replay would rebuild an item from its tail alone. Replaying everything is
       // idempotent — upsertItem skips positions at or below what a row already carries — and
       // rebuilds the accumulation state exactly. One socket carries stdin and stdout both ways;
-      // a cut reopens it from the next sequence, so each output record arrives once, in order.
-      // Opened under a span of its own, a trace linked to the launch, it never keeps the launch's
-      // trace open: sealant serves the attachment under the span current when it opens
-      // (SLNT-1393).
-      const attached = yield* currentOrigin.pipe(
-        Effect.flatMap((origin) =>
-          input.pipe.attach(0n).pipe(
+      // a cut reopens it from the next sequence, so each output record arrives once, in order,
+      // and an attachment that fails (a reader behind a long replay, sealant away for longer
+      // than the SDK reconnects) is opened again from the next record (`resumable-attachment`).
+      // Each is opened under a span of its own, a trace linked to the launch, so it never keeps
+      // the launch's trace open: sealant serves the attachment under the span current when it
+      // opens (SLNT-1393).
+      const origin = yield* currentOrigin;
+      const attached = yield* openResumableAttachment({
+        scope: processScope,
+        open: (fromSequence) =>
+          input.pipe.attach(fromSequence).pipe(
             inOwnTrace("mend.session.open_output", {
               origin,
               attributes: { "mend.session_id": input.process.sessionId },
             }),
             traced,
           ),
-        ),
-        Scope.provide(processScope),
+        status: input.pipe.status,
+        stopped: () => abort.signal.aborted || activeEntry?.stopping === true,
+        about: { processId: input.process.id, sessionId: input.process.sessionId },
+      }).pipe(
         Effect.onError(() => release),
         Effect.mapError((cause) => protocolFailed("attach", cause)),
       );
@@ -1897,8 +1915,12 @@ export const ProtocolHostLive: Layer.Layer<
             ),
           ),
         output: output.pipe(Stream.mapError((cause) => transportError("transport.output", cause))),
+        // While a rehydrate replays, what each record rebuilt is written before the next: the
+        // replay's own writes are skipped by position, so they are cheap. Once the replay is over
+        // items are written on their own schedule (`queueItem`); a write of every streaming
+        // item's whole text on every record grew with the square of a long reply (SLNT-1478).
         acknowledgeOutput: () =>
-          (rehydrateInput === null ? Effect.void : flushItems).pipe(
+          Effect.suspend(() => (replaying ? flushItems : Effect.void)).pipe(
             Effect.andThen(
               Effect.sync(() => {
                 acknowledgedSequence = currentOutputSequence;
@@ -2069,6 +2091,10 @@ export const ProtocolHostLive: Layer.Layer<
         const offset = textLengths.get(event.providerItemId) ?? 0;
         textLengths.set(event.providerItemId, offset + event.delta.length);
         grown.add(event.providerItemId);
+        // Past the limit the adapter keeps the item's start and its latest end, not every
+        // character: a delta would land on text a watcher does not hold. The item's next write
+        // brings the text as kept.
+        if (offset + event.delta.length > ITEM_TEXT_LIMIT) return Effect.void;
         return live({
           type: "item.delta",
           processId: input.process.id,
@@ -2133,7 +2159,9 @@ export const ProtocolHostLive: Layer.Layer<
       // be one per token. The turn's own stages are spans of its trace (turn-trace.ts).
       const onEvent = (event: AgentEvent): Effect.Effect<void> =>
         projectUntraced(event).pipe(untraced);
-      const projectUntraced = (event: AgentEvent): Effect.Effect<void> => {
+      const projectUntraced = (reported: AgentEvent): Effect.Effect<void> => {
+        // Whatever an adapter reports, no item is stored or sent whole past the limit.
+        const event = withItemTextCapped(reported);
         const position = {
           outputSequence: currentOutputSequence,
           eventIndex: currentEventIndex,
@@ -2283,10 +2311,14 @@ export const ProtocolHostLive: Layer.Layer<
       const stillHosted = () => hosted.get(input.process.id) === entry;
       yield* forkSealantBackground(
         Effect.gen(function* () {
-          // A sealant older than 0.40.0-next.987 sends no boundary, so an idle session's
-          // `replayTarget` never settles: bounded, and the replay ends once the output is quiet.
+          // `replayTarget` settles with the first frame: the boundary, or none once output came
+          // first (an older sealant). Only a sealant older than 0.40.0-next.987 attached to an
+          // idle session sends no frame at all, and then the replay ends once the output is
+          // quiet, after `REPLAY_READY_WAIT`. A current sealant whose `ready` is slow (a cold
+          // journal) still sets the exact boundary: the quiet rule alone released the turns
+          // before the replay had begun (SLNT-1478).
           const end = Option.flatten(
-            yield* attached.replayTarget.pipe(Effect.timeoutOption(REPLAY_QUIET)),
+            yield* attached.replayTarget.pipe(Effect.timeoutOption(REPLAY_READY_WAIT)),
           );
           const replayOver = (now: number) =>
             waitingSince !== null &&
@@ -2357,7 +2389,11 @@ export const ProtocolHostLive: Layer.Layer<
       );
       // A response caught mid-delivery reads `sending` forever; make it answerable again.
       yield* conversations.resetSendingResponses(input.process.id);
-      yield* conversations.recoverSendingSteers(input.process.id);
+      yield* retried(
+        Effect.suspend(() => conversations.recoverSendingSteers(input.process.id)),
+        "protocol host: a rehydrate's steers caught mid-send were not recovered · retrying",
+        { processId: input.process.id },
+      );
       yield* attachInternal(input, {
         replayProviderTurnIds,
         resolvedProviderRequestIds,

@@ -332,8 +332,15 @@ export class SessionsRepo extends Context.Service<
     readonly viewById: (id: SessionId) => Effect.Effect<Session, SessionNotFoundError>;
     /** `listForProject` as the API's project view reads it: with each executor's live people. */
     readonly listForProjectView: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Session>>;
-    /** Sessions to re-attach to after a crash/restart. */
-    readonly listUnsettled: () => Effect.Effect<ReadonlyArray<Session>>;
+    /**
+     * Sessions that have not settled, oldest first, without those still `starting`: a launch in
+     * flight in this engine owns its own row. The boot pass, which runs before any launch here,
+     * asks for them too (`startingIncluded`): a launch a restart cut short has no fiber left to
+     * end it, and its row would read `starting` for good (SLNT-1478).
+     */
+    readonly listUnsettled: (options?: {
+      readonly startingIncluded?: boolean;
+    }) => Effect.Effect<ReadonlyArray<Session>>;
     /** One account's sessions that have not settled, starting ones included: what removal stops. */
     readonly listUnsettledForOwner: (userId: string) => Effect.Effect<ReadonlyArray<Session>>;
     /**
@@ -1171,7 +1178,9 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
         return toSessionView(row);
       });
 
-      const listUnsettled = Effect.fnUntraced(function* () {
+      const listUnsettled = Effect.fnUntraced(function* (options?: {
+        readonly startingIncluded?: boolean;
+      }) {
         const rows = yield* db
           .select()
           .from(agentSessions)
@@ -1179,7 +1188,7 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
             and(
               listedSession,
               isNull(agentSessions.settledAt),
-              ne(agentSessions.status, "starting"),
+              options?.startingIncluded === true ? undefined : ne(agentSessions.status, "starting"),
             ),
           )
           .orderBy(asc(agentSessions.createdAt))

@@ -25,6 +25,7 @@ import {
 } from "./codex-steer.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { inputQuestionsOf } from "./input-questions.ts";
+import { capItemText } from "./item-text.ts";
 import { makeCodexMcpApps } from "./mcp-apps.ts";
 import { compactMendPageCall } from "./mend-page-call.ts";
 import { compactMendProofCall } from "./mend-proof-call.ts";
@@ -456,7 +457,7 @@ export const CodexAdapter: AgentAdapter = {
                 text: delta,
                 data: null,
               }
-            : { ...previous, text: `${previous.text ?? ""}${delta}` };
+            : { ...previous, text: capItemText(`${previous.text ?? ""}${delta}`) };
         return publish({
           _tag: "content.delta",
           providerItemId,

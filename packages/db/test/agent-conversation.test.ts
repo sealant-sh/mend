@@ -992,13 +992,11 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
     );
   });
 
-  it("completes an ended turn again on a replayed or late completion, keeping its usage", async () => {
+  it("ends a running turn once, and a completion read again leaves the ended turn as it was", async () => {
     await withConversation(
       Effect.gen(function* () {
         const repo = yield* AgentConversationRepo;
         const { session, turn } = yield* runningTurn;
-        const stopped = yield* repo.completeTurn("native", session, "interrupted", null, "stopped");
-        expect(stopped?.status).toBe("interrupted");
         const usage = {
           inputTokens: 12,
           outputTokens: 3,
@@ -1006,10 +1004,20 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           totalTokens: 15,
           contextWindow: null,
         };
-        const late = yield* repo.completeTurn("native", session, "completed", usage, null);
-        expect(late).toMatchObject({ id: turn.id, status: "completed", usage, error: null });
-        const replayed = yield* repo.completeTurn("native", session, "completed", usage, null);
-        expect(replayed).toMatchObject({ id: turn.id, status: "completed", usage });
+        const ended = yield* repo.completeTurn("native", session, "completed", usage, null);
+        expect(ended).toMatchObject({ id: turn.id, status: "completed", usage, error: null });
+        const endedAt = (yield* repo.byTurnId(turn.id))?.endedAt;
+        expect(endedAt).toBeInstanceOf(Date);
+        yield* Effect.sleep("20 millis");
+        // A restart's replay reads the same `turn.completed`, or a late one says otherwise.
+        expect(yield* repo.completeTurn("native", session, "completed", null, null)).toBeNull();
+        expect(yield* repo.completeTurn("native", session, "failed", null, "late")).toBeNull();
+        expect(yield* repo.byTurnId(turn.id)).toMatchObject({
+          status: "completed",
+          usage,
+          error: null,
+          endedAt,
+        });
       }),
     );
   });

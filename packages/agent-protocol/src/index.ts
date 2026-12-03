@@ -4,6 +4,7 @@ export * from "./claude-command.ts";
 export * from "./claude-wire.ts";
 export * from "./claude.ts";
 export * from "./codex.ts";
+export * from "./item-text.ts";
 export * from "./ndjson.ts";
 export * from "./types.ts";
 export * from "./mcp-apps.ts";

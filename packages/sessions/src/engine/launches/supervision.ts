@@ -16,11 +16,12 @@ import {
   type PlatformRun,
 } from "@mend/sealant";
 import { inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Effect, Stream } from "effect";
+import { Cause, Effect, Stream } from "effect";
 
 import { isOutputEntry } from "../../agent-start.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
+import { failedForStorage } from "../../storage-retry.ts";
 import { CaptureEvidence } from "../capture.ts";
 import { runIsGone, SUPERVISE_RETRY, CaptureDrains } from "../drains.ts";
 import { Executors } from "../executors.ts";
@@ -247,6 +248,19 @@ export const makeSupervision = Effect.gen(function* () {
         failRun(sessionId, sealantRunId, error.message),
       ),
       Effect.catchTag("SessionNotFoundError", () => Effect.void),
+      // A write storage did not take (a Postgres restart, a failover) is no end of the run: the
+      // supervisor starts again from the place the record last saved once storage answers. It
+      // used to fail a healthy session's run as "supervision died" (SLNT-1478).
+      Effect.sandbox,
+      Effect.tapError((cause) =>
+        failedForStorage(cause)
+          ? Effect.logWarning("session engine: supervision lost storage; following again").pipe(
+              Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
+            )
+          : Effect.void,
+      ),
+      Effect.retry({ while: failedForStorage, schedule: SUPERVISE_RETRY }),
+      Effect.catch(Effect.failCause),
       Effect.catchDefect((defect) =>
         failRun(sessionId, sealantRunId, `supervision died: ${String(defect)}`),
       ),
