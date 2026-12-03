@@ -1141,6 +1141,31 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   `apps/web/src/lib/session-composer.ts`, `apps/web/src/lib/conversation-rows.ts`,
   `apps/web/src/components/session/conversation-tile.tsx`
 
+### start-session.stop-queued
+
+- **Map:** start-session.md `session-page`
+- **Needs:** Boat; real turn (codex); web; the project `verify-fixture`
+- **Do:** `pnpm verify drive web --box --recipe stop-queued-box`. It starts a Codex session in
+  `verify-fixture`; while its second turn runs `sleep 60` it queues a message behind it and stops
+  that message through the API (`POST /api/turns/<id>/interrupt`, as the t3 gateway's and the
+  phone's Stop on a queued message send it); it stops a `sleep 600` turn with `Stop turn` and sends
+  one more message; it runs `mend server restart` with the session idle and sends one more; then, on
+  Settings > Devices, it takes the tab offline for 20 seconds while a second browser makes an access
+  key, and revokes it after.
+- **See:** the queued message's turn reads `cancelled` (the recipe's notes list every turn), and the
+  conversation says `The turn was withdrawn.` under it; no turn ever starts for it, and turn 2
+  carries on to its reply `slept` without being stopped (SLNT-1021: a Stop that lost a race with
+  dispatch let the stopped message run); `Stop turn` stops turn 3
+  (`Stopped after <duration> <n> steps`) and the next message is answered; after the restart the
+  next message starts its turn within seconds and is answered; the access key made while the tab was
+  offline shows within a few seconds of the tab coming back online, with no reload (SLNT-1493:
+  before, up to the stream's 60-second idle timeout).
+- **Mode:** `scripted` (recipes/stop-queued-box.mjs)
+- **Box-only:** `boat`, `real-agent-turn`
+- **Areas:** `packages/sessions/src/protocol-host.ts`,
+  `packages/db/src/repos/agent-conversation.ts`, `apps/web/src/lib/workbench-events.ts`,
+  `apps/api/src/routes/conversation-stream.ts`
+
 ### start-session.restart-idle-conversation
 
 - **Map:** server.md `server-lifecycle`; start-session.md `session-page`
