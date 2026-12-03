@@ -349,7 +349,12 @@
 # settling it. No hot-pool, claim, retire, drain, discard or stop call is added, removed or
 # reordered, so no action changes. Full tlx run at dd42ed77f3: every row as expected (`code`
 # 129,386,795 states, 463 s on eight workers under a load average near 80).
-sync dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2
+# a0b730ee4a6949b3cb44069b54ef55405a9f90ee (SLNT-1485): run supervision waits on its run with no
+# timeout (`waitRun` took a 30-minute bound, so a run past it restarted supervision through its
+# retry). No hot-pool, claim, retire, drain, discard, stop or session-process call is added,
+# removed or reordered, so no action changes. Full tlx run at a0b730ee4: every row as expected
+# (`code` 129,386,795 states, 148 s).
+sync a0b730ee4a6949b3cb44069b54ef55405a9f90ee
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
