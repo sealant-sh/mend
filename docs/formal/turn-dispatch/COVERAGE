@@ -230,7 +230,21 @@
 # the ready frame before the quiet rule (replay still gates DClaim); hand-over and steer-recovery
 # reads are retried while storage is away. Full tlx run of the guarded model, 8 workers: every
 # verdict as expected, fix-sketch-slnt-466 at 53,248,336 distinct states (counts pinned in check.sh).
-sync dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2
+# 7b1b4b66e93633c2ffe770652fed247b9700c3d9 (SLNT-1493): two findings fixed in the code and the model. interruptTurn's first
+# statement is cancelQueuedTurn (WHERE status = 'queued' RETURNING); only a cancel that matched
+# nothing reads the row (byTurnId) and acts on it, so SRead cancels a queued turn in one step
+# (the old fix sketch; mutant stop-read-then-cancel puts the read first again). A Stop that reads
+# the turn claimed and unbound marks the dispatch (stopOnceBound) instead of interrupting Codex's
+# current turn: finishSend sends the interrupt once the turn is bound (SAct, later, a schedule the
+# model has), and a putBack of the marked turn cancels it with cancelQueuedTurn (the Stop's
+# cancel again, outside the one-Stop bound; it ends only a turn nothing was written for). submitTurn's
+# correlation requeue leaves a turn failed TURN_DELIVERY_UNCONFIRMED as it is: the model's new status
+# `unconfirmed` (DSettle's uncertain branch, Restart) is not one Retry requeues (mutant
+# retry-unconfirmed requeues it). rehydrate retries its reads and writes before the attach while
+# storage is away, which changes no step. Full tlx run at 7b1b4b66e9, 12 workers: every row as
+# expected, code-at-most-once and code-stopped-never-starts holding at 4,659,579 distinct states,
+# the largest; counts pinned in check.sh.
+sync 7b1b4b66e93633c2ffe770652fed247b9700c3d9
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

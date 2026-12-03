@@ -23,8 +23,8 @@ finding, kept on purpose (README, "Why it stays pinned").
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat 7b1b4b66e9 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff 7b1b4b66e9 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
@@ -132,8 +132,10 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `StopDetach`, `StopCancel`           | the session Stop in `engine/launches/stop.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                     |
 | `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id: status `unconfirmed`) and the adapter's `options.rehydrate`                                                                                                       |
 
-**Sync commit: `dd42ed77f3`** (2026-12-03, SLNT-1478: `completeTurn` ends only an open turn; full
-tlx run, every row as expected; `COVERAGE` records each move since). Before it `5e97ae3e2e`
+**Sync commit: `7b1b4b66e9`** (2026-12-03, SLNT-1493: Stop's cancel is one statement and a retry
+never requeues an unconfirmed turn, so SLNT-1021 and SLNT-1022 hold; full tlx run, every row as
+expected). Before it `dd42ed77f3` (2026-12-03, SLNT-1478: `completeTurn` ends only an open turn;
+full tlx run, every row as expected; `COVERAGE` records each move since). Before it `5e97ae3e2e`
 (2026-11-21, SLNT-1237: the start and its waiting turns; full tlx run at its first commit,
 `4681d853dc`, every row as expected). Before it `6c5c39774e` (2026-11-16, SLNT-895). Written at
 `163a84a967` for SLNT-1017. The model was confirmed to describe the recorded code at this commit by
