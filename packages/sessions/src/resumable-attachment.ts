@@ -43,10 +43,14 @@ export interface ResumableAttachment {
   readonly replayTarget: Effect.Effect<Option.Option<bigint>>;
 }
 
-/** An attach failure no later attach can change: a revoked credential, or one sealant refused. */
+/**
+ * An attach failure no later attach can change: a revoked credential, or one sealant refused. The
+ * SDK names a revoked credential `revoked`; a first socket closed 1008 before it opened is the
+ * same refusal, named `initial-connect`.
+ */
 const permanent = (error: SessionAttachError | SealantPlatformError): boolean =>
   error._tag === "SessionAttachError"
-    ? error.closeCode === POLICY_VIOLATION
+    ? error.reason === "revoked" || error.closeCode === POLICY_VIOLATION
     : error.status === 401 || error.status === 403;
 
 const reattachDelay = (attempt: number): Effect.Effect<Duration.Duration> =>

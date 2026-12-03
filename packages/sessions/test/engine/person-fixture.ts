@@ -247,7 +247,8 @@ export const workspacesPerOwner = (
           guarded("startHarness", ofWorkspace(workspaceId), () =>
             client.startHarness(workspaceId, harness, prompt, options),
           ),
-        waitRun: (runId) => guarded("waitRun", ofRun(runId), () => client.waitRun(runId)),
+        waitRun: (runId, options) =>
+          guarded("waitRun", ofRun(runId), () => client.waitRun(runId, options)),
         openSession: (workspaceId, argv, options) =>
           guarded("openSession", ofWorkspace(workspaceId), () =>
             client.openSession(workspaceId, argv, options).pipe(

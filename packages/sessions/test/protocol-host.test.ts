@@ -1654,6 +1654,15 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       }),
       {},
     ],
+    [
+      "the SDK says the attachment's credential was revoked",
+      new SessionAttachError({
+        sessionId: "sealant-session-1",
+        message: "its credential no longer admits it",
+        reason: "revoked",
+      }),
+      {},
+    ],
   ] as const) {
     it.effect(`ends the process, and its running turn, when ${label}`, () => {
       const world = makeConversationWorld();

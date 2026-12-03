@@ -81,7 +81,21 @@ import {
   Workspaces,
   type WorkspacesShape,
 } from "@sealant/sdk/effect";
-import { Clock, type Config, Effect, Fiber, Layer, Option, Redacted, Scope, Stream } from "effect";
+import {
+  Clock,
+  type Config,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+  SchemaAST,
+  Scope,
+  Stream,
+} from "effect";
 import * as Context from "effect/Context";
 
 import { ConnectedAccount, type ConnectAccountInput } from "./accounts.ts";
@@ -628,6 +642,15 @@ export interface PlatformRun {
   readonly errorMessage: string | null;
 }
 
+/** How long `waitRun` waits for the run to end. */
+export interface WaitRunOptions {
+  /**
+   * Fails `run_wait_timeout` once this passes with the run still going; 30 minutes when left out.
+   * `Duration.infinity` waits for as long as the run goes: a session's agent runs for hours.
+   */
+  readonly timeout?: Duration.Duration;
+}
+
 /**
  * One command's answer (`exec`): its exit code (-1 when its exit was not seen), its whole stdout and
  * stderr, and the run it was recorded in. A nonzero exit is data, not a failure.
@@ -777,7 +800,10 @@ export interface SealantClientShape {
     options?: RunOptions,
   ) => Effect.Effect<PlatformRun, SealantPlatformError>;
   /** Waits until the run is completed, failed or cancelled (`Runs.wait`), woken by its events. */
-  readonly waitRun: (runId: string) => Effect.Effect<PlatformRun, SealantPlatformError>;
+  readonly waitRun: (
+    runId: string,
+    options?: WaitRunOptions,
+  ) => Effect.Effect<PlatformRun, SealantPlatformError>;
   /** Open an interactive PTY or pipe session in a workspace — a durable platform resource. */
   readonly openSession: (
     workspaceId: string,
@@ -1325,12 +1351,15 @@ const makeClient = (
     asOwner(() => Effect.flatMap(Runs, (runs) => runs.get(runId))).pipe(Effect.map(toPlatformRun)),
   );
 
-  // The facade's own `run.wait()` gives up after 30 minutes; so does this.
-  const waitRun = Effect.fn("SealantClient.waitRun")((runId: string) =>
-    asOwner(() => Effect.flatMap(Runs, (runs) => runs.wait(runId, { timeout: "30 minutes" }))).pipe(
-      Effect.map(toPlatformRun),
-    ),
-  );
+  // 30 minutes unless the caller says, as the facade's `run.wait()`; an infinite timeout is none.
+  const waitRun = Effect.fn("SealantClient.waitRun")((runId: string, options?: WaitRunOptions) => {
+    const timeout = options?.timeout ?? Duration.minutes(30);
+    return asOwner(() =>
+      Effect.flatMap(Runs, (runs) =>
+        runs.wait(runId, Duration.isFinite(timeout) ? { timeout } : {}),
+      ),
+    ).pipe(Effect.map(toPlatformRun));
+  });
 
   // No idempotency on this path: the wire op carries no idempotency header — callers dedupe
   // upstream (Mend routes each comment exactly once).
@@ -2556,7 +2585,7 @@ export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients
         via((c) => c.runHarness(workspaceId, harness, prompt, options)),
       startHarness: (workspaceId, harness, prompt, options) =>
         via((c) => c.startHarness(workspaceId, harness, prompt, options)),
-      waitRun: (runId) => via((c) => c.waitRun(runId)),
+      waitRun: (runId, options) => via((c) => c.waitRun(runId, options)),
       openSession: (workspaceId, argv, options) =>
         via((c) => c.openSession(workspaceId, argv, options)),
       forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
@@ -2715,11 +2744,25 @@ export const imageBuildFailure = (error: SealantPlatformError): SealantPlatformE
       });
 };
 
+const resolveHttpApiStatus = SchemaAST.resolveAt<unknown>("httpApiStatus");
+
+/**
+ * The HTTP status sealant answered a contract error with. The Effect SDK fails with the contract's
+ * own errors, which carry their status on their class (`httpApiStatus`), not on the instance, so
+ * without this a run sealant no longer knows read as no answer at all (`runIsGone`).
+ */
+const contractStatusOf = (cause: unknown): number | null => {
+  const errorClass = Predicate.isObject(cause) ? cause.constructor : undefined;
+  if (!Schema.isSchema(errorClass)) return null;
+  const status = resolveHttpApiStatus(errorClass.ast);
+  return typeof status === "number" ? status : null;
+};
+
 export const toPlatformError = (cause: unknown) => {
   const provider = cause instanceof SealantApiError ? cause.provider : undefined;
   return new SealantPlatformError({
     code: platformErrorCode(cause),
-    status: cause instanceof SealantApiError ? (cause.status ?? null) : null,
+    status: cause instanceof SealantApiError ? (cause.status ?? null) : contractStatusOf(cause),
     message: cause instanceof Error ? cause.message : String(cause),
     ...(provider === undefined ? {} : { provider }),
     ...(cause instanceof SealantBoatError ? { boat: boatFailureOf(cause.boat) } : {}),
