@@ -25,6 +25,7 @@
 // the run before it would leave the next run's token expiring at least 6 hours into that run.
 import { createDecipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,26 +35,36 @@ const box = join(
 );
 const [dump = join(box, "world.sql"), identity = join(box, "identity.env")] = process.argv.slice(2);
 
-let lines;
+// The dump is read a line at a time, and only up to the end of connected_accounts: the whole file
+// passed 512 MiB on 3 Dec 2026, past the longest string Node makes (SLNT-1487).
 let key;
+let columns;
+const rows = [];
 try {
-  lines = readFileSync(dump, "utf8").split("\n");
   const raw = readFileSync(identity, "utf8").match(/^SEALANT_CREDENTIALS_KEY=(.*)$/m)?.[1] ?? "";
   key = Buffer.from(raw.trim().replace(/^['"]|['"]$/g, ""), "base64");
+  const file = await open(dump);
+  try {
+    for await (const line of file.readLines()) {
+      if (columns === undefined) {
+        if (line.startsWith("COPY public.connected_accounts "))
+          columns = line.slice(line.indexOf("(") + 1, line.indexOf(")")).split(", ");
+      } else if (line === "\\.") break;
+      else rows.push(line);
+    }
+  } finally {
+    await file.close();
+  }
 } catch (error) {
   console.error(`logins.mjs: ${error.message}`);
   process.exit(2);
 }
-const header = lines.findIndex((line) => line.startsWith("COPY public.connected_accounts "));
-if (header < 0 || key.length !== 32) {
+if (columns === undefined || key.length !== 32) {
   console.error("logins.mjs: no connected_accounts in the dump, or no credentials key");
   process.exit(2);
 }
-const columns = lines[header]
-  .slice(lines[header].indexOf("(") + 1, lines[header].indexOf(")"))
-  .split(", ");
 
-const open = (sealed) => {
+const unseal = (sealed) => {
   const [, , iv, tag, body] = sealed.split(".");
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
   decipher.setAuthTag(Buffer.from(tag, "base64url"));
@@ -83,14 +94,13 @@ const refreshRun = (expires) => {
 const hours = (ms) =>
   Number.isFinite(ms) ? `${Math.round((ms - Date.now()) / 360_000) / 10} h` : "?";
 
-for (const line of lines.slice(header + 1)) {
-  if (line === "\\.") break;
+for (const line of rows) {
   const row = Object.fromEntries(line.split("\t").map((value, n) => [columns[n], value]));
   if (row.archived_at !== "\\N" || !["auth-json", "credentials-json"].includes(row.kind)) continue;
   let expires = Number.NaN;
   let refreshed = Number.NaN;
   try {
-    const payload = open(row.encrypted_payload);
+    const payload = unseal(row.encrypted_payload);
     if (row.kind === "auth-json") {
       const auth = JSON.parse(payload.authJson);
       expires = (claims(auth.tokens?.access_token).exp ?? Number.NaN) * 1000;
