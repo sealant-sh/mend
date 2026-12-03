@@ -808,6 +808,53 @@ const attachCodexOn = (host: ProtocolHost["Service"], pipe: ProtocolPipe) =>
 const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
   attachCodexOn(host, pipeOf(pipe));
 
+/**
+ * The peer's pipe whose first attachment fails with `failure` once `cut` is done. Each later
+ * attach succeeds, or, with `refused`, fails as sealant refusing it would.
+ */
+/** Real time for the host's fibers and the reconnect between steps of the test clock. */
+const realPause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+const cutPipe = (
+  peer: ReturnType<typeof makePipe>,
+  failure: SessionAttachError,
+  options: { readonly refused?: boolean; readonly status?: Effect.Effect<PipeStatus> } = {},
+) => {
+  const cut = Deferred.makeUnsafe<void>();
+  const attachments: PipeAttachments = { opened: 0, released: 0, from: [] };
+  const hungUp = { count: 0 };
+  const base = pipeOf(peer.pipe, attachments, undefined, options.status);
+  const pipe: ProtocolPipe = {
+    ...base,
+    close: Effect.sync(() => {
+      hungUp.count += 1;
+    }),
+    attach: (from) =>
+      Effect.suspend(() =>
+        attachments.opened === 0
+          ? Effect.map(base.attach(from), (attached) => ({
+              ...attached,
+              output: attached.output.pipe(
+                Stream.merge(
+                  Stream.fromEffect(Deferred.await(cut)).pipe(
+                    Stream.flatMap(() => Stream.fail(failure)),
+                  ),
+                ),
+              ),
+            }))
+          : options.refused === true
+            ? Effect.fail(
+                new SessionAttachError({
+                  sessionId: peer.pipe.id,
+                  message: `Could not attach to session ${peer.pipe.id}.`,
+                }),
+              )
+            : base.attach(from),
+      ),
+  };
+  return { pipe, cut, attachments, hungUp };
+};
+
 const autonomousStarted = {
   method: "turn/started",
   params: { threadId: "thread-1", turn: { id: "autonomous" } },
@@ -1545,53 +1592,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
-
-  /**
-   * The peer's pipe whose first attachment fails with `failure` once `cut` is done. Each later
-   * attach succeeds, or, with `refused`, fails as sealant refusing it would.
-   */
-  /** Real time for the host's fibers and the reconnect between steps of the test clock. */
-  const realPause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-
-  const cutPipe = (
-    peer: ReturnType<typeof makePipe>,
-    failure: SessionAttachError,
-    options: { readonly refused?: boolean; readonly status?: Effect.Effect<PipeStatus> } = {},
-  ) => {
-    const cut = Deferred.makeUnsafe<void>();
-    const attachments: PipeAttachments = { opened: 0, released: 0, from: [] };
-    const hungUp = { count: 0 };
-    const base = pipeOf(peer.pipe, attachments, undefined, options.status);
-    const pipe: ProtocolPipe = {
-      ...base,
-      close: Effect.sync(() => {
-        hungUp.count += 1;
-      }),
-      attach: (from) =>
-        Effect.suspend(() =>
-          attachments.opened === 0
-            ? Effect.map(base.attach(from), (attached) => ({
-                ...attached,
-                output: attached.output.pipe(
-                  Stream.merge(
-                    Stream.fromEffect(Deferred.await(cut)).pipe(
-                      Stream.flatMap(() => Stream.fail(failure)),
-                    ),
-                  ),
-                ),
-              }))
-            : options.refused === true
-              ? Effect.fail(
-                  new SessionAttachError({
-                    sessionId: peer.pipe.id,
-                    message: `Could not attach to session ${peer.pipe.id}.`,
-                  }),
-                )
-              : base.attach(from),
-        ),
-    };
-    return { pipe, cut, attachments, hungUp };
-  };
 
   // SLNT-1478: sealant away for longer than the SDK reconnects for (or Mend's reader behind a long
   // replay) ended the output, and the host cancelled the turn and left the agent with nobody

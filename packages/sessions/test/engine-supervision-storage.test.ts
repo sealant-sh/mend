@@ -47,7 +47,8 @@ describe("supervising a session's run while storage blips", () => {
             { mode: "protocol", permissionMode: "bypass" },
             "user-fixture",
           );
-          for (let tries = 0; tries < 500 && follows < 2; tries += 1)
+          const followedAgain = () => follows >= 2;
+          for (let tries = 0; tries < 500 && !followedAgain(); tries += 1)
             yield* Effect.sleep("10 millis");
           expect(follows).toBe(2);
           const now = world.sessions.get(session.id);
