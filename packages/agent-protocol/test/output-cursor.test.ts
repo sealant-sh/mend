@@ -90,8 +90,10 @@ const providers = [
   {
     name: "codex" as const,
     start: CodexAdapter.start,
+    // Completed: two messages of one turn still being written are a lost response and its retry,
+    // which the adapter reads as one item (SLNT-1496).
     item: (id: string) => ({
-      method: "item/started",
+      method: "item/completed",
       params: { turnId: "turn-cursor", item: { id, type: "agentMessage", text: "h\u00e9llo" } },
     }),
   },

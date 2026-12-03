@@ -406,11 +406,44 @@ export const CodexAdapter: AgentAdapter = {
         return publish({ _tag: "item.updated", item });
       };
 
+      /**
+       * Codex samples a model response again when it loses one mid-stream, and starts the retry's
+       * message under a new id without completing or withdrawing the lost one: no `error` between
+       * them, and `turn/completed` lists only the retry (Codex 0.160.1, check VM, 3 Dec 2026). A
+       * turn's messages stream one at a time, so a message that starts while an earlier one of its
+       * turn is still being written is that one's retry. It carries on under the lost message's
+       * item and starts its text again: the reply reads the retry once, never the lost words
+       * followed by the retry's, cut mid-sentence and stored that way for good (SLNT-1496).
+       */
+      const writingMessage = new Map<string, string>(); // providerTurnId → providerItemId
+      const retryOf = new Map<string, string>(); // the retry's id → the lost message's id
+      const messageItemId = (
+        reported: string,
+        providerTurnId: string,
+        status: AgentItemStatus,
+      ): string => {
+        const writing = writingMessage.get(providerTurnId);
+        const known = retryOf.get(reported);
+        const providerItemId =
+          known ??
+          (status === "in-progress" && writing !== undefined && writing !== reported
+            ? writing
+            : reported);
+        if (providerItemId !== reported) retryOf.set(reported, providerItemId);
+        if (status === "in-progress") writingMessage.set(providerTurnId, providerItemId);
+        else if (writing === providerItemId) writingMessage.delete(providerTurnId);
+        return providerItemId;
+      };
+
       const lifecycleItem = (params: JsonObject, status: AgentItemStatus): Effect.Effect<void> => {
         const raw = objectField(params, "item");
-        const providerItemId = stringField(raw, "id") ?? stringField(params, "itemId");
+        const reported = stringField(raw, "id") ?? stringField(params, "itemId");
         const providerTurnId = turnIdFrom(params, currentTurnId);
-        if (raw === null || providerItemId === null || providerTurnId === null) return Effect.void;
+        if (raw === null || reported === null || providerTurnId === null) return Effect.void;
+        const providerItemId =
+          stringField(raw, "type") === "agentMessage"
+            ? messageItemId(reported, providerTurnId, status)
+            : reported;
         const kind = itemKind(stringField(raw, "type"));
         return updateItem({
           providerItemId,
@@ -439,12 +472,13 @@ export const CodexAdapter: AgentAdapter = {
       };
 
       const contentDelta = (params: JsonObject): Effect.Effect<void> => {
-        const providerItemId = stringField(params, "itemId");
+        const reported = stringField(params, "itemId");
         const providerTurnId = turnIdFrom(params, currentTurnId);
         const delta = stringField(params, "delta");
-        if (providerItemId === null || providerTurnId === null || delta === null || delta === "") {
+        if (reported === null || providerTurnId === null || delta === null || delta === "") {
           return Effect.void;
         }
+        const providerItemId = retryOf.get(reported) ?? reported;
         const previous = items.get(providerItemId);
         const next: AgentEventItem =
           previous === undefined
@@ -618,6 +652,7 @@ export const CodexAdapter: AgentAdapter = {
             const unreachable =
               status === "failed" ? connectionFailureOf(objectField(turn, "error")) : null;
             currentTurnId = null;
+            writingMessage.delete(providerTurnId);
             return publish({
               _tag: "turn.completed",
               providerTurnId,

@@ -244,7 +244,14 @@
 # storage is away, which changes no step. Full tlx run at 7b1b4b66e9, 12 workers: every row as
 # expected, code-at-most-once and code-stopped-never-starts holding at 4,659,579 distinct states,
 # the largest; counts pinned in check.sh.
-sync 7b1b4b66e93633c2ffe770652fed247b9700c3d9
+# dd4ea78fa41f93668275fcfd52b0259ed6ef509c (SLNT-1496): codex.ts reads an agentMessage that starts
+# while an earlier one of its turn is still being written as that one's retry (Codex samples a
+# lost response again under a new id), and reports it under the lost message's item id:
+# lifecycleItem and contentDelta map the id, and turn/completed forgets the turn's message being
+# written. Items are outside the model; the turn/completed hunk changes no turn.completed event,
+# currentTurnId or sendInFlight, so no action changes. Full tlx run at dd4ea78fa4: every row as
+# expected, counts as check.sh pins.
+sync dd4ea78fa41f93668275fcfd52b0259ed6ef509c
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
