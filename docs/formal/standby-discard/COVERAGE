@@ -340,7 +340,16 @@
 # hot-pool, claim, retire, drain, discard, stop or session-process call is added, removed or
 # reordered, so no action changes. Full tlx run at a011476a5: every row as expected (`code`
 # 129,386,795 states, 258 s on four workers).
-sync a011476a5ecd5239645e49ea2d5098247289598a
+# dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2 (SLNT-1478): resume's boot pass also takes sessions
+# still `starting` (a launch the restart cut short) and settles one with no agent process; that is
+# `Settle`, which the model already lets happen to a live session at any step, and one whose
+# executor create is unanswered is left to the capture reaper, as before. rehydrateProtocolProcess
+# retries steer recovery while storage is away, and its relaunch fallback starts nothing when the
+# old agent's close fails. Run supervision follows the run again after a storage failure instead of
+# settling it. No hot-pool, claim, retire, drain, discard or stop call is added, removed or
+# reordered, so no action changes. Full tlx run at dd42ed77f3: every row as expected (`code`
+# 129,386,795 states, 463 s on eight workers under a load average near 80).
+sync dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

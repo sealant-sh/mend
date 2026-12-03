@@ -121,10 +121,18 @@ expected to hold uses every core; `MEND_FORMAL_WORKERS` caps that on a shared ma
 
 ### Last full run
 
-tlx at `8fa4b25ca2`, 4 workers, 2026-12-02 (SLNT-1463). Every row was as expected: the verdict and
-the distinct-state count on every row, at both bounds. The full bounds took 107 seconds, the largest
-row being `fix-sketch-slnt-466` (52,725,404 distinct states, 42 s); `--quick` took about 3 seconds.
-`recorded` (the turn ids a restart's replay knows) grew every row's count but the start rows'.
+tlx, 8 workers on a loaded machine, 2026-12-03 (SLNT-1478), at `dd42ed77f3`: `completeTurn` ends
+only an open turn, so a completion read again (a restart's replay, a late end) leaves an ended turn
+as it is. Every row was as expected: the verdict and the distinct-state count on every row, at both
+bounds. The full bounds took 4 minutes under load, the largest row being `fix-sketch-slnt-466`
+(53,248,336 distinct states, 77 s). An ended turn no longer turns into another end, so every row but
+the shortest violations grew.
+
+Before that, tlx at `8fa4b25ca2`, 4 workers, 2026-12-02 (SLNT-1463). Every row was as expected: the
+verdict and the distinct-state count on every row, at both bounds. The full bounds took 107 seconds,
+the largest row being `fix-sketch-slnt-466` (52,725,404 distinct states, 42 s); `--quick` took about
+3 seconds. `recorded` (the turn ids a restart's replay knows) grew every row's count but the start
+rows'.
 
 Before that, 2026-11-21 (SLNT-1237), at `59d4fa0666`: about 100 seconds, `fix-sketch-slnt-466` at
 41,244,564 states. The start's variables grew every row's count, the start rows included.

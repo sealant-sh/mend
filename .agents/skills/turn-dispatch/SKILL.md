@@ -22,8 +22,8 @@ says, and keep it true to the code.
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat a011476a5e -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff a011476a5e -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
@@ -123,19 +123,21 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `DEnd`                               | `dispatchOne`'s `Effect.ensuring`: phase `Idle`, attempt out of `liveAttempts`                                                                                                                                                                                               |
 | `Release`                            | `putBackOwn` / `failOwn` (`releaseOwn`: `heldBy`, `status = 'running'`, `unsentOrBoundTo(bound)`, providerTurnId cleared)                                                                                                                                                    |
 | `Bindable`                           | `bindOwnSend`'s WHERE                                                                                                                                                                                                                                                        |
-| `CompleteTurn`                       | `completeTurn` (WHERE provider turn id only), from `applyCompletion`                                                                                                                                                                                                         |
+| `CompleteTurn`                       | `completeTurn` (WHERE provider turn id, and status queued or running: an ended turn keeps its end, SLNT-1478), from `applyCompletion`                                                                                                                                        |
 | `Read`                               | the Codex adapter's `handleNotification` (`turn/started`'s `ownTurn`, `turn/completed`) and call answers; the host's `turn.started` bind and `settleCompletion`                                                                                                              |
 | `CAccept`, `CReject`, `COwn`, `CEnd` | Codex app-server: takes, refuses or ignores `turn/start`; starts its own turn; ends a turn, or on `turn/interrupt`                                                                                                                                                           |
 | `SRead`, `SAct`                      | `ProtocolHost.interruptTurn`: `byTurnId`, then `cancelOpenForTurn` (WHERE status = 'queued') or `adapter.interrupt()`                                                                                                                                                        |
 | `StopDetach`, `StopCancel`           | the session Stop in `engine/launches/stop.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                     |
 | `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id) and the adapter's `options.rehydrate`                                                                                                                             |
 
-**Sync commit: `5e97ae3e2e`** (2026-11-21, SLNT-1237: the start and its waiting turns; full tlx run
-at its first commit, `4681d853dc`, every row as expected). Before it `6c5c39774e` (2026-11-16,
-SLNT-895). Written at `163a84a967` for SLNT-1017. The model was confirmed to describe the recorded
-code at this commit by a full TLC run. Move it forward only after step 1 finds every change to that
-code since then accounted for in the model, and a full `check.sh` run ends with every row as
-expected. The sync line in `COVERAGE` is where it moves.
+**Sync commit: `dd42ed77f3`** (2026-12-03, SLNT-1478: `completeTurn` ends only an open turn; full
+tlx run, every row as expected; `COVERAGE` records each move since). Before it `5e97ae3e2e`
+(2026-11-21, SLNT-1237: the start and its waiting turns; full tlx run at its first commit,
+`4681d853dc`, every row as expected). Before it `6c5c39774e` (2026-11-16, SLNT-895). Written at
+`163a84a967` for SLNT-1017. The model was confirmed to describe the recorded code at this commit by
+a full TLC run. Move it forward only after step 1 finds every change to that code since then
+accounted for in the model, and a full `check.sh` run ends with every row as expected. The sync line
+in `COVERAGE` is where it moves.
 
 ## In CI and `verify formal`
 
