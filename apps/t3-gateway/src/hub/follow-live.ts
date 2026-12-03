@@ -5,9 +5,10 @@ import * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { MendDeviceRefused, type MendUnavailable } from "../mend-errors.ts";
 import type { HubBase } from "./context.ts";
 import type { HubState } from "./hub-state.ts";
-import { STREAMED_PUBLISH } from "./limits.ts";
+import { FOLLOW_RETRY, STREAMED_PUBLISH } from "./limits.ts";
 import { type Watch, takeStreamedItem, mendItemOf, takeStreamedDelta } from "./model.ts";
 import type { Publishing } from "./publish.ts";
 
@@ -32,6 +33,17 @@ export const followHeld = (
       });
     }),
   );
+
+/** Statuses that stand while the session does: signed out, not allowed, or no such session. */
+const LASTING_REFUSALS: ReadonlySet<number> = new Set([401, 403, 404]);
+
+/**
+ * Whether Mend's answer to a conversation stream stands while its session does. Anything else that
+ * stopped the stream (a frame too large, another 4xx) may not happen again.
+ */
+const refusedForGood = (error: MendDeviceRefused | MendUnavailable): boolean =>
+  error instanceof MendDeviceRefused ||
+  (error.status !== null && LASTING_REFUSALS.has(error.status));
 
 /**
  * Following a live conversation: the words Mend streams for a watched thread, gathered for a beat
@@ -88,13 +100,14 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
   /**
    * A watched thread follows its session's conversation stream while the session is live
    * (`GET /api/sessions`), and stops once it is not: a settled session has no stream, and each
-   * one counts against the person's budget. A stream Mend refuses (a Mend from before it) ends,
-   * and the pointers keep the thread current as before.
+   * one counts against the person's budget. A stream Mend refuses for good (a Mend from before
+   * it) ends, and the pointers keep the thread current as before.
    */
   /**
-   * Threads whose stream Mend refused while their session was live (a Mend from before the
-   * stream, a session it no longer has): not asked for again on every pointer, only once the
-   * session has been not live and is live again.
+   * Threads whose stream Mend refused for good while their session was live (a Mend from before
+   * the stream, a session it no longer has, access lost): not asked for again on every pointer,
+   * only once the session has been not live and is live again. A stream that stopped any other way
+   * is followed again after a wait (`FOLLOW_RETRY`) and never lands here.
    */
   const refusedFollows = new Set<string>();
   const followLive = (threadId: string) =>
@@ -109,7 +122,15 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
             .conversation(token, threadId)
             .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event))),
         ).pipe(
-          // The stream fails only when Mend refuses it: that answer stands while the session does.
+          Effect.tapError((error) =>
+            refusedForGood(error)
+              ? Effect.void
+              : Effect.logWarning(
+                  "t3 gateway's follow of a live conversation stopped · following again",
+                ).pipe(Effect.annotateLogs({ threadId, error: error.message })),
+          ),
+          Effect.retry({ while: (error) => !refusedForGood(error), schedule: FOLLOW_RETRY }),
+          // Only a refusal that stands while the session does gets here.
           Effect.catch(() => Effect.sync(() => void refusedFollows.add(threadId))),
           logFailure("t3 gateway's follow of a live conversation failed", { threadId }),
           // It outlives the read that started it: what it reads is a trace of its own.

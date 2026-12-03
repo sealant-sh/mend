@@ -486,6 +486,12 @@ interface HostedProcess {
    * that turn's files and none of the next turn's.
    */
   sealing: Deferred.Deferred<void> | null;
+  /**
+   * A Stop that found this dispatch's turn claimed but not yet bound (SLNT-1021): the dispatch
+   * interrupts the turn once it is bound, or cancels it if it puts the turn back. Interrupting the
+   * harness's current turn then would stop the wrong work, or nothing.
+   */
+  stopOnceBound: AgentTurnId | null;
 }
 
 const claimOf = (entry: HostedProcess, attempt: DispatchAttemptId | null): DispatchClaim => ({
@@ -858,6 +864,12 @@ export const ProtocolHostLive: Layer.Layer<
         const harness = waitingHarness(entry);
         const turn = yield* conversations.putBackOwn(claimOf(entry, attempt), { bound, harness });
         released(entry, harness, turn);
+        // A Stop found it claimed: back in the queue, it is cancelled as the Stop would have.
+        if (turn !== null && entry.stopOnceBound === turn.id) {
+          entry.stopOnceBound = null;
+          yield* conversations.cancelQueuedTurn(turn.id);
+          yield* entry.hooks.onRequestChanged(turn.sessionId);
+        }
         return turn;
       });
 
@@ -973,10 +985,14 @@ export const ProtocolHostLive: Layer.Layer<
           { turnId: turn.id },
         );
         entry.dispatch = { _tag: "Written", attempt, turn };
+        // Read in the same step that names the phase Written: a Stop from here on interrupts the
+        // turn itself, and one before it left this mark (`interruptTurn`).
+        const stopped = entry.stopOnceBound === turn.id;
+        if (stopped) entry.stopOnceBound = null;
         const own = send.held.filter((ended) => ended.providerTurnId === providerTurnId);
         if (bound !== null || own.length > 0) yield* turnTraces.begin(turn, providerTurnId);
-        if (bound === null && own.length === 0) {
-          entry.activeTurns.delete(providerTurnId);
+        if ((bound === null || stopped) && own.length === 0) {
+          if (bound === null) entry.activeTurns.delete(providerTurnId);
           yield* entry.adapter.interrupt().pipe(Effect.ignore);
         }
         for (const ended of own) yield* applyCompletion(entry, ended);
@@ -1037,6 +1053,7 @@ export const ProtocolHostLive: Layer.Layer<
         Effect.ensuring(
           Effect.sync(() => {
             entry.dispatch = { _tag: "Idle" };
+            entry.stopOnceBound = null;
             liveAttempts.delete(attempt);
           }),
         ),
@@ -2264,6 +2281,7 @@ export const ProtocolHostLive: Layer.Layer<
         parked: null,
         activeTurns,
         sealing: null,
+        stopOnceBound: null,
       };
       activeEntry = entry;
       hosted.set(input.process.id, entry);
@@ -2361,14 +2379,26 @@ export const ProtocolHostLive: Layer.Layer<
       input: RehydrateProtocolProcessInput,
     ) {
       if (hosted.has(input.process.id)) return;
-      const turns = yield* conversations.listTurns(input.process.sessionId);
+      const about = { processId: input.process.id };
+      // Each read and write before the attach waits out a storage blip, as the steers' recovery
+      // below does: a boot recovery that died on one left a live agent with nothing hosting it,
+      // past the relaunch that only a typed failure reaches.
+      const turns = yield* retried(
+        Effect.suspend(() => conversations.listTurns(input.process.sessionId)),
+        "protocol host: a rehydrate could not read the conversation · retrying",
+        about,
+      );
       const processTurns = turns.filter((turn) => turn.processId === input.process.id);
       // A turn dispatched but never acknowledged (the restart landed between the
       // adapter send and setProviderTurnId) cannot be correlated with the
       // replay — fail it honestly rather than guess.
       for (const orphan of processTurns) {
         if (orphan.status !== "running" || orphan.providerTurnId !== null) continue;
-        const failed = yield* conversations.failUnconfirmedTurn(orphan.id);
+        const failed = yield* retried(
+          Effect.suspend(() => conversations.failUnconfirmedTurn(orphan.id)),
+          "protocol host: a rehydrate could not fail an unconfirmed turn · retrying",
+          { ...about, turnId: orphan.id },
+        );
         if (failed !== null) yield* input.hooks.onTurnCompleted(failed);
       }
       // In the order they started, not their ordinals: a turn the harness opened on its own
@@ -2379,7 +2409,11 @@ export const ProtocolHostLive: Layer.Layer<
             (a.startedAt?.getTime() ?? 0) - (b.startedAt?.getTime() ?? 0) || a.ordinal - b.ordinal,
         )
         .flatMap((turn) => (turn.providerTurnId === null ? [] : [turn.providerTurnId]));
-      const requests = yield* conversations.listRequests(input.process.sessionId, false);
+      const requests = yield* retried(
+        Effect.suspend(() => conversations.listRequests(input.process.sessionId, false)),
+        "protocol host: a rehydrate could not read the requests · retrying",
+        about,
+      );
       const resolvedProviderRequestIds = new Set(
         requests
           .filter(
@@ -2388,11 +2422,15 @@ export const ProtocolHostLive: Layer.Layer<
           .map((request) => request.providerRequestId),
       );
       // A response caught mid-delivery reads `sending` forever; make it answerable again.
-      yield* conversations.resetSendingResponses(input.process.id);
+      yield* retried(
+        Effect.suspend(() => conversations.resetSendingResponses(input.process.id)),
+        "protocol host: a rehydrate's responses caught mid-send were not reset · retrying",
+        about,
+      );
       yield* retried(
         Effect.suspend(() => conversations.recoverSendingSteers(input.process.id)),
         "protocol host: a rehydrate's steers caught mid-send were not recovered · retrying",
-        { processId: input.process.id },
+        about,
       );
       yield* attachInternal(input, {
         replayProviderTurnIds,
@@ -2624,25 +2662,43 @@ export const ProtocolHostLive: Layer.Layer<
     });
 
     const interruptTurn = Effect.fn("ProtocolHost.interruptTurn")(function* (turnId: AgentTurnId) {
-      const turn = yield* conversations.byTurnId(turnId);
-      if (turn === null) return yield* new ProtocolHostNotLiveError({ processId: turnId });
       // A queued turn never reached the harness: cancel the row and leave the running turn
       // alone. The adapters can only interrupt their current turn, so reaching them for a
-      // queued or already-ended turn would stop the wrong work.
-      if (turn.status === "queued") {
-        yield* conversations.cancelOpenForTurn(turn.id);
+      // queued or already-ended turn would stop the wrong work. The cancel comes first, in one
+      // statement: a read first left dispatch a round trip to claim the turn and write it, after
+      // a Stop that had found it queued (SLNT-1021).
+      for (;;) {
+        const cancelled = yield* conversations.cancelQueuedTurn(turnId);
+        if (cancelled !== null) {
+          const entry = hosted.get(cancelled.processId);
+          if (entry !== undefined) yield* entry.hooks.onRequestChanged(cancelled.sessionId);
+          return;
+        }
+        const turn = yield* conversations.byTurnId(turnId);
+        if (turn === null) return yield* new ProtocolHostNotLiveError({ processId: turnId });
+        // Put back since the cancel missed it: cancel it now.
+        if (turn.status === "queued") continue;
+        if (turn.status !== "running") return;
         const entry = hosted.get(turn.processId);
-        if (entry !== undefined) yield* entry.hooks.onRequestChanged(turn.sessionId);
-        return;
+        if (entry === undefined) {
+          return yield* new ProtocolHostNotLiveError({ processId: turn.processId });
+        }
+        // Claimed but not yet bound: the harness's current turn, if any, is not this one. The
+        // dispatch interrupts this one once it is bound (`finishSend`), or cancels it if it puts
+        // it back. Once the dispatch has moved on, the turn is bound or settled: interrupt now.
+        const phase = entry.dispatch;
+        if (
+          turn.providerTurnId === null &&
+          (phase._tag === "Claiming" ||
+            ((phase._tag === "Claimed" || phase._tag === "Writing") && phase.turn.id === turn.id))
+        ) {
+          entry.stopOnceBound = turn.id;
+          return;
+        }
+        return yield* entry.adapter
+          .interrupt()
+          .pipe(Effect.mapError(() => new ProtocolHostNotLiveError({ processId: turn.processId })));
       }
-      if (turn.status !== "running") return;
-      const entry = hosted.get(turn.processId);
-      if (entry === undefined) {
-        return yield* new ProtocolHostNotLiveError({ processId: turn.processId });
-      }
-      yield* entry.adapter
-        .interrupt()
-        .pipe(Effect.mapError(() => new ProtocolHostNotLiveError({ processId: turn.processId })));
     });
 
     const respondRequest = Effect.fn("ProtocolHost.respondRequest")(function* (

@@ -27,13 +27,14 @@ TLA2TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e8
 
 # row | mutants | invariant | action constraint | expected outcome | distinct states | at --quick
 #
-# Rows named `code-*` are the code. Three of them are expected to be violated, and each is a
-# finding README.md tells as steps: `code-at-most-once` (SLNT-1022), `code-stopped-never-starts`
-# (SLNT-1021) and `code-completed-only-if-taken` with `code-timeout-slnt-466` (SLNT-466).
-# Each finding has a row that holds once the schedule it needs is taken away (an action constraint
-# from MCTurnDispatch.tla) or once the code is changed the way its ticket suggests (`fix-sketch-*`),
-# so each property is shown to hold somewhere. Each `mutant-*` row breaks one check or one order of
-# the code where its property holds, so each property is shown to fail.
+# Rows named `code-*` are the code. Two of them are expected to be violated, a finding README.md
+# tells as steps: `code-completed-only-if-taken` with `code-timeout-slnt-466` (SLNT-466). It has a
+# row that holds once the schedule it needs is taken away (an action constraint from
+# MCTurnDispatch.tla) and one that holds once the code is changed the way its ticket suggests
+# (`fix-sketch-*`). `code-at-most-once` (SLNT-1022) and `code-stopped-never-starts` (SLNT-1021)
+# hold since SLNT-1493 fixed them; `mutant-retry-unconfirmed` and `mutant-stop-read-then-cancel`
+# put each fix back and are violated as the code was. Each `mutant-*` row breaks one check or one
+# order of the code where its property holds, so each property is shown to fail.
 #
 # The last two fields pin the distinct states the checker finds at the full bounds and at --quick's.
 # A row is as expected only when its verdict and its count both match, so a checker that says
@@ -47,21 +48,22 @@ TLA2TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e8
 # Rows without it start hosted, as before; the `start-*` rows and their mutants check the start
 # with no restart and no retry, which keeps them small, and every finding row stays where it was.
 ROWS=(
-  "code-at-most-once|{}|AtMostOnce||violated AtMostOnce|52468|22209"
-  "code-at-most-once-no-retry|{}|AtMostOnce|NoRetry|holds|1498052|68083"
-  "mutant-putback-uncertain|{\"putback-uncertain\"}|AtMostOnce|NoRetry|violated AtMostOnce|61038|24714"
-  "code-stopped-never-starts|{}|StoppedNeverStarts||violated StoppedNeverStarts|186|137"
-  "fix-sketch-atomic-stop|{\"stop-atomic\"}|StoppedNeverStarts||holds|37145008|827841"
-  "mutant-write-after-close|{\"stop-atomic\", \"write-after-close\"}|StoppedNeverStarts||violated StoppedNeverStarts|565|356"
-  "code-completed-only-if-taken|{}|CompletedOnlyIfTaken||violated CompletedOnlyIfTaken|7018|3576"
-  "code-timeout-slnt-466|{}|CompletedOnlyIfTaken|NoRestartNoRetry|violated CompletedOnlyIfTaken|4446|2541"
-  "code-no-other-turn-seen-in-send|{}|CompletedOnlyIfTaken|NoOtherTurnSeenDuringSend|holds|37309355|1417997"
-  "fix-sketch-slnt-466|{\"answer-binds-only\"}|CompletedOnlyIfTaken||holds|53248336|1632915"
-  "mutant-end-to-claim|{\"end-to-claim\"}|CompletedOnlyIfTaken|NoOtherTurnSeenDuringSend|violated CompletedOnlyIfTaken|1535|901"
-  "start-never-stranded|{}|NeverStranded AtMostOnce|NoRestartNoRetry|holds|3981025|77364|TRUE"
-  "start-stopped-never-starts|{\"stop-atomic\"}|StoppedNeverStarts|NoRestartNoRetry|holds|2756724|54153|TRUE"
-  "mutant-no-own-take|{\"no-own-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|225|129|TRUE"
-  "mutant-attach-no-take|{\"attach-no-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|145|105|TRUE"
+  "code-at-most-once|{}|AtMostOnce||holds|4659579|113802"
+  "code-at-most-once-no-retry|{}|AtMostOnce|NoRetry|holds|1149125|48903"
+  "mutant-retry-unconfirmed|{\"retry-unconfirmed\"}|AtMostOnce||violated AtMostOnce|37408|15970"
+  "mutant-putback-uncertain|{\"putback-uncertain\"}|AtMostOnce|NoRetry|violated AtMostOnce|37363|15454"
+  "code-stopped-never-starts|{}|StoppedNeverStarts||holds|4659579|113802"
+  "mutant-stop-read-then-cancel|{\"stop-read-then-cancel\"}|StoppedNeverStarts||violated StoppedNeverStarts|185|136"
+  "mutant-write-after-close|{\"write-after-close\"}|StoppedNeverStarts||violated StoppedNeverStarts|552|350"
+  "code-completed-only-if-taken|{}|CompletedOnlyIfTaken||violated CompletedOnlyIfTaken|4898|2527"
+  "code-timeout-slnt-466|{}|CompletedOnlyIfTaken|NoRestartNoRetry|violated CompletedOnlyIfTaken|3059|1740"
+  "code-no-other-turn-seen-in-send|{}|CompletedOnlyIfTaken|NoOtherTurnSeenDuringSend|holds|2535193|89348"
+  "fix-sketch-slnt-466|{\"answer-binds-only\"}|CompletedOnlyIfTaken||holds|3581517|103401"
+  "mutant-end-to-claim|{\"end-to-claim\"}|CompletedOnlyIfTaken|NoOtherTurnSeenDuringSend|violated CompletedOnlyIfTaken|1187|703"
+  "start-never-stranded|{}|NeverStranded AtMostOnce|NoRestartNoRetry|holds|2982896|54483|TRUE"
+  "start-stopped-never-starts|{}|StoppedNeverStarts|NoRestartNoRetry|holds|2982896|54483|TRUE"
+  "mutant-no-own-take|{\"no-own-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|221|127|TRUE"
+  "mutant-attach-no-take|{\"attach-no-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|143|103|TRUE"
 )
 
 # The help is the comment block at the top of this file.

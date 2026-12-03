@@ -749,6 +749,11 @@ export class AgentConversationRepo extends Context.Service<
       providerRequestId: string,
     ) => Effect.Effect<void>;
     readonly cancelOpenForTurn: (turnId: AgentTurnId) => Effect.Effect<void>;
+    /**
+     * A Stop's cancel of a queued turn: one statement that cancels it only while it is queued.
+     * The turn it cancelled, or null when it was not queued (claimed, ended, or no such turn).
+     */
+    readonly cancelQueuedTurn: (turnId: AgentTurnId) => Effect.Effect<AgentTurn | null>;
     readonly cancelOpenForProcess: (processId: SessionProcessId) => Effect.Effect<void>;
     /**
      * Mode switch: land PTY-era turns from the native transcript as completed
@@ -1610,9 +1615,15 @@ export const AgentConversationRepoLive: Layer.Layer<
                 )
                 .limit(1);
               if (existing !== undefined) {
+                // A turn whose delivery was never confirmed may have reached the agent: its
+                // words say Mend will not send it again, so a retry with its key does not
+                // either (SLNT-1022). The person can still send the message again themselves.
+                const unconfirmed =
+                  existing.status === "failed" && existing.error === TURN_DELIVERY_UNCONFIRMED;
                 if (
                   existing.withdrawnHistoryRevision === null &&
                   existing.providerTurnId === null &&
+                  !unconfirmed &&
                   (existing.processId !== processId ||
                     existing.status === "failed" ||
                     existing.status === "cancelled")
@@ -3106,6 +3117,18 @@ export const AgentConversationRepoLive: Layer.Layer<
       if (first !== undefined) yield* notify(first.sessionId);
     });
 
+    const cancelQueuedTurn = Effect.fnUntraced(function* (turnId: AgentTurnId) {
+      const [row] = yield* db
+        .update(agentTurns)
+        .set({ status: "cancelled", endedAt: yield* DateTime.nowAsDate })
+        .where(and(eq(agentTurns.id, turnId), eq(agentTurns.status, "queued")))
+        .returning()
+        .pipe(Effect.orDie);
+      if (row === undefined) return null;
+      yield* notify(row.sessionId);
+      return toTurn(row);
+    });
+
     const cancelOpenForTurn = Effect.fnUntraced(function* (turnId: AgentTurnId) {
       const rows = yield* cancelOpenTurnRows(db, [turnId]);
       // Readers hear of the turn itself too: a waiting turn has no process whose hooks say so
@@ -3435,6 +3458,7 @@ export const AgentConversationRepoLive: Layer.Layer<
       resolveRequest,
       resolveProviderRequest,
       cancelOpenForTurn,
+      cancelQueuedTurn,
       cancelOpenForProcess,
       backfillConversation,
       startTerminalTurn,

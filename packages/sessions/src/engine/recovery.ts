@@ -2838,7 +2838,14 @@ const build = Effect.gen(function* () {
     // ended is not restored.
     yield* queuedLaunch(protocolProcess.sessionId)(
       Effect.gen(function* () {
-        const current = yield* processes.byId(protocolProcess.id);
+        // Each read before the rehydrate waits out a storage blip: a defect here skips the
+        // relaunch below, which only a typed failure reaches, and leaves the agent unhosted.
+        const about = { processId: protocolProcess.id };
+        const current = yield* retried(
+          Effect.suspend(() => processes.byId(protocolProcess.id)),
+          "session engine: a rehydrate could not read its process · retrying",
+          about,
+        );
         if (current === null || current.exitedAt !== null) {
           yield* Effect.logInfo(
             "session engine: protocol process not restored · it ended while a launch held the session",
@@ -2850,14 +2857,25 @@ const build = Effect.gen(function* () {
         // it is ended with the reason. A session in its owner's own executor is restored as
         // ever (review 3 of mend#558, P1).
         const owner =
-          (yield* sessions
-            .byId(protocolProcess.sessionId)
-            .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null))))
-            ?.ownerUserId ?? null;
+          (yield* retried(
+            Effect.suspend(() =>
+              sessions
+                .byId(protocolProcess.sessionId)
+                .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null))),
+            ),
+            "session engine: a rehydrate could not read its session · retrying",
+            about,
+          ))?.ownerUserId ?? null;
         const access =
           owner === null
             ? null
-            : yield* sessions.executorAccessOf(protocolProcess.sealantWorkspaceId, owner);
+            : yield* retried(
+                Effect.suspend(() =>
+                  sessions.executorAccessOf(protocolProcess.sealantWorkspaceId, owner),
+                ),
+                "session engine: a rehydrate could not read who may work in its executor · retrying",
+                about,
+              );
         const verdict = access === null || owner === null ? null : accessStopReason(access, owner);
         if (verdict !== null) {
           yield* Effect.logInfo("session engine: protocol process not restored · no access").pipe(
@@ -2868,8 +2886,13 @@ const build = Effect.gen(function* () {
           return;
         }
         const pipe = probed.value;
+        const input = yield* retried(
+          Effect.suspend(() => rehydrateInputOf(protocolProcess, pipe)),
+          "session engine: a rehydrate could not read what it hosts · retrying",
+          about,
+        );
         yield* protocolHost
-          .rehydrate(yield* rehydrateInputOf(protocolProcess, pipe))
+          .rehydrate(input)
           .pipe(
             Effect.tapError(() => relaunchProtocolProcess(protocolProcess).pipe(Effect.ignore)),
           );

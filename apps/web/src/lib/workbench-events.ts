@@ -34,6 +34,19 @@ export const LINGER_MS = 1_000;
  */
 const EVENTS_IDLE = "60 seconds";
 
+/**
+ * How often the tab checks the wall clock, and how far past that a tick may land before the tab
+ * counts it as a wake: a laptop that slept leaves a gap far longer than any busy main thread.
+ */
+const WAKE_TICK_MS = 5_000;
+const WAKE_GAP_MS = 30_000;
+
+/**
+ * How long a hidden tab may stay hidden before its return counts as a wake: a browser that froze a
+ * background tab may have let its connection die quietly, as a sleep does.
+ */
+const HIDDEN_RESTART_MS = 60_000;
+
 export interface WorkbenchStreamMember {
   /** Re-reads the query families an event points at (the same client for every member). */
   readonly apply: (event: WorkbenchEventDto) => void;
@@ -65,6 +78,11 @@ export interface WorkbenchStreamDeps {
   readonly cancel: (handle: number) => void;
   /** Runs `run` when the tab regains focus; returns the unsubscribe. */
   readonly onFocus: (run: () => void) => () => void;
+  /**
+   * Runs `run` when the connection beneath the stream is likely dead without knowing it: the
+   * network came back (`online`), or the machine woke from sleep. Returns the unsubscribe.
+   */
+  readonly onResume: (run: () => void) => () => void;
   /** Milliseconds since the epoch, as a query's `dataUpdatedAt` counts. */
   readonly now: () => number;
 }
@@ -80,7 +98,10 @@ export interface WorkbenchStreamDeps {
  * The shared client reconnects a dropped connection itself, with `Last-Event-ID`, so the server
  * opens it again with `resync`. Only a refused one (an expired session answering 401) stops: it
  * is subscribed again on a backoff ladder, and at once when the tab regains focus, from where the
- * last one got to.
+ * last one got to. Back online or awake after a sleep, the stream is subscribed again at once
+ * whatever its state: the connection from before is likely dead, and the client would only learn
+ * so after its idle timeout. The server opens the new one with `resync`, so what was missed is
+ * read again then, not up to a minute later.
  */
 export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   const members = new Set<WorkbenchStreamMember>();
@@ -96,11 +117,14 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
   // them on `opened` read every list twice as the page opened. Only a later stream re-reads.
   let streamsOpened = 0;
   let stopFocus: (() => void) | null = null;
+  let stopResume: (() => void) | null = null;
 
   const stop = () => {
     running = false;
     stopFocus?.();
     stopFocus = null;
+    stopResume?.();
+    stopResume = null;
     if (timer !== null) deps.cancel(timer);
     timer = null;
     source?.close();
@@ -154,13 +178,19 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
     source = next;
   };
 
-  const onFocus = () => {
-    if (!running || source !== null) return;
+  /** Subscribes again now, closing the subscription there is; `onFocus` only when there is none. */
+  const reopen = (evenIfOpen: boolean) => {
+    if (!running || (source !== null && !evenIfOpen)) return;
     if (timer !== null) deps.cancel(timer);
     timer = null;
+    const old = source;
+    source = null;
+    old?.close();
     attempt = 0;
     open();
   };
+  const onFocus = () => reopen(false);
+  const onResume = () => reopen(true);
 
   return {
     join: (member: WorkbenchStreamMember): (() => void) => {
@@ -170,6 +200,7 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
       if (!running) {
         running = true;
         stopFocus = deps.onFocus(onFocus);
+        stopResume = deps.onResume(onResume);
         open();
       }
       return () => {
@@ -188,6 +219,37 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
       closing = null;
       stop();
     },
+  };
+};
+
+/**
+ * `onResume` in a browser: `online`, a wall-clock jump between two ticks (the machine slept), and a
+ * tab shown again after long enough hidden.
+ */
+const browserResume = (run: () => void): (() => void) => {
+  let lastTick = Date.now();
+  const tick = window.setInterval(() => {
+    const now = Date.now();
+    const gap = now - lastTick;
+    lastTick = now;
+    if (gap > WAKE_TICK_MS + WAKE_GAP_MS) run();
+  }, WAKE_TICK_MS);
+  let hiddenAt: number | null = document.visibilityState === "hidden" ? Date.now() : null;
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (away >= HIDDEN_RESTART_MS) run();
+  };
+  window.addEventListener("online", run);
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    window.clearInterval(tick);
+    window.removeEventListener("online", run);
+    document.removeEventListener("visibilitychange", onVisibility);
   };
 };
 
@@ -213,6 +275,7 @@ const theTabStream = () => {
       window.addEventListener("focus", run);
       return () => window.removeEventListener("focus", run);
     },
+    onResume: browserResume,
     now: () => Date.now(),
   });
   return tabStream;
@@ -282,6 +345,12 @@ export const refreshAfterReconnect = (
     trpc.platform.sessionDefaults.pathFilter(),
     // An agent login connected from a terminal meanwhile (`mend connect`), for setup's Agent login.
     trpc.platform.sealantIdentity.pathFilter(),
+    // What an `accounts` pointer re-reads, in case the stream dropped one: the GitHub login's
+    // repositories, agent logins, and message and settle settings saved on another device.
+    trpc.github.pathFilter(),
+    trpc.platform.agentLogins.pathFilter(),
+    trpc.platform.messageSettings.pathFilter(),
+    trpc.platform.settleSettings.pathFilter(),
     // State whose pointers the stream may have dropped: Executor calls, sessions queued behind a
     // clone, Git access (the computer's key connecting), and a Boat key's full check.
     trpc.executor.calls.pathFilter(),

@@ -482,6 +482,7 @@ const testLayer = (world: TestWorld) => {
     resolveRequest: () => Effect.die("not in test"),
     resolveProviderRequest: () => Effect.void,
     cancelOpenForTurn: () => Effect.void,
+    cancelQueuedTurn: () => Effect.succeed(null),
     cancelOpenForProcess: () => Effect.void,
     protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
     backfillConversation: () => Effect.succeed(0),

@@ -20,18 +20,23 @@ the commit it was last confirmed at) are the project skill
 | `CompletedOnlyIfTaken` | A message reads completed only if Codex took it. A rejected or lost message never reads completed.                                                | The person reads "completed" for words the agent never saw.          |
 | `NeverStranded`        | A message sent while the conversation starts waits only until the process that comes up takes it, or until the session settles and ends it.       | The message sits on the server and never reaches the agent.          |
 
-The code and its tests claim all three: the dispatcher puts a turn back only when it is certain
-nothing was written; a Stop cancels a queued turn; and the tests "never completes a rejected message
-with another turn's end seen during the send" and "fails a message Codex rejected while a turn of
-its own started during the send" (`packages/sessions/test/protocol-host.test.ts`) pin the third.
+The code and its tests claim all of them: the dispatcher puts a turn back only when it is certain
+nothing was written, and a retry never requeues a turn whose delivery is unconfirmed; a Stop cancels
+a queued turn in one statement; and the tests "never completes a rejected message with another
+turn's end seen during the send" and "fails a message Codex rejected while a turn of its own started
+during the send" (`packages/sessions/test/protocol-host.test.ts`) pin the third.
 
 ## What the model found
 
-All three break on `main` at `163a84a967`. None is fixed here. Each is pinned in `check.sh` as a row
-expected to be violated. Each property also has a row where it holds, with the schedule it needs
-taken away or with the fix its ticket suggests, and a mutant row that shows the property can fail.
+All three broke on `main` at `163a84a967`. SLNT-1493 fixed two of them, `StoppedNeverStarts` and
+`AtMostOnce`: their `code-*` rows hold, and a mutant row that puts each fix back is violated as the
+code was. `CompletedOnlyIfTaken` is still pinned in `check.sh` as a row expected to be violated,
+with a row where it holds once the schedule it needs is taken away, one with the fix its ticket
+suggests, and a mutant row that shows the property can fail. Below, under it, is why it stays.
 
-### `StoppedNeverStarts`: a Stop on a queued message can be lost (SLNT-1021)
+### `StoppedNeverStarts`: a Stop on a queued message could be lost (SLNT-1021, fixed)
+
+Before SLNT-1493:
 
 1. A message is queued.
 2. The person stops it. `interruptTurn` reads the row: `queued`.
@@ -40,8 +45,16 @@ taken away or with the fix its ticket suggests, and a mutant row that shows the 
 5. The dispatcher writes `turn/start`. The agent works on the stopped message, and nothing
    interrupts it.
 
-The window is one database round trip, and it opens whenever the turn before ends just as the person
-stops the next. Row `fix-sketch-atomic-stop`, where the read and the cancel are one step, holds.
+The window was one database round trip, and it opened whenever the turn before ended just as the
+person stopped the next. Now the Stop's first statement is the cancel (`cancelQueuedTurn`,
+`… WHERE status = 'queued' RETURNING`), and only a cancel that matched nothing reads the row and
+acts on what it is now. That is the read and the cancel as one step, so `code-stopped-never-starts`
+holds; `mutant-stop-read-then-cancel` puts the read first again and is violated.
+
+A Stop that finds the turn claimed but not yet bound no longer interrupts whatever Codex runs then
+(nothing, or a turn of Codex's own). It leaves a mark on the dispatch (`stopOnceBound`), which
+interrupts the turn once it is bound, or cancels it if it puts the turn back. The interrupt is
+`SAct` run later, a schedule the model already explores.
 
 ### `CompletedOnlyIfTaken`: a message can take the end of a turn Codex started itself (SLNT-466)
 
@@ -76,18 +89,34 @@ Row `code-no-other-turn-seen-in-send` takes away every such read (while a dispat
 `turn/started` is read except the one for its own message) and holds. Row `fix-sketch-slnt-466` is
 the ticket's fix (only Codex's answer binds, and an uncertain send fails) and holds.
 
-### `AtMostOnce`: a retry after a restart can resend a message Codex took (SLNT-1022)
+**Why it stays pinned (SLNT-1493).** The ticket's fix trades one wrong word for another. When Codex
+took the message but its answer was lost (a 60 s timeout, output that ended), the message would read
+"failed: unconfirmed" while Codex works on it, and that turn's items and end would land on no row.
+Today's provisional bind is right in that case and wrong only when the turn that started was another
+one. Telling the two apart needs Codex to say which `turn/start` a turn answers: an id sent with
+`turn/start` and echoed on the turn's user message, as `turn/steer`'s `clientUserMessageId` is.
+Whether Codex does that for `turn/start` has to be checked against Codex itself before the bind can
+rely on it. Until then the violation needs a lost answer, a restart, or an earlier message taken
+late, each rare in ordinary use.
+
+### `AtMostOnce`: a retry after a restart could resend a message Codex took (SLNT-1022, fixed)
+
+Before SLNT-1493:
 
 1. A review follow-up queues its turn under `follow-up:<id>`. The dispatcher writes `turn/start`.
    Codex takes it.
 2. Mend restarts before it reads Codex's answer. `rehydrate` fails the turn "unconfirmed", because
    it is running with no provider turn id. The follow-up's delivery lease runs out: "Retry with the
    same key."
-3. The retry calls `submitTurn` with the same correlation id. It requeues a failed turn with no
-   provider turn id, and the dispatcher sends the message to Codex again.
+3. The retry calls `submitTurn` with the same correlation id. It requeued a failed turn with no
+   provider turn id, and the dispatcher sent the message to Codex again.
 
-Without the retry (`code-at-most-once-no-retry`) the property holds: the dispatcher puts a turn back
-only when the send was certainly not written.
+The unconfirmed turn's own words say Mend will not send it again. Now the correlation requeue leaves
+a turn failed with `TURN_DELIVERY_UNCONFIRMED` as it is, and the model gives that failure its own
+status, `unconfirmed`, which `Retry` does not requeue. `code-at-most-once` holds;
+`mutant-retry-unconfirmed` requeues it as before and is violated. A person can still send the words
+again as a new message. Without any retry (`code-at-most-once-no-retry`) the property held before
+too: the dispatcher puts a turn back only when the send was certainly not written.
 
 ### The start (SLNT-1237)
 
@@ -121,12 +150,22 @@ expected to hold uses every core; `MEND_FORMAL_WORKERS` caps that on a shared ma
 
 ### Last full run
 
-tlx, 8 workers on a loaded machine, 2026-12-03 (SLNT-1478), at `dd42ed77f3`: `completeTurn` ends
-only an open turn, so a completion read again (a restart's replay, a late end) leaves an ended turn
-as it is. Every row was as expected: the verdict and the distinct-state count on every row, at both
-bounds. The full bounds took 4 minutes under load, the largest row being `fix-sketch-slnt-466`
-(53,248,336 distinct states, 77 s). An ended turn no longer turns into another end, so every row but
-the shortest violations grew.
+tlx, 12 workers, 2026-12-03 (SLNT-1493): Stop's cancel is one statement, and a retry no longer
+requeues an unconfirmed turn. Every row was as expected: the verdict and the distinct-state count on
+every row, at both bounds. The full bounds took 8 seconds, the largest row being `code-at-most-once`
+and `code-stopped-never-starts` (4,659,579 distinct states each). Every count fell, most by more
+than ten times: the old model's largest state spaces came from the retry that requeued an
+unconfirmed turn and from the Stop's state between its read and its cancel. Run with both put back
+(`retry-unconfirmed` and `stop-read-then-cancel`) and `answer-binds-only`, the model reaches
+58,102,298 states, against the 53,248,336 `fix-sketch-slnt-466` had before; the difference is
+`unconfirmed` now being a status of its own.
+
+Before that, tlx, 8 workers on a loaded machine, 2026-12-03 (SLNT-1478), at `dd42ed77f3`:
+`completeTurn` ends only an open turn, so a completion read again (a restart's replay, a late end)
+leaves an ended turn as it is. Every row was as expected: the verdict and the distinct-state count
+on every row, at both bounds. The full bounds took 4 minutes under load, the largest row being
+`fix-sketch-slnt-466` (53,248,336 distinct states, 77 s). An ended turn no longer turns into another
+end, so every row but the shortest violations grew.
 
 Before that, tlx at `8fa4b25ca2`, 4 workers, 2026-12-02 (SLNT-1463). Every row was as expected: the
 verdict and the distinct-state count on every row, at both bounds. The full bounds took 107 seconds,
@@ -145,24 +184,25 @@ CI's four cores (run [43887573641](https://github.com/sealant-sh/mend/actions/ru
 
 | Row                               | Breaks or restricts                                                   | Expected                        |
 | --------------------------------- | --------------------------------------------------------------------- | ------------------------------- |
-| `code-at-most-once`               | the code                                                              | violated (SLNT-1022)            |
+| `code-at-most-once`               | the code                                                              | holds (SLNT-1022 fixed)         |
 | `code-at-most-once-no-retry`      | no retry                                                              | holds                           |
+| `mutant-retry-unconfirmed`        | a retry requeues an unconfirmed turn, as before the fix               | violated                        |
 | `mutant-putback-uncertain`        | an uncertain send is put back instead of failed; no retry             | violated                        |
-| `code-stopped-never-starts`       | the code                                                              | violated (SLNT-1021)            |
-| `fix-sketch-atomic-stop`          | Stop's read and cancel are one statement                              | holds                           |
-| `mutant-write-after-close`        | that, and `sendTurn` writes after `close()`                           | violated                        |
+| `code-stopped-never-starts`       | the code                                                              | holds (SLNT-1021 fixed)         |
+| `mutant-stop-read-then-cancel`    | Stop reads the row, then cancels, as before the fix                   | violated                        |
+| `mutant-write-after-close`        | `sendTurn` writes after `close()`                                     | violated                        |
 | `code-completed-only-if-taken`    | the code                                                              | violated (SLNT-466)             |
 | `code-timeout-slnt-466`           | no restart, no retry: the ticket's schedule                           | violated (SLNT-466)             |
 | `code-no-other-turn-seen-in-send` | no other turn's `turn/started` read while Writing                     | holds                           |
 | `fix-sketch-slnt-466`             | only Codex's answer binds; an uncertain send fails                    | holds                           |
 | `mutant-end-to-claim`             | an end that matches no row is applied to the claim                    | violated, under the restriction |
 | `start-never-stranded`            | starts unhosted; no restart, no retry (`NeverStranded`, `AtMostOnce`) | holds                           |
-| `start-stopped-never-starts`      | starts unhosted, atomic Stop; no restart, no retry                    | holds                           |
+| `start-stopped-never-starts`      | starts unhosted; no restart, no retry                                 | holds                           |
 | `mutant-no-own-take`              | a waiting send never hands its turn over                              | violated `NeverStranded`        |
 | `mutant-attach-no-take`           | the hosted process takes no waiting turn                              | violated `NeverStranded`        |
 
-When one of the findings is fixed, its `code-*` row should start to hold. Change its expected
-outcome and count in `ROWS` in the same pull request as the fix.
+When a finding is fixed, its `code-*` row should start to hold. Change its expected outcome and
+count in `ROWS` in the same pull request as the fix, and add a mutant row that puts the fix back.
 
 ## What the model is
 
@@ -217,6 +257,8 @@ explored, with symmetry over the messages. `--quick` uses one message.
   the Stop before its agent started (`refuseIfStoppedDuringLaunch`); one that did not is stopped
   again as it ends;
 - a defect mid-dispatch (`leaveNothingStuck`);
+- a dispatch that puts back a turn a Stop marked (`stopOnceBound`) cancels it: the Stop's cancel
+  again, outside the bound of one Stop per behaviour. It only ends a turn nothing was written for;
 - the budget-refusal retry, which comes before anything is written.
 
 `engine.ts` holds the session Stop's order (`detach`, then `cancelOpenForProcess`) and the callers

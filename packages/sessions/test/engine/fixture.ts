@@ -1097,6 +1097,7 @@ export const agentConversationStub: AgentConversationRepo["Service"] = {
   resolveRequest: () => Effect.die("not in test"),
   resolveProviderRequest: () => Effect.void,
   cancelOpenForTurn: () => Effect.void,
+  cancelQueuedTurn: () => Effect.succeed(null),
   cancelOpenForProcess: () => Effect.void,
   backfillConversation: () => Effect.succeed(0),
   startTerminalTurn: () => Effect.succeed(null),

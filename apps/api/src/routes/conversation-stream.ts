@@ -5,6 +5,7 @@ import {
   parseConversationCursor,
 } from "@mend/api-contracts/conversation-events";
 import { Auth } from "@mend/auth";
+import { isTransientStorageFailure } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { type ConversationFrame, SessionScopeRegistry } from "@mend/sessions";
 import { currentOrigin, inOwnTrace, untraced } from "@mend/telemetry";
@@ -49,8 +50,11 @@ type Outgoing =
  * client reads the conversation again.
  *
  * Whoever may read the conversation may watch it (`ProjectAccess`); a session the caller cannot
- * see answers 404, exactly like a missing one. The stream holds the session's scope while it is
- * open, so the feed it watches stays the one the session's process publishes to.
+ * see answers 404, exactly like a missing one. Storage that does not answer that check is no
+ * refusal: opening answers 500, which a client retries, and the keepalive's check asks again on
+ * the next tick rather than ending a stream the caller may still watch. The stream holds the
+ * session's scope while it is open, so the feed it watches stays the one the session's process
+ * publishes to.
  *
  * A server split into an API and a worker process (`MEND_MODE`) streams words only from the
  * process that runs the agent. Every stored item still reaches clients through
@@ -73,10 +77,20 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
         const id = (yield* HttpRouter.params).id;
         if (id === undefined) return HttpServerResponse.empty({ status: 404 });
         const sessionId = SessionId.make(id);
+        // Only a refusal reads as not seeing it: storage that fails is a defect, never `None`.
         const sees = access
           .sessionAs(signIn, sessionId)
           .pipe(Effect.option, Effect.map(Option.isSome));
         if (!(yield* sees)) return HttpServerResponse.empty({ status: 404 });
+        const stillSees = untraced(sees).pipe(
+          Effect.catchCause((cause) =>
+            isTransientStorageFailure(cause)
+              ? Effect.logWarning(
+                  "conversation stream: storage did not answer the keepalive's access check · checking again next tick",
+                ).pipe(Effect.annotateLogs({ sessionId }), Effect.as(true))
+              : Effect.failCause(cause),
+          ),
+        );
         const overBudget = yield* connectionRefusal(
           budgets,
           connections,
@@ -112,7 +126,7 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
             Stream.interruptWhen(Deferred.await(revoked)),
             Stream.takeUntilEffect((outgoing) =>
               outgoing._tag === "Tick"
-                ? Effect.map(untraced(sees), (still) => !still)
+                ? Effect.map(stillSees, (still) => !still)
                 : Effect.succeed(false),
             ),
             Stream.mapEffect((outgoing) =>

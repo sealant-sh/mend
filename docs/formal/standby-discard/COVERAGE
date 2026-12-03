@@ -355,7 +355,13 @@
 # hot-pool, claim, retire, drain, discard, stop or session-process call is added, removed or
 # reordered, so no action changes. Full tlx run at 5faa6ebdbd: every row as expected (`code`
 # 129,386,795 states, 97 s).
-sync 5faa6ebdbd8fc779379cea129c12bb49328e35f0
+# 7b1b4b66e93633c2ffe770652fed247b9700c3d9 (SLNT-1493): rehydrateProtocolProcess retries its reads before the rehydrate (the process
+# row, the session's owner, who may work in the executor, the rehydrate's input) while storage is
+# away, as it already did steer recovery: a defect there skipped the relaunch fallback. No hot-pool,
+# claim, retire, drain, discard, stop or session-process call is added, removed or reordered, so no
+# action changes. Full tlx run at e21cf1b4be (the same recovery.ts), 16 workers: every row as
+# expected (`code` 129,386,795 states, 67 s).
+sync 7b1b4b66e93633c2ffe770652fed247b9700c3d9
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

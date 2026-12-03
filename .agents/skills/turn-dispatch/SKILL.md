@@ -15,15 +15,16 @@ description:
 provider turn id, checked by tlx across every order of their steps. Its `README.md` states the three
 promises, what the model found (SLNT-466, SLNT-1021, SLNT-1022), the bounds and what is left out.
 This skill is the procedure: decide whether your change touches the model, run it, read what it
-says, and keep it true to the code.
+says, and keep it true to the code. SLNT-1493 fixed SLNT-1021 and SLNT-1022; SLNT-466 is still a
+finding, kept on purpose (README, "Why it stays pinned").
 
 ## 1. Decide whether the change touches the model
 
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff dd42ed77f3 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat 7b1b4b66e9 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff 7b1b4b66e9 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
@@ -57,13 +58,14 @@ match `ROWS` in `check.sh`.
 
 The rows:
 
-- `code-*` rows are the code. Three are expected to be **violated**, and each is a ticketed finding
-  (README, "What the model found"): `code-at-most-once` (SLNT-1022), `code-stopped-never-starts`
-  (SLNT-1021), and `code-completed-only-if-taken` with `code-timeout-slnt-466` (SLNT-466).
+- `code-*` rows are the code. Two are expected to be **violated**, a ticketed finding (README, "What
+  the model found"): `code-completed-only-if-taken` with `code-timeout-slnt-466` (SLNT-466).
+  `code-at-most-once` and `code-stopped-never-starts` hold since SLNT-1493.
 - `code-at-most-once-no-retry` and `code-no-other-turn-seen-in-send` take one schedule away with an
   action constraint from `MCTurnDispatch.tla`, and hold.
 - `fix-sketch-*` rows change the code the way the ticket suggests, and hold.
 - `mutant-*` rows each break one check or one order of the code, and are expected to be violated.
+  `mutant-retry-unconfirmed` and `mutant-stop-read-then-cancel` put SLNT-1493's two fixes back.
 - `start-*` rows (SLNT-1237) start the conversation with no process hosted (`Starts = TRUE`), so a
   message waits on the server; they and `mutant-no-own-take` / `mutant-attach-no-take` check
   `NeverStranded`.
@@ -113,7 +115,7 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `Attach`, `ATake`                    | `attachInternal`: `hosted.set`, then `takeWaitingTurns` before anything dispatches                                                                                                                                                                                           |
 | `LaunchFails`                        | a launch that fails before its process is hosted: the settle ends waiting turns `failed` (`endWaitingOfSettled`, the API's `settleUnlaunched`)                                                                                                                               |
 | `StopAsk`, `Settle`                  | the session Stop's entry (`endWaitingTurns` cancelled) and its settle (`endWaitingOfSettled`)                                                                                                                                                                                |
-| `Retry`                              | `submitTurn` with an existing `launchCorrelationId`: requeues a failed or cancelled row with no provider turn id (callers: `launchFollowUp`, the opening prompt)                                                                                                             |
+| `Retry`                              | `submitTurn` with an existing `launchCorrelationId`: requeues a failed or cancelled row with no provider turn id, never one failed with `TURN_DELIVERY_UNCONFIRMED` (status `unconfirmed` in the model; SLNT-1022) (callers: `launchFollowUp`, the opening prompt)           |
 | `DClaim`                             | `dispatchNext`'s `entry.gate`, then `dispatchOne`: `claimNextTurn` (no running turn on the process, a queued one becomes running with the attempt)                                                                                                                           |
 | `DCheck`                             | `dispatchOne`: `hosted.get(…) !== entry \|\| entry.stopping` puts back, else the `Writing` phase                                                                                                                                                                             |
 | `DWrite`                             | `CodexAdapter.sendTurn`: not-written once closed, else `sendInFlight = true` and the `turn/start` call                                                                                                                                                                       |
@@ -126,12 +128,14 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `CompleteTurn`                       | `completeTurn` (WHERE provider turn id, and status queued or running: an ended turn keeps its end, SLNT-1478), from `applyCompletion`                                                                                                                                        |
 | `Read`                               | the Codex adapter's `handleNotification` (`turn/started`'s `ownTurn`, `turn/completed`) and call answers; the host's `turn.started` bind and `settleCompletion`                                                                                                              |
 | `CAccept`, `CReject`, `COwn`, `CEnd` | Codex app-server: takes, refuses or ignores `turn/start`; starts its own turn; ends a turn, or on `turn/interrupt`                                                                                                                                                           |
-| `SRead`, `SAct`                      | `ProtocolHost.interruptTurn`: `byTurnId`, then `cancelOpenForTurn` (WHERE status = 'queued') or `adapter.interrupt()`                                                                                                                                                        |
+| `SRead`, `SAct`                      | `ProtocolHost.interruptTurn`: `cancelQueuedTurn` (WHERE status = 'queued' RETURNING) first; on a miss `byTurnId`, then `adapter.interrupt()`, or for a turn claimed and unbound the `stopOnceBound` mark, whose interrupt `finishSend` sends once bound (SAct, later)        |
 | `StopDetach`, `StopCancel`           | the session Stop in `engine/launches/stop.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                     |
-| `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id) and the adapter's `options.rehydrate`                                                                                                                             |
+| `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id: status `unconfirmed`) and the adapter's `options.rehydrate`                                                                                                       |
 
-**Sync commit: `dd42ed77f3`** (2026-12-03, SLNT-1478: `completeTurn` ends only an open turn; full
-tlx run, every row as expected; `COVERAGE` records each move since). Before it `5e97ae3e2e`
+**Sync commit: `7b1b4b66e9`** (2026-12-03, SLNT-1493: Stop's cancel is one statement and a retry
+never requeues an unconfirmed turn, so SLNT-1021 and SLNT-1022 hold; full tlx run, every row as
+expected). Before it `dd42ed77f3` (2026-12-03, SLNT-1478: `completeTurn` ends only an open turn;
+full tlx run, every row as expected; `COVERAGE` records each move since). Before it `5e97ae3e2e`
 (2026-11-21, SLNT-1237: the start and its waiting turns; full tlx run at its first commit,
 `4681d853dc`, every row as expected). Before it `6c5c39774e` (2026-11-16, SLNT-895). Written at
 `163a84a967` for SLNT-1017. The model was confirmed to describe the recorded code at this commit by
