@@ -220,7 +220,17 @@
 # optional copy. It still waits at most REPLAY_QUIET for it and otherwise falls back to quiet
 # output, exactly as before. The gate's rule is unchanged, so no action changes. Full tlx run at
 # 8739593a99, 4 workers: every row as expected, fix-sketch-slnt-466 at 52,725,404 distinct states.
-sync 8739593a9995067e74cf24a26b53c829a1dc4fa1
+# dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2 (SLNT-1478): completeTurn ends only a queued or running
+# turn, so a completion read again (every recorded turn.completed a restart's replay brings back, or
+# a late end) leaves an ended turn as it is, and applyCompletion returns null for it:
+# settleCompletion goes on as for an end no turn matches. CompleteTurn and Matches carry the status
+# guard. Each other hunk changes no action: the per-record item flush stops once the replay is over;
+# item text is capped; the output is attached again from the next record after an attach failure
+# that can pass (records still reach the adapter once, in order); the rehydrate waits up to 5 s for
+# the ready frame before the quiet rule (replay still gates DClaim); hand-over and steer-recovery
+# reads are retried while storage is away. Full tlx run of the guarded model, 8 workers: every
+# verdict as expected, fix-sketch-slnt-466 at 53,248,336 distinct states (counts pinned in check.sh).
+sync dd42ed77f3e9e8fa8913abe426e8a8fafdf2deb2
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

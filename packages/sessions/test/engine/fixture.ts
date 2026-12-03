@@ -3030,10 +3030,14 @@ export const sessionsLayer = (world: World) => {
     listActiveView: () => Effect.die("not in test"),
     listForProjectView: () => Effect.die("not in test"),
     viewById: () => Effect.die("not in test"),
-    listUnsettled: () =>
+    // As SessionsRepo.listUnsettled: a `starting` row only when asked for.
+    listUnsettled: (options) =>
       Effect.succeed(
         [...world.sessions.values()].filter(
-          (s) => !world.removedProjects.has(s.projectId) && s.settledAt === null,
+          (s) =>
+            !world.removedProjects.has(s.projectId) &&
+            s.settledAt === null &&
+            (options?.startingIncluded === true || s.status !== "starting"),
         ),
       ),
     setSharedControl: () => Effect.die("not in test"),

@@ -1642,4 +1642,45 @@ describe("SessionEngine startup never waits on an executor (2026-10-03)", () => 
       }),
     15_000,
   );
+
+  // SLNT-1478: boot recovery skipped `starting` rows, so a launch a restart cut before its
+  // harness started read `starting` for good, with nothing left to end it.
+  it("settles a launch the restart cut before its harness started, which no fiber is left to end", async () => {
+    const cutShort = SessionId.make("session-cut-mid-launch");
+    await withEngine(
+      (world) =>
+        Effect.sync(() => {
+          expect(world.sessions.get(cutShort)).toMatchObject({
+            status: "failed",
+            summary: "process restarted before the harness started",
+          });
+          expect(world.sessions.get(cutShort)?.settledAt).not.toBeNull();
+        }),
+      {
+        prepareWorld: (world, tmp) => {
+          seedStoppedBeforeRestart(world, tmp, {
+            sessionId: cutShort,
+            runId,
+            workspaceId,
+            processLive: false,
+          });
+          const seeded = world.sessions.get(cutShort);
+          if (seeded === undefined) throw new Error("the session was not seeded");
+          world.sessions.set(
+            cutShort,
+            new Session({
+              ...seeded,
+              status: "starting",
+              settledAt: null,
+              sealantRunId: null,
+              sealantWorkspaceId: null,
+              sealantSessionId: null,
+            }),
+          );
+          world.processes.delete("agent-boot");
+          world.sessionRuns.delete(runId);
+        },
+      },
+    );
+  });
 });

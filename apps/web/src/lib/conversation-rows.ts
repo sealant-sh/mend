@@ -147,7 +147,8 @@ export const conversationRows = (
       const inner: Array<Segment> = [];
       const next = new Set([...ancestors, item.id]);
       const steps = (children.get(`${item.turnId}:${toolUseId(item)}`) ?? []).toSorted(
-        (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.seq - b.seq || a.id.localeCompare(b.id),
       );
       for (const child of steps) {
         if (!next.has(child.id)) append(inner, child, child.id, next);

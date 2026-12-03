@@ -12,6 +12,7 @@ import type {
 import { Data, Deferred, Effect, PubSub, Schema, Stream } from "effect";
 
 import { withoutEndpoint } from "./endpoint-words.ts";
+import { capItemText } from "./item-text.ts";
 import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
 import { readOutput } from "./output-reader.ts";
 import {
@@ -511,7 +512,7 @@ export const AntigravityAdapter: AgentAdapter = {
             kind,
             status: "in-progress",
             title: null,
-            text: `${previous?.text ?? ""}${delta}`,
+            text: capItemText(`${previous?.text ?? ""}${delta}`),
             data: null,
           });
         });

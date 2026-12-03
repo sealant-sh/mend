@@ -90,6 +90,36 @@ describe("buildAgentConversation", () => {
     ]);
   });
 
+  // SLNT-1478: history imported from a transcript is written in one transaction, so its items
+  // share one time; they read in the order they were written, not by their random ids.
+  it("keeps items that share a time in the order they were written", () => {
+    const at = "2026-08-21T10:00:00.000Z";
+    const item = (id: string, seq: number) => ({
+      id,
+      seq,
+      turnId: "turn-1",
+      kind: "assistant-message",
+      status: "completed",
+      title: null,
+      text: id,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const imported: AgentConversationDto = {
+      turns: [
+        { id: "turn-1", ordinal: 0, input: "x", status: "completed", error: null, createdAt: at },
+      ],
+      items: [item("f0", 1), item("a9", 3), item("c3", 2)],
+      requests: [],
+    };
+    expect(buildAgentConversation(imported).map((entry) => entry.key)).toEqual([
+      "turn:turn-1",
+      "item:f0",
+      "item:c3",
+      "item:a9",
+    ]);
+  });
+
   it("interleaves saved steers, preserves delivery evidence and hides provider echoes", () => {
     const first = conversation.turns.find((turn) => turn.id === "turn-1");
     if (first === undefined) throw new Error("missing turn");

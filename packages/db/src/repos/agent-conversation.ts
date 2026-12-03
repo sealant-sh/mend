@@ -628,6 +628,12 @@ export class AgentConversationRepo extends Context.Service<
       landing: TurnLanding,
       landingId: ChangeLandingId | null,
     ) => Effect.Effect<AgentTurn, AgentTurnNotFoundError>;
+    /**
+     * Ends the session's open turn (queued or running) with this provider turn id: the turn as it
+     * ended, or null when no open turn has it. A turn that already ended is left exactly as it is
+     * (its status, usage and end time), so a completion read again, as a restart's replay reads
+     * every one, ends nothing twice.
+     */
     readonly completeTurn: (
       providerTurnId: string,
       sessionId: SessionId,
@@ -2529,7 +2535,13 @@ export const AgentConversationRepoLive: Layer.Layer<
           endedAt: yield* DateTime.nowAsDate,
         })
         .where(
-          and(eq(agentTurns.sessionId, sessionId), eq(agentTurns.providerTurnId, providerTurnId)),
+          and(
+            eq(agentTurns.sessionId, sessionId),
+            eq(agentTurns.providerTurnId, providerTurnId),
+            // A turn that already ended keeps its end: a restart's replay reads every recorded
+            // `turn.completed` again, and must not move its end to the restart (SLNT-1478).
+            inArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
+          ),
         )
         .returning()
         .pipe(Effect.orDie);

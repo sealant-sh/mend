@@ -22,6 +22,7 @@ import { SealantPlatformError } from "@mend/sealant";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { InteractiveSession } from "@sealant/sdk";
 import { Effect, Fiber, Layer } from "effect";
+import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
 
 import { HandOverFailedError, LaunchStepFailedError } from "../src/engine/refusals.ts";
@@ -91,7 +92,10 @@ const conversationWorld = () => {
   };
   const ordered = () => [...turns.values()].toSorted((a, b) => a.ordinal - b.ordinal);
   /** What happens just before a turn is failed: a Stop, say. */
-  const faults: { beforeFail: Effect.Effect<void> } = { beforeFail: Effect.void };
+  const faults: { beforeFail: Effect.Effect<void>; beforeRead: Effect.Effect<void> } = {
+    beforeFail: Effect.void,
+    beforeRead: Effect.void,
+  };
   const layer = Layer.mock(AgentConversationRepo, {
     ...makeSteerStore(turns),
     listTurns: () => Effect.sync(ordered),
@@ -115,7 +119,8 @@ const conversationWorld = () => {
         turns.set(turn.id, turn);
         return turn;
       }),
-    byTurnId: (id) => Effect.succeed(turns.get(id) ?? null),
+    byTurnId: (id) =>
+      Effect.suspend(() => faults.beforeRead).pipe(Effect.as(turns.get(id) ?? null)),
     byProviderTurnId: (_session, providerTurnId) =>
       Effect.succeed(ordered().find((turn) => turn.providerTurnId === providerTurnId) ?? null),
     openTurns: () =>
@@ -1005,7 +1010,8 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         // Mend restarted over it: the process is taken over, not initialized again.
         yield* host.rehydrate({
           process: steered.processA,
-          pipe: pipeOf(alice.pipe),
+          // A current sealant: its ready frame says the journal holds nothing to replay.
+          pipe: pipeOf(alice.pipe, undefined, 0n),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           launchedWithLoginOf: ALICE,
@@ -1285,6 +1291,58 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       }).pipe(Effect.scoped, Effect.provide(steered.host));
     },
   );
+  // SLNT-1478: a read of the waiting turn that storage did not answer ended the hand-over's fiber
+  // with the queue held for Bob, and no turn of the conversation ran again.
+  it.live("hands over once storage answers again after a blip while the turn waits", () => {
+    const steered = steeredWorld("claude");
+    const alice = claudePipe("pipe-a");
+    const bob = claudePipe("pipe-b");
+    let attachBob: Effect.Effect<void> = Effect.void;
+    const aliceHooks = steered.hooksFor(
+      ALICE,
+      Effect.suspend(() => attachBob),
+    );
+    attachBob = attachAs(steered.processB, bob.pipe, steered.hooksFor(BOB, Effect.void)).pipe(
+      Effect.orDie,
+      Effect.provide(steered.host),
+    );
+    let lost = 0;
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* attachAs(steered.processA, alice.pipe, aliceHooks);
+      // Storage away for the waiting turn's first read.
+      steered.world.faults.beforeRead = Effect.suspend(() =>
+        lost < 1
+          ? Effect.sync(() => {
+              lost += 1;
+            }).pipe(
+              Effect.andThen(
+                Effect.die(
+                  new SqlError.SqlError({
+                    reason: new SqlError.ConnectionError({
+                      cause: new Error("connection lost"),
+                      message: "connection lost",
+                    }),
+                  }),
+                ),
+              ),
+            )
+          : Effect.void,
+      );
+      const bobs = yield* host.submitTurn(sessionId, "Bob's request", BOB);
+      yield* waitUntil(
+        () => bob.sent.some((message) => message["type"] === "user"),
+        "Bob's turn sent to his process",
+      );
+      expect(lost).toBe(1);
+      expect(steered.world.turns.get(bobs.id)).toMatchObject({
+        processId: steered.processB.id,
+        status: "running",
+      });
+      yield* host.detach(steered.processB.id);
+    }).pipe(Effect.scoped, Effect.provide(steered.host));
+  });
+
   for (const layout of ["person", "shared"] as const) {
     for (const authorless of [false, true])
       it.effect(

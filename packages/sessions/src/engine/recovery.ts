@@ -171,6 +171,7 @@ import type { PreviewUrls } from "../service-launch.ts";
 import { TCP_READY, checkReady } from "../service-launch.ts";
 import type { SessionRepository } from "../session-repository.ts";
 import { SessionSocketHost } from "../session-socket.ts";
+import { retried } from "../storage-retry.ts";
 import type { WorkspaceCaller } from "../workspace-caller.ts";
 import { mayWorkIn } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
@@ -546,6 +547,7 @@ const build = Effect.gen(function* () {
   const {
     closeProcessPty,
     closeFailed,
+    notStopped,
     markProcessExited,
     attemptReadyOf,
     recordReadiness,
@@ -2786,7 +2788,13 @@ const build = Effect.gen(function* () {
   const rehydrateProtocolProcess = Effect.fn("SessionEngine.rehydrateProtocolProcess")(function* (
     protocolProcess: SessionProcess,
   ) {
-    yield* conversations.recoverSendingSteers(protocolProcess.id);
+    // Until storage answers: a blip here used to end this agent's rehydrate, leaving it running
+    // with nothing hosting it (SLNT-1478).
+    yield* retried(
+      Effect.suspend(() => conversations.recoverSendingSteers(protocolProcess.id)),
+      "session engine: a rehydrate's steers caught mid-send were not recovered · retrying",
+      { processId: protocolProcess.id },
+    );
     const sealantSessionId = protocolProcess.sealantSessionId;
     if (sealantSessionId === null) return;
     // Only the platform's word that the run is gone (`runIsGone`) is an end. A probe it did not
@@ -2892,11 +2900,21 @@ const build = Effect.gen(function* () {
     protocolProcess: SessionProcess,
   ) {
     yield* protocolHost.detach(protocolProcess.id);
-    if (protocolProcess.sealantSessionId !== null) {
-      yield* closeProcessPty(
+    // The relaunch starts another agent in the same worktree: only once this one is closed. One
+    // the platform would not close stays recorded live, with words on the session line, and its
+    // watcher records its end; nothing is started beside it (SLNT-1478).
+    if (
+      protocolProcess.sealantSessionId !== null &&
+      !(yield* closeProcessPty(
         protocolProcess.sealantWorkspaceId,
         protocolProcess.sealantSessionId,
-      ).pipe(Effect.ignore, owned(protocolProcess.sessionId));
+      ).pipe(owned(protocolProcess.sessionId)))
+    ) {
+      yield* Effect.logError(
+        "session engine: protocol process not relaunched after a failed rehydrate · it could not be closed",
+      ).pipe(Effect.annotateLogs({ processId: protocolProcess.id }));
+      yield* notStopped(protocolProcess);
+      return;
     }
     const relaunchAfter = (recording: EndRecording) =>
       Effect.gen(function* () {
@@ -3076,9 +3094,18 @@ const build = Effect.gen(function* () {
     // the dashboard can hide dead ends from before this column existed. Forked: it reads
     // harness state under the harvest permit a supervisor forked above may be holding.
     yield* forkSealantBackground(classifyUnclassifiedSessions.pipe(Effect.ignore), scope);
-    const unsettled = yield* sessions.listUnsettled();
+    // A launch a restart cut short reads `starting` with nothing left to end it: taken here
+    // too, before any launch of this engine runs (SLNT-1478). One whose executor create is still
+    // unanswered is the capture reaper's to resolve (`resolveExecutorCreates`).
+    const createsUnanswered = new Set(
+      capture === null
+        ? []
+        : (yield* sessions.listExecutorCreates()).map((pending) => pending.sessionId),
+    );
+    const unsettled = yield* sessions.listUnsettled({ startingIncluded: true });
     for (const session of unsettled) {
       if (reattached.has(session.id)) continue;
+      if (session.status === "starting" && createsUnanswered.has(session.id)) continue;
       // A stop still saving (or kept) is the capture reaper's: it takes the drain up again,
       // and settles the session once the workspace's termination is observed.
       if (session.status === "stopping" && !sessionsWithLiveProcesses.has(session.id)) {

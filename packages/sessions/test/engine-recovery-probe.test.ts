@@ -9,6 +9,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { ProtocolProcessError } from "../src/engine/refusals.ts";
 import {
   makeWorld,
   recordingProtocolHostLayer,
@@ -191,6 +192,77 @@ describe("boot recovery of a protocol agent", () => {
             fixture: { world, tmp },
             sealantLayer: probedPlatform(platform, survivor.sealantSessionId, [gone], probes),
             protocolHostLayer: rehydratingHost(rehydrated),
+          },
+        ),
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // SLNT-1478: the fallback after a failed rehydrate ignored whether the old agent was closed, and
+  // started a second agent in the same worktree beside one the platform would not close.
+  it("starts no second agent when the one whose rehydrate failed could not be closed", async () => {
+    const { world, tmp, platform, survivor } = await restartedWorld();
+    const closes = { count: 0 };
+    const refusingClose = Layer.effect(
+      SealantClient,
+      Effect.map(SealantClient, (inner) => ({
+        ...inner,
+        closeSession: (workspaceId: string, id: string) =>
+          id === survivor.sealantSessionId
+            ? Effect.sync(() => {
+                closes.count += 1;
+              }).pipe(Effect.andThen(Effect.fail(unreachable)))
+            : inner.closeSession(workspaceId, id),
+      })),
+    ).pipe(Layer.provide(platform));
+    const failingRehydrate = Layer.effect(
+      ProtocolHost,
+      Effect.map(ProtocolHost, (original) => ({
+        ...original,
+        rehydrate: () =>
+          Effect.fail(
+            new ProtocolProcessError({
+              reason: "failed",
+              message: "Agent protocol start failed: the adapter did not start",
+              cause: null,
+            }),
+          ),
+      })),
+    ).pipe(Layer.provide(recordingProtocolHostLayer([], [])));
+    try {
+      await Effect.runPromise(
+        withPreparedEngineEffect(
+          () => Effect.void,
+          () =>
+            until(
+              () =>
+                (world.sessions.get(survivor.sessionId)?.summary ?? "").includes(
+                  "the platform did not close it",
+                ),
+              "the session line to say the agent was not closed",
+            ).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  expect(closes.count).toBeGreaterThanOrEqual(1);
+                  // The agent stays recorded live, and nothing was started beside it.
+                  expect(liveProtocolAgents(world, survivor.sessionId)).toEqual([
+                    world.processes.get(survivor.id),
+                  ]);
+                  expect(
+                    [...world.processes.values()].filter(
+                      (row) =>
+                        row.sessionId === survivor.sessionId && row.kind === "agent-protocol",
+                    ),
+                  ).toHaveLength(1);
+                }),
+              ),
+            ),
+          {
+            fixture: { world, tmp },
+            sealantLayer: refusingClose,
+            protocolHostLayer: failingRehydrate,
           },
         ),
       );

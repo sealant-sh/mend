@@ -39,6 +39,7 @@ import type {
 } from "./claude-wire.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { inputQuestionsOf } from "./input-questions.ts";
+import { capItemText } from "./item-text.ts";
 import {
   compactMendPageCall,
   requestInputWithoutPageHtml,
@@ -479,7 +480,7 @@ export const ClaudeAdapter: AgentAdapter = {
             text: null,
             data: claudeBlockData({}, message),
           };
-          const next = { ...item, text: `${item.text ?? ""}${delta}` };
+          const next = { ...item, text: capItemText(`${item.text ?? ""}${delta}`) };
           return publish({
             _tag: "content.delta",
             providerItemId: item.providerItemId,

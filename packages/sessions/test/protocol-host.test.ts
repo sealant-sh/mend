@@ -1,4 +1,4 @@
-import { CodexAdapter } from "@mend/agent-protocol";
+import { CodexAdapter, ITEM_TEXT_GAP, ITEM_TEXT_LIMIT } from "@mend/agent-protocol";
 import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import {
   AgentConversationRepo,
@@ -47,6 +47,7 @@ import { SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
 import {
   Cause,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -67,14 +68,16 @@ import {
   type ProtocolPipe,
   ProtocolHostLive,
   REPLAY_QUIET,
+  REPLAY_READY_WAIT,
   STREAMED_ITEM_WRITE_DELAY,
   type MessageSendError,
   type TurnSteerError,
 } from "../src/protocol-host.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
+import type { PipeStatus } from "../src/resumable-attachment.ts";
 import { makePipe, PeerRequest } from "./support/codex-peer.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
-import { pipeOf } from "./support/protocol-pipe.ts";
+import { type PipeAttachments, pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
 
 /** A query that failed because storage went away: what the host retries until it lands. */
@@ -171,6 +174,7 @@ const makeConversationWorld = () => {
     beforeCancelForProcess: Effect.Effect<void>;
     beforeWithdraw: Effect.Effect<void>;
     beforeTakeWaiting: Effect.Effect<void>;
+    beforeRecoverSteers: Effect.Effect<void>;
   } = {
     stopping: false,
     journalFailure: false,
@@ -194,6 +198,7 @@ const makeConversationWorld = () => {
     beforeCancelForProcess: Effect.void,
     beforeWithdraw: Effect.void,
     beforeTakeWaiting: Effect.void,
+    beforeRecoverSteers: Effect.void,
   };
   const requeued = Effect.runSync(Deferred.make<void>());
   const items = new Map<string, AgentItem>();
@@ -204,6 +209,10 @@ const makeConversationWorld = () => {
   const dispatch = makeDispatchStore(turns, () => ordinal++);
   const layer = Layer.succeed(AgentConversationRepo, {
     ...steerStore,
+    recoverSendingSteers: (onProcess) =>
+      Effect.suspend(() => admission.beforeRecoverSteers).pipe(
+        Effect.andThen(steerStore.recoverSendingSteers(onProcess)),
+      ),
     withdrawMessageTurn: (id, onProcess) =>
       Effect.suspend(() => admission.beforeWithdraw).pipe(
         Effect.andThen(steerStore.withdrawMessageTurn(id, onProcess)),
@@ -325,8 +334,11 @@ const makeConversationWorld = () => {
       admission.beforeComplete.pipe(
         Effect.andThen(
           Effect.sync(() => {
+            // As the repo does: only an open turn ends; one that already ended keeps its end.
             const turn = [...turns.values()].find(
-              (candidate) => candidate.providerTurnId === providerTurnId,
+              (candidate) =>
+                candidate.providerTurnId === providerTurnId &&
+                (candidate.status === "queued" || candidate.status === "running"),
             );
             return turn === undefined
               ? null
@@ -795,6 +807,53 @@ const attachCodexOn = (host: ProtocolHost["Service"], pipe: ProtocolPipe) =>
 
 const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
   attachCodexOn(host, pipeOf(pipe));
+
+/**
+ * The peer's pipe whose first attachment fails with `failure` once `cut` is done. Each later
+ * attach succeeds, or, with `refused`, fails as sealant refusing it would.
+ */
+/** Real time for the host's fibers and the reconnect between steps of the test clock. */
+const realPause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+const cutPipe = (
+  peer: ReturnType<typeof makePipe>,
+  failure: SessionAttachError,
+  options: { readonly refused?: boolean; readonly status?: Effect.Effect<PipeStatus> } = {},
+) => {
+  const cut = Deferred.makeUnsafe<void>();
+  const attachments: PipeAttachments = { opened: 0, released: 0, from: [] };
+  const hungUp = { count: 0 };
+  const base = pipeOf(peer.pipe, attachments, undefined, options.status);
+  const pipe: ProtocolPipe = {
+    ...base,
+    close: Effect.sync(() => {
+      hungUp.count += 1;
+    }),
+    attach: (from) =>
+      Effect.suspend(() =>
+        attachments.opened === 0
+          ? Effect.map(base.attach(from), (attached) => ({
+              ...attached,
+              output: attached.output.pipe(
+                Stream.merge(
+                  Stream.fromEffect(Deferred.await(cut)).pipe(
+                    Stream.flatMap(() => Stream.fail(failure)),
+                  ),
+                ),
+              ),
+            }))
+          : options.refused === true
+            ? Effect.fail(
+                new SessionAttachError({
+                  sessionId: peer.pipe.id,
+                  message: `Could not attach to session ${peer.pipe.id}.`,
+                }),
+              )
+            : base.attach(from),
+      ),
+  };
+  return { pipe, cut, attachments, hungUp };
+};
 
 const autonomousStarted = {
   method: "turn/started",
@@ -1534,51 +1593,88 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
-  it.effect("ends the process, and its running turn, when its attachment cannot be kept", () => {
-    const world = makeConversationWorld();
-    const peer = makePipe(["turn-a"]);
-    const cut = Deferred.makeUnsafe<void>();
-    const attachments = { opened: 0, released: 0 };
-    let hungUp = 0;
-    const base = pipeOf(peer.pipe, attachments);
-    // The socket was cut more times in a row than the SDK reconnects for.
-    const pipe: ProtocolPipe = {
-      ...base,
-      close: Effect.sync(() => {
-        hungUp += 1;
+  // SLNT-1478: sealant away for longer than the SDK reconnects for (or Mend's reader behind a long
+  // replay) ended the output, and the host cancelled the turn and left the agent with nobody
+  // hosting it.
+  for (const [label, message] of [
+    [
+      "sealant is away longer than the SDK reconnects",
+      "The attach socket was cut 8 times in a row without output.",
+    ],
+    [
+      "the reader falls behind a long replay",
+      "The reader of the session's output fell more than 8192 records behind.",
+    ],
+  ] as const) {
+    it.effect(`attaches again from the next record, keeping the turn, when ${label}`, () => {
+      const world = makeConversationWorld();
+      const peer = makePipe(["turn-a"]);
+      const { pipe, cut, attachments, hungUp } = cutPipe(
+        peer,
+        new SessionAttachError({ sessionId: peer.pipe.id, message }),
+      );
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* attachCodexOn(host, pipe);
+        yield* submit(host, "first");
+        const taken = attachments.from?.length ?? 0;
+        yield* Deferred.succeed(cut, undefined);
+        yield* realPause;
+        yield* TestClock.adjust("1 second");
+        yield* waitUntil(() => attachments.opened === 2);
+        // The second attachment starts after the last record the first one delivered.
+        expect(attachments.from?.[0]).toBe(0n);
+        expect(attachments.from?.[taken]).toBeGreaterThan(0n);
+        expect(turnWith(world, "first")).toMatchObject({ status: "running" });
+        peer.push({
+          method: "turn/completed",
+          params: { threadId: "thread-1", turn: { id: "turn-a", status: "completed" } },
+        });
+        yield* waitUntil(() => turnWith(world, "first")?.status === "completed");
+        expect(yield* host.has(processId)).toBe(true);
+        expect(attachments.released).toBe(1);
+        expect(hungUp.count).toBe(0);
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    });
+  }
+
+  for (const [label, failure, options] of [
+    [
+      "sealant says the session ended while its output could not be attached",
+      new SessionAttachError({ sessionId: "sealant-session-1", message: "cut 8 times" }),
+      { refused: true, status: Effect.succeed<PipeStatus>("ended") },
+    ],
+    [
+      "sealant revoked the attachment's credential",
+      new SessionAttachError({
+        sessionId: "sealant-session-1",
+        message: "its credential no longer admits it",
+        closeCode: 1008,
       }),
-      attach: (from) =>
-        Effect.map(base.attach(from), (attached) => ({
-          ...attached,
-          output: attached.output.pipe(
-            Stream.merge(
-              Stream.fromEffect(Deferred.await(cut)).pipe(
-                Stream.flatMap(() =>
-                  Stream.fail(
-                    new SessionAttachError({
-                      sessionId: peer.pipe.id,
-                      message: "The attach socket was cut 8 times in a row without output.",
-                    }),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        })),
-    };
-    return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
-      yield* attachCodexOn(host, pipe);
-      yield* submit(host, "first");
-      expect(turnWith(world, "first")).toMatchObject({ status: "running" });
-      yield* Deferred.succeed(cut, undefined);
-      yield* waitUntil(() => turnWith(world, "first")?.status === "cancelled");
-      // Not hosted and deaf: the process is gone, its socket let go and its session hung up.
-      expect(yield* host.has(processId)).toBe(false);
-      expect(attachments).toEqual({ opened: 1, released: 1 });
-      expect(hungUp).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
-  });
+      {},
+    ],
+  ] as const) {
+    it.effect(`ends the process, and its running turn, when ${label}`, () => {
+      const world = makeConversationWorld();
+      const peer = makePipe(["turn-a"]);
+      const { pipe, cut, attachments, hungUp } = cutPipe(peer, failure, options);
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* attachCodexOn(host, pipe);
+        yield* submit(host, "first");
+        expect(turnWith(world, "first")).toMatchObject({ status: "running" });
+        yield* Deferred.succeed(cut, undefined);
+        yield* realPause;
+        yield* TestClock.adjust("1 second");
+        yield* waitUntil(() => turnWith(world, "first")?.status === "cancelled");
+        // Not hosted and deaf: the process is gone, its socket let go and its session hung up.
+        expect(yield* host.has(processId)).toBe(false);
+        expect(attachments.released).toBe(1);
+        expect(hungUp.count).toBe(1);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    });
+  }
 
   for (const [label, error] of [
     ["an I/O failure", new Error("socket lost")],
@@ -2417,7 +2513,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const input = {
           // Rehydrate addresses the surviving thread by its durable id.
           process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-          pipe: pipeOf(pipe),
+          pipe: pipeOf(pipe, undefined, 0n),
           cwd: "/workspace/repo",
           permissionMode: "bypass" as const,
           // Mend cannot say whose workspace it is: the turns it sends say no payer.
@@ -2453,6 +2549,37 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     },
   );
 
+  // SLNT-1478: a storage blip while the rehydrate recovered steers caught mid-send ended the
+  // rehydrate, and the agent ran on with nothing hosting it.
+  it.live("rehydrates once storage answers again after a blip while recovering steers", () => {
+    const world = makeConversationWorld();
+    let lost = 0;
+    world.admission.beforeRecoverSteers = Effect.suspend(() =>
+      lost < 1
+        ? Effect.sync(() => {
+            lost += 1;
+          }).pipe(Effect.andThen(storageAway("connection lost")))
+        : Effect.void,
+    );
+    const queued = world.seed("queued");
+    const { pipe } = makePipe(["turn-b"]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* host.rehydrate({
+        process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
+        pipe: pipeOf(pipe, undefined, 0n),
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        launchedWithLoginOf: null,
+        hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+      });
+      expect(lost).toBe(1);
+      expect(yield* host.has(processId)).toBe(true);
+      yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-b");
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
   it.live("rehydrates past an orphan a Stop cancelled while Mend failed it", () => {
     const world = makeConversationWorld();
     const seeded = world.seed("orphan");
@@ -2473,7 +2600,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* ProtocolHost;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
-        pipe: pipeOf(pipe),
+        pipe: pipeOf(pipe, undefined, 0n),
         cwd: "/workspace/repo",
         permissionMode: "bypass",
         launchedWithLoginOf: null,
@@ -2677,8 +2804,8 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   // run and never matches the records an attachment replays. An idle session's replay stops
   // below it, so after `mend server restart` every message sat queued.
   for (const replay of [
-    { name: "six records", push: earlierTurns },
-    { name: "no records", push: () => undefined },
+    { name: "six records", push: earlierTurns, target: undefined },
+    { name: "no records", push: () => undefined, target: 0n },
   ]) {
     it.live(
       `runs a message sent to an idle Codex after a restart, replaying ${replay.name}`,
@@ -2695,7 +2822,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         replay.push(peer);
         return Effect.gen(function* () {
           const host = yield* ProtocolHost;
-          yield* rehydrateCodex(host, peer.pipe);
+          yield* rehydrateCodex(host, peer.pipe, replay.target);
           const sent = yield* host.submitTurn(sessionId, "after the restart", "user-1");
           yield* waitUntil(() => world.turns.get(sent.id)?.providerTurnId === "turn-c");
           peer.push({
@@ -2708,6 +2835,83 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     );
   }
+
+  it.effect(
+    "runs a message sent to an idle Codex after a restart on a sealant that sends no boundary",
+    () => {
+      const world = makeConversationWorld();
+      const queued = world.seed("queued before the restart");
+      const peer = makePipe(["turn-c"]);
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* rehydrateCodex(host, peer.pipe);
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+        // No frame came: an older sealant's idle session, or a current one slow to say `ready`.
+        yield* TestClock.adjust(Duration.subtract(REPLAY_READY_WAIT, Duration.millis(100)));
+        expect(world.turns.get(queued.id)?.status).toBe("queued");
+        yield* TestClock.adjust("200 millis");
+        yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-c");
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
+
+  // SLNT-1478: the replay reads every recorded `turn.completed` again. Each re-ended a turn that
+  // had ended before the restart, moved its end to the restart and sealed a checkpoint under it.
+  it.live(
+    "ends only the turn that finished while Mend was down when a restart replays its output",
+    () => {
+      const world = makeConversationWorld();
+      const endedBefore = new Date("2026-12-01T10:00:00Z");
+      const earlier = world.seed("turn-a");
+      world.turns.set(
+        earlier.id,
+        new AgentTurn({
+          ...earlier,
+          status: "completed",
+          providerTurnId: "turn-a",
+          startedAt: endedBefore,
+          endedAt: endedBefore,
+        }),
+      );
+      const running = world.seed("turn-b");
+      world.turns.set(
+        running.id,
+        new AgentTurn({
+          ...running,
+          status: "running",
+          providerTurnId: "turn-b",
+          startedAt: now(),
+        }),
+      );
+      const peer = makePipe([]);
+      earlierTurns(peer);
+      const completed: Array<AgentTurnId> = [];
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* host.rehydrate({
+          process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
+          pipe: pipeOf(peer.pipe, undefined, 6n),
+          cwd: "/workspace/repo",
+          permissionMode: "bypass",
+          launchedWithLoginOf: "owner-1",
+          hooks: {
+            onRequestChanged: () => Effect.void,
+            onTurnCompleted: (turn) => Effect.sync(() => void completed.push(turn.id)),
+          },
+        });
+        yield* waitUntil(() => world.turns.get(running.id)?.status === "completed");
+        // Long enough for anything the replay would still do to the earlier turn.
+        yield* Effect.sleep("100 millis");
+        expect(completed).toEqual([running.id]);
+        expect(world.turns.get(earlier.id)).toMatchObject({
+          status: "completed",
+          endedAt: endedBefore,
+        });
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
 
   /** Real time for the host's fibers and the peer's promises between two steps of the test clock. */
   const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
@@ -2768,6 +2972,100 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       );
     },
   );
+
+  // SLNT-1478: once its replay was over, a re-attached process still wrote every streaming item
+  // whole on every record, and a long command's output grew one item past what a conversation
+  // stream's frame holds.
+  it.effect(
+    "writes a re-attached session's streaming output a few times, and keeps a long output within its limit",
+    () => {
+      const world = makeConversationWorld();
+      const running = world.seed("run the build");
+      world.turns.set(
+        running.id,
+        new AgentTurn({
+          ...running,
+          status: "running",
+          providerTurnId: "turn-a",
+          startedAt: now(),
+        }),
+      );
+      const peer = makePipe([]);
+      const chunk = "y".repeat(32 * 1024);
+      const stored = () => world.items.get("cmd-1")?.text ?? null;
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* rehydrateCodex(host, peer.pipe, 0n);
+        yield* settle;
+        // About 1 MiB of output, in 32 KiB records: twice what an item keeps.
+        for (let i = 0; i < 32; i += 1)
+          peer.push({
+            method: "item/commandExecution/outputDelta",
+            params: { threadId: "thread-1", turnId: "turn-a", itemId: "cmd-1", delta: chunk },
+          });
+        yield* waitUntil(() => stored() !== null);
+        yield* settle;
+        // The clock has not moved: the first snapshot is written, the rest wait to be batched.
+        expect(world.itemWrites.length).toBeLessThanOrEqual(2);
+        yield* TestClock.adjust(STREAMED_ITEM_WRITE_DELAY);
+        yield* waitUntil(() => (stored()?.length ?? 0) === ITEM_TEXT_LIMIT);
+        expect(world.itemWrites.length).toBeLessThanOrEqual(3);
+        expect(stored()).toContain(ITEM_TEXT_GAP);
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
+
+  // SLNT-1478: a current sealant whose `ready` took longer than 300 ms (a cold journal) was read
+  // as an older one with an idle session, and the queued turn went out before the replay ran.
+  it.effect("waits for a slow ready frame before it lets a rehydrated session's turns out", () => {
+    const world = makeConversationWorld();
+    for (const id of ["turn-a", "turn-b"]) {
+      const row = world.seed(id);
+      world.turns.set(row.id, new AgentTurn({ ...row, status: "completed", providerTurnId: id }));
+    }
+    const queued = world.seed("queued before the restart");
+    const peer = makePipe(["turn-c"]);
+    earlierTurns(peer);
+    const replayStarts = Deferred.makeUnsafe<void>();
+    const base = pipeOf(peer.pipe);
+    const pipe: ProtocolPipe = {
+      ...base,
+      attach: (from) =>
+        Effect.map(base.attach(from), (attached) => ({
+          ...attached,
+          // `ready` after a second, then the replay of what the journal holds.
+          replayTarget: Effect.sleep("1 second").pipe(Effect.as(Option.some(6n))),
+          output: Stream.fromEffect(Deferred.await(replayStarts)).pipe(
+            Stream.flatMap(() => attached.output),
+          ),
+        })),
+    };
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* host.rehydrate({
+        process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
+        pipe,
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        launchedWithLoginOf: "owner-1",
+        hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+      });
+      yield* settle;
+      yield* TestClock.adjust("600 millis");
+      yield* settle;
+      expect(world.turns.get(queued.id)?.status).toBe("queued");
+      yield* TestClock.adjust("600 millis");
+      yield* settle;
+      // The boundary is known and the replay has not run: the turn still waits.
+      expect(world.turns.get(queued.id)?.status).toBe("queued");
+      yield* Deferred.succeed(replayStarts, undefined);
+      yield* settle;
+      yield* TestClock.adjust("100 millis");
+      yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-c");
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
 
   it.effect("dispatches once a rehydrate has handled every record before the journal's end", () => {
     const world = makeConversationWorld();
@@ -3627,7 +3925,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     },
   );
 
-  it.effect("sweeps a replayed completion's requests again in a session that never steers", () => {
+  it.effect("ends a turn once: a later completion of the ended turn reports nothing again", () => {
     const world = makeConversationWorld();
     const turn = world.seed("start");
     const peer = makePipe(["native"]);
@@ -3651,9 +3949,12 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       peer.push(nativeCompleted("interrupted"));
       yield* waitUntil(() => completions.length === 1);
       peer.push(nativeCompleted("completed"));
-      yield* waitUntil(() => completions.length === 2);
-      expect(completions.map((ended) => ended.status)).toEqual(["interrupted", "completed"]);
-      expect(world.cancelSweeps).toEqual([turn.id, turn.id]);
+      // A record after it shows the second completion was read.
+      peer.push({ method: "idle/notification", params: {} });
+      yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+      expect(completions.map((ended) => ended.status)).toEqual(["interrupted"]);
+      expect(world.cancelSweeps).toEqual([turn.id]);
+      expect(world.turns.get(turn.id)?.status).toBe("interrupted");
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
