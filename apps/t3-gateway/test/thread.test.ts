@@ -299,6 +299,51 @@ describe("a thread", () => {
     ),
   );
 
+  // A stream that stopped without a lasting refusal used to be refused for the rest of the run:
+  // the thread then took words only from the pointers' item reads, never as they streamed.
+  it.live("follows a live thread's stream again after a stop that is no lasting refusal", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("project-1", "mend");
+        workbench.addSession({ id: "session-1", projectId: "project-1" });
+        workbench.addTurn("session-1", "Explain it");
+        workbench.conversationRefusals.push(400);
+        const { rpc } = yield* pairAndConnect(mend, "REFOLLOW");
+        yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: ThreadId.make("session-1"),
+          }),
+        );
+        yield* eventually(() => workbench.conversationStreamsOf("session-1") > 0, 300);
+        assert.strictEqual(workbench.conversationRefusals.length, 0);
+      }),
+    ),
+  );
+
+  it.live("leaves a live thread's stream alone once Mend says it is not there", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("project-1", "mend");
+        workbench.addSession({ id: "session-1", projectId: "project-1" });
+        workbench.addTurn("session-1", "Explain it");
+        workbench.conversationRefusals.push(404);
+        const { rpc } = yield* pairAndConnect(mend, "NOREFOLLOW");
+        yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: ThreadId.make("session-1"),
+          }),
+        );
+        yield* eventually(() => workbench.conversationStreamsAsked > 0);
+        // Past the first wait a stop that is no lasting refusal would take.
+        yield* Effect.sleep("2500 millis");
+        assert.strictEqual(workbench.conversationStreamsAsked, 1);
+        assert.strictEqual(workbench.conversationStreamsOf("session-1"), 0);
+      }),
+    ),
+  );
+
   it.effect("catches up a watched thread's items after Mend's stream drops", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

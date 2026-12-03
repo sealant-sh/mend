@@ -178,6 +178,13 @@ const conversationWorld = () => {
           update(turnId, { status: "cancelled", endedAt: now() });
         }
       }),
+    cancelQueuedTurn: (turnId) =>
+      Effect.sync(() => {
+        const turn = turns.get(turnId);
+        if (turn === undefined || turn.status !== "queued") return null;
+        update(turnId, { status: "cancelled", endedAt: now() });
+        return turns.get(turnId) ?? null;
+      }),
     // As the real repo: every queued or running turn of the process ends `cancelled`.
     cancelOpenForProcess: (processId) =>
       Effect.sync(() => {

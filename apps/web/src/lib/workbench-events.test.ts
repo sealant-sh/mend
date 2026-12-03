@@ -19,6 +19,7 @@ const world = () => {
   const cancelled: Array<number> = [];
   const focusListeners = new Set<() => void>();
   const focusCallbacks: Array<() => void> = [];
+  const resumeListeners = new Set<() => void>();
   let clock = 0;
   let nextTimer = 1;
   const stream = makeWorkbenchStream({
@@ -55,6 +56,10 @@ const world = () => {
       focusCallbacks.push(run);
       return () => void focusListeners.delete(run);
     },
+    onResume: (run) => {
+      resumeListeners.add(run);
+      return () => void resumeListeners.delete(run);
+    },
     now: () => clock,
   });
   const advance = (ms: number) => {
@@ -76,6 +81,10 @@ const world = () => {
   const focus = () => {
     for (const run of focusListeners) run();
   };
+  /** The network came back, or the machine woke from sleep. */
+  const resume = () => {
+    for (const run of resumeListeners) run();
+  };
   return {
     stream,
     sources,
@@ -83,9 +92,11 @@ const world = () => {
     cancelled,
     focusListeners,
     focusCallbacks,
+    resumeListeners,
     advance,
     elapse,
     focus,
+    resume,
   };
 };
 
@@ -323,6 +334,47 @@ describe("the tab's one event stream", () => {
     advance(3_000);
     expect(sources).toHaveLength(4);
   });
+
+  // Back online, or awake after a sleep, the open connection is likely dead and its client would
+  // learn so only at its 60-second idle timeout: inbox and session status stayed stale until then.
+  it("subscribes again at once on a resume, from where it got to, and re-reads on the resync", () => {
+    const { stream, sources, timers, advance, resume } = world();
+    const log: Array<string> = [];
+    stream.join(member(log, "shell"));
+    sources[0]?.say({ type: "project", projectId: "p1" }, "7");
+    log.length = 0;
+
+    resume();
+    expect(sources).toHaveLength(2);
+    expect(sources[0]?.closed).toBe(true);
+    expect(sources[1]?.lastEventId).toBe("7");
+    // What the old connection says after it was replaced is nobody's.
+    sources[0]?.say(RESYNC, "8");
+    expect(log).toEqual([]);
+    sources[1]?.say(RESYNC, "9");
+    expect(log).toEqual(["reconnected:shell", "event:shell:resync"]);
+
+    // A refused stream waiting on its ladder is subscribed again now, with the ladder reset.
+    sources[1]?.refuse();
+    advance(3_000);
+    sources[2]?.refuse();
+    expect([...timers.values()].map((timer) => timer.ms)).toEqual([4_000]);
+    resume();
+    expect(timers.size).toBe(0);
+    expect(sources).toHaveLength(4);
+    sources[3]?.refuse();
+    expect([...timers.values()].map((timer) => timer.ms)).toEqual([3_000]);
+  });
+
+  it("stops listening for resumes once the stream closes", () => {
+    const { stream, sources, resumeListeners, resume } = world();
+    stream.join(member([], "shell"));
+    expect(resumeListeners.size).toBe(1);
+    stream.close();
+    expect(resumeListeners.size).toBe(0);
+    resume();
+    expect(sources).toHaveLength(1);
+  });
 });
 
 describe("a reconnect", () => {
@@ -354,6 +406,11 @@ describe("a reconnect", () => {
       trpc.boatKey.status.queryKey(),
       trpc.services.list.queryKey({ all: true }),
       trpc.worktrees.previews.queryKey({ id: "w-1" }),
+      // What a live `accounts` pointer re-reads: a login connected in a terminal meanwhile.
+      trpc.github.status.queryKey(),
+      trpc.platform.agentLogins.queryKey(),
+      trpc.platform.messageSettings.queryKey(),
+      trpc.platform.settleSettings.queryKey(),
     ];
     for (const key of keys) queryClient.setQueryData([...key], { held: true });
     // The review a tab opened is pinned to its slice; a reconnect must not open another.

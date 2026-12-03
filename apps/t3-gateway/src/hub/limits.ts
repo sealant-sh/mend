@@ -35,6 +35,17 @@ export const FULL_READ_RETRY = "3 seconds";
 export const TARGETED_RETRY_BASE_MS = 3_000;
 export const TARGETED_RETRY_MAX_MS = 30_000;
 
+/**
+ * A live conversation's follow that stopped without a lasting refusal (a frame too large, a 4xx
+ * other than 401, 403 or 404) is followed again after this wait, doubled each time up to 30 s,
+ * while its session stays live. A 5xx or a dropped connection never stops it: the stream client
+ * reconnects those itself.
+ */
+export const FOLLOW_RETRY = Schedule.min([
+  Schedule.exponential("1 second"),
+  Schedule.spaced("30 seconds"),
+]).pipe(Schedule.jittered);
+
 /** A stream that lasted this long resets the backoff: it was a drop, not a refusal loop. */
 export const HEALTHY_STREAM_MS = 30_000;
 

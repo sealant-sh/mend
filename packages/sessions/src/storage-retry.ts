@@ -25,11 +25,11 @@ export const failedForStorage = (cause: Cause.Cause<unknown>): boolean =>
  * lands once storage answers. Any other failure would fail the same way on every pass: it is
  * logged as an error and returned at once, never retried.
  */
-export const retried = <A>(
-  attempt: Effect.Effect<A>,
+export const retried = <A, E = never>(
+  attempt: Effect.Effect<A, E>,
   warning: string,
   about: Readonly<Record<string, string>>,
-): Effect.Effect<A> =>
+): Effect.Effect<A, E> =>
   attempt.pipe(
     Effect.sandbox,
     Effect.tapError((cause) =>

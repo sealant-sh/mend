@@ -291,6 +291,10 @@ export class FakeWorkbench {
   /** Session id → each open `GET /api/sessions/:id/stream`. */
   private readonly conversationStreams = new Map<string, Set<ServerResponse>>();
   private conversationFrames = 0;
+  /** Statuses the next `GET /api/sessions/:id/stream` requests answer, one each, before a stream. */
+  readonly conversationRefusals: Array<number> = [];
+  /** How many times `GET /api/sessions/:id/stream` was asked for, refusals included. */
+  conversationStreamsAsked = 0;
   /** How many times `GET /api/events` was opened, reconnects included. */
   eventStreamsOpened = 0;
   /** How many times `GET /api/events` was refused for a sign-in Mend no longer takes. */
@@ -1022,7 +1026,10 @@ export class FakeWorkbench {
     const conversation = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
     if (method === "GET" && conversation?.[1] !== undefined) {
       const sessionId = conversation[1];
+      this.conversationStreamsAsked += 1;
       if (!this.sessions.has(sessionId)) return json(404, { _tag: "NotFound" });
+      const refusal = this.conversationRefusals.shift();
+      if (refusal !== undefined) return json(refusal, { _tag: "Refused" });
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       const open = this.conversationStreams.get(sessionId) ?? new Set();
       open.add(response);

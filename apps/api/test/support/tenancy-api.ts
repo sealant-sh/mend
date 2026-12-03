@@ -1500,12 +1500,16 @@ export const createTenancyApi = async (
   // live process would.
   const scopesScope = Effect.runSync(Scope.make());
   const scopes = Effect.runSync(SessionScopeRegistry.make.pipe(Scope.provide(scopesScope)));
+  const conversationLayer = ConversationStreamRoutes.pipe(
+    Layer.provide(HttpServer.layerServices),
+    Layer.provide(Layer.succeed(SessionScopeRegistry, scopes)),
+    Layer.provide(authorization),
+  );
+  // Its keepalive ticks on an Effect clock, read only when the handler is built with it.
   const conversationRoutes = HttpRouter.toWebHandler(
-    ConversationStreamRoutes.pipe(
-      Layer.provide(HttpServer.layerServices),
-      Layer.provide(Layer.succeed(SessionScopeRegistry, scopes)),
-      Layer.provide(authorization),
-    ),
+    options.effectClock === undefined
+      ? conversationLayer
+      : Layer.merge(conversationLayer, Layer.succeed(Clock.Clock, options.effectClock)),
     { disableLogger: true },
   );
   // A streamed body runs on the handler's own services, not the request's context: the stream

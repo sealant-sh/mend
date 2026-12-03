@@ -19,7 +19,9 @@ CONSTANTS
 
 \* Codex names each turn it runs: a message's n-th take, or one of its own.
 Ids == (Turns \cup OwnTurns) \X {1, 2}
-Statuses == {"none", "queued", "running", "completed", "interrupted", "failed", "cancelled"}
+\* "unconfirmed" is failed with TURN_DELIVERY_UNCONFIRMED: the message may have reached Codex.
+Statuses == {"none", "queued", "running", "completed", "interrupted", "failed", "unconfirmed",
+             "cancelled"}
 Ended == {"completed", "interrupted"}
 Msgs == [k: {"started"}, t: {NoId}, id: Ids, st: {"none"}]
           \cup [k: {"completed"}, t: {NoId}, id: Ids, st: Ended]
@@ -237,11 +239,15 @@ LaunchFails ==
                  otherVars, ghostVars>>
 
 (* A retry: submitTurn again with the same launchCorrelationId requeues a  *)
-(* failed or cancelled row with no provider turn id (same process).        *)
+(* failed or cancelled row with no provider turn id (same process), never  *)
+(* one failed unconfirmed (SLNT-1022): that message may have reached Codex.*)
+(* With "retry-unconfirmed" it requeues that one too, as before the fix.   *)
 Retry(t) ==
   /\ \A u \in Turns : ~retried[u]   \* bound: one retry per behaviour
   /\ ss = "no" /\ live /\ ~settled
-  /\ ptid[t] = NoId /\ status[t] \in {"failed", "cancelled"}
+  /\ ptid[t] = NoId
+  /\ \/ status[t] \in {"failed", "cancelled"}
+     \/ status[t] = "unconfirmed" /\ M("retry-unconfirmed")
   /\ status' = [status EXCEPT ![t] = "queued"]
   /\ placed' = [placed EXCEPT ![t] = TRUE]
   /\ retried' = [retried EXCEPT ![t] = TRUE]
@@ -319,7 +325,8 @@ DSettle ==
             Release("queued", started) /\ pc' = "end" /\ UNCHANGED <<held, toApply, intr>>
        [] OTHER ->
             \* uncertain with nothing started: failed TURN_DELIVERY_UNCONFIRMED
-            /\ IF M("putback-uncertain") THEN Release("queued", NoId) ELSE Release("failed", NoId)
+            /\ IF M("putback-uncertain") THEN Release("queued", NoId)
+                                         ELSE Release("unconfirmed", NoId)
             /\ pc' = "end" /\ UNCHANGED <<held, toApply, intr>>
   /\ UNCHANGED <<startVars, holder, dt, started, result, resId, hostVars, creq, ccur, ownUsed, out,
                  otherVars, ghostVars>>
@@ -432,12 +439,17 @@ CEnd ==
   /\ UNCHANGED <<startVars, turnVars, dispVars, hostVars, creq, ownUsed, otherVars, ghostVars>>
 
 -----------------------------------------------------------------------------
-(* Stop on one message: interruptTurn reads the row, then acts on what it  *)
-(* read. With "stop-atomic" the read and the cancel are one statement.     *)
+(* Stop on one message: interruptTurn's cancelQueuedTurn, one statement    *)
+(* that cancels the row only while it is queued (SLNT-1021); when it       *)
+(* matched nothing, byTurnId reads what the row is now, and SAct acts on   *)
+(* it. The cancel touches nothing when it misses, so the two are one step  *)
+(* here. A Stop that read the turn claimed and unbound leaves it to the    *)
+(* dispatch to interrupt once bound: SAct, later. With "stop-read-then-    *)
+(* cancel" the read comes first and the cancel after, as before the fix.   *)
 SRead(t) ==
   /\ sp[t] = "idle" /\ live /\ status[t] /= "none"
   /\ \A u \in Turns \ {t} : sp[u] = "idle"   \* bound: one message's Stop per behaviour
-  /\ IF status[t] = "queued" /\ M("stop-atomic")
+  /\ IF status[t] = "queued" /\ ~M("stop-read-then-cancel")
        THEN /\ status' = [status EXCEPT ![t] = "cancelled"]
             /\ sp' = [sp EXCEPT ![t] = "done"]
        ELSE /\ sp' = [sp EXCEPT ![t] = CASE status[t] = "queued" -> "q"
@@ -505,7 +517,7 @@ Settle ==
 Restart ==
   /\ ~restarted /\ live /\ ss = "no"
   /\ restarted' = TRUE
-  /\ status' = [u \in Turns |-> IF status[u] = "running" /\ ptid[u] = NoId THEN "failed"
+  /\ status' = [u \in Turns |-> IF status[u] = "running" /\ ptid[u] = NoId THEN "unconfirmed"
                                  ELSE status[u]]
   /\ holder' = [u \in Turns |-> IF holder[u] = "cur" THEN "old" ELSE holder[u]]
   /\ pc' = "idle" /\ dt' = NoId /\ started' = NoId /\ held' = {} /\ result' = "none"

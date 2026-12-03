@@ -175,6 +175,7 @@ const makeConversationWorld = () => {
     beforeWithdraw: Effect.Effect<void>;
     beforeTakeWaiting: Effect.Effect<void>;
     beforeRecoverSteers: Effect.Effect<void>;
+    beforeListTurns: Effect.Effect<void>;
   } = {
     stopping: false,
     journalFailure: false,
@@ -199,6 +200,7 @@ const makeConversationWorld = () => {
     beforeWithdraw: Effect.void,
     beforeTakeWaiting: Effect.void,
     beforeRecoverSteers: Effect.void,
+    beforeListTurns: Effect.void,
   };
   const requeued = Effect.runSync(Deferred.make<void>());
   const items = new Map<string, AgentItem>();
@@ -241,7 +243,10 @@ const makeConversationWorld = () => {
       admission.journalFailure
         ? Effect.fail(new AgentControlJournalError({ message: "journal unavailable", cause: null }))
         : steerStore.recordProtocolControl(id, control),
-    listTurns: () => Effect.succeed([...turns.values()]),
+    listTurns: () =>
+      Effect.suspend(() => admission.beforeListTurns).pipe(
+        Effect.andThen(Effect.sync(() => [...turns.values()])),
+      ),
     turnSentAfter: (session, after) =>
       Effect.succeed(
         [...turns.values()].some(
@@ -421,6 +426,18 @@ const makeConversationWorld = () => {
             if (turn !== undefined && turn.status === "queued") {
               update(turnId, { status: "cancelled", endedAt: now() });
             }
+          }),
+        ),
+      ),
+    cancelQueuedTurn: (turnId) =>
+      Effect.suspend(() => admission.beforeCancel).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            cancelSweeps.push(turnId);
+            const turn = turns.get(turnId);
+            if (turn === undefined || turn.status !== "queued") return null;
+            update(turnId, { status: "cancelled", endedAt: now() });
+            return turns.get(turnId) ?? null;
           }),
         ),
       ),
@@ -2589,6 +2606,42 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
+  // A storage blip on the rehydrate's read of the conversation was a defect: it skipped the
+  // relaunch behind a failed rehydrate, and the surviving agent ran on with nothing hosting it.
+  it.live("rehydrates once storage answers again after a blip reading the conversation", () => {
+    const world = makeConversationWorld();
+    let lost = 0;
+    world.admission.beforeListTurns = Effect.suspend(() =>
+      lost < 2
+        ? Effect.sync(() => {
+            lost += 1;
+          }).pipe(Effect.andThen(storageAway("connection terminated unexpectedly")))
+        : Effect.void,
+    );
+    const seeded = world.seed("orphan");
+    const orphan = new AgentTurn({ ...seeded, status: "running", startedAt: now() });
+    world.turns.set(orphan.id, orphan);
+    const queued = world.seed("queued");
+    const { pipe } = makePipe(["turn-b"]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* host.rehydrate({
+        process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
+        pipe: pipeOf(pipe, undefined, 0n),
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        launchedWithLoginOf: null,
+        hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+      });
+      expect(lost).toBe(2);
+      expect(yield* host.has(processId)).toBe(true);
+      // The read that landed still did the rehydrate's work: the orphan failed, the queue moves.
+      expect(world.turns.get(orphan.id)?.status).toBe("failed");
+      yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-b");
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
   it.live("rehydrates past an orphan a Stop cancelled while Mend failed it", () => {
     const world = makeConversationWorld();
     const seeded = world.seed("orphan");
@@ -2770,6 +2823,35 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* host.interruptTurn(running.id);
       yield* waitUntil(() => interrupted.length === 1);
       expect(interrupted).toEqual(["turn-running"]);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
+  // SLNT-1021: a Stop that lands as dispatch claims the message found it running but not yet sent,
+  // and interrupted the harness's current turn, which was none: the stopped message ran on.
+  it.effect("interrupts a message stopped as dispatch claimed it, once Codex takes it", () => {
+    const world = makeConversationWorld();
+    const peer = makePipe(["turn-a"]);
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* attachCodex(host, peer.pipe);
+      const claimed = yield* Deferred.make<void>();
+      const go = yield* Deferred.make<void>();
+      world.admission.afterClaim = once(
+        Deferred.succeed(claimed, undefined).pipe(Effect.andThen(Deferred.await(go))),
+      );
+      const first = yield* submit(host, "first").pipe(Effect.forkChild);
+      yield* Deferred.await(claimed);
+      const stopped = turnWith(world, "first");
+      expect(stopped?.status).toBe("running");
+      if (stopped === undefined) return;
+      yield* host.interruptTurn(stopped.id);
+      // Nothing the harness runs now is this message.
+      expect(peer.interrupted).toEqual([]);
+      yield* Deferred.succeed(go, undefined);
+      yield* waitUntil(() => peer.interrupted.length === 1);
+      expect(peer.interrupted).toEqual(["turn-a"]);
+      yield* Fiber.join(first);
+      yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
   const rehydrateCodex = (

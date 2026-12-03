@@ -518,6 +518,71 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
     expect(result.secondTurnMessages).toEqual([]);
   });
 
+  // SLNT-1022: a follow-up's delivery lease ran out after a restart failed its turn unconfirmed,
+  // and the retry with its key requeued that turn: Codex, which may have taken it, took it again.
+  it("requeues a turn with its key only when it surely never reached the agent", async () => {
+    const result = await withConversation(
+      Effect.gen(function* () {
+        const conversation = yield* AgentConversationRepo;
+        const sessionId = SessionId.make("sess-codex");
+        const processId = SessionProcessId.make("p-codex-1");
+        const resend = (key: string) =>
+          conversation.submitTurn(sessionId, processId, key, null, key);
+
+        const unconfirmed = yield* resend("follow-up:unconfirmed");
+        yield* conversation.claimNextTurn(processId, newAttempt());
+        yield* conversation.failUnconfirmedTurn(unconfirmed.id);
+        const unconfirmedRetry = yield* resend("follow-up:unconfirmed");
+
+        const refused = yield* resend("follow-up:refused");
+        const refusedAttempt = newAttempt();
+        yield* conversation.claimNextTurn(processId, refusedAttempt);
+        yield* conversation.failOwn(
+          { sessionId, processId, attempt: refusedAttempt },
+          "Codex refused the turn.",
+        );
+        const refusedRetry = yield* resend("follow-up:refused");
+        return { unconfirmed, unconfirmedRetry, refused, refusedRetry };
+      }),
+    );
+    expect(result.unconfirmedRetry).toMatchObject({
+      id: result.unconfirmed.id,
+      status: "failed",
+      error: TURN_DELIVERY_UNCONFIRMED,
+    });
+    expect(result.refusedRetry).toMatchObject({
+      id: result.refused.id,
+      status: "queued",
+      error: null,
+    });
+  });
+
+  // SLNT-1021: Stop read the turn queued, dispatch claimed it, and Stop's cancel then matched
+  // nothing. The cancel is now the read: it cancels only a queued turn, and says which.
+  it("cancels a queued turn for a Stop in one statement, and never a claimed one", async () => {
+    const result = await withConversation(
+      Effect.gen(function* () {
+        const conversation = yield* AgentConversationRepo;
+        const sessionId = SessionId.make("sess-codex");
+        const processId = SessionProcessId.make("p-codex-1");
+        const claimed = yield* conversation.submitTurn(sessionId, processId, "first", "user-1");
+        const queued = yield* conversation.submitTurn(sessionId, processId, "second", "user-1");
+        yield* conversation.claimNextTurn(processId, newAttempt());
+        return {
+          claimed: yield* conversation.cancelQueuedTurn(claimed.id),
+          queued: yield* conversation.cancelQueuedTurn(queued.id),
+          claimedAfter: yield* conversation.byTurnId(claimed.id),
+          again: yield* conversation.cancelQueuedTurn(queued.id),
+        };
+      }),
+    );
+    expect(result.claimed).toBeNull();
+    expect(result.claimedAfter?.status).toBe("running");
+    expect(result.queued).toMatchObject({ status: "cancelled" });
+    expect(result.queued?.endedAt).toBeInstanceOf(Date);
+    expect(result.again).toBeNull();
+  });
+
   it("records a turn the harness opened once the claim it waited for is put back", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
