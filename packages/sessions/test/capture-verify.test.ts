@@ -4219,6 +4219,24 @@ describeSeals(
       most: Math.max(0, ...bucketReads.whole.values()),
       of: keys.reduce((total, key) => total + (bucketReads.whole.get(key) ?? 0), 0),
     });
+    /**
+     * Hold the seal checks of `capture` at their first whole read of a bulk pack, until
+     * `release`. A register with a budget of 0 answers `verifying` only while its checks have
+     * not concluded: when they finish before the register reads its budget (a loaded machine),
+     * it answers what they concluded, as it should. Held, they cannot, however it is scheduled.
+     * `reached` resolves once the checks are held there.
+     */
+    const holdSealChecks = (capture: { readonly bulkPacks: ReadonlyArray<string> }) => {
+      const reached = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      bucketReads.onWhole = async (key) => {
+        if (!capture.bulkPacks.includes(key)) return;
+        bucketReads.onWhole = undefined;
+        reached.resolve();
+        await released.promise;
+      };
+      return { reached: reached.promise, release: () => released.resolve() };
+    };
 
     it("reads each pack whole at most once per register while an upload URL could replace it", async () => {
       // Garage inside the window: no proof from an earlier pass stands.
@@ -4386,12 +4404,15 @@ describeSeals(
       const at = await claimed();
       const capture = sharedLinksCapture(at, "budget");
       await run(uploadObjects(capture.objects));
+      const checks = holdSealChecks(capture);
       const register = registerOn(at.worktreeId, at.epoch, at.api)(capture.built);
       const prompt = await run(register.pipe(Effect.provideService(CaptureRegisterBudget, 0)));
       // Registered at once — the chain moved — the seal not yet.
       expect(prompt.head_capture_id).toBe(capture.built.id);
       expect(world.memory.chains.get(at.worktreeId)?.headCapture).toBe(capture.built.id);
       expect(prompt.seal).toEqual({ state: "withheld", reason: "verifying" });
+      await checks.reached;
+      checks.release();
       // The executor's re-ask: recorded once the checks passed.
       const again = await run(register);
       expect(again.seal).toEqual({ state: "recorded" });
@@ -4586,9 +4607,12 @@ describeSeals(
           }),
       });
       try {
+        const checks = holdSealChecks(capture);
         const register = registerOn(at.worktreeId, at.epoch, at.api)(capture.built);
         const first = await run(register.pipe(Effect.provideService(CaptureRegisterBudget, 0)));
         expect(first.seal).toEqual({ state: "withheld", reason: "verifying" });
+        await checks.reached;
+        checks.release();
         await recorderEnded.promise;
         expect(attempts).toBe(1);
         // The recorder died: its job is settled and dropped, so the re-ask checks and records.
@@ -4613,6 +4637,7 @@ describeSeals(
       const parked = Promise.withResolvers<void>();
       world.memory.holdRecordSeal.held = true;
       world.memory.holdRecordSeal.parked = parked.resolve;
+      const checks = holdSealChecks(capture);
       const quiet = await run(
         registerOn(
           at.worktreeId,
@@ -4621,6 +4646,8 @@ describeSeals(
         )(capture.built).pipe(Effect.provideService(CaptureRegisterBudget, 0)),
       );
       expect(quiet.seal).toEqual({ state: "withheld", reason: "verifying" });
+      await checks.reached;
+      checks.release();
       // Its checks passed and its record is held there, for good: the process stopped.
       await parked.promise;
       expect(
