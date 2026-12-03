@@ -82,8 +82,8 @@ export const generateWorktreeCommitMessage = (
         Effect.catch((error) =>
           Effect.gen(function* () {
             const failure = platformFailure(error);
-            // The Effect SDK exposes the contract tag with status null. Its Promise facade
-            // supplies status 500 instead. Both represent sealant's same engine failure.
+            // sealant's engine failure: the Effect SDK's contract tag, or a bare 500 from the
+            // Promise facade, which names no tag.
             if (
               selectedModel === undefined ||
               (failure?.code !== "InferenceInternalServerError" && failure?.status !== 500)

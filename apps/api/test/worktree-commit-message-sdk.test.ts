@@ -103,7 +103,7 @@ const engineRefusal = (reason: string) => ({
   },
 });
 
-it("retains sealant's typed engine failure without the Promise facade's numeric HTTP status", async () => {
+it("retains sealant's typed engine failure with its HTTP status", async () => {
   await withCore(
     () => engineRefusal("Selected model rejected."),
     async (layer, requests) => {
@@ -117,7 +117,7 @@ it("retains sealant's typed engine failure without the Promise facade's numeric 
           });
         }).pipe(asSealantUser("alice"), Effect.flip, Effect.provide(layer)),
       );
-      expect(error.cause).toMatchObject({ code: "InferenceInternalServerError", status: null });
+      expect(error.cause).toMatchObject({ code: "InferenceInternalServerError", status: 500 });
       expect(requests).toMatchObject([{ ownerUserId: "su-alice" }]);
     },
   );

@@ -16,7 +16,7 @@ import {
   type PlatformRun,
 } from "@mend/sealant";
 import { inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Cause, Effect, Stream } from "effect";
+import { Cause, Duration, Effect, Stream } from "effect";
 
 import { isOutputEntry } from "../../agent-start.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
@@ -118,8 +118,10 @@ export const makeSupervision = Effect.gen(function* () {
       untraced,
     );
 
-    // Polls the run until it ends, which can be hours: untraced.
-    const settled = yield* sealant.waitRun(runId).pipe(untraced);
+    // Polls the run until it ends, which can be hours: untraced, and with no timeout. The stream
+    // above normally ends with the run; when it broke early, a 30-minute bound here timed out a run
+    // still going and restarted supervision through its retry.
+    const settled = yield* sealant.waitRun(runId, { timeout: Duration.infinity }).pipe(untraced);
     yield* settleSupervisedRun(session, sessionRun, settled).pipe(
       inOwnTrace("mend.session.settle_run", { attributes }),
     );

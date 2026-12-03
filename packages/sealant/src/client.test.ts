@@ -1,4 +1,5 @@
 import { SealantApiError } from "@sealant/sdk";
+import { RunNotFoundError, WorkspaceUnauthorizedError } from "@sealant/sdk/effect";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -74,6 +75,19 @@ describe("platformErrorCode", () => {
     expect(error.status).toBe(404);
     // Anything without a provider carries none.
     expect(toPlatformError(new Error("plain")).provider).toBeUndefined();
+  });
+
+  // The Effect SDK fails with the contract's own errors, whose status is on their class: read as
+  // null, a run sealant no longer knows was never "gone" and its supervisor retried for good.
+  it("carries the HTTP status of a contract error from an Effect-native operation", () => {
+    expect(toPlatformError(new RunNotFoundError({ message: "Run r-1 not found." })).status).toBe(
+      404,
+    );
+    expect(
+      toPlatformError(new WorkspaceUnauthorizedError({ message: "Credential refused." })).status,
+    ).toBe(401);
+    // A record that only looks like one names no status.
+    expect(toPlatformError({ _tag: "RunNotFoundError", message: "x" }).status).toBeNull();
   });
 });
 
