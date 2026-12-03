@@ -43,29 +43,27 @@ const codexRow = ({
     "2026-11-30 03:05:54+00",
   ].join("\t");
 
-const run = (rows) => {
+const HEADER =
+  "COPY public.connected_accounts (provider, kind, status, archived_at, encrypted_payload, refresh_claimed_until, last_synced_at) FROM stdin;";
+const table = (rows) => [HEADER, ...rows, "\\."];
+
+// Runs the script on a dump of `lines` (by default, the table alone) and returns its exit and output.
+const spawn = (lines) => {
   const dir = mkdtempSync(join(tmpdir(), "logins-test-"));
   try {
     const dump = join(dir, "world.sql");
     const identity = join(dir, "identity.env");
-    writeFileSync(
-      dump,
-      [
-        "COPY public.connected_accounts (provider, kind, status, archived_at, encrypted_payload, refresh_claimed_until, last_synced_at) FROM stdin;",
-        ...rows,
-        "\\.",
-        "",
-      ].join("\n"),
-    );
+    if (lines !== null) writeFileSync(dump, [...lines, ""].join("\n"));
     writeFileSync(identity, `SEALANT_CREDENTIALS_KEY='${key.toString("base64")}'\n`);
-    const result = spawnSync(process.execPath, [script, dump, identity], {
-      encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
+    return spawnSync(process.execPath, [script, dump, identity], { encoding: "utf8" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+};
+const run = (rows, lines = table(rows)) => {
+  const result = spawn(lines);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
 };
 
 test("the login refreshed on 30 Nov is refreshed on the run of 9 Dec, its window opening mid-run", () => {
@@ -131,4 +129,38 @@ test("an archived login is left out", () => {
     "\t2026-11-01 00:00:00+00\t",
   );
   assert.equal(run([archived]), "");
+});
+
+test("the table is found among a whole dump's others, and nothing after its end is read as a login", () => {
+  const row = codexRow({ expires: "2026-12-10T03:05:54Z" });
+  const lines = [
+    "--",
+    "-- PostgreSQL database cluster dump",
+    "--",
+    "COPY public.accounts (id, name) FROM stdin;",
+    "1\tsomeone",
+    "\\.",
+    "",
+    ...table([row]),
+    "",
+    // A second table of the same columns: a reader that ran past the first table's end would print
+    // this login too.
+    "COPY public.connected_accounts_archive (provider, kind, status, archived_at, encrypted_payload, refresh_claimed_until, last_synced_at) FROM stdin;",
+    codexRow({ expires: "2027-01-01T06:00:00Z" }),
+    "\\.",
+    "-- PostgreSQL database cluster dump complete",
+  ];
+  const out = run([], lines).split("\n");
+  assert.equal(out.length, 1, out.join("\n"));
+  assert.match(out[0], / · access expires 2026-12-10T03:05Z .* · held$/);
+});
+
+test("a dump without the table, or no dump at all, exits 2", () => {
+  const none = spawn(["COPY public.accounts (id, name) FROM stdin;", "1\tsomeone", "\\."]);
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /no connected_accounts in the dump/);
+  const missing = spawn(null);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /^logins\.mjs: ENOENT/);
+  assert.equal(missing.stdout, "");
 });
