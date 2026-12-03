@@ -65,6 +65,25 @@ export default async ({ page, web, capture, note }) => {
   const field = () => visible(page.getByRole("textbox", { name: "Message Codex" }));
   const stopTurn = () => visible(page.getByRole("button", { name: "Stop turn" }));
   const turnOver = () => stopTurn().waitFor({ state: "hidden", timeout: TURN_MS });
+  // Sends `words` as the next turn once the composer takes them. A page Mend's web server drew
+  // shows the field and a Send that is off before its script runs, and words typed then never reach
+  // the page: it reads empty once the script starts, and Enter sends nothing (SLNT-1488). So the
+  // words go in, and Enter goes only once Send turns on for them; until then they go in again.
+  const send = async (words) => {
+    const button = visible(page.getByRole("button", { name: "Send" }));
+    await field().waitFor({ timeout: 60_000 });
+    await button.waitFor({ timeout: 60_000 });
+    const from = Date.now();
+    for (;;) {
+      await field().fill("");
+      await field().fill(words);
+      const on = Date.now();
+      while (Date.now() - on < 2_000 && !(await button.isEnabled())) await page.waitForTimeout(100);
+      if (await button.isEnabled()) break;
+      if (Date.now() - from > 60_000) throw new Error("Send never turned on for the typed words");
+    }
+    await page.keyboard.press("Enter");
+  };
 
   await page.setViewportSize(DESKTOP);
   await page.goto(`${web}/`);
@@ -101,8 +120,7 @@ export default async ({ page, web, capture, note }) => {
   await page.waitForTimeout(1_000);
 
   // Turn 2: the browser goes offline for 20 seconds while the reply streams.
-  await field().fill(LONG("how a consistent hash ring spreads keys across servers"));
-  await page.keyboard.press("Enter");
+  await send(LONG("how a consistent hash ring spreads keys across servers"));
   await stopTurn().waitFor({ timeout: TURN_MS });
   await grewPast(page, 2, 0, TURN_MS);
   await context.setOffline(true);
@@ -169,9 +187,7 @@ export default async ({ page, web, capture, note }) => {
 
   // Turn 3: Mend restarts as soon as the reply's first words show.
   await page.goto(sessionUrl);
-  await field().waitFor({ timeout: 60_000 });
-  await field().fill(LONG("how a write-ahead log keeps a database consistent"));
-  await page.keyboard.press("Enter");
+  await send(LONG("how a write-ahead log keeps a database consistent"));
   await stopTurn().waitFor({ timeout: TURN_MS });
   await grewPast(page, 3, 0, TURN_MS);
   await capture("turn3-streaming-before-restart");
