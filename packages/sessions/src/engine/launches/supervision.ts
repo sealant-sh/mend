@@ -118,8 +118,9 @@ export const makeSupervision = Effect.gen(function* () {
       untraced,
     );
 
-    // Polls the run until it ends, which can be hours: untraced, and with no timeout. A bounded
-    // wait timed out every 30 minutes and restarted supervision through its retry.
+    // Polls the run until it ends, which can be hours: untraced, and with no timeout. The stream
+    // above normally ends with the run; when it broke early, a 30-minute bound here timed out a run
+    // still going and restarted supervision through its retry.
     const settled = yield* sealant.waitRun(runId, { timeout: Duration.infinity }).pipe(untraced);
     yield* settleSupervisedRun(session, sessionRun, settled).pipe(
       inOwnTrace("mend.session.settle_run", { attributes }),
