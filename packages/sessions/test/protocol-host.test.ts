@@ -730,6 +730,32 @@ const makeClaudePipe = () => {
   };
 };
 
+/** A turn of the process as stored before the restart. */
+const storedTurn = (
+  world: ReturnType<typeof makeConversationWorld>,
+  providerTurnId: string,
+  status: "running" | "completed",
+) => {
+  const row = world.seed(providerTurnId);
+  const startedAt = new Date(Date.now() - 60_000 + row.ordinal * 1_000);
+  const turn = new AgentTurn({
+    ...row,
+    status,
+    providerTurnId,
+    startedAt,
+    endedAt: status === "completed" ? startedAt : null,
+  });
+  world.turns.set(row.id, turn);
+  return turn;
+};
+
+/** One Claude text delta, as the line it prints. */
+const claudeTextDelta = (text: string) =>
+  JSON.stringify({
+    type: "stream_event",
+    event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+  });
+
 const hostLayer = (
   conversation: Layer.Layer<AgentConversationRepo>,
   rows?: ReadonlyArray<SessionProcess>,
@@ -4375,20 +4401,15 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             : Effect.void,
         );
         const push = (event: unknown) => peer.push({ type: "stream_event", event });
-        const delta = (text: string) =>
-          JSON.stringify({
-            type: "stream_event",
-            event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-          });
         push({ type: "message_start" });
         push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
         // A record ends inside one delta and the journal lost the records after it; the record
         // after the gap starts inside another. Joined, the halves parse as a delta neither sent.
-        const cut = delta("lost|words");
+        const cut = claudeTextDelta("lost|words");
         const at = cut.indexOf("|");
         peer.pushRaw(cut.slice(0, at));
         peer.skipRecords(3n);
-        peer.pushRaw(`${cut.slice(at + 1)}\n${delta("kept")}\n`);
+        peer.pushRaw(`${cut.slice(at + 1)}\n${claudeTextDelta("kept")}\n`);
         yield* push({ type: "content_block_stop", index: 0 });
         peer.push(finished);
         yield* Deferred.await(completed);
@@ -4412,24 +4433,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       launchedWithLoginOf: "owner-1",
       hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
     });
-  /** A turn of the process as stored before the restart. */
-  const storedTurn = (
-    world: ReturnType<typeof makeConversationWorld>,
-    providerTurnId: string,
-    status: "running" | "completed",
-  ) => {
-    const row = world.seed(providerTurnId);
-    const startedAt = new Date(Date.now() - 60_000 + row.ordinal * 1_000);
-    const turn = new AgentTurn({
-      ...row,
-      status,
-      providerTurnId,
-      startedAt,
-      endedAt: status === "completed" ? startedAt : null,
-    });
-    world.turns.set(row.id, turn);
-    return turn;
-  };
 
   it.live(
     "writes a replayed reply a few times on a rehydrate, and whole before its turn ends",

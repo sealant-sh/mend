@@ -196,6 +196,13 @@ const choice = (patch: Partial<TurnSelection>): TurnSelection => ({
   ...patch,
 });
 
+/** agy's `configOptions` for a model and effort, in the default mode. */
+const configOf = (model: string, effort: string) => [
+  { id: "model", currentValue: model },
+  { id: "thought_level", currentValue: effort },
+  { id: "mode", currentValue: "default" },
+];
+
 const commandTurn = recordedTurn("command-turn.jsonl");
 const editTurn = recordedTurn("edit-turn.jsonl");
 
@@ -495,21 +502,16 @@ describe("AntigravityAdapter", () => {
             },
           }).pipe(
             Effect.tap(() => {
-              const options = (model: string, effort: string) => [
-                { id: "model", currentValue: model },
-                { id: "thought_level", currentValue: effort },
-                { id: "mode", currentValue: "default" },
-              ];
               // What the previous Mend process was sent: the session's start, then turn-a's choice.
               agent.push({
                 jsonrpc: "2.0",
                 id: "setup:mprevious:2",
-                result: { sessionId, configOptions: options("gemini-4-neon", "high") },
+                result: { sessionId, configOptions: configOf("gemini-4-neon", "high") },
               });
               agent.push({
                 jsonrpc: "2.0",
                 id: "mprevious:3",
-                result: { configOptions: options("gemini-3.8-flash", "low") },
+                result: { configOptions: configOf("gemini-3.8-flash", "low") },
               });
               agent.push({ jsonrpc: "2.0", id: "p:turn-a", result: { stopReason: "end_turn" } });
               return agent.drain();

@@ -47,6 +47,24 @@ const epochOf = (feed: ConversationFeed) =>
     ),
   );
 
+/** A stored tool call whose raw result is `data`. */
+const toolCall = (id: string, data: unknown) =>
+  new AgentItem({
+    id: AgentItemId.make(id),
+    sessionId: SessionId.make("session-1"),
+    processId: SessionProcessId.make("process-1"),
+    turnId: AgentTurnId.make("turn-1"),
+    seq: 1,
+    providerItemId: id,
+    kind: "tool-call",
+    status: "completed",
+    title: "query",
+    text: null,
+    data,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  });
+
 describe("a session's conversation feed", () => {
   it.effect("opens a stream without a cursor with a resync where the feed stands", () =>
     Effect.gen(function* () {
@@ -108,27 +126,14 @@ describe("a session's conversation feed", () => {
 
   it.effect("sends a resync in place of an item too long for a client to parse as one frame", () =>
     Effect.gen(function* () {
-      const item = (id: string, data: unknown) =>
-        new AgentItem({
-          id: AgentItemId.make(id),
-          sessionId: SessionId.make("session-1"),
-          processId: SessionProcessId.make("process-1"),
-          turnId: AgentTurnId.make("turn-1"),
-          seq: 1,
-          providerItemId: id,
-          kind: "tool-call",
-          status: "completed",
-          title: "query",
-          text: null,
-          data,
-          createdAt: new Date(0),
-          updatedAt: new Date(0),
-        });
       const feed = yield* makeConversationFeed;
       const stream = yield* feed.subscribe(null);
       // An MCP tool's raw result: past the 10 Mi code units an SSE parser takes in one frame.
-      yield* feed.publish({ type: "item.completed", item: item("huge", "x".repeat(11 * 2 ** 20)) });
-      const small = { type: "item.completed", item: item("small", { rows: 1 }) } as const;
+      yield* feed.publish({
+        type: "item.completed",
+        item: toolCall("huge", "x".repeat(11 * 2 ** 20)),
+      });
+      const small = { type: "item.completed", item: toolCall("small", { rows: 1 }) } as const;
       yield* feed.publish(small);
       const frames = yield* stream.pipe(Stream.take(3), Stream.runCollect);
       expect(frames.map((frame) => frame.event)).toEqual([
