@@ -81,9 +81,18 @@ export default async ({ page, web, capture, note }) => {
       },
       { path, input, kind },
     );
+  // A read the web server could not take to the API ("The Mend server is not answering") is read
+  // again, as the page does: on a check VM copy one went unanswered during the big clone, twice on
+  // 4 Dec, and stopped the recipe before anything it checks (SLNT-1506).
   const waitFor = async (what, check, seconds) => {
+    let unanswered = false;
     for (let waited = 0; waited < seconds; waited += 2) {
-      const answer = await check();
+      const answer = await check().catch((error) => {
+        if (!/is not answering/.test(String(error?.message ?? error))) throw error;
+        if (!unanswered) note(`${what}: a read went unanswered; reading again`);
+        unanswered = true;
+        return null;
+      });
       if (answer !== null && answer !== undefined) return answer;
       await page.waitForTimeout(2_000);
     }
@@ -567,7 +576,9 @@ export default async ({ page, web, capture, note }) => {
         () => null,
         (error) => String(error?.message ?? error),
       );
-      if (refusal === null) break;
+      // Only the refusal of work still in the project (`not removed · …`) is asked again; any
+      // other (a project removed already) leaves it to the purges and the read-back below.
+      if (refusal === null || !refusal.includes("not removed ·")) break;
       if (Date.now() > removeDeadline)
         throw new Error(`${name} could not be removed in 5 minutes: ${refusal}`);
       if (refusal !== said)
