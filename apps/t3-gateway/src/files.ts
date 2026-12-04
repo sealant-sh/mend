@@ -174,11 +174,13 @@ interface Kept {
 /** A listing's key: a project, or one session's worktree in it. The mutation rides along. */
 class ListingKey implements Equal.Equal {
   readonly id: string;
-  constructor(
-    readonly projectId: string,
-    readonly sessionId: string | null,
-    readonly workspaceMutation: string | null,
-  ) {
+  readonly projectId: string;
+  readonly sessionId: string | null;
+  readonly workspaceMutation: string | null;
+  constructor(projectId: string, sessionId: string | null, workspaceMutation: string | null) {
+    this.projectId = projectId;
+    this.sessionId = sessionId;
+    this.workspaceMutation = workspaceMutation;
     this.id = `${projectId}:${sessionId ?? ""}`;
   }
   [Equal.symbol](that: Equal.Equal): boolean {

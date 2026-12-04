@@ -81,11 +81,13 @@ interface PullRequestHandlersInput {
 /** A detail read's key: one per pull request, whatever case its repository was typed in. */
 class DetailKey implements Equal.Equal {
   readonly id: string;
-  constructor(
-    readonly projectId: string,
-    readonly repository: string,
-    readonly number: number,
-  ) {
+  readonly projectId: string;
+  readonly repository: string;
+  readonly number: number;
+  constructor(projectId: string, repository: string, number: number) {
+    this.projectId = projectId;
+    this.repository = repository;
+    this.number = number;
     this.id = `${projectId}:${repository.toLowerCase()}:${number}`;
   }
   [Equal.symbol](that: Equal.Equal): boolean {

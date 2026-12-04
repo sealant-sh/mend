@@ -47,15 +47,16 @@ describe("stopping the server", () => {
   });
 });
 
-describe("signalTeardown", () => {
-  const codeOf = (exit: Exit.Exit<unknown, unknown>, signal: StopSignal | undefined) => {
-    let code: number | undefined;
-    signalTeardown(() => signal)(exit, (exitCode) => {
-      code = exitCode;
-    });
-    return code;
-  };
+/** The code `signalTeardown` exits with for `exit`, after `signal` or none. */
+const codeOf = (exit: Exit.Exit<unknown, unknown>, signal: StopSignal | undefined) => {
+  let code: number | undefined;
+  signalTeardown(() => signal)(exit, (exitCode) => {
+    code = exitCode;
+  });
+  return code;
+};
 
+describe("signalTeardown", () => {
   it("leaves a failure's code to Effect, even after a signal", () => {
     expect(codeOf(Exit.fail("boom"), "SIGTERM")).toBe(1);
   });
