@@ -82,8 +82,8 @@ type Dependencies =
   | StoreConfig
   | NetworkConfig
   | ExecutorIdentity;
-const make: Effect.Effect<MendRunExecutor["Service"], never, Dependencies> = Effect.gen(
-  function* () {
+const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Dependencies> =
+  Effect.gen(function* () {
     const instances = yield* ExecutorInstancesRepo;
     const identity = yield* ExecutorIdentity;
     const identityFailure = (error: { readonly message: string }) => failure(error.message);
@@ -95,12 +95,8 @@ const make: Effect.Effect<MendRunExecutor["Service"], never, Dependencies> = Eff
     const network = yield* NetworkConfig;
     const runtime = yield* Config.String("MEND_EXECUTOR_RUNTIME").pipe(
       Config.withDefault("unconfigured"),
-      Effect.orDie,
     );
-    const caller = yield* Config.String("MEND_EXECUTOR_CALLER").pipe(
-      Config.withDefault("mend"),
-      Effect.orDie,
-    );
+    const caller = yield* Config.String("MEND_EXECUTOR_CALLER").pipe(Config.withDefault("mend"));
     const reason =
       runtime === "docker"
         ? null
@@ -488,11 +484,8 @@ const make: Effect.Effect<MendRunExecutor["Service"], never, Dependencies> = Eff
         }),
       );
     return MendRunExecutor.of({ status, act, target, link });
-  },
-);
+  });
 
 /** Deployment configuration can offer Docker; unsupported runtimes remain an explicit refusal. */
-export const MendRunExecutorLive: Layer.Layer<MendRunExecutor, never, Dependencies> = Layer.effect(
-  MendRunExecutor,
-  make,
-);
+export const MendRunExecutorLive: Layer.Layer<MendRunExecutor, Config.ConfigError, Dependencies> =
+  Layer.effect(MendRunExecutor, make);

@@ -2,6 +2,7 @@ import { type ExecutorAccess, SessionRunsRepo, SessionsRepo } from "@mend/db";
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
+  PrincipalSealantClient,
   SealantClient,
   type SealantClientShape,
   SealantPlatformError,
@@ -406,18 +407,18 @@ export const byWorkspaceCreator = (
 };
 
 /**
- * The client every part of the server reaches the platform through, under the rule: it replaces
- * the dispatching `SealantClient` it is given (compose with `Layer.provideMerge`, so the clients
- * beneath stay available).
+ * The client every part of the server reaches the platform through, under the rule: the
+ * principal's own client (`PrincipalSealantClient`), with every call about a workspace made as
+ * its creator for whoever may work there. The only reader of `PrincipalSealantClient`.
  */
 export const SealantClientByWorkspaceCreator: Layer.Layer<
   SealantClient,
   never,
-  SealantClient | WorkspaceCaller
+  PrincipalSealantClient | WorkspaceCaller
 > = Layer.effect(
   SealantClient,
   Effect.gen(function* () {
-    const client = yield* SealantClient;
+    const client = yield* PrincipalSealantClient;
     const caller = yield* WorkspaceCaller;
     return byWorkspaceCreator(client, caller);
   }),

@@ -363,25 +363,45 @@ const threadReadFailure = (threadId: ThreadId) => (error: HubReadError) =>
         cause: error,
       });
 
-export const makeGatewayRpcHandlers = ({
-  environment,
-  assetUrls,
-  attachmentUploads,
-  session,
-  hub,
-  clientAppVersion,
-  vcsNudges,
-}: GatewayRpcInput) => {
+/** One socket's handlers, with the caches that belong to the socket. */
+export const makeGatewayRpcHandlers = (input: GatewayRpcInput) => {
   // Mend only through the person's gate: a 401 on any call refuses this socket's token.
+  const { hub, session } = input;
+  const { mend } = hub;
+  return Effect.map(
+    Effect.all({
+      files: makeFileHandlers({ hub, mend, session }),
+      prs: makePullRequestHandlers({ hub, mend, session }),
+    }),
+    (cached) => gatewayRpcHandlers(input, cached),
+  );
+};
+
+const gatewayRpcHandlers = (
+  {
+    environment,
+    assetUrls,
+    attachmentUploads,
+    session,
+    hub,
+    clientAppVersion,
+    vcsNudges,
+  }: GatewayRpcInput,
+  {
+    files,
+    prs,
+  }: {
+    readonly files: Effect.Success<ReturnType<typeof makeFileHandlers>>;
+    readonly prs: Effect.Success<ReturnType<typeof makePullRequestHandlers>>;
+  },
+) => {
   const { mend } = hub;
   const { descriptor, paths } = environment;
   const accountControls = makeProviderAccountControls(mend, session.deviceToken);
   const review = makeReviewHandlers({ hub, mend, session });
-  const files = makeFileHandlers({ hub, mend, session });
   const mcpApps = makeMcpAppHandlers({ hub, session });
   const vcs = makeVcsHandlers({ hub, mend, session, nudges: vcsNudges });
   const projects = makeProjectOperations(hub, session);
-  const prs = makePullRequestHandlers({ hub, mend, session });
 
   /**
    * The socket's own device token, checked on every served call. The scope the call needs was
@@ -1538,7 +1558,7 @@ export const makeGatewayRpcHandlers = ({
   });
 };
 
-export type GatewayRpcHandlers = ReturnType<typeof makeGatewayRpcHandlers>;
+export type GatewayRpcHandlers = ReturnType<typeof gatewayRpcHandlers>;
 
 /** One socket's handlers, for the person its ticket was issued to. */
 export const gatewayRpcHandlersLayer = (
@@ -1551,7 +1571,7 @@ export const gatewayRpcHandlersLayer = (
       const environment = yield* GatewayEnvironment;
       const assetUrls = yield* AssetUrls;
       const attachmentUploads = yield* AttachmentUploads;
-      return makeGatewayRpcHandlers({
+      return yield* makeGatewayRpcHandlers({
         environment,
         assetUrls,
         attachmentUploads,

@@ -59,22 +59,17 @@ const clientId = (organizationId: string) => `mend-${executorIdentityHash(organi
 const ResultUser = Schema.Struct({ user_id: Schema.String });
 
 /** One shared database-backed authority; listener lifetime belongs to the API composition root. */
-export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, never, SecretCipher> =
+export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, Config.ConfigError, SecretCipher> =
   Layer.effect(
     ExecutorIdentity,
     Effect.gen(function* () {
       const cipher = yield* SecretCipher;
       const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
         Config.withDefault(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
-        Effect.orDie,
       );
-      const host = yield* Config.String("MEND_EXECUTOR_CALLBACK_HOST").pipe(
-        Config.withDefault(""),
-        Effect.orDie,
-      );
+      const host = yield* Config.String("MEND_EXECUTOR_CALLBACK_HOST").pipe(Config.withDefault(""));
       const runtime = yield* Config.String("MEND_EXECUTOR_RUNTIME").pipe(
         Config.withDefault("unconfigured"),
-        Effect.orDie,
       );
       // The pool's listener logs with this layer's logger, and ends with its scope.
       const runFork = yield* FiberSet.makeRuntime();

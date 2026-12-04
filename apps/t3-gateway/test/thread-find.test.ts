@@ -20,6 +20,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schedule from "effect/Schedule";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 
 import { AssetUrls } from "../src/assets.ts";
@@ -661,7 +662,14 @@ const assetUrls: AssetUrls["Service"] = {
 
 const projectionsOver = (mendUrl: URL) =>
   ProjectionsLive.pipe(
-    Layer.provideMerge(Layer.mergeAll(MendClientFetchLive, GatewayStateLive, sharedParser)),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        MendClientFetchLive,
+        GatewayStateLive,
+        sharedParser,
+        Socket.layerWebSocketConstructorGlobal,
+      ),
+    ),
     Layer.provideMerge(
       Layer.succeed(GatewayConfig)({
         mendUrl,

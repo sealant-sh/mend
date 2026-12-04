@@ -11,7 +11,7 @@ import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
@@ -192,7 +192,7 @@ describe("a Mend server with telemetry on", () => {
     let watchPolled = false;
     await Effect.runPromise(
       Effect.gen(function* () {
-        const client = yield* SealantClient;
+        const client = yield* PrincipalSealantClient;
         const workspace = yield* client.createWorkspace(
           {
             repository: "https://example.test/org/repo.git",

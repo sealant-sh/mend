@@ -18,7 +18,7 @@ export interface TelemetryService {
   readonly release?: string | undefined;
 }
 
-/** At most this long at shutdown, inside the API's five-second deadline (main.ts). */
+/** At most this long at shutdown: a stopping process waits no longer for its collector. */
 const SHUTDOWN_FLUSH = Duration.seconds(2);
 /** An export that has not answered by now is given up, and its batch dropped with it. */
 const EXPORT_TIMEOUT = Duration.seconds(10);
@@ -133,8 +133,8 @@ export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
 const flushes = new Set<(timeoutMillis: number) => Promise<void>>();
 
 /**
- * Send what is buffered, for at most `timeoutMillis`. The API calls it on SIGTERM, before its
- * forced exit: a finalizer that wedges would otherwise take the last spans and errors with it.
+ * Send what is buffered, for at most `timeoutMillis`, from a signal handler that cannot wait for
+ * the finalizers (the t3 gateway's). A process whose scope closes drains through its finalizer.
  */
 export const flushTelemetry = async (timeoutMillis = 2_000): Promise<void> => {
   const deadline = new Promise<void>((resolve) => {
@@ -225,8 +225,11 @@ export const enabledTelemetryLayer = (
           () => undefined,
         );
       flushes.add(flush);
+      // The last thing a stopping process does: bounded, so a collector that does not answer
+      // cannot hold the exit.
       yield* Effect.addFinalizer(() =>
         Effect.promise(() => reporter.flush(Duration.toMillis(SHUTDOWN_FLUSH))).pipe(
+          Effect.timeoutOption(SHUTDOWN_FLUSH),
           Effect.ensuring(Effect.sync(() => flushes.delete(flush))),
         ),
       );

@@ -4,6 +4,7 @@ import { WorktreesRepo, type CaptureRow, type PackRow } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { CaptureRuntime, PRESIGN_TTL_SECONDS } from "@mend/sessions";
 import { captureKeyOwner, keysOfSections, packIdxKeyOf, treePrefixesOfSections } from "@mend/store";
+import { survivePass } from "@mend/telemetry";
 import { Clock, Duration, Effect, Layer, Schedule } from "effect";
 import * as Context from "effect/Context";
 
@@ -389,14 +390,12 @@ export const CaptureRetentionScheduleLive: Layer.Layer<
     if (!capture.enabled) return;
     const retention = yield* CaptureRetention;
     yield* Effect.forkScoped(
-      retention.run().pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("capture retention: pass failed").pipe(
-            Effect.annotateLogs({ cause: String(cause) }),
-          ),
+      retention
+        .run()
+        .pipe(
+          survivePass("capture retention: pass failed"),
+          Effect.repeat(Schedule.spaced(RETENTION_INTERVAL)),
         ),
-        Effect.repeat(Schedule.spaced(RETENTION_INTERVAL)),
-      ),
     );
   }),
 );

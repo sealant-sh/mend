@@ -12,7 +12,12 @@ import { claudeCode, codex, type CreateOptions, Sealant, SealantError } from "@s
 import { Context, Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { SealantClientLive, SealantClientsLive } from "./client.ts";
+import {
+  PrincipalSealantClient,
+  SealantClient,
+  SealantClientLive,
+  SealantClientsLive,
+} from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout-live.ts";
@@ -186,7 +191,9 @@ beforeEach(() => {
 const live = () =>
   PersonLayoutPlatformLive.pipe(
     Layer.provide(
-      SealantClientLive.pipe(
+      // The principal's own client, as the rule's layer would wrap it on the server.
+      Layer.effect(SealantClient, PrincipalSealantClient).pipe(
+        Layer.provide(SealantClientLive),
         Layer.provideMerge(SealantClientsLive),
         Layer.provide(SealantSdkLayer),
       ),

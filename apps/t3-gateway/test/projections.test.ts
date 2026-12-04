@@ -1,6 +1,7 @@
 import { AuthSessionId } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Socket from "effect/socket/Socket";
 
 import { GatewayConfig } from "../src/config.ts";
 import { FindParser } from "../src/find-parser.ts";
@@ -31,6 +32,7 @@ const projectionsOver = (mendUrl: URL) =>
         MendClientFetchLive,
         GatewayStateLive,
         Layer.succeed(FindParser, inlineFindParser),
+        Socket.layerWebSocketConstructorGlobal,
       ),
     ),
     Layer.provideMerge(

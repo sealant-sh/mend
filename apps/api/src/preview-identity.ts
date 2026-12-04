@@ -14,7 +14,7 @@ import {
 import { PreviewId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
-import { quietWhenIdle } from "@mend/telemetry";
+import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import {
   Cause,
   Clock,
@@ -482,16 +482,14 @@ export const makePreviewIdentityLayer = (
         quietWhenIdle,
         Effect.forkScoped,
       );
-      yield* grants.cleanup().pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("preview: grant cleanup failed; it runs again").pipe(
-            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-          ),
-        ),
-        Effect.repeat(Schedule.fixed(timing.cleanupEvery)),
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
+      yield* grants
+        .cleanup()
+        .pipe(
+          survivePass("preview: grant cleanup failed; it runs again"),
+          Effect.repeat(Schedule.fixed(timing.cleanupEvery)),
+          quietWhenIdle,
+          Effect.forkScoped,
+        );
       return { issueTicket, exchangeTicket, withViewer };
     }),
   );

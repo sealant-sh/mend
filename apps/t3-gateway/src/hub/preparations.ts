@@ -9,7 +9,7 @@ import { DEFAULT_EFFORT } from "../model-options.ts";
 import * as Queueing from "../queue.ts";
 import { worktreePathOf } from "../shell.ts";
 import type { ThreadLaunchOptions } from "../state.ts";
-import { makeTerminals } from "../terminals.ts";
+import { makeTerminals, noWebSocket } from "../terminals.ts";
 import {
   type Preparation,
   type PreparationOutcome,
@@ -81,6 +81,7 @@ export const makePreparations = (
   const terminals = makeTerminals({
     mend,
     mendUrl: input.mendUrl ?? new URL("http://127.0.0.1:0"),
+    webSocket: input.webSocket ?? noWebSocket,
     threadSession: (threadId) =>
       ensureLoaded.pipe(
         Effect.andThen(

@@ -390,27 +390,29 @@ const configStreamOverSmallFeed = Effect.gen(function* () {
         return Stream.concat(Stream.make(current), changes);
       }),
   };
-  const handlers = makeGatewayRpcHandlers({
-    environment: makeGatewayEnvironment({
-      environmentId: EnvironmentId.make("environment-1"),
-      label: "Mend",
-      host: "127.0.0.1",
-      statePath: ":memory:",
+  const handlers = Effect.runSync(
+    makeGatewayRpcHandlers({
+      environment: makeGatewayEnvironment({
+        environmentId: EnvironmentId.make("environment-1"),
+        label: "Mend",
+        host: "127.0.0.1",
+        statePath: ":memory:",
+      }),
+      attachmentUploads: {
+        issue: () => Effect.die("No uploads in this fixture"),
+        receive: () => Effect.die("No uploads in this fixture"),
+        remove: () => Effect.die("No uploads in this fixture"),
+      },
+      assetUrls: {
+        issue: () => Effect.succeed({ relativeUrl: "/api/assets/x/y", expiresAt: 0 }),
+        open: () => Effect.die("No asset requests in this fixture"),
+      },
+      session: testBearerSession,
+      hub,
+      clientAppVersion: undefined,
+      vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
     }),
-    attachmentUploads: {
-      issue: () => Effect.die("No uploads in this fixture"),
-      receive: () => Effect.die("No uploads in this fixture"),
-      remove: () => Effect.die("No uploads in this fixture"),
-    },
-    assetUrls: {
-      issue: () => Effect.succeed({ relativeUrl: "/api/assets/x/y", expiresAt: 0 }),
-      open: () => Effect.die("No asset requests in this fixture"),
-    },
-    session: testBearerSession,
-    hub,
-    clientAppVersion: undefined,
-    vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
-  });
+  );
   const heard: Array<ServerConfigStreamEvent> = [];
   yield* handlers[WS_METHODS.subscribeServerConfig]().pipe(
     Stream.runForEach((event) => Effect.sync(() => heard.push(event))),

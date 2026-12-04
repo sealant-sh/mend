@@ -481,23 +481,25 @@ export const withAssetHarness = <A, E, R>(
                 }),
             };
             return {
-              rpc: makeGatewayRpcHandlers({
-                environment,
-                attachmentUploads: {
-                  issue: () => Effect.die("No uploads in this fixture"),
-                  receive: () => Effect.die("No uploads in this fixture"),
-                  remove: () => Effect.die("No uploads in this fixture"),
-                },
-                assetUrls: {
-                  ...urls,
-                  issue: (sessionId, subject) =>
-                    urls.issue(sessionId, subject).pipe(Effect.withTracer(tracer)),
-                },
-                session,
-                hub,
-                clientAppVersion: undefined,
-                vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
-              }),
+              rpc: Effect.runSync(
+                makeGatewayRpcHandlers({
+                  environment,
+                  attachmentUploads: {
+                    issue: () => Effect.die("No uploads in this fixture"),
+                    receive: () => Effect.die("No uploads in this fixture"),
+                    remove: () => Effect.die("No uploads in this fixture"),
+                  },
+                  assetUrls: {
+                    ...urls,
+                    issue: (sessionId, subject) =>
+                      urls.issue(sessionId, subject).pipe(Effect.withTracer(tracer)),
+                  },
+                  session,
+                  hub,
+                  clientAppVersion: undefined,
+                  vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
+                }),
+              ),
             };
           }),
         urls,
@@ -548,7 +550,10 @@ export interface AssetHarness {
   readonly pair: (
     code: string,
     scopes?: readonly AuthEnvironmentScope[],
-  ) => Effect.Effect<{ rpc: ReturnType<typeof makeGatewayRpcHandlers> }, GatewayStateError>;
+  ) => Effect.Effect<
+    { rpc: Effect.Success<ReturnType<typeof makeGatewayRpcHandlers>> },
+    GatewayStateError
+  >;
   readonly urls: AssetUrls["Service"];
   readonly spans: readonly Tracer.Span[];
   readonly beforeRaw: (action: () => Effect.Effect<void>) => void;

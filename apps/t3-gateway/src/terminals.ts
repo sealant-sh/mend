@@ -89,9 +89,16 @@ export interface TerminalHost {
   readonly mend: GatedMend;
   /** Mend's API origin; the terminal socket is its `/api/tty`. */
   readonly mendUrl: URL;
+  /** The WebSocket client the terminal socket is opened with. */
+  readonly webSocket: Socket.WebSocketConstructor["Service"];
   /** The session a thread is, or null when the person has no such thread. */
   readonly threadSession: (threadId: string) => Effect.Effect<string | null>;
 }
+
+/** A hub given no WebSocket client: every terminal socket it opens fails, so none runs. */
+export const noWebSocket: Socket.WebSocketConstructor["Service"] = () => {
+  throw new Error("This hub opens no terminal sockets.");
+};
 
 export interface Terminals {
   readonly open: (
@@ -282,7 +289,7 @@ export const makeTerminals = (host: TerminalHost): Terminals => {
         return { reader, writer };
       }).pipe(
         Effect.provideService(Scope.Scope, scope),
-        Effect.provide(Socket.layerWebSocketConstructorGlobal),
+        Effect.provideService(Socket.WebSocketConstructor, host.webSocket),
         Effect.result,
       );
       if (opened._tag === "Failure") {

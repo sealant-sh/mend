@@ -4,6 +4,8 @@ import { InferenceCallsRepo } from "@mend/db";
 import { InferenceProvider, sealantProviderLayer } from "@mend/inference";
 import {
   asSealantUser,
+  PrincipalSealantClient,
+  SealantClient,
   SealantClientLive,
   SealantClientsLive,
   SealantSdkLayer,
@@ -59,7 +61,9 @@ const withCore = async (
     const layer = sealantProviderLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          SealantClientLive.pipe(
+          // The principal's own client, as the rule's layer would wrap it on the server.
+          Layer.effect(SealantClient, PrincipalSealantClient).pipe(
+            Layer.provide(SealantClientLive),
             Layer.provide(SealantClientsLive.pipe(Layer.provide(SealantSdkLayer))),
             Layer.provide(
               Layer.mergeAll(

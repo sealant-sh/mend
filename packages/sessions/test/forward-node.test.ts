@@ -468,7 +468,9 @@ describe("forwardSockets", () => {
   it("runs a socket's writes with the context it was dialled in", async () => {
     // What the socket's byte operations see of the fiber that built `connect`: its services,
     // logger and principal, not an empty context.
-    const Dialler = Context.Reference<string>("test/Dialler", { defaultValue: () => "nobody" });
+    const Dialler = Context.Reference<string>("@mend/sessions/test/forward-node/Dialler", {
+      defaultValue: () => "nobody",
+    });
     const seen: string[] = [];
     const seeing = Layer.effect(
       ForwardAdapter,

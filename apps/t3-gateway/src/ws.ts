@@ -112,8 +112,10 @@ export const WebSocketRouteLive: Layer.Layer<
   | Projections
   | AssetUrls
   | AttachmentUploads
+  | RpcSerialization.RpcSerialization
 > = Layer.unwrap(
   Effect.gen(function* () {
+    const serialization = yield* RpcSerialization.RpcSerialization;
     const assetUrls = yield* AssetUrls;
     const attachmentUploads = yield* AttachmentUploads;
     const auth = yield* GatewayAuth;
@@ -221,7 +223,7 @@ export const WebSocketRouteLive: Layer.Layer<
           ),
         ]);
       }).pipe(
-        Effect.provide(RpcSerialization.layerJson),
+        Effect.provideService(RpcSerialization.RpcSerialization, serialization),
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
           EnvironmentInternalError: HttpServerRespondable.toResponse,

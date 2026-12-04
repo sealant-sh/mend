@@ -11,6 +11,7 @@ import {
 import { Session, SessionRun } from "@mend/domain/workbench";
 import {
   asSealantUser,
+  PrincipalSealantClient,
   SealantClient,
   type SealantPlatformError,
   SealantPrincipal,
@@ -114,7 +115,7 @@ const world = (
       asked.push(`${method} ${principal.kind === "none" ? "none" : principal.userId}`);
     });
   const holder = sessionOf("s-alice", "alice", HOLDER_WORKSPACE);
-  const platform = Layer.mock(SealantClient, {
+  const platform = Layer.mock(PrincipalSealantClient, {
     workspaceStatus: () => record("workspaceStatus").pipe(Effect.as("ready" as const)),
     exec: () =>
       record("exec").pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "", runId: run.id })),

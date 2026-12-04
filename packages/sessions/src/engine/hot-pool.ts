@@ -48,6 +48,7 @@ import {
   type EventPublisher,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ProjectId, type OrganizationId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   type Project,
   type WorktreeAccessPolicyPin,
@@ -110,7 +111,6 @@ import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
 import { standbyLaunchIdOf, workspaceIsLive, CaptureEvidence } from "./capture.ts";
 import { Executors } from "./executors.ts";
-import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";

@@ -7,6 +7,7 @@ import type {
   SessionProcessesRepo,
 } from "@mend/db";
 import { type ScreenId, SealantRunId, SealantWorkspaceId, type SessionId } from "@mend/domain";
+import type { KeyedLocks } from "@mend/domain/keyed-locks";
 import {
   type DisplayNumber,
   SCREEN_LIMITS,
@@ -25,7 +26,6 @@ import type {
 } from "@mend/sealant";
 import { untraced } from "@mend/telemetry";
 import { Cause, Effect, Option, Schema, Stream } from "effect";
-import * as Semaphore from "effect/Semaphore";
 
 import { type EngineRefusal, type LaunchRefusedError } from "./engine/refusals.ts";
 import { onFailureOrDefect } from "./engine/unrecorded.ts";
@@ -45,6 +45,8 @@ export interface ScreenProcessDeps<E> {
   readonly screens: ScreensRepo["Service"];
   readonly processes: SessionProcessesRepo["Service"];
   readonly passwords: ScreenPasswordsHeld;
+  /** One start or stop at a time per session. */
+  readonly locks: KeyedLocks<SessionId>;
   /** The session and its live workspace, refused when nothing new may start there. */
   readonly workspaceOf: (
     sessionId: SessionId,
@@ -168,13 +170,9 @@ const lifeAfter = (life: Screen["life"], report: ScreenReport): Live | null => {
  * idempotent and serialized per session.
  */
 export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<E> => {
-  const { screens, processes, passwords } = deps;
-  const locks = new Map<SessionId, Semaphore.Semaphore>();
-  const locked = <A, X>(sessionId: SessionId, effect: Effect.Effect<A, X>) => {
-    const lock = locks.get(sessionId) ?? Semaphore.makeUnsafe(1);
-    locks.set(sessionId, lock);
-    return lock.withPermit(effect);
-  };
+  const { screens, processes, passwords, locks } = deps;
+  const locked = <A, X>(sessionId: SessionId, effect: Effect.Effect<A, X>) =>
+    locks.withLock(sessionId)(effect);
   const live = (processId: Screen["processId"]) =>
     processId === null
       ? Effect.succeed(null)

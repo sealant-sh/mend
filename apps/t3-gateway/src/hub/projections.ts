@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as RcMap from "effect/RcMap";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import * as Socket from "effect/socket/Socket";
 
 import { GatewayConfig } from "../config.ts";
 import { gateDeviceCalls } from "../device-gate.ts";
@@ -44,7 +45,7 @@ export class Projections extends Context.Service<
 export const ProjectionsLive: Layer.Layer<
   Projections,
   never,
-  MendClient | GatewayState | GatewayConfig | FindParser
+  MendClient | GatewayState | GatewayConfig | FindParser | Socket.WebSocketConstructor
 > = Layer.effect(
   Projections,
   Effect.gen(function* () {
@@ -52,6 +53,7 @@ export const ProjectionsLive: Layer.Layer<
     const state = yield* GatewayState;
     const config = yield* GatewayConfig;
     const parser = yield* FindParser;
+    const webSocket = yield* Socket.WebSocketConstructor;
     /** Mend user id → the device tokens of theirs the gateway holds, in pairing order. */
     const known = new Map<string, Set<string>>();
     /** Mend user id → who they are, as their pairing recorded it: whom a hub reads for. */
@@ -182,6 +184,7 @@ export const ProjectionsLive: Layer.Layer<
               retain: retainFor(userId),
               queueTimings: { ...Queueing.DEFAULT_QUEUE_TIMINGS, ...config.queueTimings },
               mendUrl: config.mendUrl,
+              webSocket,
               dispose: RcMap.invalidate(hubs, userId),
             }),
           ),

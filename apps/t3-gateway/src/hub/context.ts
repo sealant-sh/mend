@@ -1,6 +1,7 @@
 import type { OrchestrationProjectShell, OrchestrationV2ThreadShell } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
+import type * as Socket from "effect/socket/Socket";
 
 import type { GatedMend } from "../device-gate.ts";
 import type { FindParser } from "../find-parser.ts";
@@ -33,6 +34,8 @@ export interface PersonHubInput {
   readonly queueTimings?: Queueing.QueueTimings;
   /** Mend's API origin, for the terminal socket; terminals answer "not running" without it. */
   readonly mendUrl?: URL;
+  /** The WebSocket client terminal sockets open with; terminals answer "not running" without it. */
+  readonly webSocket?: Socket.WebSocketConstructor["Service"];
 }
 
 /**

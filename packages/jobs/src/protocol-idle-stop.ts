@@ -22,7 +22,7 @@ import {
 } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
 import { SessionEngine } from "@mend/sessions";
-import { quietWhenIdle } from "@mend/telemetry";
+import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
 import * as Context from "effect/Context";
 
@@ -273,11 +273,7 @@ export const ProtocolIdleStopScheduleLive: Layer.Layer<never, never, ProtocolIdl
       const idle = yield* ProtocolIdleStop;
       yield* Effect.forkScoped(
         idle.sweep().pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("protocol idle stop: pass failed").pipe(
-              Effect.annotateLogs({ cause: String(cause) }),
-            ),
-          ),
+          survivePass("protocol idle stop: pass failed"),
           Effect.repeat(Schedule.spaced(PROTOCOL_IDLE_SWEEP_INTERVAL)),
           // A pass that stopped nothing leaves no trace (SLNT-1404).
           quietWhenIdle,

@@ -16,7 +16,7 @@ import { NO_MODEL_PREFERENCES, settingsWith } from "../../src/model-preferences.
 import { RemovalKept } from "../../src/removal.ts";
 import { EMPTY_SHELL_SNAPSHOT } from "../../src/shell.ts";
 import type { BearerSession } from "../../src/state.ts";
-import { makeTerminals } from "../../src/terminals.ts";
+import { makeTerminals, noWebSocket } from "../../src/terminals.ts";
 import { makeThreadFinder } from "../../src/thread-find.ts";
 import { inlineFindParser } from "./find-parser.ts";
 import { PERSON } from "./gateway.ts";
@@ -172,6 +172,7 @@ export const emptyHub: PersonHub = {
   terminals: makeTerminals({
     mend: gateDeviceCalls(unreachableMend, () => Effect.void),
     mendUrl: new URL("http://127.0.0.1:0"),
+    webSocket: noWebSocket,
     threadSession: () => Effect.succeed(null),
   }),
   worktreeSetups: {

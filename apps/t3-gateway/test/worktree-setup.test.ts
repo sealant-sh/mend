@@ -26,7 +26,7 @@ import * as Stream from "effect/Stream";
 import { gateDeviceCalls } from "../src/device-gate.ts";
 import { MendCommandRefused } from "../src/mend-client.ts";
 import type { BearerSession } from "../src/state.ts";
-import { makeTerminals, type Terminals } from "../src/terminals.ts";
+import { makeTerminals, noWebSocket, type Terminals } from "../src/terminals.ts";
 import {
   makeWorktreeSetups,
   prepareWorktree,
@@ -964,6 +964,7 @@ describe("the hand-off", () => {
         const real = makeTerminals({
           mend,
           mendUrl: new URL("http://127.0.0.1:0"),
+          webSocket: noWebSocket,
           threadSession: () => Effect.succeed(null),
         });
         const terminals: Terminals = {

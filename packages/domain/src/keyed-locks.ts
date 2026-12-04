@@ -2,9 +2,15 @@ import { Duration, Effect, RcMap, Scope, Semaphore } from "effect";
 
 /** One permit per key, for work on one thing (a worktree, an executor) that must not overlap. */
 export interface KeyedLocks<K> {
+  /** `effect`, run while it holds `key`'s permit. */
   readonly withLock: (
     key: K,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /**
+   * Takes `key`'s permit and holds it until the scope closes: for a hold that outlives the effect
+   * that took it (work forked off while the key stays held). Waiting for it can be interrupted.
+   */
+  readonly hold: (key: K) => Effect.Effect<void, never, Scope.Scope>;
 }
 
 /**
@@ -31,6 +37,14 @@ export const makeKeyedLocks = <K>(): Effect.Effect<KeyedLocks<K>, never, Scope.S
             Effect.provideService(Scope.Scope, holding),
             Effect.flatMap((lock) => lock.withPermit(effect)),
           ),
+        ),
+      // The permit is released before the map lets go of the key (finalizers run in reverse).
+      hold: (key) =>
+        RcMap.get(locks, key).pipe(
+          Effect.flatMap((lock) =>
+            Effect.acquireRelease(lock.take(1), () => lock.release(1), { interruptible: true }),
+          ),
+          Effect.asVoid,
         ),
     }),
   );

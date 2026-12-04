@@ -6,7 +6,7 @@ import { Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 
-import { SealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
@@ -107,7 +107,7 @@ const until = (ready: () => boolean) =>
 describe("a protocol pipe attached over one socket", () => {
   it.live("carries stdin, stdout, a signal and the end on one connection, as its owner", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const attached = yield* sealant
         .attachSession("ws-1", "ses-1", { fromSequence: 0n })
         .pipe(asSealantUser("maria"));
@@ -148,7 +148,7 @@ describe("a protocol pipe attached over one socket", () => {
 
   it.live("reopens a cut socket from the next sequence, delivering each record once", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const attached = yield* sealant.attachSession("ws-1", "ses-2").pipe(asSealantUser("joao"));
       const first = connections[0]?.socket;
       if (first === undefined) throw new Error("no connection");
@@ -179,7 +179,7 @@ describe("a protocol pipe attached over one socket", () => {
 
   it.live("closes the socket when the scope that holds it closes", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const closed = yield* Deferred.make<void>();
       yield* Effect.scoped(
         Effect.gen(function* () {

@@ -21,7 +21,7 @@ import {
 } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { SessionEngine, WorktreeReads } from "@mend/sessions";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { logFailureByName, quietWhenIdle, survivePass } from "@mend/telemetry";
 import {
   Cause,
   Clock,
@@ -275,11 +275,7 @@ export const previewPreparation = (
     yield* Effect.forkScoped(
       preparer.activeSessions.pipe(
         Effect.flatMap((ids) => Effect.forEach(ids, look, { discard: true })),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("preview preparation: pass failed").pipe(
-            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-          ),
-        ),
+        survivePass("preview preparation: pass failed"),
         Effect.repeat(Schedule.spaced(options.sweepInterval ?? PREPARATION_SWEEP_INTERVAL)),
         quietWhenIdle,
       ),
