@@ -26,6 +26,11 @@
 // the roster so the account is its only owner. Leaving is the server's own refusal either way:
 // the account is in one organization.
 //
+// An account in more than one organization (a copy where operator-create has run, which nothing
+// removes) is shown only the organization it acts in, and its leave is answered in the page with
+// the server's own refusal to leave one's only organization, so a second look can run after
+// operator-create (SLNT-1508).
+//
 // Every state is captured light and dark, on the desk at 1280px and on the phone at 390px. The
 // recipe changes nothing on the server: every create and leave it sends is refused.
 const DESKTOP = { width: 1280, height: 900 };
@@ -33,9 +38,9 @@ const PHONE = { width: 390, height: 844 };
 const OTHER = { id: "0b6d1c55-8f0e-4c55-9b55-5f0a1c2f1144", name: "Verify Labs" };
 const visible = (locator) => locator.filter({ visible: true });
 
-const tagged = (message, code, httpStatus, tag) => ({
+const tagged = (message, code, httpStatus, tag, path = "organizations.create") => ({
   error: {
-    json: { message, code, data: { code, httpStatus, path: "organizations.create", tag } },
+    json: { message, code, data: { code, httpStatus, path, tag } },
   },
 });
 /** A create refused by name before it reaches the server: empty, or the name already taken. */
@@ -53,6 +58,9 @@ const nameRefusal = (name) =>
 /** The single-tenant server's refusal of a create, as the web server's tRPC answers it. */
 const SINGLE = "This Mend runs one organization (MEND_TENANCY=single).";
 const singleRefusal = () => tagged(SINGLE, -32022, 422, "OrganizationRejected");
+/** The server's refusal to leave one's only organization, as the web server's tRPC answers it. */
+const ONLY = "This is your only organization. Ask one of its owners to remove you instead.";
+const onlyRefusal = () => tagged(ONLY, -32022, 422, "OrganizationRejected", "organizations.leave");
 const inputOf = (request, index) => {
   const body = request.postDataJSON() ?? {};
   const entry = body[String(index)] ?? body;
@@ -117,7 +125,12 @@ export default async ({ page, web, capture, note }) => {
   // `none`: the reads say nobody may create here. `singleCreate`: a create past the name checks
   // gets the single-tenant refusal in the page (set on a multi-tenant server, where it would
   // create). `onlyOwner`: other owners are made members, so the account is the only owner.
+  // `alone`: the account is in more than one organization (on a check VM copy, the one
+  // operator-create made), so the page is shown only the one it acts in, and every leave is
+  // answered in the page with the server's refusal to leave one's only organization: a leave sent
+  // to the server would really leave when another owner is in the roster (SLNT-1508).
   const rewrite = {
+    alone: false,
     multi: false,
     member: false,
     none: false,
@@ -145,7 +158,18 @@ export default async ({ page, web, capture, note }) => {
         return;
       }
     }
-    if (!(rewrite.multi || rewrite.none) || !paths.some((path) => watched.includes(path)))
+    if (rewrite.alone && paths.includes("organizations.leave")) {
+      await route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify(paths.map(() => onlyRefusal())),
+      });
+      return;
+    }
+    if (
+      !(rewrite.alone || rewrite.multi || rewrite.none) ||
+      !paths.some((path) => watched.includes(path))
+    )
       return route.continue();
     const response = await route.fetch();
     const answers = await response.json();
@@ -153,6 +177,11 @@ export default async ({ page, web, capture, note }) => {
       const answer = Array.isArray(answers) ? answers[index] : answers;
       const json = answer?.result?.data?.json;
       if (json === undefined) return answer;
+      if (path === "organizations.list" && rewrite.alone) {
+        const held = json.filter((row) => row.active);
+        json.splice(0, json.length, ...held);
+      }
+      if (!(rewrite.multi || rewrite.none)) return answer;
       if (path === "organization.current") json.canCreateOrganizations = !rewrite.none;
       if (rewrite.none) return answer;
       if (path === "organizations.list" && !json.some((row) => row.organization.id === OTHER.id)) {
@@ -202,8 +231,16 @@ export default async ({ page, web, capture, note }) => {
   note(
     `this server: tenancy ${current.tenancy}, operator ${current.operator}, creation ${current.organizationCreation}, canCreateOrganizations ${current.canCreateOrganizations}, ${memberships.length} organization(s) for this account`,
   );
-  if (memberships.length !== 1)
-    throw new Error(`the account is in ${memberships.length} organizations; the recipe needs one`);
+  if (memberships.length === 0) throw new Error("the account is in no organization");
+  if (memberships.length > 1) {
+    // The page holds every membership already, and reads the list again only once it is a minute
+    // old: load it again, so the list is read through the rewrite.
+    rewrite.alone = true;
+    await open("/");
+    note(
+      `the account is in ${memberships.length} organizations: the page is shown only ${organization}, the one it acts in, and every leave is answered in the page with the server's refusal to leave one's only organization`,
+    );
+  }
   await switcher().click();
   await menuItem(`${organization} settings`).waitFor();
   const real = await menuNames();
@@ -325,7 +362,9 @@ export default async ({ page, web, capture, note }) => {
   await leave.getByRole("button", { name: `Leave ${organization}` }).click();
   const still = leave.getByRole("alert").filter({ hasText: `You're still in ${organization}.` });
   await still.waitFor();
-  note(`org-leave: the server's refusal: ${await still.textContent()}`);
+  note(
+    `org-leave: the ${rewrite.alone ? "server's refusal, answered in the page" : "server's refusal"}: ${await still.textContent()}`,
+  );
   await both("leave-refused-desktop");
   await leave.getByRole("button", { name: "Cancel" }).click();
 

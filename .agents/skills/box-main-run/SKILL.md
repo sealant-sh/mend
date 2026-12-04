@@ -33,10 +33,12 @@ the preview of `main` this run builds serves the web app (`apps/web`) that ships
 The run is an Opus 5.5 thread that hands most flows to GPT-6.1 Sol subagents (the owner's choice on
 SLNT-1050, 17 Nov). You are the Opus thread. You keep what needs judgement or happens once: steps 1
 to 4 (the skip, the dispatches, the copies and their holds, the deploys and identity), the flows
-`server.upgrade`, `server.data-intact`, `handoff.held`, `capture-and-save.live-stop`, the four that
+`server.upgrade`, `server.data-intact`, `handoff.held`, `capture-and-save.live-stop`, the six that
 run commands on a copy over ssh, which subagents never do (`server.status-logs`,
-`land-change.web-push`, `land-change.cli-again` and `land-change.refused`), the two whose recipe
-runs a real `mend login`, which subagents may not (`sign-in.new-web-setup-revisit` and
+`land-change.web-push`, `land-change.cli-again` and `land-change.refused` on lane A;
+`start-session.new-web-stream-recovers` and `start-session.stop-queued`, which restart Mend, on lane
+C between two of its subagent runs, flows.md's group 10), the two whose recipe runs a real
+`mend login`, which subagents may not (`sign-in.new-web-setup-revisit` and
 `sign-in.new-web-authorize-account`, step 5), `skills.adopt-project-skills` (it makes a repository
 on the copy over ssh), reading every subagent's evidence, step 6's wind-down and save, and step 7's
 report and tickets. The subagents drive the other flows (step 5). Linear is reached through the
@@ -104,8 +106,10 @@ lane, groups run in the order below.
   (`repositories-in-session.add-second`, `references-folders.select-link`,
   `shared-control.two-people`, `per-person-homes.two-people`) among the others
   (`organization.visibility-who-sees`, `organization.roles-roundtrip`, `organization.join-refused`,
-  `operator.owner-grant-restore`); then group 10, whose one Boat flow is
-  `start-session.new-web-instant-start`; then group 12, last.
+  `operator.owner-grant-restore`); then group 10, whose Boat flows are
+  `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
+  `start-session.new-web-stream-recovers`: both restart Mend, so they run between two of the lane's
+  subagent runs, never beside one); then group 12, last.
 - **Lane C without Boat** (`BOAT_COPIES` below 2, or every Boat slot held by other checks when it
   booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10 and 12 but their Boat flows,
   and those run on lane A after A's own groups, in their order.
@@ -580,10 +584,25 @@ table says which one each was:
 - a twin (report.md, step 3): an open ticket describes the same failure, the same part of the See
   line with the same words seen, and the evidence shows nothing else short.
 
-Every other failure is seen again by you before its lane's copy is deleted. A lane's copy is deleted
-(`pnpm verify vm down <slot>`, one plain command) only once each of its failed flows has had that
-second look or is one of the two kinds above: it frees room for other checks, and nothing on it is
-kept.
+Every other failure is seen again by you before its lane's copy is deleted.
+
+**Leave the lane's browser clean.** `web` and `web2` save the browser's storage to
+`$P/browser-<lane>.json` (`browser2-…` for `web2`) after every run, failed or not, and the lane's
+next recipe starts from it. A recipe that stopped mid-dialog leaves what that page remembers there:
+on 4 Dec a projects re-run that stopped left a failed clone recorded, and its dialog then covered
+/projects and setup's First project step for the next two flows on lane B. So:
+
+- Run a second look's recipe in a browser of its own: `MAIN_RUN_BROWSER=look` before the lane's
+  `web` (names.sh), which uses `$P/look-browser-<lane>.json`. The driver signs in afresh; the lane's
+  own browser is not touched. Remove that file once the look ends, one plain command:
+  `rm -f ~/.local/state/mend-main-run/private/look-browser-<lane>.json`.
+- When a subagent's recipe stopped (a `FAILED ·` line, or a run killed with no `recipe ended`),
+  remove the lane's own browser file before the lane's next run starts, one plain command:
+  `rm -f ~/.local/state/mend-main-run/private/browser-<lane>.json`. The next recipe signs in afresh.
+
+A lane's copy is deleted (`pnpm verify vm down <slot>`, one plain command) only once each of its
+failed flows has had that second look or is one of the two kinds above: it frees room for other
+checks, and nothing on it is kept.
 
 **Read the Boat identity log before any copy goes.** When sealant refuses or removes a saved Boat
 image, the copy's worker logs one line for it (SLNT-1347):

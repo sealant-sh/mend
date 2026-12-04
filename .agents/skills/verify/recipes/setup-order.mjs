@@ -239,6 +239,12 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
     localStorage.removeItem(`mend-setup-skipped-command-line:${id}`);
     // Where setup is remembered now (SLNT-1210): the Command line skip and an ended setup.
     document.cookie = "mend-setup=; path=/; max-age=0";
+    // The furthest step reached and how the last step was left. The driver keeps this browser's
+    // storage between runs, so an earlier run (one cut short too) would otherwise draw the steps
+    // it passed as "Skipped" here: Agent login reads skipped once reached past, since the page
+    // is answered with no agent login (SLNT-1507).
+    localStorage.removeItem(`mend-setup-reached:${id}`);
+    localStorage.removeItem(`mend-setup-nouns:${id}`);
   }, me.userId);
 
   try {
@@ -265,7 +271,10 @@ export default async ({ page, web, capture, note, typeSecret, registerSecret }) 
     await button("Skip for now").click();
     await page.waitForURL((url) => url.pathname === "/welcome/git-access");
     await heading("Git access");
-    await stepsList().getByText("Skipped", { exact: true }).waitFor({ state: "attached" });
+    // The step this skip made, read by its own link: an account whose setup holds other skips
+    // (Agent login, from an earlier run) lists more than one "Skipped" (SLNT-1507).
+    const commandLine = stepsList().getByRole("link", { name: "Command line, skipped" });
+    await commandLine.getByText("Skipped", { exact: true }).waitFor({ state: "attached" });
     const skipped = await commands();
     expect(
       "the sign-in command once on Git access after a skip",
