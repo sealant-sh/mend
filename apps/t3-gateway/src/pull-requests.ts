@@ -17,9 +17,13 @@ import {
   type PullRequestReportStateInput,
   type PullRequestChecksState,
 } from "@mend/t3-contracts";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
 import * as Schema from "effect/Schema";
 
 import type { GatedMend } from "./device-gate.ts";
@@ -68,21 +72,64 @@ export const pullRequestQueryOf = (input: PullRequestListInput): string => {
   return parts.join(" ");
 };
 
-/** Native PR browsing over Mend's visibility checks and caller-owned GitHub reads. */
-export const makePullRequestHandlers = ({
-  hub,
-  mend,
-  session,
-}: {
+interface PullRequestHandlersInput {
   readonly hub: PersonHub;
   readonly mend: GatedMend;
   readonly session: BearerSession;
-}) => {
-  // Detail, summary, preview and checks mount together. Share their in-flight read, keep a
-  // success for ten seconds and never retain a failed read. This cache belongs to one socket.
+}
+
+/** A detail read's key: one per pull request, whatever case its repository was typed in. */
+class DetailKey implements Equal.Equal {
+  readonly id: string;
+  readonly projectId: string;
+  readonly repository: string;
+  readonly number: number;
+  constructor(projectId: string, repository: string, number: number) {
+    this.projectId = projectId;
+    this.repository = repository;
+    this.number = number;
+    this.id = `${projectId}:${repository.toLowerCase()}:${number}`;
+  }
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return that instanceof DetailKey && that.id === this.id;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.id);
+  }
+}
+
+/** The pull requests one socket keeps a detail read of at once; the oldest goes first. */
+const DETAIL_READS_KEPT = 256;
+
+/**
+ * Native PR browsing over Mend's visibility checks and caller-owned GitHub reads. Detail, summary,
+ * preview and checks mount together: they share their in-flight read, a success is kept for ten
+ * seconds and a failed read never. The cache belongs to one socket.
+ */
+export const makePullRequestHandlers = (input: PullRequestHandlersInput) =>
+  Effect.map(
+    Cache.makeWith(
+      (key: DetailKey) =>
+        input.mend.pullRequestDetail(
+          input.session.deviceToken,
+          key.projectId,
+          key.repository,
+          key.number,
+        ),
+      {
+        capacity: DETAIL_READS_KEPT,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? "10 seconds" : Duration.zero),
+      },
+    ),
+    (reads) => pullRequestHandlers(input, reads),
+  );
+
+const pullRequestHandlers = (
+  { hub, mend, session }: PullRequestHandlersInput,
+  reads: Cache.Cache<DetailKey, MendPullRequestDetail, Effect.Error<MendRead<unknown>>>,
+) => {
   const guide = makePullRequestReviewGuide({ hub, mend, session });
   const merge = makePullRequestMergeHandlers({ hub, mend, session });
-  const reads = new Map<string, MendRead<MendPullRequestDetail>>();
   const decode = <S extends Schema.Decoder<unknown>>(schema: S, value: unknown) =>
     Schema.decodeUnknownEffect(schema)(value).pipe(
       Effect.mapError(() => failure("read", "Mend returned incomplete pull request data.")),
@@ -143,17 +190,10 @@ export const makePullRequestHandlers = ({
     Effect.gen(function* () {
       yield* host(ref.host);
       const project = yield* projectOf(ref.projectId);
-      const key = `${ref.projectId}:${ref.repository.toLowerCase()}:${ref.number}`;
-      let kept = reads.get(key);
-      if (kept === undefined) {
-        kept = yield* mend
-          .pullRequestDetail(session.deviceToken, ref.projectId, ref.repository, ref.number)
-          .pipe(
-            Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "10 seconds" : "0 seconds")),
-          );
-        reads.set(key, kept);
-      }
-      const result = yield* kept;
+      const result = yield* Cache.get(
+        reads,
+        new DetailKey(ref.projectId, ref.repository, ref.number),
+      );
       if (
         ref.expectedAccountId !== undefined &&
         ref.expectedAccountId !== result.viewer.toLowerCase()
@@ -344,13 +384,13 @@ export const makePullRequestHandlers = ({
   return {
     list,
     runAction: (input: PullRequestActionInput) =>
-      merge.runAction(input).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            reads.delete(`${input.projectId}:${input.repository.toLowerCase()}:${input.number}`);
-          }),
+      merge
+        .runAction(input)
+        .pipe(
+          Effect.tap(() =>
+            Cache.invalidate(reads, new DetailKey(input.projectId, input.repository, input.number)),
+          ),
         ),
-      ),
     summary,
     detail,
     reviewGuide: (ref: PullRequestRef) =>
@@ -451,16 +491,13 @@ export const makePullRequestHandlers = ({
           };
         }),
       ),
-    invalidate: (_input: PullRequestInvalidateInput) =>
-      Effect.sync(() => {
-        reads.clear();
-      }),
+    invalidate: (_input: PullRequestInvalidateInput) => Cache.invalidateAll(reads),
     reportState: (input: PullRequestReportStateInput) =>
       wrapped(
         "reportState",
         Effect.gen(function* () {
           // A client-reported transition is a refresh hint, never a terminal timestamp.
-          reads.clear();
+          yield* Cache.invalidateAll(reads);
           yield* read(input.reference);
         }),
       ),

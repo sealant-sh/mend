@@ -144,27 +144,29 @@ const fixture = Effect.gen(function* () {
     },
   });
   const rpc = (session = testBearerSession) =>
-    makeGatewayRpcHandlers({
-      hub,
-      session,
-      environment: makeGatewayEnvironment({
-        environmentId: EnvironmentId.make("projects"),
-        label: "Mend",
-        host: "127.0.0.1",
-        statePath: ":memory:",
+    Effect.runSync(
+      makeGatewayRpcHandlers({
+        hub,
+        session,
+        environment: makeGatewayEnvironment({
+          environmentId: EnvironmentId.make("projects"),
+          label: "Mend",
+          host: "127.0.0.1",
+          statePath: ":memory:",
+        }),
+        attachmentUploads: {
+          issue: () => Effect.die("No uploads in this fixture"),
+          receive: () => Effect.die("No uploads in this fixture"),
+          remove: () => Effect.die("No uploads in this fixture"),
+        },
+        assetUrls: {
+          issue: () => Effect.succeed({ relativeUrl: "/unused", expiresAt: 0 }),
+          open: () => Effect.die("unused"),
+        },
+        clientAppVersion: "0.1.2",
+        vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
       }),
-      attachmentUploads: {
-        issue: () => Effect.die("No uploads in this fixture"),
-        receive: () => Effect.die("No uploads in this fixture"),
-        remove: () => Effect.die("No uploads in this fixture"),
-      },
-      assetUrls: {
-        issue: () => Effect.succeed({ relativeUrl: "/unused", expiresAt: 0 }),
-        open: () => Effect.die("unused"),
-      },
-      clientAppVersion: "0.1.2",
-      vcsNudges: Effect.runSync(PubSub.unbounded<string>()),
-    });
+    );
   return {
     hub,
     rpc,

@@ -172,6 +172,7 @@ import {
   PersonLayoutPlatformNone,
   type PersonExecOptions,
   type PersonSessionOptions,
+  PrincipalSealantClient,
   SealantClient,
   type SealantClientShape,
   SealantPlatformError,
@@ -4089,7 +4090,11 @@ const executorSessionIn = (world: World, workspaceId: string): Session | null =>
   return null;
 };
 
-/** `SealantClientByWorkspaceCreator` over `inner`, reading the world's sessions and projects. */
+/**
+ * `SealantClientByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
+ * test writes its platform as a `SealantClient`; here it becomes the principal's own client the
+ * rule wraps.
+ */
 export const byWorkspaceCreatorIn = (
   world: World,
   inner: Layer.Layer<SealantClient>,
@@ -4097,7 +4102,7 @@ export const byWorkspaceCreatorIn = (
   SealantClientByWorkspaceCreator.pipe(
     // One caller for the client and the engine, as on the server: its caches are shared.
     Layer.provideMerge(WorkspaceCallerLive),
-    Layer.provide(inner),
+    Layer.provide(Layer.effect(PrincipalSealantClient, SealantClient).pipe(Layer.provide(inner))),
     Layer.provide(Layer.mergeAll(sessionsLayer(world), sessionRunsLayer(world))),
   );
 

@@ -102,7 +102,7 @@ import {
   BlobStore,
   harnessHomePathOf,
 } from "@mend/store";
-import { inOwnTrace, quietWhenIdle } from "@mend/telemetry";
+import { inOwnTrace, quietWhenIdle, survivePass } from "@mend/telemetry";
 import {
   Effect,
   Option,
@@ -3578,11 +3578,7 @@ const build = Effect.gen(function* () {
       Effect.sleep(Duration.seconds(LEASE_REAPER_INTERVAL_SECONDS)).pipe(
         Effect.andThen(
           sweepRetirements(true).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("session engine: the retirement sweep failed").pipe(
-                Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-              ),
-            ),
+            survivePass("session engine: the retirement sweep failed"),
             Effect.repeat(Schedule.spaced(Duration.seconds(LEASE_REAPER_INTERVAL_SECONDS))),
           ),
         ),

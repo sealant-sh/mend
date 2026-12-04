@@ -196,55 +196,55 @@ export const AuthMiddlewareLive: Layer.Layer<
   Auth
 > = Layer.mergeAll(AuthenticationLive, PersonCredentialOnlyLive, OperatorPersonCredentialOnlyLive);
 
+/** The version and instance it reports are read once, when the server builds: a bad value stops it. */
 export const HealthGroupLive = HttpApiBuilder.group(MendApi, "health", (handlers) =>
-  handlers.handle("status", () =>
-    Effect.gen(function* () {
-      const version = yield* Config.String("MEND_VERSION").pipe(
-        Config.orElse(() => Config.succeed("dev")),
-        Effect.orDie,
-      );
-      const authSecret = yield* Config.option(Config.Redacted("BETTER_AUTH_SECRET")).pipe(
-        Effect.orDie,
-      );
-      const deployment = yield* DeploymentConfig;
-      const store = yield* StoreConfig;
-      const tenancy = yield* TenancyConfig;
-      const tenancyGate = yield* tenancy.gate;
-      const exposure = yield* ExposureConfig;
-      // One read of the operator accounts serves both gates.
-      const exposureGate = exposure.gateWith(tenancyGate);
-      return new HealthStatus({
-        status: "ok",
-        version,
-        deploymentMode: deployment.mode,
-        storeRoot: store.root,
-        sessionChannel:
-          deployment.sessionEndpoint === undefined
-            ? { mode: "unix-socket", endpoint: null }
-            : { mode: "network", endpoint: deployment.sessionEndpoint.url },
-        tenancy: tenancy.mode,
-        tenancyGate: {
-          passed: tenancyGate.every((outcome) => outcome.ok),
-          failing: tenancyGate.filter((outcome) => !outcome.ok).map((outcome) => outcome.id),
-        },
-        upgradeTickets: true,
-        ...Option.match(authSecret, {
-          onNone: () => ({}),
-          onSome: (secret) => ({
-            instance: instanceIdOf(Redacted.value(secret)),
+  Effect.gen(function* () {
+    const version = yield* Config.String("MEND_VERSION").pipe(
+      Config.orElse(() => Config.succeed("dev")),
+    );
+    const authSecret = yield* Config.option(Config.Redacted("BETTER_AUTH_SECRET"));
+    return handlers.handle("status", () =>
+      Effect.gen(function* () {
+        const deployment = yield* DeploymentConfig;
+        const store = yield* StoreConfig;
+        const tenancy = yield* TenancyConfig;
+        const tenancyGate = yield* tenancy.gate;
+        const exposure = yield* ExposureConfig;
+        // One read of the operator accounts serves both gates.
+        const exposureGate = exposure.gateWith(tenancyGate);
+        return new HealthStatus({
+          status: "ok",
+          version,
+          deploymentMode: deployment.mode,
+          storeRoot: store.root,
+          sessionChannel:
+            deployment.sessionEndpoint === undefined
+              ? { mode: "unix-socket", endpoint: null }
+              : { mode: "network", endpoint: deployment.sessionEndpoint.url },
+          tenancy: tenancy.mode,
+          tenancyGate: {
+            passed: tenancyGate.every((outcome) => outcome.ok),
+            failing: tenancyGate.filter((outcome) => !outcome.ok).map((outcome) => outcome.id),
+          },
+          upgradeTickets: true,
+          ...Option.match(authSecret, {
+            onNone: () => ({}),
+            onSome: (secret) => ({
+              instance: instanceIdOf(Redacted.value(secret)),
+            }),
           }),
-        }),
-        exposure: {
-          declared: exposure.exposure,
-          // Counts, not ids: this answer needs no sign-in (see the contract).
-          open: exposureGate.filter((outcome) => outcome.established === "open").length,
-          unobservable: exposureGate.filter(
-            (outcome) => outcome.established === "open" && !outcome.observable,
-          ).length,
-        },
-      });
-    }),
-  ),
+          exposure: {
+            declared: exposure.exposure,
+            // Counts, not ids: this answer needs no sign-in (see the contract).
+            open: exposureGate.filter((outcome) => outcome.established === "open").length,
+            unobservable: exposureGate.filter(
+              (outcome) => outcome.established === "open" && !outcome.observable,
+            ).length,
+          },
+        });
+      }),
+    );
+  }),
 );
 
 /** Public by design: the login page asks this before anyone is signed in. */

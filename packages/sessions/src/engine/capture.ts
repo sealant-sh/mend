@@ -11,6 +11,7 @@ import {
   UserAgentLoginsRepo,
 } from "@mend/db";
 import { SessionId, type ProjectId, type WorktreeId, SealantWorkspaceId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   type Session,
   type Project,
@@ -109,7 +110,6 @@ import { makeLaunchGate } from "../launch-gate.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import { makeScreenPasswords } from "../screen/passwords.ts";
 import { SessionRepository } from "../session-repository.ts";
-import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { LaunchCancelledError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";

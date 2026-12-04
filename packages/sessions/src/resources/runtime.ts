@@ -7,6 +7,7 @@ import {
   type StoredResourceInstance,
 } from "@mend/db";
 import type { ProjectId, ResourceDefinitionId, WorktreeId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   ownDatabaseName,
   type ResourceBinding,
@@ -33,7 +34,7 @@ import {
   type SealantPlatformError,
   unsupportedRuntimeOf,
 } from "@mend/sealant";
-import { Clock, Config, Duration, Effect, Fiber, Layer, Option, Schema, Semaphore } from "effect";
+import { Clock, Config, Duration, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import {
@@ -282,14 +283,7 @@ export const resourceRuntimeLayer = (
       // Starts and copies outlive the launch that asked for them.
       const scope = yield* Effect.scope;
       // One own database is made at a time per worktree and server: two launches at once wait.
-      const making = new Map<string, Semaphore.Semaphore>();
-      const gateOf = (key: string) => {
-        const known = making.get(key);
-        if (known !== undefined) return known;
-        const made = Semaphore.makeUnsafe(1);
-        making.set(key, made);
-        return made;
-      };
+      const making = yield* makeKeyedLocks<string>();
 
       const scopeOf = (projectId: ProjectId) => scopes.of(resourceScopeKey(projectId));
 
@@ -382,7 +376,7 @@ export const resourceRuntimeLayer = (
         worktreeId: WorktreeId,
       ) {
         const own = ownDatabaseName(worktreeId);
-        return yield* gateOf(`${key}/${own}`).withPermits(1)(
+        return yield* making.withLock(`${key}/${own}`)(
           Effect.gen(function* () {
             if ((yield* repo.ownDatabases(worktreeId)).has(definitionId)) return null;
             const result = yield* client.exec(key, {
@@ -735,7 +729,7 @@ export const resourceRuntimeLayer = (
           if (observation.kind !== "running") {
             return { kind: "not-running", instance: observation } satisfies ResetOutcome;
           }
-          return yield* gateOf(`${key}/${database}`).withPermits(1)(
+          return yield* making.withLock(`${key}/${database}`)(
             Effect.gen(function* () {
               const ready = yield* client.exec(key, {
                 argv: DUMPS_READY_ARGV,

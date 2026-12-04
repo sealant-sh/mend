@@ -5,6 +5,8 @@ import { serveObserved } from "@mend/network/http-observation";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Socket from "effect/socket/Socket";
 
 import { AssetUrlsLive } from "./assets.ts";
 import { AttachmentUploadsLive } from "./attachment-uploads.ts";
@@ -23,6 +25,14 @@ import { WebSocketTicketsLive } from "./tickets.ts";
 export const MendClientFetchLive = MendClientLive.pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
+ * The platform services every socket shares, provided once at the root: RPC's JSON framing, and
+ * the WebSocket client a terminal opens to Mend with.
+ */
+export const GatewayPlatformLayer: Layer.Layer<
+  RpcSerialization.RpcSerialization | Socket.WebSocketConstructor
+> = Layer.mergeAll(RpcSerialization.layerJson, Socket.layerWebSocketConstructorGlobal);
+
+/**
  * The routes with every service they need, given a config and find's parser. State, tickets and
  * the Mend client are built once and shared by every route.
  */
@@ -35,6 +45,7 @@ export const GatewayAppLive = GatewayRoutesLive.pipe(
   Layer.provideMerge(GatewayEnvironmentLive),
   Layer.provideMerge(MendClientFetchLive),
   Layer.provideMerge(GatewayStateLive),
+  Layer.provide(GatewayPlatformLayer),
 );
 
 /** The full 80 MiB image batch expands in base64; leave 1 MiB for RPC and attachment metadata. */

@@ -168,11 +168,7 @@ export const SlackSocketsLive: Layer.Layer<
     const sockets = yield* makeSlackSockets;
     const claims = yield* SlackEventClaimsRepo;
     yield* sockets.reconcile.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("slack socket: reconcile failed").pipe(
-          Effect.annotateLogs({ cause: String(cause) }),
-        ),
-      ),
+      survivePass("slack socket: reconcile failed"),
       Effect.repeat(Schedule.spaced(SLACK_RECONCILE_INTERVAL)),
       // A pass that changes nothing leaves no trace (SLNT-1404).
       quietWhenIdle,

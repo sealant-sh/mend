@@ -11,6 +11,7 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   previewAuthTarget,
   previewStatusLine,
@@ -23,7 +24,7 @@ import {
   parseMendToml,
   resolveDeclarations,
 } from "@mend/sessions/recipes";
-import { Context, Effect, Layer, Semaphore } from "effect";
+import { Context, Effect, Layer, type Scope } from "effect";
 
 import { Budgets } from "./budgets.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
@@ -67,6 +68,7 @@ const make: Effect.Effect<
   | PreviewSetupConfig
   | PreviewReadNeeds
   | Budgets
+  | Scope.Scope
 > = Effect.gen(function* () {
   const previews = yield* PreviewsRepo;
   const projects = yield* ProjectsRepo;
@@ -78,12 +80,9 @@ const make: Effect.Effect<
   const reads = yield* WorktreeReads;
   const { setup } = yield* PreviewSetupConfig;
   const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionsRepo>();
-  const operations = new Map<ProjectId, Semaphore.Semaphore>();
-  const serialize = <A, E, R>(id: ProjectId, effect: Effect.Effect<A, E, R>) => {
-    const lock = operations.get(id) ?? Semaphore.makeUnsafe(1);
-    operations.set(id, lock);
-    return lock.withPermit(effect);
-  };
+  const operations = yield* makeKeyedLocks<ProjectId>();
+  const serialize = <A, E, R>(id: ProjectId, effect: Effect.Effect<A, E, R>) =>
+    operations.withLock(id)(effect);
 
   const declaration = Effect.fnUntraced(function* (id: ProjectId) {
     const checkout = yield* local

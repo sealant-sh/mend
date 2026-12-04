@@ -1065,8 +1065,21 @@ export interface SealantClientShape {
 }
 
 /**
- * The platform for whichever principal is in context: the `SealantPrincipal` reference
- * (principal.ts), read at each call, so one layer serves every request and every session fiber.
+ * The platform for whichever principal is in context, as that principal and nothing more: the
+ * `SealantPrincipal` reference (principal.ts), read at each call, so one layer serves every
+ * request and every session fiber. It applies no rule about who may work in a workspace. Only
+ * that rule's own layer (`SealantClientByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ */
+export class PrincipalSealantClient extends Context.Service<
+  PrincipalSealantClient,
+  SealantClientShape
+>()("@mend/sealant/PrincipalSealantClient") {}
+
+/**
+ * The platform as Mend's server reaches it: every call about a workspace is made as the person
+ * who created it, for whoever may work in it (`SealantClientByWorkspaceCreator`, in
+ * `@mend/sessions`). A consumer that yields this gets the rule; one that needs the bare
+ * principal's client says so by yielding `PrincipalSealantClient`.
  */
 export class SealantClient extends Context.Service<SealantClient, SealantClientShape>()(
   "@mend/sealant/SealantClient",
@@ -2549,108 +2562,113 @@ export const SealantClientsLive: Layer.Layer<
 // ─── The dispatching client ──────────────────────────────────────────────────
 
 /**
- * `SealantClient` for whichever principal is in context: `SealantClients.forPrincipal`'s one
- * client, which reads the principal at each call, so one layer serves every request and every
+ * `PrincipalSealantClient` for whichever principal is in context: `SealantClients.forPrincipal`'s
+ * one client, which reads the principal at each call, so one layer serves every request and every
  * session fiber. A call made for nobody fails with `NO_PRINCIPAL` before anything is sent.
  */
-export const SealantClientLive: Layer.Layer<SealantClient, never, SealantClients> = Layer.effect(
-  SealantClient,
-  Effect.gen(function* () {
-    const clients = yield* SealantClients;
-    const current = clients.forPrincipal();
-    const via = <A, E = SealantPlatformError, R = never>(
-      call: (client: SealantClientShape) => Effect.Effect<A, E | SealantPlatformError, R>,
-    ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
-    const viaStream = <A>(
-      call: (client: SealantClientShape) => Stream.Stream<A, SealantPlatformError>,
-    ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
+export const SealantClientLive: Layer.Layer<PrincipalSealantClient, never, SealantClients> =
+  Layer.effect(
+    PrincipalSealantClient,
+    Effect.gen(function* () {
+      const clients = yield* SealantClients;
+      const current = clients.forPrincipal();
+      const via = <A, E = SealantPlatformError, R = never>(
+        call: (client: SealantClientShape) => Effect.Effect<A, E | SealantPlatformError, R>,
+      ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
+      const viaStream = <A>(
+        call: (client: SealantClientShape) => Stream.Stream<A, SealantPlatformError>,
+      ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
 
-    return {
-      createWorkspace: (options, launch, watch) =>
-        via((c) => c.createWorkspace(options, launch, watch)),
-      findWorkspaceByKey: (key) => via((c) => c.findWorkspaceByKey(key)),
-      fenceWorkspaceCreate: (key) => via((c) => c.fenceWorkspaceCreate(key)),
-      workspaceStatus: (workspaceId) => via((c) => c.workspaceStatus(workspaceId)),
-      restartWorkspace: (workspaceId) => via((c) => c.restartWorkspace(workspaceId)),
-      workspaceProcessUser: (workspaceId) => via((c) => c.workspaceProcessUser(workspaceId)),
-      sshAsRoot: (workspaceId) => via((c) => c.sshAsRoot(workspaceId)),
-      putCredentials: (workspaceId, options) => via((c) => c.putCredentials(workspaceId, options)),
-      releaseCredentials: (workspaceId, home) =>
-        via((c) => c.releaseCredentials(workspaceId, home)),
-      listCredentials: (workspaceId) => via((c) => c.listCredentials(workspaceId)),
-      applyDotfiles: (workspaceId, options) => via((c) => c.applyDotfiles(workspaceId, options)),
-      launchProgress: (workspaceId) => via((c) => c.launchProgress(workspaceId)),
-      readRun: (runId) => via((c) => c.readRun(runId)),
-      runHarness: (workspaceId, harness, prompt, options) =>
-        via((c) => c.runHarness(workspaceId, harness, prompt, options)),
-      startHarness: (workspaceId, harness, prompt, options) =>
-        via((c) => c.startHarness(workspaceId, harness, prompt, options)),
-      waitRun: (runId, options) => via((c) => c.waitRun(runId, options)),
-      openSession: (workspaceId, argv, options) =>
-        via((c) => c.openSession(workspaceId, argv, options)),
-      forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
-      forwardTarget: (workspaceId) => via((c) => c.forwardTarget(workspaceId)),
-      stopWorkspace: (workspaceId, options) => via((c) => c.stopWorkspace(workspaceId, options)),
-      runtimeResourceId: (workspaceId, launchId) =>
-        via((c) => c.runtimeResourceId(workspaceId, launchId)),
-      launchedRuntime: (workspaceId) => via((c) => c.launchedRuntime(workspaceId)),
-      executorScope: (workspaceId) => via((c) => c.executorScope(workspaceId)),
-      captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
-      captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),
-      captureStatus: (workspaceId) => via((c) => c.captureStatus(workspaceId)),
-      captureReplan: (workspaceId, options) => via((c) => c.captureReplan(workspaceId, options)),
-      runtimeDeadline: (workspaceId) => via((c) => c.runtimeDeadline(workspaceId)),
-      bootedImage: (workspaceId) => via((c) => c.bootedImage(workspaceId)),
-      applyNetworkPolicy: (workspaceId, options) =>
-        via((c) => c.applyNetworkPolicy(workspaceId, options)),
-      revokeAccess: (workspaceId, options) => via((c) => c.revokeAccess(workspaceId, options)),
-      expireWorkspace: (workspaceId, ttlSeconds) =>
-        via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
-      sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
-      sessionStatus: (workspaceId, sessionId) =>
-        via((c) => c.sessionStatus(workspaceId, sessionId)),
-      attachSession: (workspaceId, sessionId, options) =>
-        via((c) => c.attachSession(workspaceId, sessionId, options)),
-      sessionOutputStream: (workspaceId, sessionId, options) =>
-        viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
-      writeSession: (workspaceId, sessionId, data) =>
-        via((c) => c.writeSession(workspaceId, sessionId, data)),
-      closeSession: (workspaceId, sessionId) => via((c) => c.closeSession(workspaceId, sessionId)),
-      execSync: (workspaceId, argv, options) => via((c) => c.execSync(workspaceId, argv, options)),
-      exec: (workspaceId, argv, options) => via((c) => c.exec(workspaceId, argv, options)),
-      bindWorkspace: (workspaceId, options) => via((c) => c.bindWorkspace(workspaceId, options)),
-      diffCommits: (workspaceId, base, head) => via((c) => c.diffCommits(workspaceId, base, head)),
-      inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
-      recordStream: (runId, options) => viaStream((c) => c.recordStream(runId, options)),
-      recordTimeline: (runId, options) => viaStream((c) => c.recordTimeline(runId, options)),
-      recordCommands: (runId) => via((c) => c.recordCommands(runId)),
-      recordAudit: (runId) => via((c) => c.recordAudit(runId)),
-      recordScrollback: (runId, processId, stream) =>
-        via((c) => c.recordScrollback(runId, processId, stream)),
-      runChanges: (runId) => via((c) => c.runChanges(runId)),
-      // Never fails: a missing principal is reported as the observation.
-      connectionCheck: () =>
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          return yield* current.pipe(
-            Effect.flatMap((c) => c.connectionCheck()),
-            Effect.catch((error) =>
-              Effect.succeed(
-                new SealantConnection({
-                  status: connectionStatusOf(error.cause ?? error),
-                  baseUrl: "",
-                  detail: error.message,
-                  checkedAt: new Date(now),
-                }),
+      return {
+        createWorkspace: (options, launch, watch) =>
+          via((c) => c.createWorkspace(options, launch, watch)),
+        findWorkspaceByKey: (key) => via((c) => c.findWorkspaceByKey(key)),
+        fenceWorkspaceCreate: (key) => via((c) => c.fenceWorkspaceCreate(key)),
+        workspaceStatus: (workspaceId) => via((c) => c.workspaceStatus(workspaceId)),
+        restartWorkspace: (workspaceId) => via((c) => c.restartWorkspace(workspaceId)),
+        workspaceProcessUser: (workspaceId) => via((c) => c.workspaceProcessUser(workspaceId)),
+        sshAsRoot: (workspaceId) => via((c) => c.sshAsRoot(workspaceId)),
+        putCredentials: (workspaceId, options) =>
+          via((c) => c.putCredentials(workspaceId, options)),
+        releaseCredentials: (workspaceId, home) =>
+          via((c) => c.releaseCredentials(workspaceId, home)),
+        listCredentials: (workspaceId) => via((c) => c.listCredentials(workspaceId)),
+        applyDotfiles: (workspaceId, options) => via((c) => c.applyDotfiles(workspaceId, options)),
+        launchProgress: (workspaceId) => via((c) => c.launchProgress(workspaceId)),
+        readRun: (runId) => via((c) => c.readRun(runId)),
+        runHarness: (workspaceId, harness, prompt, options) =>
+          via((c) => c.runHarness(workspaceId, harness, prompt, options)),
+        startHarness: (workspaceId, harness, prompt, options) =>
+          via((c) => c.startHarness(workspaceId, harness, prompt, options)),
+        waitRun: (runId, options) => via((c) => c.waitRun(runId, options)),
+        openSession: (workspaceId, argv, options) =>
+          via((c) => c.openSession(workspaceId, argv, options)),
+        forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
+        forwardTarget: (workspaceId) => via((c) => c.forwardTarget(workspaceId)),
+        stopWorkspace: (workspaceId, options) => via((c) => c.stopWorkspace(workspaceId, options)),
+        runtimeResourceId: (workspaceId, launchId) =>
+          via((c) => c.runtimeResourceId(workspaceId, launchId)),
+        launchedRuntime: (workspaceId) => via((c) => c.launchedRuntime(workspaceId)),
+        executorScope: (workspaceId) => via((c) => c.executorScope(workspaceId)),
+        captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
+        captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),
+        captureStatus: (workspaceId) => via((c) => c.captureStatus(workspaceId)),
+        captureReplan: (workspaceId, options) => via((c) => c.captureReplan(workspaceId, options)),
+        runtimeDeadline: (workspaceId) => via((c) => c.runtimeDeadline(workspaceId)),
+        bootedImage: (workspaceId) => via((c) => c.bootedImage(workspaceId)),
+        applyNetworkPolicy: (workspaceId, options) =>
+          via((c) => c.applyNetworkPolicy(workspaceId, options)),
+        revokeAccess: (workspaceId, options) => via((c) => c.revokeAccess(workspaceId, options)),
+        expireWorkspace: (workspaceId, ttlSeconds) =>
+          via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
+        sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
+        sessionStatus: (workspaceId, sessionId) =>
+          via((c) => c.sessionStatus(workspaceId, sessionId)),
+        attachSession: (workspaceId, sessionId, options) =>
+          via((c) => c.attachSession(workspaceId, sessionId, options)),
+        sessionOutputStream: (workspaceId, sessionId, options) =>
+          viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
+        writeSession: (workspaceId, sessionId, data) =>
+          via((c) => c.writeSession(workspaceId, sessionId, data)),
+        closeSession: (workspaceId, sessionId) =>
+          via((c) => c.closeSession(workspaceId, sessionId)),
+        execSync: (workspaceId, argv, options) =>
+          via((c) => c.execSync(workspaceId, argv, options)),
+        exec: (workspaceId, argv, options) => via((c) => c.exec(workspaceId, argv, options)),
+        bindWorkspace: (workspaceId, options) => via((c) => c.bindWorkspace(workspaceId, options)),
+        diffCommits: (workspaceId, base, head) =>
+          via((c) => c.diffCommits(workspaceId, base, head)),
+        inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
+        recordStream: (runId, options) => viaStream((c) => c.recordStream(runId, options)),
+        recordTimeline: (runId, options) => viaStream((c) => c.recordTimeline(runId, options)),
+        recordCommands: (runId) => via((c) => c.recordCommands(runId)),
+        recordAudit: (runId) => via((c) => c.recordAudit(runId)),
+        recordScrollback: (runId, processId, stream) =>
+          via((c) => c.recordScrollback(runId, processId, stream)),
+        runChanges: (runId) => via((c) => c.runChanges(runId)),
+        // Never fails: a missing principal is reported as the observation.
+        connectionCheck: () =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            return yield* current.pipe(
+              Effect.flatMap((c) => c.connectionCheck()),
+              Effect.catch((error) =>
+                Effect.succeed(
+                  new SealantConnection({
+                    status: connectionStatusOf(error.cause ?? error),
+                    baseUrl: "",
+                    detail: error.message,
+                    checkedAt: new Date(now),
+                  }),
+                ),
               ),
-            ),
-          );
-        }),
-      resolveWorkspacePackage: (packageName, os) =>
-        via((c) => c.resolveWorkspacePackage(packageName, os)),
-    } satisfies SealantClientShape;
-  }),
-);
+            );
+          }),
+        resolveWorkspacePackage: (packageName, os) =>
+          via((c) => c.resolveWorkspacePackage(packageName, os)),
+      } satisfies SealantClientShape;
+    }),
+  );
 
 /** sealant's report, as Mend's own type: the one place the SDK's shape is read. */
 export const toWorkspaceRuntimes = (report: SdkWorkspaceRuntimes): WorkspaceRuntimes =>
@@ -2661,7 +2679,7 @@ export const toWorkspaceRuntimes = (report: SdkWorkspaceRuntimes): WorkspaceRunt
 
 /** Both live layers over the process environment, for the application composition root. */
 export const SealantLiveFromEnv: Layer.Layer<
-  SealantClient | SealantClients,
+  PrincipalSealantClient | SealantClients,
   Config.ConfigError,
   SealantIdentityStore
 > = SealantClientLive.pipe(

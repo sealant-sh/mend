@@ -48,6 +48,7 @@ import {
   type SealantRunId,
   type AgentTurnId,
 } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   restatedSummary,
   type Session,
@@ -235,7 +236,6 @@ import { WorktreeReads } from "../worktree-reads.ts";
 import { makeWriteTokens } from "../write-tokens.ts";
 import { CHECKPOINT_FLUSH_TIMEOUT, type SourcedObservation, CaptureEvidence } from "./capture.ts";
 import { CapturesBehindError, PreReleaseMigrationError } from "./errors.ts";
-import { makeKeyedLocks } from "./keyed-locks.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { SessionBusyError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";

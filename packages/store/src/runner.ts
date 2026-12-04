@@ -4,7 +4,8 @@ import * as path from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { Sha } from "@mend/domain";
-import { Clock, Effect, Layer, Schema, Semaphore } from "effect";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
+import { Clock, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { type BlobNotFoundError, BlobStore, type BlobStoreError } from "./blob-store.ts";
@@ -383,15 +384,7 @@ export const GitOpsRunnerLive: Layer.Layer<GitOpsRunner, never, Store | StoreCon
       const config = yield* StoreConfig;
       const store = yield* Store;
       const blobs = yield* BlobStore;
-      const locks = new Map<string, Semaphore.Semaphore>();
-      const lockFor = (projectId: string) =>
-        Effect.gen(function* () {
-          const existing = locks.get(projectId);
-          if (existing !== undefined) return existing;
-          const created = yield* Semaphore.make(1);
-          locks.set(projectId, created);
-          return created;
-        });
+      const locks = yield* makeKeyedLocks<string>();
 
       const cacheIo = <A>(projectId: string, thunk: () => A) =>
         Effect.try({ try: thunk, catch: (cause) => new RunnerCacheError({ projectId, cause }) });
@@ -508,8 +501,7 @@ export const GitOpsRunnerLive: Layer.Layer<GitOpsRunner, never, Store | StoreCon
           });
         }
         const cache = runnerCachePathOf(config.root, projectId, format);
-        const lock = yield* lockFor(projectId);
-        return yield* lock.withPermits(1)(
+        return yield* locks.withLock(projectId)(
           Effect.gen(function* () {
             if (!fs.existsSync(path.join(cache, "HEAD"))) {
               yield* cacheIo(projectId, () => fs.mkdirSync(cache, { recursive: true }));

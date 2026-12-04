@@ -5,7 +5,7 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
-import { SealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
@@ -143,7 +143,7 @@ const platform = () =>
 describe("one shared SDK layer for every person", () => {
   it.effect("acts for each fiber's own principal and priority, concurrently", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const call = (userId: string, priority: "normal" | "interactive") =>
         Effect.all([
           sealant.execSync("ws-1", ["git", "status"]),
@@ -183,7 +183,7 @@ describe("one shared SDK layer for every person", () => {
     "builds a facade for each call it needs one for, as that call's owner and priority",
     () =>
       Effect.gen(function* () {
-        const sealant = yield* SealantClient;
+        const sealant = yield* PrincipalSealantClient;
         // The decoded record is composed on the SDK's facade alone: one facade per call, never one
         // kept per person, so whoever asks next is not answered as whoever asked first.
         const commands = (userId: string, priority: "normal" | "interactive") =>
@@ -218,7 +218,7 @@ describe("one shared SDK layer for every person", () => {
 
   it.effect("refuses a call made for nobody before anything is sent", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const refused = yield* Effect.flip(sealant.execSync("ws-1", ["true"]));
       expect(refused.code).toBe("NO_PRINCIPAL");
       expect(seen).toEqual([]);
@@ -227,7 +227,7 @@ describe("one shared SDK layer for every person", () => {
 
   it.effect("keeps a run that did not complete from reading as an answer", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
+      const sealant = yield* PrincipalSealantClient;
       const refused = yield* Effect.flip(sealant.execSync("ws-1", []).pipe(asSealantUser("maria")));
       expect(refused.code).toBe("invalid_argv");
       expect(seen).toEqual([]);

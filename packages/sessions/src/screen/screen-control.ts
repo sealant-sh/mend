@@ -1,5 +1,6 @@
 import { ScreensRepo } from "@mend/db";
 import type { ScreenId, SessionId, ViewerConnectionId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   SCREEN_LIMITS,
   type Screen,
@@ -14,8 +15,7 @@ import {
 import { forkSealantBackground } from "@mend/sealant";
 import type { BlobStore } from "@mend/store";
 import { inOwnTrace } from "@mend/telemetry";
-import { Clock, Deferred, Duration, Effect, Fiber, Option, Scope } from "effect";
-import * as Semaphore from "effect/Semaphore";
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect";
 
 import { storeFrame } from "./frames.ts";
 import type { Hands } from "./hands.ts";
@@ -70,16 +70,11 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
   const scope = yield* Scope.Scope;
   const context = yield* Effect.context<BlobStore>();
   const timers = new Map<ScreenId, Armed>();
-  const locks = new Map<ScreenId, Semaphore.Semaphore>();
-  const booting = new Map<ScreenId, Deferred.Deferred<void>>();
   /** Every change to a screen's row or timer this process makes, one at a time per screen. */
-  const lockOf = (screenId: ScreenId) => {
-    const lock = locks.get(screenId) ?? Semaphore.makeUnsafe(1);
-    locks.set(screenId, lock);
-    return lock;
-  };
+  const locks = yield* makeKeyedLocks<ScreenId>();
+  const booting = new Map<ScreenId, Deferred.Deferred<void>>();
   const serially = <A, E>(screenId: ScreenId, effect: Effect.Effect<A, E>) =>
-    lockOf(screenId).withPermit(effect);
+    locks.withLock(screenId)(effect);
 
   const frameOf = (screen: Screen) =>
     Effect.gen(function* () {
@@ -230,8 +225,11 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
      */
     boot: (screen: Screen, at: Date, prepare: Effect.Effect<void>) =>
       Effect.gen(function* () {
-        const lock = lockOf(screen.id);
-        yield* lock.take(1);
+        const held = yield* Scope.make();
+        yield* locks.hold(screen.id).pipe(
+          Effect.provideService(Scope.Scope, held),
+          Effect.onInterrupt(() => Scope.close(held, Exit.void)),
+        );
         const done = yield* Deferred.make<void>();
         booting.set(screen.id, done);
         const boot = Effect.gen(function* () {
@@ -249,12 +247,10 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
           // A fresh hand lets go of whatever the last process's hand left held before anything else.
           yield* hands.of(current);
         });
-        const finished = lock
-          .release(1)
-          .pipe(
-            Effect.andThen(Effect.sync(() => booting.delete(screen.id))),
-            Effect.andThen(Deferred.succeed(done, undefined)),
-          );
+        const finished = Scope.close(held, Exit.void).pipe(
+          Effect.andThen(Effect.sync(() => booting.delete(screen.id))),
+          Effect.andThen(Deferred.succeed(done, undefined)),
+        );
         yield* forkSealantBackground(
           Effect.ensuring(
             boot.pipe(

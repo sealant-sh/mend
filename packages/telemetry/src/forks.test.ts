@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Logger } from "effect";
+import { Cause, Effect, Exit, Fiber, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { logFailure, logFailureByName, survivePass } from "./forks.ts";
@@ -70,5 +70,34 @@ describe("a loop's pass", () => {
     const { exit, lines } = await run(Effect.interrupt.pipe(survivePass("the sweep failed")));
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     expect(lines).toEqual([]);
+  });
+});
+
+/**
+ * A loop that recovers every failure with a bare `Effect.catchCause` still stops when its fiber is
+ * interrupted: once a fiber is interrupted, Effect skips every recovery handler on its way out
+ * (effect 4.0.5, `internal/core.ts`, `exitFailCause`). Mend's background loops and the server's
+ * shutdown rely on it, so an Effect upgrade that changed it fails here.
+ */
+describe("a loop that recovers every failure", () => {
+  it("stops at once when its fiber is interrupted, without running its handler", async () => {
+    let handled = 0;
+    const loop = Effect.sleep("5 millis").pipe(
+      Effect.catchCause(() =>
+        Effect.sync(() => {
+          handled += 1;
+        }),
+      ),
+      Effect.forever,
+    );
+    const stopped = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(loop);
+        yield* Effect.sleep("20 millis");
+        return yield* Fiber.interrupt(fiber).pipe(Effect.timeoutOption("1 second"));
+      }),
+    );
+    expect(Option.isSome(stopped)).toBe(true);
+    expect(handled).toBe(0);
   });
 });

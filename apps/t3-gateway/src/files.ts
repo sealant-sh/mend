@@ -18,9 +18,12 @@ import {
   type ProjectSearchEntriesInput,
   type ProjectSearchEntriesResult,
 } from "@mend/t3-contracts";
+import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
 import * as Redacted from "effect/Redacted";
 
 import type { AssetSubject } from "./assets.ts";
@@ -161,20 +164,45 @@ interface Listed {
 
 /** One read of a listing, and what it has answered. */
 interface Kept {
-  readonly read: MendRead<Listed>;
+  readonly listed: Listed;
+  /** The worktree's mutation the read was made at. */
   readonly workspaceMutation: string | null;
   /** The directories it listed: t3code asks for one again only to refresh it. */
-  readonly listed: Set<string | null>;
+  readonly directories: Set<string | null>;
 }
 
-export const makeFileHandlers = (input: {
+/** A listing's key: a project, or one session's worktree in it. The mutation rides along. */
+class ListingKey implements Equal.Equal {
+  readonly id: string;
+  readonly projectId: string;
+  readonly sessionId: string | null;
+  readonly workspaceMutation: string | null;
+  constructor(projectId: string, sessionId: string | null, workspaceMutation: string | null) {
+    this.projectId = projectId;
+    this.sessionId = sessionId;
+    this.workspaceMutation = workspaceMutation;
+    this.id = `${projectId}:${sessionId ?? ""}`;
+  }
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return that instanceof ListingKey && that.id === this.id;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.id);
+  }
+}
+
+/** The listings one socket keeps at once; the oldest goes first. */
+const LISTINGS_KEPT = 64;
+
+interface FileHandlersInput {
   readonly hub: PersonHub;
   readonly mend: GatedMend;
   readonly session: BearerSession;
-}) => {
-  const { hub, mend, session } = input;
-  const listings = new Map<string, Kept>();
-  const readListing = (projectId: string, sessionId: string | null) =>
+}
+
+const listingReader =
+  ({ mend, session }: FileHandlersInput) =>
+  (projectId: string, sessionId: string | null) =>
     Effect.gen(function* () {
       let page = yield* mend.projectFiles(session.deviceToken, projectId, sessionId);
       const files = [...page.files];
@@ -192,11 +220,44 @@ export const makeFileHandlers = (input: {
       return { files, truncated: page.truncated };
     });
 
-  /**
-   * The files of a project, or of a thread's worktree. A listing is read again after a second,
-   * after a command or file change finishes in the worktree, and when the tree asks for a directory
-   * it already listed. Lookups made at once share one read, and a failed read is not kept.
-   */
+/**
+ * The file handlers of one socket. A listing is read again after a second, after a command or
+ * file change finishes in the worktree, and when the tree asks for a directory it already listed.
+ * Lookups made at once share one read, and a failed read is not kept.
+ */
+export const makeFileHandlers = (input: FileHandlersInput) => {
+  const readListing = listingReader(input);
+  return Effect.map(
+    Cache.makeWith(
+      (key: ListingKey) =>
+        readListing(key.projectId, key.sessionId).pipe(
+          Effect.map((listing): Kept => {
+            const entries = entriesOf(listing.files);
+            return {
+              listed: {
+                listing,
+                entries,
+                kinds: new Map(entries.map((entry) => [entry.path, entry.kind])),
+              },
+              workspaceMutation: key.workspaceMutation,
+              directories: new Set<string | null>(),
+            };
+          }),
+        ),
+      {
+        capacity: LISTINGS_KEPT,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? LISTING_TTL : Duration.zero),
+      },
+    ),
+    (listings) => fileHandlers(input, listings),
+  );
+};
+
+const fileHandlers = (
+  { hub, mend, session }: FileHandlersInput,
+  listings: Cache.Cache<ListingKey, Kept, Effect.Error<MendRead<unknown>>>,
+) => {
+  /** The files of a project, or of a thread's worktree (`makeFileHandlers` says when it reads). */
   const listingOf = (
     location: {
       readonly projectId: string;
@@ -206,33 +267,21 @@ export const makeFileHandlers = (input: {
     directory?: string | null,
   ) =>
     Effect.gen(function* () {
-      const key = `${location.projectId}:${location.sessionId ?? ""}`;
-      const kept = listings.get(key);
-      const current =
-        kept !== undefined &&
-        kept.workspaceMutation === location.workspaceMutation &&
-        (directory === undefined || !kept.listed.has(directory))
-          ? kept
-          : {
-              read: yield* readListing(location.projectId, location.sessionId).pipe(
-                Effect.map((listing): Listed => {
-                  const entries = entriesOf(listing.files);
-                  return {
-                    listing,
-                    entries,
-                    kinds: new Map(entries.map((entry) => [entry.path, entry.kind])),
-                  };
-                }),
-                Effect.cachedWithTTL((exit) =>
-                  Exit.isSuccess(exit) ? LISTING_TTL : Duration.zero,
-                ),
-              ),
-              workspaceMutation: location.workspaceMutation,
-              listed: new Set<string | null>(),
-            };
-      listings.set(key, current);
-      if (directory !== undefined) current.listed.add(directory);
-      return yield* current.read;
+      const key = new ListingKey(
+        location.projectId,
+        location.sessionId,
+        location.workspaceMutation,
+      );
+      yield* Cache.invalidateWhen(
+        listings,
+        key,
+        (kept) =>
+          kept.workspaceMutation !== location.workspaceMutation ||
+          (directory !== undefined && kept.directories.has(directory)),
+      );
+      const kept = yield* Cache.get(listings, key);
+      if (directory !== undefined) kept.directories.add(directory);
+      return kept.listed;
     });
 
   const filesAt = (cwd: string, directory?: string | null) =>
@@ -375,7 +424,10 @@ export const makeFileHandlers = (input: {
           contents: request.contents,
         })
         .pipe(Effect.mapError((error) => failed(error.message)));
-      listings.delete(`${location.projectId}:${location.sessionId ?? ""}`);
+      yield* Cache.invalidate(
+        listings,
+        new ListingKey(location.projectId, location.sessionId, location.workspaceMutation),
+      );
       return { relativePath: saved.path };
     });
 

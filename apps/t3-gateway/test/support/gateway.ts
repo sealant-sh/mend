@@ -22,7 +22,12 @@ import { ProjectionsLive } from "../../src/hub.ts";
 import { MendClient, type MendCommand } from "../../src/mend-client.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
 import type { QueueTimings } from "../../src/queue.ts";
-import { GatewayAppLive, MendClientFetchLive, gatewayHttpServerLayer } from "../../src/server.ts";
+import {
+  GatewayAppLive,
+  GatewayPlatformLayer,
+  MendClientFetchLive,
+  gatewayHttpServerLayer,
+} from "../../src/server.ts";
 import { GatewayStateLive } from "../../src/state.ts";
 import { WebSocketTicketsLive } from "../../src/tickets.ts";
 
@@ -99,6 +104,7 @@ const gatewayWithClientObservers = (observers: ClientObservers) => {
     Layer.provideMerge(GatewayEnvironmentLive),
     Layer.provideMerge(client),
     Layer.provideMerge(GatewayStateLive),
+    Layer.provide(GatewayPlatformLayer),
   );
 };
 

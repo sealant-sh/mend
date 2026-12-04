@@ -1,5 +1,6 @@
 import { SessionsRepo, UserDotfilesRepo, InstanceRolesRepo } from "@mend/db";
 import { type SessionId, type WorkspaceImage } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   type Project,
   type SessionDotfilesNotApplied,
@@ -38,7 +39,6 @@ import {
   bootstrapFinishedLateWords,
 } from "../../person-deliveries.ts";
 import { type PersonExec, Executors } from "../executors.ts";
-import { makeKeyedLocks } from "../keyed-locks.ts";
 import { SessionWords } from "../session-words.ts";
 import { personKeyOf } from "./person-in-executor.ts";
 

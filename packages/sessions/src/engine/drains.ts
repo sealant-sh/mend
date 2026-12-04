@@ -49,6 +49,7 @@ import {
   type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   type Session,
   type CaptureDrainReason,
@@ -1924,6 +1925,7 @@ const build = Effect.gen(function* () {
     screens,
     processes,
     passwords: screenPasswords,
+    locks: yield* makeKeyedLocks<SessionId>(),
     workspaceOf: (sessionId) =>
       Effect.gen(function* () {
         const session = yield* sessions.byId(sessionId);
