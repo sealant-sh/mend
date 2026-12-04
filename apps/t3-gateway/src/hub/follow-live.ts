@@ -74,9 +74,15 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
   /**
    * One event of a watched thread's conversation stream: words and stored items go straight into
    * the watch and the thread is published; a turn or a request that moved, or a `resync` after
-   * missed events, reads the conversation as a pointer would.
+   * missed events, reads the conversation as a pointer would. `reopened` says the stream was
+   * opened again after one that stopped, so even its first `resync` follows a gap.
    */
-  const onConversation = (threadId: string, watch: Watch, event: ConversationEvent) => {
+  const onConversation = (
+    threadId: string,
+    watch: Watch,
+    event: ConversationEvent,
+    reopened: boolean,
+  ) => {
     switch (event.type) {
       case "item.upsert":
       case "item.completed":
@@ -89,8 +95,9 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
         );
       case "resync":
         // `subscribed` opens every stream: the watch was read as it started, and the pointers
-        // keep it current. Only a stream that missed events (`expired`, `lagged`) reads again.
-        return event.reason === "subscribed"
+        // keep it current. Only a stream that missed events (`expired`, `lagged`), or one opened
+        // again after a stop, whose events in between nobody replays, reads again.
+        return event.reason === "subscribed" && !reopened
           ? Effect.void
           : requestRefresh(`conversation:${threadId}`);
       default:
@@ -117,11 +124,16 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
       const live = cells.active.has(threadId);
       if (!live) refusedFollows.delete(threadId);
       if (live && watch.following === null && !refusedFollows.has(threadId)) {
-        return asPerson((token) =>
-          mend
-            .conversation(token, threadId)
-            .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event))),
-        ).pipe(
+        let opened = 0;
+        return Effect.suspend(() => {
+          const reopened = opened > 0;
+          opened += 1;
+          return asPerson((token) =>
+            mend
+              .conversation(token, threadId)
+              .pipe(Stream.runForEach((event) => onConversation(threadId, watch, event, reopened))),
+          );
+        }).pipe(
           Effect.tapError((error) =>
             refusedForGood(error)
               ? Effect.void

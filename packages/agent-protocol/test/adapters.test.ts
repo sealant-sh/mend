@@ -138,6 +138,22 @@ describe("NDJSON framing", () => {
     }
   });
 
+  it("drops the half line on each side of a gap and keeps the whole lines after it", () => {
+    const decoder = createNdjsonDecoder();
+    expect(decoder.push(encode('{"n":1}\n{"text":"be'))).toEqual(['{"n":1}']);
+    decoder.gap();
+    expect(decoder.atLineBoundary()).toBe(true);
+    // Joined, the halves would read as {"text":"before"}, a line nobody wrote.
+    expect(decoder.push(encode('fore"}\n{"n":2}\n'))).toEqual(['{"n":2}']);
+    // Output that resumes on a line start loses nothing.
+    decoder.gap();
+    expect(decoder.push(encode('{"n":3}\n{"n":'))).toEqual(['{"n":3}']);
+    decoder.gap();
+    expect(decoder.push(encode("4}"))).toEqual([]);
+    expect(decoder.finish()).toEqual([]);
+    expect(decoder.takeDropped()).toEqual([]);
+  });
+
   it("drops a line over the cap and decodes the line after its newline", () => {
     const decoder = createNdjsonDecoder({ maxLineBytes: 16 });
     expect(decoder.push(encode('{"ok":1}\n{"big":"'))).toEqual(['{"ok":1}']);

@@ -10,7 +10,7 @@ export interface ConversationFrame {
   readonly event: ConversationEvent;
 }
 
-/** What a live process says: any event but `resync`, which only a subscription says. */
+/** What a live process says: any event but `resync`, which only the feed says. */
 export type ConversationLiveEvent = Exclude<ConversationEvent, { readonly type: "resync" }>;
 
 /**
@@ -46,6 +46,31 @@ export const CONVERSATION_FEED_CAPACITY = 1024;
  */
 export const CONVERSATION_FEED_REPLAY = 256;
 
+/**
+ * The longest event the feed carries as itself, in UTF-16 code units of its JSON. A client's SSE
+ * parser refuses a frame over 10 Mi of them (Effect's `Sse.decode`) and stops the stream, and the
+ * frame stays among those a reconnect replays, so the client never got past it. Item text is
+ * capped (`ITEM_TEXT_LIMIT`), but a tool's raw `data` and a request's `detail` are not.
+ */
+const EVENT_MAX_CHARS = 4 * 1024 * 1024;
+
+/**
+ * The event as the feed carries it: one too long for a frame becomes a `resync`, after which a
+ * client reads the stored conversation, the item or request whole, through the API.
+ */
+const carried = (event: ConversationLiveEvent): ConversationEvent => {
+  switch (event.type) {
+    case "item.upsert":
+    case "item.completed":
+    case "approval.requested":
+      return JSON.stringify(event).length > EVENT_MAX_CHARS
+        ? { type: "resync", reason: "lagged" }
+        : event;
+    default:
+      return event;
+  }
+};
+
 /** Names this run of a feed, so a cursor from an earlier run is never read as this one's. */
 const feedEpoch = Effect.gen(function* () {
   const now = yield* Clock.currentTimeMillis;
@@ -73,7 +98,7 @@ export const makeConversationFeed: Effect.Effect<ConversationFeed, never, Scope.
     const publish = (event: ConversationLiveEvent): Effect.Effect<void> =>
       Effect.suspend(() => {
         seq += 1;
-        const frame = frameAt(seq, event);
+        const frame = frameAt(seq, carried(event));
         recent.push(frame);
         if (recent.length > CONVERSATION_FEED_REPLAY) recent.shift();
         // Numbered, kept and handed over in one step, so concurrent publishers cannot reorder.

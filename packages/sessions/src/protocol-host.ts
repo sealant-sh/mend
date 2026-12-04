@@ -1,4 +1,5 @@
 import {
+  AgentOutputGap,
   AgentProtocolError,
   AgentSelectionRequiresReplacementError,
   AntigravityAdapter,
@@ -704,6 +705,26 @@ const adapterFor = (harness: string | null): AgentAdapter => {
     case "codex":
       return CodexAdapter;
   }
+};
+
+/**
+ * Whether a rehydrate of an adapter that lines output up with turns by order (`turnsByOrder`)
+ * needs the output's start. It does when a turn that completed sits beside one still open: the
+ * completed turn's end may be in what was lost, and the open turn's output would be read as its.
+ * A Claude control recorded for an open turn names a line counted from the start, too. Without
+ * either, the adapter drops the completed turns at the gap and carries on.
+ */
+const replayNeedsItsStart = (
+  rehydrate: AgentRehydrateOptions,
+  controls: ReadonlyArray<AgentControlCheckpoint>,
+): boolean => {
+  const completed = rehydrate.completedProviderTurnIds ?? new Set<string>();
+  const open = new Set(rehydrate.replayProviderTurnIds.filter((id) => !completed.has(id)));
+  if (open.size === 0) return false;
+  return (
+    rehydrate.replayProviderTurnIds.some((id) => completed.has(id)) ||
+    controls.some((control) => open.has(control.providerTurnId))
+  );
 };
 
 /** stdin the platform refused because the session had ended: none of it reached the agent. */
@@ -1867,39 +1888,41 @@ export const ProtocolHostLive: Layer.Layer<
       // began before the gap from its tail alone, which must not replace the fuller text stored.
       let expectedSequence = 0n;
       let skippedOutput = false;
+      // Whether the first record came after a gap: the replay lost the output's start.
+      const startLost = yield* Deferred.make<boolean>();
       const output = attached.output.pipe(
         // One record per stream element, so the position mutation stays aligned with the
         // element being handled.
         Stream.rechunk(1),
-        Stream.tap((chunk) =>
-          chunk.sequence > expectedSequence && !skippedOutput
-            ? Effect.sync(() => {
-                skippedOutput = true;
-              }).pipe(
-                Effect.andThen(
-                  Effect.logWarning(
-                    "protocol host: the agent's output skipped records; items begun before the gap keep their stored text",
-                  ),
-                ),
+        Stream.mapEffect((chunk) =>
+          Effect.gen(function* () {
+            const gap = chunk.skippedFrom !== undefined || chunk.sequence > expectedSequence;
+            yield* Deferred.succeed(startLost, gap);
+            if (gap && !skippedOutput) {
+              skippedOutput = true;
+              yield* Effect.logWarning(
+                "protocol host: the agent's output skipped records; items begun before the gap keep their stored text",
+              ).pipe(
                 Effect.annotateLogs({
                   processId: input.process.id,
                   expectedSequence: String(expectedSequence),
                   firstSequence: String(chunk.sequence),
                 }),
-              )
-            : Effect.void,
+              );
+            }
+            waitingSince = null;
+            currentOutputSequence = chunk.sequence;
+            if (chunk.sequence >= expectedSequence) expectedSequence = chunk.sequence + 1n;
+            currentEventIndex = 0;
+            // The adapter is told where records went missing, so it never joins the half line
+            // before the gap to the half line after it.
+            return gap ? [AgentOutputGap, chunk.data] : [chunk.data];
+          }),
         ),
-        Stream.map((chunk) => {
-          waitingSince = null;
-          currentOutputSequence = chunk.sequence;
-          if (chunk.sequence >= expectedSequence) expectedSequence = chunk.sequence + 1n;
-          currentEventIndex = 0;
-          return chunk.data;
-        }),
         // The empty tail after each record runs when the adapter asks for the next one, so only
         // once it has handled this one: a record still being handled never reads as quiet.
-        Stream.flatMap((data) =>
-          Stream.succeed(data).pipe(Stream.concat(Stream.fromEffectDrain(handled))),
+        Stream.flatMap((parts) =>
+          Stream.fromIterable(parts).pipe(Stream.concat(Stream.fromEffectDrain(handled))),
         ),
         // A detached process stops reading at once, whatever the socket is doing.
         Stream.interruptWhen(aborted(abort.signal)),
@@ -1932,18 +1955,14 @@ export const ProtocolHostLive: Layer.Layer<
             ),
           ),
         output: output.pipe(Stream.mapError((cause) => transportError("transport.output", cause))),
-        // While a rehydrate replays, what each record rebuilt is written before the next: the
-        // replay's own writes are skipped by position, so they are cheap. Once the replay is over
-        // items are written on their own schedule (`queueItem`); a write of every streaming
-        // item's whole text on every record grew with the square of a long reply (SLNT-1478).
+        // Items are written on their own schedule (`queueItem`), during a rehydrate's replay too:
+        // what is waiting is written before each lifecycle event and once the replay is over,
+        // before the turn gate opens. A write of every record's items as it was handled took one
+        // locked transaction per record, tens of seconds for a long session's restart.
         acknowledgeOutput: () =>
-          Effect.suspend(() => (replaying ? flushItems : Effect.void)).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                acknowledgedSequence = currentOutputSequence;
-              }),
-            ),
-          ),
+          Effect.sync(() => {
+            acknowledgedSequence = currentOutputSequence;
+          }),
         close: () => Effect.sync(() => abort.abort()).pipe(Effect.andThen(release)),
       };
       let flushed = false;
@@ -2224,7 +2243,8 @@ export const ProtocolHostLive: Layer.Layer<
             }
           : undefined;
       const endpoint = input.login?.kind === "api-key" ? input.login.baseUrl : undefined;
-      const adapter = yield* adapterFor(input.process.harness)
+      const protocol = adapterFor(input.process.harness);
+      const adapter = yield* protocol
         .start(transport, {
           cwd: input.cwd,
           endpoint,
@@ -2254,6 +2274,30 @@ export const ProtocolHostLive: Layer.Layer<
           Effect.onError(() => Effect.sync(() => abort.abort()).pipe(Effect.andThen(release))),
           Effect.mapError((cause) => protocolFailed("start", cause)),
         );
+      if (
+        rehydrateInput !== null &&
+        protocol.turnsByOrder &&
+        replayNeedsItsStart(rehydrateInput, controlJournal?.recorded ?? [])
+      ) {
+        // Every record before the first is replayed back to back, so it comes at once.
+        const lost = yield* Deferred.await(startLost).pipe(Effect.timeoutOption(REPLAY_READY_WAIT));
+        if (Option.getOrElse(lost, () => false)) {
+          yield* Effect.logWarning(
+            "protocol host: a rehydrate's replay lost its start, which held a completed turn's end; relaunching",
+          ).pipe(Effect.annotateLogs({ processId: input.process.id }));
+          yield* adapter.close();
+          return yield* protocolFailed(
+            "rehydrate",
+            new AgentProtocolError({
+              adapter: adapterNameOf(input.process.harness),
+              operation: "rehydrate",
+              message:
+                "The agent's recorded output no longer holds its start, so its turns cannot be lined up again.",
+              cause: null,
+            }),
+          );
+        }
+      }
       const gate = yield* Deferred.make<void>();
       const steerGate = rehydrateInput === null ? null : yield* Deferred.make<void>();
       const entry: HostedProcess = {

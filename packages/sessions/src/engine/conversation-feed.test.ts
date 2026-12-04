@@ -1,4 +1,5 @@
-import { SessionProcessId } from "@mend/domain";
+import { AgentItemId, AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
+import { AgentItem } from "@mend/domain/workbench";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit, Scope, Stream } from "effect";
 
@@ -102,6 +103,40 @@ describe("a session's conversation feed", () => {
         "11:item.delta",
       ]);
       expect(frames[1]?.event).toEqual({ type: "resync", reason: "lagged" });
+    }),
+  );
+
+  it.effect("sends a resync in place of an item too long for a client to parse as one frame", () =>
+    Effect.gen(function* () {
+      const item = (id: string, data: unknown) =>
+        new AgentItem({
+          id: AgentItemId.make(id),
+          sessionId: SessionId.make("session-1"),
+          processId: SessionProcessId.make("process-1"),
+          turnId: AgentTurnId.make("turn-1"),
+          seq: 1,
+          providerItemId: id,
+          kind: "tool-call",
+          status: "completed",
+          title: "query",
+          text: null,
+          data,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+      const feed = yield* makeConversationFeed;
+      const stream = yield* feed.subscribe(null);
+      // An MCP tool's raw result: past the 10 Mi code units an SSE parser takes in one frame.
+      yield* feed.publish({ type: "item.completed", item: item("huge", "x".repeat(11 * 2 ** 20)) });
+      const small = { type: "item.completed", item: item("small", { rows: 1 }) } as const;
+      yield* feed.publish(small);
+      const frames = yield* stream.pipe(Stream.take(3), Stream.runCollect);
+      expect(frames.map((frame) => frame.event)).toEqual([
+        { type: "resync", reason: "subscribed" },
+        // The client reads the stored conversation, the item whole, through the API.
+        { type: "resync", reason: "lagged" },
+        small,
+      ]);
     }),
   );
 

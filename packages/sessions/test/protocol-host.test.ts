@@ -4360,6 +4360,157 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
+  it.effect(
+    "never joins the half line before a gap in the output to the half line after it",
+    () => {
+      const world = makeConversationWorld();
+      world.seed("start");
+      const peer = makeClaudePipe();
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        const completed = yield* Deferred.make<void>();
+        yield* attachClaude(host, peer, (ended) =>
+          ended.status === "completed"
+            ? Effect.asVoid(Deferred.succeed(completed, undefined))
+            : Effect.void,
+        );
+        const push = (event: unknown) => peer.push({ type: "stream_event", event });
+        const delta = (text: string) =>
+          JSON.stringify({
+            type: "stream_event",
+            event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+          });
+        push({ type: "message_start" });
+        push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+        // A record ends inside one delta and the journal lost the records after it; the record
+        // after the gap starts inside another. Joined, the halves parse as a delta neither sent.
+        const cut = delta("lost|words");
+        const at = cut.indexOf("|");
+        peer.pushRaw(cut.slice(0, at));
+        peer.skipRecords(3n);
+        peer.pushRaw(`${cut.slice(at + 1)}\n${delta("kept")}\n`);
+        yield* push({ type: "content_block_stop", index: 0 });
+        peer.push(finished);
+        yield* Deferred.await(completed);
+        const reply = [...world.items.values()].find((item) => item.kind === "assistant-message");
+        expect(reply?.text).toBe("kept");
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
+
+  const rehydrateClaude = (
+    host: ProtocolHost["Service"],
+    replay: ReturnType<typeof makeClaudePipe>,
+    attachments?: PipeAttachments,
+  ) =>
+    host.rehydrate({
+      process: new SessionProcess({ ...claudeProcess, providerSessionId: "claude-session" }),
+      pipe: pipeOf(replay.pipe, attachments),
+      cwd: "/workspace/repo",
+      permissionMode: "bypass",
+      launchedWithLoginOf: "owner-1",
+      hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+    });
+  /** A turn of the process as stored before the restart. */
+  const storedTurn = (
+    world: ReturnType<typeof makeConversationWorld>,
+    providerTurnId: string,
+    status: "running" | "completed",
+  ) => {
+    const row = world.seed(providerTurnId);
+    const startedAt = new Date(Date.now() - 60_000 + row.ordinal * 1_000);
+    const turn = new AgentTurn({
+      ...row,
+      status,
+      providerTurnId,
+      startedAt,
+      endedAt: status === "completed" ? startedAt : null,
+    });
+    world.turns.set(row.id, turn);
+    return turn;
+  };
+
+  it.live(
+    "writes a replayed reply a few times on a rehydrate, and whole before its turn ends",
+    () => {
+      const world = makeConversationWorld();
+      const running = storedTurn(world, "claude-running", "running");
+      const replay = makeClaudePipe();
+      const parts = Array.from({ length: 200 }, (_, i) => `${i} `);
+      const push = (event: unknown) => replay.push({ type: "stream_event", event });
+      push({ type: "message_start" });
+      push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+      for (const text of parts)
+        push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+      push({ type: "content_block_stop", index: 0 });
+      // The turn ended while Mend was down: its end is replayed with the rest.
+      replay.push(finished);
+      let wholeAtItsEnd = false;
+      world.admission.beforeComplete = Effect.sync(() => {
+        const reply = [...world.items.values()].find((item) => item.kind === "assistant-message");
+        wholeAtItsEnd = reply?.text === parts.join("") && reply.status === "completed";
+      });
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        yield* rehydrateClaude(host, replay);
+        yield* waitUntil(() => world.turns.get(running.id)?.status === "completed");
+        expect(wholeAtItsEnd).toBe(true);
+        // A locked write per replayed record took tens of seconds to restart a long session.
+        expect(world.itemWrites.length).toBeLessThan(10);
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
+
+  it.live("takes the next message after a restart whose replay lost a completed turn's end", () => {
+    const world = makeConversationWorld();
+    storedTurn(world, "claude-earlier", "completed");
+    const replay = makeClaudePipe();
+    // The journal kept only the end of the output: the earlier turn's result went with its start.
+    replay.skipRecords(40n);
+    replay.push({ type: "system", subtype: "session_state_changed", state: "idle" });
+    return Effect.gen(function* () {
+      const host = yield* ProtocolHost;
+      yield* rehydrateClaude(host, replay);
+      const sent = yield* host.submitTurn(sessionId, "after the restart", "user-1");
+      yield* waitUntil(() => replay.sent.some((line) => line.includes("after the restart")));
+      expect(world.turns.get(sent.id)?.status).toBe("running");
+      yield* host.detach(processId);
+    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+  });
+
+  it.live(
+    "fails the rehydrate when its replay lost a completed turn's end ahead of an open turn",
+    () => {
+      const world = makeConversationWorld();
+      storedTurn(world, "claude-earlier", "completed");
+      storedTurn(world, "claude-running", "running");
+      const replay = makeClaudePipe();
+      replay.skipRecords(40n);
+      // Whose words these are, the earlier turn's or the open one's, nothing left can say.
+      replay.push({
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "?" } },
+      });
+      replay.push(finished);
+      const attachments: PipeAttachments = { opened: 0, released: 0 };
+      return Effect.gen(function* () {
+        const host = yield* ProtocolHost;
+        // The engine relaunches by provider session id on this failure.
+        const failure = yield* rehydrateClaude(host, replay, attachments).pipe(Effect.flip);
+        expect(failure.message).toContain("cannot be lined up");
+        expect(yield* host.has(processId)).toBe(false);
+        expect(attachments.released).toBe(attachments.opened);
+        expect(world.itemWrites).toEqual([]);
+        expect([...world.turns.values()].map((turn) => turn.status)).toEqual([
+          "completed",
+          "running",
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
+
   it.effect("keeps a long coalesced reply byte-exact before completing its turn", () => {
     const world = makeConversationWorld();
     const turn = world.seed("start");

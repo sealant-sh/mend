@@ -321,6 +321,48 @@ describe("a thread", () => {
     ),
   );
 
+  // A stream followed again after a stop opens with `resync: subscribed`, which the gateway took
+  // for its first one: what changed while no stream was open stayed unseen until a pointer moved.
+  it.live("reads a live thread again when its stream is followed again after a stop", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("project-1", "mend");
+        workbench.addSession({ id: "session-1", projectId: "project-1" });
+        const turn = workbench.addTurn("session-1", "Explain it");
+        const answer = workbench.addItem(turn, {
+          kind: "assistant-message",
+          text: "Partial",
+          status: "in-progress",
+        });
+        workbench.conversationRefusals.push(400);
+        const { rpc } = yield* pairAndConnect(mend, "REREAD");
+        const thread = yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: ThreadId.make("session-1"),
+          }),
+        );
+        yield* thread.next(
+          (item): item is Extract<Item, { kind: "snapshot" }> => item.kind === "snapshot",
+        );
+        yield* eventually(() => workbench.conversationStreamsAsked > 0);
+        // The answer finishes while no stream is open, and no pointer says so.
+        answer.text = "The whole answer.";
+        answer.status = "completed";
+        answer.seq = 1_000_000;
+        yield* thread.next(
+          turnItemEvent(
+            (item) =>
+              item.type === "assistant_message" &&
+              item.id === answer.id &&
+              item.text === "The whole answer.",
+          ),
+          "5 seconds",
+        );
+      }),
+    ),
+  );
+
   it.live("leaves a live thread's stream alone once Mend says it is not there", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

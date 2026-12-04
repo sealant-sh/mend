@@ -6,6 +6,7 @@ import { Effect, Queue, Stream } from "effect";
 
 import {
   ANTIGRAVITY_CONVERSATION_NOT_FOUND,
+  AgentOutputGap,
   AgentProtocolError,
   AntigravityAdapter,
   type AgentStartOptions,
@@ -57,6 +58,8 @@ interface Agent {
   readonly sent: Array<JsonObject>;
   readonly events: Array<AgentEvent>;
   readonly push: (frame: unknown) => void;
+  /** The host lost output records here. */
+  readonly gap: () => void;
   /** Waits until the adapter handled every pushed frame. */
   readonly drain: () => Effect.Effect<void>;
   readonly transport: AgentTransport;
@@ -71,14 +74,21 @@ const fakeAgy = (input: {
   readonly sessionId: string;
   readonly onPrompt?: (id: unknown, agent: Agent) => void;
   readonly resumeError?: string;
+  /** What agy runs with as the adapter starts; the account's defaults unless a turn chose. */
+  readonly config?: JsonObject;
 }) =>
   Effect.gen(function* () {
     const recorded = handshake();
-    const output = yield* Queue.unbounded<Uint8Array, AgentProtocolError>();
+    const output = yield* Queue.unbounded<Uint8Array | AgentOutputGap, AgentProtocolError>();
     const handled = yield* Queue.unbounded<number>();
     let pushed = 0;
     let acknowledged = 0;
-    const config: JsonObject = { model: "gemini-4-neon", thought_level: "high", mode: "default" };
+    const config: JsonObject = {
+      model: "gemini-4-neon",
+      thought_level: "high",
+      mode: "default",
+      ...input.config,
+    };
     const agent: Agent = {
       sent: [],
       events: [],
@@ -87,6 +97,7 @@ const fakeAgy = (input: {
         pushed += 1;
         Queue.offerUnsafe(output, new TextEncoder().encode(`${JSON.stringify(frame)}\n`));
       },
+      gap: () => void Queue.offerUnsafe(output, AgentOutputGap),
       drain: () =>
         Effect.gen(function* () {
           let seen = acknowledged;
@@ -416,6 +427,100 @@ describe("AntigravityAdapter", () => {
           );
           expect(completionOf(agent.events, "turn-a")?.status).toBe("completed");
           expect(completionOf(agent.events, "turn-b")).toBeUndefined();
+        }),
+      ),
+  );
+
+  it.effect(
+    "takes the next prompt after a restart whose replay lost a finished turn's answer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sessionId = sessionOf(commandTurn);
+          const agent = yield* fakeAgy({
+            sessionId,
+            onPrompt: (id, fake) =>
+              fake.push({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }),
+          });
+          const session = yield* start(agent, {
+            providerSessionId: sessionId,
+            rehydrate: {
+              replayProviderTurnIds: ["turn-a"],
+              resolvedProviderRequestIds: new Set(),
+              completedProviderTurnIds: new Set(["turn-a"]),
+            },
+          });
+          // The journal kept only the end of turn-a's words; its answer went with the start.
+          agent.gap();
+          agent.push({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "." },
+              },
+            },
+          });
+          yield* agent.drain();
+          expect(itemsOf(agent.events).size).toBe(0);
+          expect((yield* session.quiescence()).openTurn).toBe(false);
+          const turnId = yield* session.sendTurn("after the restart");
+          yield* agent.drain();
+          expect(completionOf(agent.events, turnId)?.status).toBe("completed");
+        }),
+      ),
+  );
+
+  it.effect(
+    "restores the session's own model and effort for a turn with no choice after a restart",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sessionId = sessionOf(commandTurn);
+          const agent = yield* fakeAgy({
+            sessionId,
+            onPrompt: (id, fake) =>
+              fake.push({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }),
+            // turn-a chose these before the restart, and agy still runs with them.
+            config: { model: "gemini-3.8-flash", thought_level: "low" },
+          });
+          yield* start(agent, {
+            providerSessionId: sessionId,
+            rehydrate: {
+              replayProviderTurnIds: ["turn-a"],
+              resolvedProviderRequestIds: new Set(),
+              completedProviderTurnIds: new Set(["turn-a"]),
+            },
+          }).pipe(
+            Effect.tap(() => {
+              const options = (model: string, effort: string) => [
+                { id: "model", currentValue: model },
+                { id: "thought_level", currentValue: effort },
+                { id: "mode", currentValue: "default" },
+              ];
+              // What the previous Mend process was sent: the session's start, then turn-a's choice.
+              agent.push({
+                jsonrpc: "2.0",
+                id: "setup:mprevious:2",
+                result: { sessionId, configOptions: options("gemini-4-neon", "high") },
+              });
+              agent.push({
+                jsonrpc: "2.0",
+                id: "mprevious:3",
+                result: { configOptions: options("gemini-3.8-flash", "low") },
+              });
+              agent.push({ jsonrpc: "2.0", id: "p:turn-a", result: { stopReason: "end_turn" } });
+              return agent.drain();
+            }),
+            Effect.flatMap((session) => session.sendTurn("back to the defaults", choice({}))),
+          );
+          yield* agent.drain();
+          expect(agent.configured).toEqual([
+            { configId: "model", value: "gemini-4-neon" },
+            { configId: "thought_level", value: "high" },
+          ]);
         }),
       ),
   );

@@ -24,6 +24,7 @@ import {
   type AgentSession,
   type AgentStartOptions,
   type AgentSteerInput,
+  type AgentOutputGap,
   type AgentTransport,
 } from "./types.ts";
 import {
@@ -61,6 +62,16 @@ const turnOfPromptId = (id: JsonRpcId): string | null =>
   typeof id === "string" && id.startsWith(PROMPT_ID_PREFIX)
     ? id.slice(PROMPT_ID_PREFIX.length)
     : null;
+
+/**
+ * The id of a `session/new` or `session/resume` starts with this, so a rehydrate that reads its
+ * answer again knows the config in it is what the session started with: the defaults a turn
+ * with no choice goes back to.
+ */
+const SETUP_ID_PREFIX = "setup:";
+const SETUP_METHODS: ReadonlySet<string> = new Set(["session/new", "session/resume"]);
+const isSetupId = (id: JsonRpcId): boolean =>
+  typeof id === "string" && id.startsWith(SETUP_ID_PREFIX);
 
 /** Long tool output is kept from its end, where a command reports how it finished. */
 const TEXT_LIMIT = 32_000;
@@ -348,6 +359,8 @@ interface ConfigState {
 
 /** Antigravity's ACP stdio server, as a Mend protocol adapter. */
 export const AntigravityAdapter: AgentAdapter = {
+  // `session/update` names no turn: it belongs to the prompt whose answer comes next.
+  turnsByOrder: true,
   start: (transport: AgentTransport, options: AgentStartOptions) =>
     Effect.gen(function* () {
       const events = yield* PubSub.unbounded<AgentEvent>({ replay: 32 });
@@ -369,7 +382,10 @@ export const AntigravityAdapter: AgentAdapter = {
       const openTurns: Array<string> = [];
       const permissionOfTurn = new Map<string, "bypass" | "ask">();
       const segments = new Map<string, { open: Segment | null; count: number }>();
-      /** What the session runs with now, and what it started with (a null choice restores it). */
+      /**
+       * What the session runs with now, and what it started with (a null choice restores it). A
+       * rehydrate reads both again from the answers the previous Mend process was sent.
+       */
       const applied: ConfigState = { model: null, effort: null, mode: null };
       const defaults: Omit<ConfigState, "mode"> = { model: null, effort: null };
       let context: { used: number; size: number } | null = null;
@@ -404,7 +420,7 @@ export const AntigravityAdapter: AgentAdapter = {
         params: JsonObject,
       ) {
         if (transportFailure !== null) return yield* new AcpNotSent({ error: transportFailure });
-        const id = `${rpcIdPrefix}:${nextId++}`;
+        const id = `${SETUP_METHODS.has(method) ? SETUP_ID_PREFIX : ""}${rpcIdPrefix}:${nextId++}`;
         const deferred = yield* Deferred.make<unknown, AcpRejected | AgentProtocolError>();
         pendingRpc.set(requestKey(id), { method, deferred });
         const swept = readTransportFailure();
@@ -464,6 +480,18 @@ export const AntigravityAdapter: AgentAdapter = {
               break;
           }
         }
+      };
+
+      /**
+       * An answer nobody here waits for: one the previous Mend process was sent, read again by a
+       * rehydrate, or one that came after its request gave up. agy applied the config it reports.
+       */
+      const answeredBefore = (id: JsonRpcId, message: JsonObject): void => {
+        if (objectField(message, "error") !== null) return;
+        readConfig(message["result"]);
+        if (!isSetupId(id)) return;
+        defaults.model = applied.model;
+        defaults.effort = applied.effort;
       };
 
       const updateItem = (item: AgentEventItem): Effect.Effect<void> => {
@@ -740,7 +768,7 @@ export const AntigravityAdapter: AgentAdapter = {
           const promptTurn = turnOfPromptId(id);
           if (promptTurn !== null) return completeTurn(promptTurn, value);
           const pending = pendingRpc.get(requestKey(id));
-          if (pending === undefined) return Effect.void;
+          if (pending === undefined) return Effect.sync(() => answeredBefore(id, value));
           pendingRpc.delete(requestKey(id));
           const error = objectField(value, "error");
           return error === null
@@ -790,6 +818,25 @@ export const AntigravityAdapter: AgentAdapter = {
           ),
         );
 
+      /**
+       * Output was lost. A completed turn's answer may have been in it, and would leave that turn
+       * first in line for good: every update after it read as that turn's, every send refused.
+       * A turn the host says completed is done with; the host relaunches a process whose lost
+       * output could have held an open turn's updates behind a completed one's.
+       */
+      const handleGap = Effect.sync(() => {
+        decoder.gap();
+        const completed = rehydrate?.completedProviderTurnIds;
+        if (completed === undefined) return;
+        for (const turnId of openTurns.filter((id) => completed.has(id))) {
+          openTurns.splice(openTurns.indexOf(turnId), 1);
+          segments.delete(turnId);
+          permissionOfTurn.delete(turnId);
+        }
+      });
+      const handleChunk = (chunk: Uint8Array | AgentOutputGap) =>
+        "_tag" in chunk ? handleGap : handleBytes(chunk);
+
       const failPendingRpc = (message: string, cause: unknown): Effect.Effect<void> =>
         Effect.gen(function* () {
           const error = protocolError("transport.output", message, cause);
@@ -801,7 +848,7 @@ export const AntigravityAdapter: AgentAdapter = {
       yield* readOutput(
         "Antigravity",
         transport.output.pipe(
-          Stream.runForEach(handleBytes),
+          Stream.runForEach(handleChunk),
           Effect.andThen(
             Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
           ),
