@@ -22,7 +22,11 @@
 #                        at any address of the run's data; nothing signs in and no token is read)
 #   lanes/<lane>/bin/box a command on the copy over ssh: box '<command>'
 #   lanes/<lane>/bin/web the verify skill's web driver against the copy, as the checker account
-#                        (web2: as the second account): web <out dir> <recipe> [driver flags…]
+#                        (web2: as the second account): web <out dir> <recipe> [driver flags…].
+#                        The driver saves the browser's storage to private/browser-<lane>.json
+#                        after every run, and the lane's next recipe loads it; with
+#                        MAIN_RUN_BROWSER=<word> set, the run uses private/<word>-browser-<lane>.json
+#                        instead (a second look's own browser, SKILL.md step 5).
 # The wrappers hold paths only, never a password or a token.
 set -euo pipefail
 
@@ -62,7 +66,7 @@ write M2 "exec env XDG_CONFIG_HOME=$KIT2/cli MEND_URL=$WEB $STATE/cli/node_modul
 write box "exec ssh -o BatchMode=yes -o ConnectTimeout=10 $MEND_VERIFY_BOX_SSH \"\$@\""
 driver() {
   printf '%s\n' "cd $root" "out=\${1:?usage: $1 <out dir> <recipe> [driver flags]}; recipe=\${2:?usage: $1 <out dir> <recipe>}; shift 2" \
-    "exec env MEND_VERIFY_OUTER_URL=$WEB MEND_VERIFY_PRIVATE=$STATE/private node .agents/skills/verify/scripts/drive-web.mjs --web $WEB --out \"\$out\" --private $STATE/private --account $STATE/private/$2.json --state $STATE/private/$3-$lane.json --recipe \"\$recipe\" \"\$@\""
+    "exec env MEND_VERIFY_OUTER_URL=$WEB MEND_VERIFY_PRIVATE=$STATE/private node .agents/skills/verify/scripts/drive-web.mjs --web $WEB --out \"\$out\" --private $STATE/private --account $STATE/private/$2.json --state $STATE/private/\${MAIN_RUN_BROWSER:+\$MAIN_RUN_BROWSER-}$3-$lane.json --recipe \"\$recipe\" \"\$@\""
 }
 write web "$(driver web account browser)"
 write web2 "$(driver web2 account2 browser2)"

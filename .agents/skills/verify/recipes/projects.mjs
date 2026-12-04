@@ -552,11 +552,29 @@ export default async ({ page, web, capture, note }) => {
 
   // Put back what this drive changed: every project it made is removed and purged.
   await page.evaluate((owner) => localStorage.removeItem(`mend-adoption.${owner}`), me.userId);
+  // A project is refused removal while a session in it is live or still stopping: the clone's
+  // queued session, stopped above, holds its project until its workspace has ended (on 4 Dec a
+  // copy refused godot-<suffix> here, and the read-back found it listed, SLNT-1506). So each
+  // removal is asked again until the server takes it, and the recipe stops with the server's
+  // words if it never does.
   const listed = await call("projects.list");
+  const removeDeadline = Date.now() + 5 * 60_000;
   for (const name of [...made, empty]) {
     const project = listed.find((entry) => entry.name === name);
-    if (project !== undefined)
-      await call("projects.remove", { id: project.id }, "mutate").catch(() => undefined);
+    if (project === undefined) continue;
+    for (let said = null; ; ) {
+      const refusal = await call("projects.remove", { id: project.id }, "mutate").then(
+        () => null,
+        (error) => String(error?.message ?? error),
+      );
+      if (refusal === null) break;
+      if (Date.now() > removeDeadline)
+        throw new Error(`${name} could not be removed in 5 minutes: ${refusal}`);
+      if (refusal !== said)
+        note(`cleanup: the server refused to remove ${name} (${refusal}); asking again`);
+      said = refusal;
+      await page.waitForTimeout(10_000);
+    }
   }
   // A clone's purge is held while an upload its session started may still land (minutes on a real
   // server, where the queued session uploads), and for 20 minutes after the API starts: wait out

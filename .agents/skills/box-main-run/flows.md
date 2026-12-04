@@ -161,10 +161,13 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
     `start-session.new-web-instant-start` (Boat), `adopt-project.new-web-project-page`,
     `session-page.new-web-checks`, `session-page.new-web-record`, `session-page.new-web-screen`,
     `start-session.new-web-steer-taken`, `start-session.new-web-streaming`,
-    `start-session.new-web-stream-recovers`, `start-session.new-web-impatient-start`,
-    `start-session.new-web-cut-short-start`, `review-change.new-web-second-look`,
-    `now-and-sessions.new-web-session-states`, `session-page.new-web-tiles`,
-    `session-page.new-web-layouts`, `session-page.new-web-terminal`, `session-page.new-web-details`.
+    `start-session.new-web-impatient-start`, `start-session.new-web-cut-short-start`,
+    `review-change.new-web-second-look`, `now-and-sessions.new-web-session-states`,
+    `session-page.new-web-tiles`, `session-page.new-web-layouts`, `session-page.new-web-terminal`,
+    `session-page.new-web-details`; and the two that restart Mend on the copy over ssh,
+    `start-session.new-web-stream-recovers` then `start-session.stop-queued` (Boat). Opus drives
+    those two, one after the other, between two of the lane's subagent runs and never while one
+    works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
     `adopt-project.*` but `adopt-project.new-web-project-page`, `settings.new-web-*` but
@@ -186,12 +189,14 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
     `organization.new-web-create-leave`, `organization.new-web-general`,
     `organization.new-web-members`, then `organization.new-web-operator-create`. `general` and
     `members` add a person and remove them. `operator-create` makes an organization that no command
-    removes, so it comes last. The create moves the owner's sign-in into the new organization, and
-    its recipe switches back to the one it started in, reading that back (a flow after it would
-    otherwise read the new organization's pages, not Default's: `general` timed out that way in a
-    trial on 23 Nov, and Default's sessions read Not found on 26 Nov). Nothing after the group on
-    the lane counts members or organizations. Never on lane A, whose data is saved: with lane C left
-    out they run on lane B, before its two `mend login` flows.
+    removes, so it comes last; `create-leave`'s recipe shows the page only the organization it acts
+    in when the account is in two, so its second look can come after `operator-create` (SLNT-1508).
+    The create moves the owner's sign-in into the new organization, and its recipe switches back to
+    the one it started in, reading that back (a flow after it would otherwise read the new
+    organization's pages, not Default's: `general` timed out that way in a trial on 23 Nov, and
+    Default's sessions read Not found on 26 Nov). Nothing after the group on the lane counts members
+    or organizations. Never on lane A, whose data is saved: with lane C left out they run on lane B,
+    before its two `mend login` flows.
 
 ## The core loop
 
@@ -3135,7 +3140,9 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   say the server allows creating and the account has a second organization, the Create organization
   dialog with an empty name, a taken name and the server's own refusal, and the Leave dialog for the
   only owner and for a member, whose Leave the server refuses; then the toasts home shows after a
-  create and a leave.
+  create and a leave. On an account already in two organizations (a second look after
+  `organization.new-web-operator-create`), the recipe shows the page only the one it acts in, and
+  answers the member's Leave in the page with the server's same refusal, so nothing is left.
 - **See:** each step's note in the recipe's `steps.log`, and its captures: no "Create organization…"
   or "Leave …" item with one organization; `This Mend runs one organization (MEND_TENANCY=single).`
   in the dialog's alert; `You can't leave yet.` for the only owner;
