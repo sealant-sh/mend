@@ -361,7 +361,14 @@
 # claim, retire, drain, discard, stop or session-process call is added, removed or reordered, so no
 # action changes. Full tlx run at e21cf1b4be (the same recovery.ts), 16 workers: every row as
 # expected (`code` 129,386,795 states, 67 s).
-sync 7b1b4b66e93633c2ffe770652fed247b9700c3d9
+# 488604f94740497292110a6c4882f0a9d7b3db69 (SLNT-1521): capture.ts and hot-pool.ts import makeKeyedLocks from
+# @mend/domain, where it moved; drains.ts hands the screen process a KeyedLocks of its own, so a
+# session's screen start and stop drop their lock once idle; recovery.ts's retirement sweep logs a
+# failed pass through survivePass, which ends the loop on an interruption alone. No hot-pool, claim,
+# retire, drain, discard, stop or session-process call is added, removed or reordered, so no action
+# changes. Full tlx run at 488604f947, eight workers: every row as expected (`code` 129,386,795
+# states, 118 s).
+sync 488604f94740497292110a6c4882f0a9d7b3db69
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
