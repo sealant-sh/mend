@@ -27,6 +27,7 @@ import { foldTaskLine, isTaskSubtype, taskItem } from "./claude-tasks.ts";
 import {
   claudeTurnId,
   foldClaudeTurn,
+  claudeTurnsAfterGap,
   initialClaudeTurns,
   type ClaudeTurnEffect,
   type ClaudeTurnInput,
@@ -63,6 +64,7 @@ import {
   type AgentQuiescence,
   type AgentSession,
   type AgentStartOptions,
+  type AgentOutputGap,
   type AgentTransport,
 } from "./types.ts";
 import {
@@ -205,6 +207,8 @@ const backgroundTasksOf = decodeEach(Schema.decodeUnknownOption(BackgroundTaskWi
 
 /** Claude Code private stream-json adapter pinned by CLAUDE_CODE_PROTOCOL_VERSION. */
 export const ClaudeAdapter: AgentAdapter = {
+  // A `result` names no turn: it ends the oldest one still open.
+  turnsByOrder: true,
   start: (transport: AgentTransport, options: AgentStartOptions) =>
     Effect.gen(function* () {
       const events = yield* PubSub.unbounded<AgentEvent>({ replay: 32 });
@@ -281,6 +285,8 @@ export const ClaudeAdapter: AgentAdapter = {
         string,
         Deferred.Deferred<void, AgentProtocolError>
       >();
+      /** Set once Claude's output ended: no control can be acknowledged after it. */
+      let outputEnded: string | null = null;
       // Launch options are not evidence of later live controls after reattachment.
       let appliedSelection =
         rehydrate === undefined ? turnSelectionOf("claude", options.model, options.effort) : null;
@@ -304,6 +310,9 @@ export const ClaudeAdapter: AgentAdapter = {
       ) {
         const request_id = crypto.randomUUID();
         const reply = yield* Deferred.make<void, AgentProtocolError>();
+        // Checked as it is registered: an output that ended before would leave it waiting out its
+        // timeout for an answer that cannot come.
+        if (outputEnded !== null) return yield* protocolError("selection", outputEnded, null);
         pendingSelectionControls.set(request_id, reply);
         yield* send({ type: "control_request", request_id, request }).pipe(
           Effect.andThen(Deferred.await(reply)),
@@ -1037,16 +1046,27 @@ export const ClaudeAdapter: AgentAdapter = {
           ),
         );
 
+      const handleChunk = (chunk: Uint8Array | AgentOutputGap) =>
+        "_tag" in chunk
+          ? Effect.sync(() => {
+              decoder.gap();
+              turns = claudeTurnsAfterGap(turns, rehydrate?.completedProviderTurnIds ?? new Set());
+            })
+          : handleBytes(chunk);
+
       yield* controls.replayDue;
       yield* readOutput(
         "Claude",
         transport.output.pipe(
-          Stream.runForEach(handleBytes),
+          Stream.runForEach(handleChunk),
           Effect.andThen(
             Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
           ),
           Effect.ensuring(
-            failSelectionControls("Claude output ended before acknowledging its selection."),
+            Effect.suspend(() => {
+              outputEnded = "Claude output ended before acknowledging its selection.";
+              return failSelectionControls(outputEnded);
+            }),
           ),
         ),
         {

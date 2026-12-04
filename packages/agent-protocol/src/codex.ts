@@ -42,6 +42,7 @@ import {
   type AgentStartOptions,
   type AgentSteerAcceptance,
   type AgentSteerInput,
+  type AgentOutputGap,
   type AgentTransport,
 } from "./types.ts";
 import {
@@ -283,6 +284,8 @@ const backgroundTerminalsOf = decodeEach(Schema.decodeUnknownOption(BackgroundTe
 
 /** Codex app-server JSON-RPC adapter over NDJSON stdio. */
 export const CodexAdapter: AgentAdapter = {
+  // Every notification names its turn.
+  turnsByOrder: false,
   start: (transport: AgentTransport, options: AgentStartOptions) =>
     Effect.gen(function* () {
       const events = yield* PubSub.unbounded<AgentEvent>({ replay: 32 });
@@ -796,6 +799,10 @@ export const CodexAdapter: AgentAdapter = {
           ),
         );
 
+      // Codex names the turn of every notification: a gap needs no more than a clean line start.
+      const handleChunk = (chunk: Uint8Array | AgentOutputGap) =>
+        "_tag" in chunk ? Effect.sync(() => decoder.gap()) : handleBytes(chunk);
+
       const failPendingRpc = (message: string, cause: unknown): Effect.Effect<void> =>
         Effect.gen(function* () {
           const error = protocolError("transport.output", message, cause);
@@ -810,7 +817,7 @@ export const CodexAdapter: AgentAdapter = {
       yield* readOutput(
         "Codex",
         transport.output.pipe(
-          Stream.runForEach(handleBytes),
+          Stream.runForEach(handleChunk),
           Effect.andThen(
             Effect.suspend(() => Effect.forEach(decoder.finish(), handleLine, { discard: true })),
           ),

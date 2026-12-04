@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 
 import { ClaudeAdapter } from "../src/index.ts";
 import { ignore, isObject, makeWire, type JsonObject } from "./steering-wire.ts";
@@ -53,6 +53,26 @@ const finishTurn = (wire: {
 };
 
 describe("Claude live model and effort", () => {
+  it.effect("fails a model change at once when Claude's output has already ended", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeWire();
+        const ended = yield* Deferred.make<void>();
+        const session = yield* ClaudeAdapter.start(wire.transport, {
+          ...launch,
+          onEvent: (event) =>
+            event._tag === "runtime.error" ? Deferred.succeed(ended, undefined) : Effect.void,
+        });
+        yield* wire.end;
+        yield* Deferred.await(ended);
+        // Before, the control waited out its 15 s timeout for an answer that could not come.
+        const error = yield* session.sendTurn("next", selection).pipe(Effect.flip);
+        expect(error.message).toContain("output ended");
+        expect(requests(wire.sent)).toEqual([]);
+      }),
+    ),
+  );
+
   it.effect("waits for both acknowledgements before writing the next user frame", () =>
     Effect.scoped(
       Effect.gen(function* () {

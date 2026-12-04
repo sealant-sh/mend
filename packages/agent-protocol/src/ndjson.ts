@@ -23,6 +23,13 @@ export interface NdjsonDecoder {
   /** Return a final unterminated line, when present. */
   readonly finish: () => ReadonlyArray<string>;
   /**
+   * Bytes were lost before the next push: the host skipped output records it no longer has (a
+   * journal that rotated them away). The open line is dropped, and what the next pushes bring up
+   * to their first newline is kept only when it is a whole JSON object on its own, a record that
+   * began on a line start. The half line before the gap is never joined to the half after it.
+   */
+  readonly gap: () => void;
+  /**
    * The byte length of each line dropped for being over the cap since the last call. A dropped
    * line is skipped up to its newline, so the lines after it still decode.
    */
@@ -30,6 +37,21 @@ export interface NdjsonDecoder {
 }
 
 const NEWLINE = 0x0a;
+
+/**
+ * Whether a line read after a gap is a whole line. Every line a harness writes is one JSON
+ * object, so the tail of one whose start was lost never parses as an object: its closing braces
+ * outnumber its opening ones.
+ */
+const isWholeJsonObject = (line: string): boolean => {
+  if (!line.startsWith("{")) return false;
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Create a stateful decoder for one stdio output stream. Each byte is scanned once, and a line
@@ -46,6 +68,8 @@ export const createNdjsonDecoder = (options: NdjsonDecoderOptions = {}): NdjsonD
   let discarding = false;
   let dropped: Array<number> = [];
   let boundary = true;
+  // Set by a gap until the next line closes: that line may be the tail of one whose start is gone.
+  let afterGap = false;
 
   const decodeLine = (tail: Uint8Array): string => {
     let bytes = tail;
@@ -63,6 +87,8 @@ export const createNdjsonDecoder = (options: NdjsonDecoderOptions = {}): NdjsonD
   };
 
   const closeLine = (tail: Uint8Array, lines: Array<string>): void => {
+    const tailOfLost = afterGap;
+    afterGap = false;
     if (discarding || pendingBytes + tail.length > maxLineBytes) {
       dropped.push(pendingBytes + tail.length);
       pending = [];
@@ -71,7 +97,7 @@ export const createNdjsonDecoder = (options: NdjsonDecoderOptions = {}): NdjsonD
       return;
     }
     const line = decodeLine(tail);
-    if (line !== "") lines.push(line);
+    if (line !== "" && (!tailOfLost || isWholeJsonObject(line))) lines.push(line);
   };
 
   const keepOpen = (rest: Uint8Array): void => {
@@ -108,6 +134,13 @@ export const createNdjsonDecoder = (options: NdjsonDecoderOptions = {}): NdjsonD
       const lines: Array<string> = [];
       closeLine(new Uint8Array(0), lines);
       return lines;
+    },
+    gap: () => {
+      pending = [];
+      pendingBytes = 0;
+      discarding = false;
+      boundary = true;
+      afterGap = true;
     },
     takeDropped: () => {
       const taken = dropped;

@@ -251,7 +251,18 @@
 # written. Items are outside the model; the turn/completed hunk changes no turn.completed event,
 # currentTurnId or sendInFlight, so no action changes. Full tlx run at dd4ea78fa4: every row as
 # expected, counts as check.sh pins.
-sync dd4ea78fa41f93668275fcfd52b0259ed6ef509c
+# 8ddd52aa39840ed14db3565d0c8d34a5bca99319 (SLNT-1515): protocol-host.ts puts a gap marker in the
+# agent's output where records were lost, no longer writes items on every replayed record (the
+# replay's end and every lifecycle event still drain them), and fails a rehydrate whose replay lost
+# its start while a completed turn sat ahead of an open one of an adapter that orders turns by
+# output (Claude, Antigravity), so the engine relaunches. That failure lands before `hosted.set`,
+# where a rehydrate's adapter start could already fail, and writes no turn. codex.ts and
+# antigravity.ts reset their line decoder at a gap; antigravity.ts also drops from `openTurns` the
+# turns the rehydrate says completed (their rows are ended, so DWrite's open-turn refusal now reads
+# only open rows, as Restart assumes), names its setup requests' ids and reads config from answers
+# nobody waits for. No writer of status or provider turn id changed, so no action changes. Full tlx
+# run at 8ddd52aa39, 4 workers: every row as expected, counts as check.sh pins.
+sync 8ddd52aa39840ed14db3565d0c8d34a5bca99319
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

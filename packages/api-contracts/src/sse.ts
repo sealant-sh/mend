@@ -397,6 +397,12 @@ export const followSse = <A>(
     const subscription = subscribeSse({
       ...rest,
       lastEventId: resumeFrom,
+      onConnection:
+        rest.onConnection === undefined
+          ? undefined
+          : (event) => {
+              if (mine === generation) rest.onConnection?.(event);
+            },
       onMessage: (message) => {
         if (mine !== generation) return;
         attempt = 0;

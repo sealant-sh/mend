@@ -123,10 +123,21 @@ export interface AgentControlJournal {
   readonly recorded: ReadonlyArray<AgentControlCheckpoint>;
 }
 
+/**
+ * Where the host lost output records between the bytes before it and the bytes after it: the
+ * pipe's journal rotated them away, or never had them. What follows does not continue what came
+ * before, and may start in the middle of a line.
+ */
+export interface AgentOutputGap {
+  readonly _tag: "AgentOutputGap";
+}
+export const AgentOutputGap: AgentOutputGap = { _tag: "AgentOutputGap" };
+
 /** Byte transport supplied by the session engine from one Sealant pipe session. */
 export interface AgentTransport {
   readonly send: (bytes: Uint8Array) => Effect.Effect<void, AgentProtocolError>;
-  readonly output: Stream.Stream<Uint8Array, AgentProtocolError>;
+  /** The agent's stdout as it was framed, with a gap wherever records were lost. */
+  readonly output: Stream.Stream<Uint8Array | AgentOutputGap, AgentProtocolError>;
   /** Persist the latest fully handled output position when the decoder is at a line boundary. */
   readonly acknowledgeOutput?: (() => Effect.Effect<void, AgentProtocolError>) | undefined;
   readonly close: () => Effect.Effect<void>;
@@ -315,6 +326,13 @@ export interface AgentSession {
 
 /** A provider-specific stdio protocol implementation. */
 export interface AgentAdapter {
+  /**
+   * Whether a rehydrate's replay ties output to turns by order alone (`replayProviderTurnIds`):
+   * Claude's results name no turn, nor do Antigravity's updates. After a gap such an adapter drops
+   * the turns it was told already completed, and its host relaunches a process whose replay lost
+   * its start while a completed turn sat ahead of an open one, which no order can line up.
+   */
+  readonly turnsByOrder: boolean;
   readonly start: (
     transport: AgentTransport,
     options: AgentStartOptions,

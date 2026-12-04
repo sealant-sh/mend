@@ -106,6 +106,27 @@ export const initialClaudeTurns = (replayProviderTurnIds: ReadonlyArray<string>)
 export const claudeTurnId = (turn: ClaudeTurnState): string | null =>
   turn._tag === "Idle" || turn._tag === "Draining" ? null : turn.turnId;
 
+/**
+ * Output was lost before what comes next (a rehydrate whose journal no longer held its start).
+ * A result names no turn, so the queue lines results up with turns by order, and a turn whose
+ * result was in what was lost would take the next turn's result. Every turn the host says already
+ * completed leaves the queue; the host relaunches a process where one of them sat ahead of an
+ * open turn, so the turns left are the open ones, in order.
+ */
+export const claudeTurnsAfterGap = (
+  state: ClaudeTurns,
+  completed: ReadonlySet<string>,
+): ClaudeTurns => {
+  const replayQueue = state.replayQueue.filter((turnId) => !completed.has(turnId));
+  const current = claudeTurnId(state.turn);
+  if (current === null || !completed.has(current)) return { ...state, replayQueue };
+  const [next, ...rest] = replayQueue;
+  return {
+    turn: next === undefined ? { _tag: "Idle" } : { _tag: "Running", turnId: next, segments: [] },
+    replayQueue: rest,
+  };
+};
+
 const unchanged = (state: ClaudeTurns): ClaudeTurnFold => ({ state, effects: [] });
 
 type Counter = Exclude<keyof AgentTurnUsage, "contextWindow" | "contextTokens">;
