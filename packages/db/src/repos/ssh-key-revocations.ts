@@ -23,7 +23,7 @@ export interface SshKeyRevocation {
 }
 
 /**
- * Pending revocations. `OrganizationsRepo.removeMember` writes a row with the membership's
+ * Pending revocations. `OrganizationMembersRepo.removeMember` writes a row with the membership's
  * deletion; the worker's sweep claims due rows, archives the person's keys, and settles a row once
  * the platform holds none of theirs active.
  */

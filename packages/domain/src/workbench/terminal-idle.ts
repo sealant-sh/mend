@@ -33,7 +33,7 @@ export interface TerminalIdleFacts {
   readonly processes: ReadonlyArray<SessionProcess>;
   /**
    * When a client last attached to, typed into, left or was still on one of the session's
-   * terminals (`SessionsRepo.touchTerminal`). A client on a terminal stamps it every
+   * terminals (`SessionLifecycleRepo.touchTerminal`). A client on a terminal stamps it every
    * `TERMINAL_CLIENT_TOUCH_EVERY_MS`, so an attached one always reads as recent. A client that
    * only watches counts: someone is looking at it.
    */

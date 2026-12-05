@@ -3094,7 +3094,7 @@ export const sessionsLayer = (world: World) => {
   };
   /** A stop's asked-for summary, per session (`stop_summary`): not on the Session row. */
   const stopSummaries = new Map<SessionId, string>();
-  /** Each workspace's out-of-memory kills already said, as `SessionsRepo.noteMemoryKills`. */
+  /** Each workspace's out-of-memory kills already said, as `SessionLifecycleRepo.noteMemoryKills`. */
   const memoryKillsSeen = new Map<string, number>();
   return Layer.mergeAll(
     Layer.succeed(SessionsRepo, {
@@ -3302,11 +3302,11 @@ export const sessionsLayer = (world: World) => {
       settle: (id, outcome, summary) =>
         Effect.sync(() => {
           const current = world.sessions.get(id);
-          // As SessionsRepo.settle: the first settle wins, until `reopen` clears it.
+          // As SessionLifecycleRepo.settle: the first settle wins, until `reopen` clears it.
           if (current?.settledAt != null) return;
-          // What a stop asked to read outlasts every settle (SessionsRepo.setStopSummary).
+          // What a stop asked to read outlasts every settle (SessionLifecycleRepo.setStopSummary).
           const words = stopSummaries.get(id) ?? summary;
-          // A stop drain holds the workspace: `stopping`, not settled (SessionsRepo.settle).
+          // A stop drain holds the workspace: `stopping`, not settled (SessionLifecycleRepo.settle).
           if (current?.captureDrain === "stop") {
             update(id, { status: "stopping", summary: words, settledAt: null });
           } else update(id, { status: outcome, summary: words, settledAt: world.clock.now() });

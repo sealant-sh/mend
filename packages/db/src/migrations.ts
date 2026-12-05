@@ -3199,7 +3199,7 @@ const personIdentityMigration = Effect.gen(function* () {
 });
 
 /**
- * 0114: who created a workspace, found by the workspace (`SessionsRepo.executorSessionOf`): the
+ * 0114: who created a workspace, found by the workspace (`SessionExecutorsRepo.executorSessionOf`): the
  * session whose row names it under a launch of its own (0083). A call about a workspace runs as
  * that session's owner, whoever asks (alpha 2026-10-06, 9e486cfc: a second person's join looked
  * the holder's workspace up as themselves, and sealant answered 404). Partial: joined rows name the
@@ -5751,7 +5751,7 @@ export const migrations = {
   // account gets a row, and each switch left on Inherit (null) becomes what it resolved to now: the
   // organization's value, else the instance's settings document, else Mend's default. Someone in
   // several organizations resolves through the one `/me/automation` showed them first (last chosen,
-  // then first joined), as `OrganizationsRepo.memberships` orders them. Nobody's sessions change,
+  // then first joined), as `OrganizationMembersRepo.memberships` orders them. Nobody's sessions change,
   // except where one person's organizations disagreed. New accounts start on the column defaults.
   "0229_person_automation_own": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

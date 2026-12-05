@@ -44,7 +44,7 @@ export class AgentTurnNotFoundError extends Schema.TaggedError<AgentTurnNotFound
 ) {}
 
 /**
- * A turn asked of a session whose idle stop has begun (`SessionsRepo.claimIdleStop`): the agent is
+ * A turn asked of a session whose idle stop has begun (`SessionLifecycleRepo.claimIdleStop`): the agent is
  * being stopped, so nothing is queued for it. The next message resumes the session instead.
  */
 export class SessionStoppingError extends Schema.TaggedError<SessionStoppingError>()(
@@ -230,7 +230,7 @@ export interface HistoryRange {
   readonly newest: number | null;
 }
 
-/** One window of a conversation's history, newest first (`AgentConversationRepo.historyWindow`). */
+/** One window of a conversation's history, newest first (`ConversationItemsRepo.historyWindow`). */
 export interface HistoryWindow {
   /** The window's items, oldest first. */
   readonly items: ReadonlyArray<AgentItem>;

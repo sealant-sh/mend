@@ -44,7 +44,7 @@ export interface SealJob {
 /** How many seal verdicts reached after a register answered are remembered for its re-asks. */
 const SEAL_VERDICTS_KEPT = 1_024;
 
-/** What recording a seal asks of the store (`CaptureStoreRepo.recordSeal`). */
+/** What recording a seal asks of the store (`CaptureSealsRepo.recordSeal`). */
 export type SealRecord = Parameters<CaptureSealsRepo["Service"]["recordSeal"]>[0];
 
 /** The channel's seal jobs (`SealJob`), one per sealing capture, by key. */
@@ -155,7 +155,7 @@ export const makeSealJobs = (
       return job;
     });
   /**
-   * Once `job`'s checks end, record the seal they allowed (`CaptureStoreRepo.recordSeal`: the
+   * Once `job`'s checks end, record the seal they allowed (`CaptureSealsRepo.recordSeal`: the
    * capture still the chain's head, the lease still this launch's) and settle the job. Started
    * once per job; the register that answered `withheld` (`verifying`) no longer waits. The job
    * is settled on every exit of the recorder (review 2026-09-28 (12) #4): checks that concluded

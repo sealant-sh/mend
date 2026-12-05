@@ -97,7 +97,7 @@ const changedFiles = ({ annotation }: SessionInboxRowDto): boolean | null =>
  * `REVIEW_WAIT_MS` with no review comment on its change and either failed (a failure is never
  * filed away unseen, files or not) or changed files. A change whose files weren't counted waits
  * too: it is never hidden for want of a count. The server lists the same sessions past its cap
- * (`SessionsRepo.listForInbox`), counted or not.
+ * (`SessionListsRepo.listForInbox`), counted or not.
  */
 const endedToReview = (row: SessionInboxRowDto, now: Date): boolean => {
   const { session, annotation } = row;

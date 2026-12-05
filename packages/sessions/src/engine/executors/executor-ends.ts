@@ -492,7 +492,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     /**
      * What the kernel stopped in an agent's workspace for reaching its memory limit since Mend
      * last looked there (SLNT-1233), or null. Read when a turn ends and when the agent ends;
-     * each kill is said once (`SessionsRepo.noteMemoryKills`). Bounded and best effort: a
+     * each kill is said once (`SessionLifecycleRepo.noteMemoryKills`). Bounded and best effort: a
      * workspace that does not answer, or is not a cgroup of its own, says nothing.
      */
     const memoryLimitHitOf = (agentProcess: SessionProcess, stopped: MemoryLimitHit["stopped"]) =>

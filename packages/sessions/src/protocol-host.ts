@@ -3034,7 +3034,7 @@ const layerNoDeps: Layer.Layer<
 
 /**
  * Process-local ownership of live protocol adapters. Durable turns, items, requests, and replay
- * identities stay in AgentConversationRepo; this service owns only byte streams and pending calls.
+ * identities stay in the conversation repos; this service owns only byte streams and pending calls.
  */
 export class ProtocolHost extends Context.Service<ProtocolHost, ProtocolHostShape>()(
   "@mend/sessions/ProtocolHost",

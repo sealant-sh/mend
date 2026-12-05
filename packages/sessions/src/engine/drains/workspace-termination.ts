@@ -304,7 +304,7 @@ export class WorkspaceTermination extends Context.Service<
     });
 
     /**
-     * A `stopping` session whose drain has ended settles now (`SessionsRepo.settle`): its
+     * A `stopping` session whose drain has ended settles now (`SessionLifecycleRepo.settle`): its
      * workspace's termination was observed, or something reopened it (the fold reads `idle`).
      */
     const settleIfStopping = Effect.fnUntraced(function* (sessionId: SessionId) {

@@ -11,7 +11,7 @@ export type PreviewRouting =
   | {
       readonly mode: "tailnet-https";
       readonly hostname: string;
-      /** The set Mend assigns previews from (`PreviewsRepo.assignTailnetPort`). */
+      /** The set Mend assigns previews from (`PreviewTailnetPortsRepo.assignTailnetPort`). */
       readonly ports: ReadonlyArray<number>;
     };
 

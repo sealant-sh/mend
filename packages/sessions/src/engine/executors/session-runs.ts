@@ -180,7 +180,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     });
 
     /**
-     * The one place a session settles (`SessionsRepo.settle`, first settle wins): its open run
+     * The one place a session settles (`SessionLifecycleRepo.settle`, first settle wins): its open run
      * settles with it, with the words that stood. A path that settled the run first with words
      * of its own (a stop, a lost executor, a run's own end) finds no open run here and keeps
      * them.

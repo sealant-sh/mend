@@ -586,7 +586,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionNotifier.observe": ["mend.notification.check_session", "check session for notifications"],
   "ExpoPushSender.send": ["mend.notification.send_push", "send expo push notifications"],
   // member
-  "OrganizationsRepo.acceptInvitation": [
+  "OrganizationInvitationsRepo.acceptInvitation": [
     "mend.member.accept_invitation",
     "accept organization invitation",
   ],

@@ -263,7 +263,7 @@ export class SessionLifecycleRepo extends Context.Service<
       yield* notify(id);
     });
     const claimIdleStop = Effect.fnUntraced(function* (id: SessionId, retryBefore: Date) {
-      // Turn admission takes the same lock (`AgentConversationRepo.submitTurn`), and each
+      // Turn admission takes the same lock (`ConversationAdmissionsRepo.submitTurn`), and each
       // statement here reads after it is held: a turn queued before the claim is seen by the
       // NOT EXISTS below, and one asked after it reads the claim and is refused.
       const claimed = yield* db

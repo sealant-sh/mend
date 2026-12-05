@@ -203,7 +203,7 @@ export class TerminalTouchError extends Schema.TaggedError<TerminalTouchError>()
   { sessionId: SessionId, cause: Schema.Defect() },
 ) {}
 
-/** Who created an executor and who may work in it (`SessionsRepo.executorAccessOf`). */
+/** Who created an executor and who may work in it (`SessionExecutorsRepo.executorAccessOf`). */
 export interface ExecutorAccess {
   readonly creatorUserId: string;
   readonly project: ProjectTenancy;

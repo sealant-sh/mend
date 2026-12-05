@@ -22,7 +22,7 @@ import { keysOfSections, treePrefixesOfSections } from "@mend/store";
 import { Clock, Effect, Layer, Option } from "effect";
 
 /**
- * `CaptureStoreRepo` in memory with the SQL's semantics (`repos/capture-store.ts`): the claim
+ * The capture store repos in memory with the SQL's semantics (`repos/capture-store.ts`): the claim
  * predicate, the register CAS joined to the live lease, the lost-ack rule, summaries only for
  * the head. `now` is injectable so a test can expire a lease without waiting.
  */

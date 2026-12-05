@@ -41,7 +41,7 @@ import {
 import { SessionMergeBacksRepo } from "./session-merge-backs.ts";
 import { SessionRollbacksRepo } from "./session-rollbacks.ts";
 
-/** Immutable evidence and keyed history receipts: turn boundaries, native seeds, forks and their operations. AgentConversationRepo alone schedules turns. */
+/** Immutable evidence and keyed history receipts: turn boundaries, native seeds, forks and their operations. The conversation repos alone schedule turns. */
 export interface SessionHistoryRepoShape {
   readonly nativeBinding?: (sessionId: SessionId) => Effect.Effect<HistoryNativeBinding | null>;
   readonly read: (sessionId: SessionId) => Effect.Effect<SessionHistoryView>;
@@ -86,7 +86,7 @@ export interface SessionHistoryRepoShape {
   readonly bindNative: (child: SessionId, providerSessionId: string) => Effect.Effect<boolean>;
 }
 
-/** Immutable evidence and keyed history receipts: turn boundaries, native seeds, forks and their operations. AgentConversationRepo alone schedules turns. */
+/** Immutable evidence and keyed history receipts: turn boundaries, native seeds, forks and their operations. The conversation repos alone schedule turns. */
 export class SessionHistoryRepo extends Context.Service<
   SessionHistoryRepo,
   SessionHistoryRepoShape

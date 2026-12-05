@@ -27,7 +27,7 @@ import * as Context from "effect/Context";
  *
  * - Nothing is deleted on a stale read. A chain's guard is read before its rows; what the pass
  *   would delete is tombstoned in one statement that lands only while that guard still reads
- *   so (`CaptureStoreRepo.condemn`), and only then retired and removed. A register that named
+ *   so (`CaptureRetentionRepo.condemn`), and only then retired and removed. A register that named
  *   any of it in between bumped the guard, and the chain keeps everything until the next pass;
  *   a register after it finds the tombstones and is refused (ADR-0002 decision 30). The grace
  *   protects uploads in flight; it was never protection against a new reference.

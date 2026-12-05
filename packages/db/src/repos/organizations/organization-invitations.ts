@@ -185,7 +185,7 @@ export class OrganizationInvitationsRepo extends Context.Service<
       };
       return resolved;
     });
-    const acceptInvitation = Effect.fn("OrganizationsRepo.acceptInvitation")(function* (
+    const acceptInvitation = Effect.fn("OrganizationInvitationsRepo.acceptInvitation")(function* (
       token: string,
       user: { readonly id: string; readonly email: string },
     ) {

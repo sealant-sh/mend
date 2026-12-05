@@ -45,13 +45,13 @@ export interface CaptureCompletionSeal {
 
 /**
  * Read the sealed record for one worktree, executor and epoch (the newest when the epoch is
- * omitted) — the same signature as `CaptureStoreRepo.sealedCompletion`, which records a seal only
+ * omitted) — the same signature as `CaptureSealsRepo.sealedCompletion`, which records a seal only
  * for `final_seal.complete === true`, under the matching epoch, for the executor the session token
  * was issued for. The engine also checks that nothing registered after the sealing capture under
  * that epoch (a capture staged after it — a turn boundary — unseals the chain until the next
  * final flush seals it again).
  *
- * The API provides it from `CaptureStoreRepo.sealedCompletion` (migration 0080) beside the capture
+ * The API provides it from `CaptureSealsRepo.sealedCompletion` (migration 0080) beside the capture
  * runtime (`apps/api/src/app-layer.ts`), as it stands over what the bucket can still replace
  * (`CaptureSealsStoreLive`). Where nothing provides it — the co-located store, tests —
  * the engine reads `CaptureSealsNone`: no seal is ever found, so nothing reads saved on a seal
@@ -123,7 +123,7 @@ export const SEAL_VERIFICATION_LIMIT_WORDS = "30 minutes";
 
 /**
  * The first pack index among `listed` that a live bytes-bound upload URL names other bytes for
- * (`CaptureStoreRepo.reserveBoundIndex`, migration 0099), with until when; null when there is
+ * (`CaptureUploadAuthorityRepo.reserveBoundIndex`, migration 0099), with until when; null when there is
  * none. Reads only the indexes that have a live binding, and each is small.
  */
 const boundIndexHold = (listed: ReadonlyArray<string>, at: number) =>
@@ -153,7 +153,7 @@ const readBacks = makeSingleFlight<SealStanding, never>();
  * recorded. On one that does not (Garage ignores `If-None-Match`), an upload URL handed out under
  * any epoch its objects live under could replace an object until it expires — the seal's own and
  * every earlier one whose packs it carries (`scopes`, cross-repo decision 31) — the latest such
- * expiry is recorded before any URL is handed out (`CaptureStoreRepo.recordPutAuthority`), and the
+ * expiry is recorded before any URL is handed out (`CaptureUploadAuthorityRepo.recordPutAuthority`), and the
  * store adds what this process minted and a URL minted before it started could still do. So:
  * - while any such URL could still be used: withheld;
  * - once none can, every object the sealed capture names is read back (`storedCaptureProblem`):

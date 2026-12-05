@@ -314,7 +314,7 @@ export interface CaptureWorld {
   readonly blobRoot: string;
   /** The capture channel alone, over the world's store and bucket: build it fresh for a restart. */
   readonly channel: Layer.Layer<CaptureChannel>;
-  /** Store, StoreConfig, BlobStore, CaptureStoreRepo, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
+  /** Store, StoreConfig, BlobStore, the capture store repos, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
   readonly layer: Layer.Layer<
     | SessionHistoryRepo
     | Store
