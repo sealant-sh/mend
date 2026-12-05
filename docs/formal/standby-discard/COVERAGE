@@ -428,7 +428,12 @@
 # `sealantWorkspaces.stopWorkspace`) or names the platform services in a requirement type; every
 # call reaches the same platform verb in the same order. No action changes. Full tlx run at
 # 9dae209e23: every row as expected, counts as check.sh pins.
-sync 9dae209e231117d47eab349798609c2ad6ddb2c8
+# 2cbd25b954 is the SLNT-1553 branch (Effect audit E5a-1). In the covered files its only hunk
+# moves HotWorkspacesRepo's layer from `HotWorkspacesRepoLive` onto the class as
+# `HotWorkspacesRepo.layer`, the same `Layer.effect` over the same methods; no query, status
+# condition or method body changed. No action changes. Full tlx run at 2cbd25b954: every row as
+# expected, counts as check.sh pins.
+sync 2cbd25b9545a88ebd93af59ea6cdc9c45c86d6ca
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
