@@ -392,7 +392,16 @@
 # (Layer.suspend), so the graph builds its provide tree once; no function body changes, so no
 # action changes. Full tlx run at 3d46c9afec, eight workers: every row as expected (`code`
 # 129,386,795 states, 119 s).
-sync 3d46c9afecab4540b84f01b175b340aa1ed2dc4f
+# a10e75acd8 is the SLNT-1540 branch on main at a7d88010e1. SLNT-1540 moved the covered code without
+# changing what any covered function does: hot-pool.ts became hot-pool/ (reconcileHotPoolOnce,
+# hotPoolSweep and changingBoatKey in hot-pool-reconciles.ts, provisionHotWorkspace in
+# hot-workspace-inputs.ts, claimHotSession in hot-session-claims.ts), the helpers launches.ts composed
+# became one service per file in launches/ (stop in stop-runs.ts; the launches reach the hooks
+# HandOvers and SocketApis bind through hooks-link.ts), and launches.ts is gone. Function bodies moved
+# unchanged; a caller reaches each through the service that now holds it. No hot-pool, claim,
+# retire, drain, discard, stop or session-process call changed, so no action changes. Full tlx run at
+# a10e75acd8: every row as expected (`code` 129,386,795 states, 237 s on four workers).
+sync a10e75acd8d5365242c140eec684fc9a14ace5ae
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
