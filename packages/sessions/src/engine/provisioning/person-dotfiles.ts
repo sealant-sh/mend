@@ -10,6 +10,7 @@ import {
   type SessionExecutorsRepo,
   type SessionListsRepo,
   type SessionsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import type { SessionId, WorkspaceImage } from "@mend/domain";
 import type {
@@ -521,6 +522,7 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionWords.layer, DotfilesBootstraps.layer)),

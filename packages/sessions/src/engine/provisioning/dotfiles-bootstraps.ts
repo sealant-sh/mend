@@ -8,6 +8,7 @@ import {
   type SessionExecutorsRepo,
   type SessionListsRepo,
   type SessionsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -429,6 +430,7 @@ export class DotfilesBootstraps extends Context.Service<
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(ExecutorPickups.layer, SessionWords.layer))),
   );

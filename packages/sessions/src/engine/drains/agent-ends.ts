@@ -560,6 +560,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

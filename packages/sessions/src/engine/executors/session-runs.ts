@@ -345,6 +345,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | SessionRunsRepo
     | AgentConversationRepo
     | SessionsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
   );

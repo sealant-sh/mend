@@ -483,6 +483,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
