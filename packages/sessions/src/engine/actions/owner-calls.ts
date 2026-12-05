@@ -1,9 +1,9 @@
 
-import { type SessionId } from "@mend/domain";
+import type { SessionId } from "@mend/domain";
 import { withInteractiveSealant } from "@mend/sealant";
 import { Effect } from "effect";
 import { SessionResumeRefusedError } from "../errors.ts";
-import { type SessionBusyError } from "../refusals.ts";
+import type { SessionBusyError } from "../refusals.ts";
 
 /**
  * A resume refused because the session's agent is live or another launch of it is under way,
