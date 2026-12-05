@@ -1318,7 +1318,8 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               // what it does between the two may read files, which takes real time.
               yield* TestClock.withLive(
                 Effect.gen(function* () {
-                  for (let turn = 0; turn < 500 && ptyReads === 0; turn++) {
+                  const lookedUp = () => ptyReads > 0;
+                  for (let turn = 0; turn < 500 && !lookedUp(); turn++) {
                     yield* Effect.sleep(Duration.millis(10));
                   }
                   yield* Effect.sleep(Duration.millis(50));
