@@ -15,6 +15,41 @@ import {
   AgentConversationRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
+  type ProjectNotFoundError,
+  type OrganizationSettingsRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type EventPublisher,
+  type DopplerRepo,
+  type ServicesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type CheckpointsRepo,
+  type OrganizationsRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type AgentMemoryRepo,
+  type UserGitAuthorRepo,
+  type McpServersRepo,
+  type SessionRunsRepo,
+  type SessionPagesRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type ScreensRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -34,10 +69,11 @@ import {
   type SessionRepository as SessionRepositoryRow,
   withPermissionDefaults,
   agentStartingWords,
-  type SessionProcess,
   type LaunchStart,
   BOAT_LAUNCH_REFUSAL_CODES,
+  type Session,
 } from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   forkSealantBackground,
@@ -51,20 +87,44 @@ import {
   sessionStatePathOf,
   harnessHomePathOf,
   processStatePathOf,
+  type DeploymentConfig,
+  type SecretCipher,
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DotfilesStore,
 } from "@mend/store";
-import { Effect, Duration, Option, Cause, Fiber, Exit, Clock } from "effect";
+import {
+  Effect,
+  Duration,
+  Option,
+  Cause,
+  Fiber,
+  Exit,
+  Clock,
+  Context,
+  Layer,
+  type Scope,
+} from "effect";
 
+import type { AccessPolicyStore } from "../../access-policy.ts";
 import { LAUNCH_CLAIM_TTL_SECONDS } from "../../capture-channel.ts";
-import { CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
 import { withClaudeSessionId } from "../../claude-settings.ts";
 import { withCodexLogin } from "../../codex-login.ts";
 import { conversationArgv } from "../../conversation-home.ts";
-import { type ResolvedDotfilesArchive } from "../../dotfiles.ts";
+import type {
+  ResolvedDotfilesArchive,
+  DotfilesResolveError,
+  DotfilesCloner,
+} from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
 import {
   layoutRefused,
   SHARED_AS_BEFORE,
   type LaunchLayout,
   remoteSshRootWords,
+  type HarnessLayoutConfig,
 } from "../../harness-layout-steps.ts";
 import { processUserOf, UNKNOWN_IMAGE_REASON } from "../../harness-layout.ts";
 import { withCodexMemoryOff, withHarnessSetup } from "../../harness-seeds.ts";
@@ -73,6 +133,8 @@ import {
   HarnessStateIOError,
   HarnessStateCommandError,
   HARNESS_HOME_MOUNT_PATH,
+  type HarnessStateNotFoundError,
+  type HarnessStateInvalidError,
 } from "../../harness-state.ts";
 import { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { PersonalMcp, mcpPersonOf } from "../../mend-mcp/personal.ts";
@@ -80,11 +142,17 @@ import { convertNativeSession } from "../../native-convert.ts";
 import { writeOpencodeLaunchSnapshot } from "../../opencode-state.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
 import { personalPlaceOf, SHARED_PLACE } from "../../person-readers.ts";
-import { type ProtocolHostHooks, ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
 import { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import { onScreenPath, screenEnvOf } from "../../screen/script.ts";
-import { type SessionSocketApi, SessionSocketHost } from "../../session-socket.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import { SessionSocketHost } from "../../session-socket.ts";
 import { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import {
   encodeRelaunchPlan,
   planIdOf,
@@ -105,22 +173,37 @@ import { CLAIMED_STANDBY_NEVER_RAN } from "../drains.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
-import { LegacyBenchReadOnlyError } from "../errors.ts";
+import { LegacyBenchReadOnlyError, type SessionLaunchSetupError } from "../errors.ts";
 import { neverShared } from "../executors.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { CapturedHomes } from "../executors/captured-homes.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
-import { setupSkippedWords } from "../provisioning/executor-prep.ts";
-import { type PersonDelivered } from "../provisioning/person-delivery.ts";
+import { AgentMemoryDelivery } from "../provisioning/agent-memory-delivery.ts";
+import { ConversationCarries } from "../provisioning/conversation-carry.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { DotfilesBootstraps } from "../provisioning/dotfiles-bootstraps.ts";
+import { setupSkippedWords, ExecutorPrep } from "../provisioning/executor-prep.ts";
+import { LaunchSteps } from "../provisioning/launch-steps.ts";
+import { LinkedProjects } from "../provisioning/linked-projects.ts";
+import { NativeHistories } from "../provisioning/native-histories.ts";
+import { type PersonDelivered, PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { PersonHomeDeliveries } from "../provisioning/person-home-deliveries.ts";
+import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
+import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
+import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
+import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
+import { WorkspaceCreates } from "../provisioning/workspace-create.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import {
   platformShape,
   standbyOwnerMapOf,
   withDotfilesNotApplied,
-} from "../provisioning/workspace-create.ts";
+} from "../provisioning/workspace-inputs.ts";
 import {
   SessionBusyError,
   CapturesNotSavedError,
@@ -130,6 +213,7 @@ import {
   ProtocolProcessError,
   type EngineRefusal,
 } from "../refusals.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { Standbys } from "../standbys.ts";
 import {
@@ -138,8 +222,10 @@ import {
   untilRecorded,
   warnUnlessInterrupted,
 } from "../unrecorded.ts";
-import { isLegacyBench, WorkspaceServices } from "../workspace-services.ts";
-import type { ExecutorCreates } from "./executor-create.ts";
+import { isLegacyBench } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
+import { ExecutorCreates } from "./executor-create.ts";
+import { LaunchHooksLink } from "./hooks-link.ts";
 import {
   type LaunchPlan,
   OPENCODE_SNAPSHOT_MISSING,
@@ -152,8 +238,8 @@ import {
   savedConversationArgv,
   withHarnessBootstrap,
 } from "./launch-plan.ts";
-import type { RetainedLaunches } from "./retained-launch.ts";
-import type { Supervision } from "./supervision.ts";
+import { RetainedLaunches } from "./retained-launch.ts";
+import { LaunchSupervision } from "./supervision.ts";
 
 /**
  * An executor create sealant refused (a 4xx), so it made nothing under that attempt: its own
@@ -245,80 +331,171 @@ const pickupTakenOver = (stored: string | null, carrying: string | undefined): s
   return pickupOwedBy(plan);
 };
 
-export type FreshLaunchesDeps = Pick<ExecutorCreates, "resolveExecutorCreate"> &
-  Pick<RetainedLaunches, "launchInRetainedWorkspace"> &
-  Pick<Supervision, "launchRecords" | "screenBesideAgent"> & {
-    readonly protocolHooksFor: (agentProcess: SessionProcess, fresh?: boolean) => ProtocolHostHooks;
-    readonly socketApiFor: (sessionId: SessionId) => SessionSocketApi;
-  };
+/** A launch that makes a new workspace for its session, or claims a standby, and starts its agent there. */
+export interface FreshLaunchesShape {
+  readonly launchInternal: (
+    sessionId: SessionId,
+    ...rest: [requested: LaunchPlan]
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | HarnessStateCommandError
+    | DotfilesResolveError
+    | SessionLaunchSetupError
+  >;
+  /**
+   * A launch, with one exit handler over every step between its executor's provision and its
+   * process row (`holdUnrecorded`): however the launch ends there — a failure, a defect, an
+   * interruption — what it holds is ended by construction, not by each step remembering to.
+   */
+  readonly launchInternalBody: (
+    sessionId: SessionId,
+    requested: LaunchPlan,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | HarnessStateCommandError
+    | DotfilesResolveError
+    | SessionLaunchSetupError
+  >;
+  readonly launch: (
+    sessionId: SessionId,
+    argv: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | HarnessStateCommandError
+    | DotfilesResolveError
+    | SessionLaunchSetupError
+  >;
+}
 
-/**
- * A session's launch (`launchSession` in the standby discard model): its executor made, adopted
- * from a claimed standby or joined, provisioned and delivered to, then its agent started and
- * recorded.
- */
-export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
-  Effect.gen(function* () {
-    const {
-      launchInRetainedWorkspace,
-      launchRecords,
-      protocolHooksFor,
-      resolveExecutorCreate,
-      screenBesideAgent,
-      socketApiFor,
-    } = deps;
+/** A launch that makes a new workspace for its session, or claims a standby, and starts its agent there. */
+export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesShape>()(
+  "@mend/sessions/engine/launches/FreshLaunches",
+) {
+  static readonly make: Effect.Effect<
+    FreshLaunchesShape,
+    never,
+    | RetainedLaunches
+    | LaunchSupervision
+    | LaunchHooksLink
+    | ExecutorCreates
+    | Scope.Scope
+    | SealantClient
+    | ResourceRuntime
+    | WorkspaceCaller
+    | AgentConversationRepo
+    | CaptureDrainPolicy
+    | WorkspaceHostUserNamespaces
+    | ProtocolHost
+    | SessionsRepo
+    | HotWorkspacesRepo
+    | SessionProcessesRepo
+    | SessionSocketHost
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | WorkspaceLookups
+    | ExecutorEndWrites
+    | LaunchRegistry
+    | CaptureLaunchSetup
+    | SessionGates
+    | WorktreeLeases
+    | DrainRegistry
+    | ExecutorLayouts
+    | SessionRunWrites
+    | CaptureHarvests
+    | CapturedHomes
+    | ExecutorWiring
+    | PersonDeliveries
+    | PersonHomeDeliveries
+    | PersonDotfiles
+    | DotfilesBootstraps
+    | LinkedProjects
+    | WorkspaceCreates
+    | LaunchSteps
+    | ExecutorPrep
+    | WorkspaceFiles
+    | SecretFilesDelivery
+    | SkillsDelivery
+    | AgentMemoryDelivery
+    | ConversationCarries
+    | SessionRepositoryLinks
+    | ConversationStarts
+    | NativeHistories
+    | PersonalMcpDelivery
+    | Standbys
+    | ProcessExits
+    | ProcessWatch
+    | SessionReconciles
+    | AgentEnds
+  > = Effect.gen(function* () {
+    const { launchInRetainedWorkspace } = yield* RetainedLaunches;
+    const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
+    const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
+    const { resolveExecutorCreate } = yield* ExecutorCreates;
 
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-
     const scope = yield* Effect.scope;
-
     const sealant = yield* SealantClient;
-
     const resourceRuntime = yield* ResourceRuntime;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
-
     const conversations = yield* AgentConversationRepo;
-
     const drainPolicy = yield* CaptureDrainPolicy;
 
     // Whether the host whose Docker runs the workspaces lets their Docker services start, read
     // at each launch (`launchInternal`).
     const hostUserNamespaces = yield* WorkspaceHostUserNamespaces;
-
     const protocolHost = yield* ProtocolHost;
-
     const sessions = yield* SessionsRepo;
-
     const hotWorkspaces = yield* HotWorkspacesRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const socketHost = yield* SessionSocketHost;
-
     const projects = yield* ProjectsRepo;
-
     const worktreesRepo = yield* WorktreesRepo;
-
     const removalFences = yield* RemovalFencesRepo;
-
     const history = yield* SessionHistoryRepo;
-
     const importedConversations = yield* ImportedConversationsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { owned, capture } = yield* SessionPrincipals;
-
     const {
       watchLaunchPhase,
       noteLaunchWords,
@@ -326,7 +503,6 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       remoteSshResetLine,
       clearStaleStartSummary,
     } = yield* SessionWords;
-
     const { workspaceState } = yield* WorkspaceLookups;
     const { noteExecutorResource } = yield* ExecutorEndWrites;
     const { creatingExecutors, relaunching, standbyLogins, endPlannedLaunch } =
@@ -336,58 +512,44 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
     const { stopUnderWay, stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
     const { awaitWorktreeHolder, leaseHolderWorkspace } = yield* WorktreeLeases;
     const { enterJoin, leaveJoin } = yield* DrainRegistry;
-
     const { requireReplacementSender, layoutSteps, bindConversationProcess } =
       yield* ExecutorLayouts;
     const { settleRunsOfSettled, createSessionRun } = yield* SessionRunWrites;
     const { harnessStateFor } = yield* CaptureHarvests;
     const { opencodeLaunchSnapshot } = yield* CapturedHomes;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
-
+    const { headHoldsPeople, peopleLiveIn } = yield* PersonDeliveries;
+    const { deliverToPerson, scrubOpencodeAs } = yield* PersonHomeDeliveries;
+    const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
+    const { personDeliveryLock, awaitBootstrap, watchBootstrap } = yield* DotfilesBootstraps;
+    const { refuseWorkspaceRepositories, bindLinkedProjects } = yield* LinkedProjects;
+    const { provisionWorkspace } = yield* WorkspaceCreates;
+    const { timeLaunchStep, displayOfLaunch } = yield* LaunchSteps;
+    const { prepareExecutor } = yield* ExecutorPrep;
     const {
-      headHoldsPeople,
-      dotfilesNotPerPerson,
-      refuseWorkspaceRepositories,
-      timeLaunchStep,
-      provisionWorkspace,
-      resolveDotfiles,
-      prepareExecutor,
-      bindLinkedProjects,
       applyGitAuthor,
       applyDefaultShellProfile,
       placeConvertedFiles,
-      deliverToPerson,
-      personDeliveryLock,
-      scrubOpencodeAs,
-      evictReservedSecretFiles,
       relocateHarnessHome,
-      deliverSkillsToWorkspace,
-      handOverAgentMemory,
-      deliverAgentMemory,
-      carryCodexConversations,
-      withholdCodexThreads,
-      deliverPiProfile,
-      deliverSecretFiles,
-      relinkRepositories,
-      peopleLiveIn,
+      appendWorkspaceNote,
+    } = yield* WorkspaceFiles;
+    const { evictReservedSecretFiles, deliverSecretFiles } = yield* SecretFilesDelivery;
+    const { deliverSkillsToWorkspace, deliverPiProfile } = yield* SkillsDelivery;
+    const { handOverAgentMemory, deliverAgentMemory } = yield* AgentMemoryDelivery;
+    const { carryCodexConversations, withholdCodexThreads } = yield* ConversationCarries;
+    const { relinkRepositories } = yield* SessionRepositoryLinks;
+    const {
       withClaudeSettings,
-      personalMcpFor,
-      awaitBootstrap,
       conversationOf,
       undeliveredImportOf,
       startInConversation,
-      prepareNativeFork,
       prepareImportedConversation,
-      appendWorkspaceNote,
-      displayOfLaunch,
       claudePlanFileFor,
-      watchBootstrap,
-    } = yield* WorkspaceProvisioning;
-
+    } = yield* ConversationStarts;
+    const { prepareNativeFork } = yield* NativeHistories;
+    const { personalMcpFor } = yield* PersonalMcpDelivery;
     const { drainHotWorkspace, adoptClaimedWorkspace, replanClaimedStandby } = yield* Standbys;
-
-    const { closeProcessPty } = yield* WorkspaceServices;
-
+    const { closeProcessPty } = yield* ProcessExits;
     const { settleSession, endBrokenStart, watchProcess } = yield* ProcessWatch;
     const { stopWorkspaceIfUnleased, stopWorkspaceQuietly } = yield* SessionReconciles;
     const { finishIfRecorded } = yield* AgentEnds;
@@ -2329,7 +2491,190 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
     const launch = (sessionId: SessionId, argv: ReadonlyArray<string>) =>
       launchInternal(sessionId, agentLaunch(argv));
 
-    return { launchInternal, launchInternalBody, launch };
+    return FreshLaunches.of({ launchInternal, launchInternalBody, launch });
   });
-
-export type FreshLaunches = Effect.Success<ReturnType<typeof makeFreshLaunches>>;
+  static readonly layerNoDeps: Layer.Layer<
+    FreshLaunches,
+    never,
+    | RetainedLaunches
+    | LaunchSupervision
+    | LaunchHooksLink
+    | ExecutorCreates
+    | SealantClient
+    | ResourceRuntime
+    | WorkspaceCaller
+    | AgentConversationRepo
+    | CaptureDrainPolicy
+    | WorkspaceHostUserNamespaces
+    | ProtocolHost
+    | SessionsRepo
+    | HotWorkspacesRepo
+    | SessionProcessesRepo
+    | SessionSocketHost
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | WorkspaceLookups
+    | ExecutorEndWrites
+    | LaunchRegistry
+    | CaptureLaunchSetup
+    | SessionGates
+    | WorktreeLeases
+    | DrainRegistry
+    | ExecutorLayouts
+    | SessionRunWrites
+    | CaptureHarvests
+    | CapturedHomes
+    | ExecutorWiring
+    | PersonDeliveries
+    | PersonHomeDeliveries
+    | PersonDotfiles
+    | DotfilesBootstraps
+    | LinkedProjects
+    | WorkspaceCreates
+    | LaunchSteps
+    | ExecutorPrep
+    | WorkspaceFiles
+    | SecretFilesDelivery
+    | SkillsDelivery
+    | AgentMemoryDelivery
+    | ConversationCarries
+    | SessionRepositoryLinks
+    | ConversationStarts
+    | NativeHistories
+    | PersonalMcpDelivery
+    | Standbys
+    | ProcessExits
+    | ProcessWatch
+    | SessionReconciles
+    | AgentEnds
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    FreshLaunches,
+    never,
+    | SealantClient
+    | ResourceRuntime
+    | WorkspaceCaller
+    | AgentConversationRepo
+    | CaptureDrainPolicy
+    | WorkspaceHostUserNamespaces
+    | ProtocolHost
+    | SessionsRepo
+    | HotWorkspacesRepo
+    | SessionProcessesRepo
+    | SessionSocketHost
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | ServiceForwardsRepo
+    | SetupRunsRepo
+    | EventPublisher
+    | PreviewUrls
+    | DopplerRepo
+    | ServicesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | ForwardAdapter
+    | CheckpointsRepo
+    | OrganizationsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | SessionRepository
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | AgentMemoryRepo
+    | UserGitAuthorRepo
+    | McpServersRepo
+    | SessionRunsRepo
+    | SessionPagesRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | SourcePolicy
+    | InstanceRolesRepo
+    | MendKeys
+    | AgentBridge
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | SecretFilesRepo
+    | ScreensRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | WorkspaceGitHooks
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          LaunchRegistry.layer,
+          ExecutorCreates.layer,
+          ProcessWatch.layer,
+          ExecutorLayouts.layer,
+          SessionRunWrites.layer,
+          CaptureLaunchSetup.layer,
+          CaptureHarvests.layer,
+          SessionReconciles.layer,
+          SessionGates.layer,
+          LaunchHooksLink.layer,
+          PersonDeliveries.layer,
+          PersonDotfiles.layer,
+          LinkedProjects.layer,
+          Standbys.layer,
+          WorktreeLeases.layer,
+          DrainRegistry.layer,
+          RetainedLaunches.layer,
+          ExecutorEndWrites.layer,
+          LaunchSteps.layer,
+          WorkspaceCreates.layer,
+          SessionWords.layer,
+          WorkspaceLookups.layer,
+          ExecutorPrep.layer,
+          WorkspaceFiles.layer,
+          PersonHomeDeliveries.layer,
+          DotfilesBootstraps.layer,
+          SecretFilesDelivery.layer,
+          SkillsDelivery.layer,
+          AgentMemoryDelivery.layer,
+          ConversationCarries.layer,
+          SessionRepositoryLinks.layer,
+          ConversationStarts.layer,
+          CapturedHomes.layer,
+          PersonalMcpDelivery.layer,
+          NativeHistories.layer,
+          LaunchSupervision.layer,
+          ProcessExits.layer,
+          AgentEnds.layer,
+          ExecutorWiring.layer,
+        ),
+      ),
+    ),
+  );
+}

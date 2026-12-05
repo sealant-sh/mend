@@ -39,9 +39,10 @@ import {
   Expected,
   NoLiveAgent,
   Restart,
-  SessionEngine,
   startFromBase,
   type LaunchOver,
+  SessionCreateActions,
+  LaunchActions,
 } from "@mend/sessions";
 import { Cause, Duration, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
@@ -221,7 +222,8 @@ type SessionStartRequirements =
   | PreviewsRepo
   | PreviewSetupConfig
   | RemovalFencesRepo
-  | SessionEngine
+  | SessionCreateActions
+  | LaunchActions
   | SessionsRepo
   | SettingsRepo;
 
@@ -232,7 +234,9 @@ type SessionStartRequirements =
 const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequirements> = Effect.gen(
   function* () {
     const access = yield* ProjectAccess;
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const { detach } = yield* LaunchActions;
     const budgets = yield* Budgets;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
@@ -292,7 +296,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
         Effect.provideService(RemovalFencesRepo, fences),
       );
       // Ownership is stamped at provision: launches apply the OWNER's dotfiles.
-      return yield* engine
+      return yield* sessionCreateActions
         .provision({
           projectId,
           harness: input.harness,
@@ -348,7 +352,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
         projectId: worktree.projectId,
         worktreeId: worktree.id,
       }).pipe(Effect.provideService(RemovalFencesRepo, fences));
-      return yield* engine
+      return yield* sessionCreateActions
         .provisionSessionIn(worktree.id, {
           harness: input.harness,
           label: input.label,
@@ -506,7 +510,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       // null.
       const launch =
         input.mode === "protocol"
-          ? engine.launchProtocol(
+          ? launchActions.launchProtocol(
               session.id,
               guarded ? { ...input, prompt: withLandingGuard(prompt) } : input,
               userId,
@@ -514,7 +518,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
               undefined,
               { over, onAdmitted: nameOnAdmission },
             )
-          : engine.launch(session.id, argv, {
+          : launchActions.launch(session.id, argv, {
               over,
               onAdmitted: Effect.suspend(() =>
                 sessions.setLaunchOptions(session.id, resolved ?? { model: null, effort: null }),
@@ -617,7 +621,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       // ended, never cuts the launch short.
       // Its own span, parented on the caller's explicitly: it outlives the request that started it.
       const caller = yield* Effect.option(Effect.currentParentSpan);
-      const fiber = yield* engine.detach(
+      const fiber = yield* detach(
         running.pipe(
           Effect.withSpan("mend.session.launch", {
             ...(Option.isSome(caller) ? { parent: caller.value } : {}),

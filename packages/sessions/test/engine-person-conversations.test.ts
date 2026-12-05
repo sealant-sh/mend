@@ -43,8 +43,10 @@ import {
   type ProtocolHostHooks,
   type AttachProtocolProcessInput,
   Restart,
-  SessionEngine,
   WorkspaceHostUserNamespaces,
+  SessionCreateActions,
+  LaunchActions,
+  ConversationActions,
 } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
@@ -52,7 +54,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Schema } from "effect";
 import { describe, expect } from "vitest";
 
 import { CLAUDE_AGENT_HOOKS, claudeSettingsOf } from "../src/claude-settings.ts";
-import { type EngineRefusal } from "../src/engine/refusals.ts";
+import type { EngineRefusal } from "../src/engine/refusals.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import {
@@ -130,8 +132,9 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const holder = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const holder = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -139,13 +142,13 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(holder.id, ["claude"]);
-              const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+              yield* launchActions.launch(holder.id, ["claude"]);
+              const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: MARIA,
               });
-              yield* engine.launch(joined.id, ["claude"]);
+              yield* launchActions.launch(joined.id, ["claude"]);
               const request = created[0];
               if (request === undefined) return yield* Effect.die("the launch made no executor");
               // One executor's harness home, with both people's saved directories in it, and the
@@ -192,7 +195,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
                   new Session({ ...row, sharedControlEverAt: new Date(Date.now() - 60_000) }),
                 );
               }
-              yield* engine.stop(joined.id);
+              yield* launchActions.stop(joined.id);
               yield* signalled(woken)(() => readBacks.length > 0, "Maria's read-back");
               expect(readBacks.map((input) => input.userId)).toEqual([MARIA]);
               expect(readBacks[0]?.session.map((file) => [file.path, file.contents])).toEqual([
@@ -200,7 +203,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
               ]);
               expect(world.sessions.get(joined.id)?.providerSessionId).toBe(maria);
 
-              yield* engine.stop(holder.id);
+              yield* launchActions.stop(holder.id);
               if (aliceOnceShared) {
                 yield* signalled(woken)(
                   () => world.sessions.get(holder.id)?.providerSessionId === alice,
@@ -279,8 +282,9 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
         (world, tmp) => setup(tmp, world),
         (world, tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -291,7 +295,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
             resumed = session.id;
             // The worktree's last shared executor: an earlier capture, then its final one, which
             // holds what the conversation said last.
-            yield* engine.launch(session.id, ["claude"]);
+            yield* launchActions.launch(session.id, ["claude"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "shared-executor");
@@ -320,7 +324,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
               request,
               executorRoot,
             );
-            yield* engine.stop(session.id);
+            yield* launchActions.stop(session.id);
             // The harvest runs off the stop's path; its write to her row is the signal.
             yield* signalled(writes)(
               () => world.sessions.get(session.id)?.providerSessionId === id,
@@ -329,7 +333,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
             if (options.marias) {
               // Maria's terminal agent in the same shared home: its harvest took the newest
               // transcript there, Alice's.
-              const marias = yield* engine.provisionSessionIn(session.worktreeId, {
+              const marias = yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: MARIA,
@@ -340,7 +344,7 @@ describe("readers per person (docs/adr/0016, Delivery 16)", () => {
             }
             // Then the worktree runs per person, and Alice resumes that conversation.
             state.worktrees.set(session.worktreeId, { layout: "person", requested: null });
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
             summary = world.sessions.get(session.id)?.summary ?? null;
           }),
         {
@@ -540,8 +544,9 @@ describe("the conversation home of a shared conversation (docs/adr/0016, Deliver
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: options.harness,
               label: null,
@@ -559,10 +564,10 @@ describe("the conversation home of a shared conversation (docs/adr/0016, Deliver
               );
             }
             if (options.mode === "pty") {
-              yield* engine.launch(session.id, [options.harness]);
+              yield* launchActions.launch(session.id, [options.harness]);
               return;
             }
-            yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+            yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
             afterFirst = { execs: execCalls.length, calls: calls.length };
             // The conversation has a provider id now, as its first process's harvest leaves it.
             const first = [...world.processes.values()].findLast(
@@ -573,7 +578,7 @@ describe("the conversation home of a shared conversation (docs/adr/0016, Deliver
               first.id,
               new SessionProcess({ ...first, providerSessionId: provider }),
             );
-            yield* engine.stop(session.id);
+            yield* launchActions.stop(session.id);
             // The stop settles the session and, off its path, releases the home's login: the row's
             // write and the platform's call are the signals, before the resume asks for H again.
             yield* signalled(writes)(
@@ -587,7 +592,7 @@ describe("the conversation home of a shared conversation (docs/adr/0016, Deliver
                 "H's login released",
               );
             }
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
           }),
         {
           captured: makeMemoryCaptureStore(),
@@ -830,8 +835,9 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -846,7 +852,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             session.id,
             new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
           );
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0]?.process;
           if (alice === undefined) return yield* Effect.die("no protocol process");
           world.processes.set(
@@ -865,7 +871,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             },
           );
           takesAtStart = state.conversationHolders.get(session.id)?.fence ?? 0;
-          yield* engine.switchMode(session.id, "pty", { mode: "pty" }, "user-fixture");
+          yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, "user-fixture");
         }),
       {
         captured: memory,
@@ -969,8 +975,9 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -985,7 +992,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             session.id,
             new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
           );
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0]?.process;
           if (alice === undefined) return yield* Effect.die("no protocol process");
           aliceId = alice.id;
@@ -1004,7 +1011,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
                 transcriptLine("claude", provider),
             },
           );
-          refusal = yield* engine
+          refusal = yield* launchActions
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
         }),
@@ -1046,8 +1053,9 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1060,7 +1068,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
           if (row === undefined) return yield* Effect.die("no session");
           world.sessions.set(session.id, new Session({ ...row, sharedControlEverAt: now() }));
           state.sharedConversations.set(session.id, { owner: "user-fixture", movedAt: now() });
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
           agentRows.push(
             ...[...world.processes.values()].filter(
               (process) =>
@@ -1140,8 +1148,9 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1156,7 +1165,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             session.id,
             new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
           );
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0]?.process;
           if (alice === undefined) return yield* Effect.die("no protocol process");
           world.processes.set(
@@ -1195,7 +1204,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             fence: held.fence + 1,
             takenAt: Date.now(),
           });
-          const lost = yield* engine
+          const lost = yield* launchActions
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           lostWith = lost.message;
@@ -1364,8 +1373,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1380,7 +1390,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             session.id,
             new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
           );
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0];
           if (alice === undefined) return yield* Effect.die("no process attached");
           expect(alice.process.runsAs).toBe("user-fixture");
@@ -1593,8 +1603,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1609,7 +1620,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             session.id,
             new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
           );
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0];
           const steering = alice?.hooks.sharedControl;
           if (alice === undefined || steering === undefined)
@@ -1694,8 +1705,12 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
    * The next launch can be held past its admission (`holdNextLaunch`).
    */
   const inTheHandOverGap = (scenario: {
-    readonly between: (context: GapContext) => Effect.Effect<void, never, SessionEngine>;
-    readonly after?: (context: GapContext) => Effect.Effect<void, never, SessionEngine>;
+    readonly between: (
+      context: GapContext,
+    ) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
+    readonly after?: (
+      context: GapContext,
+    ) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
   }) =>
     Effect.gen(function* () {
       const spawned: Array<ReadonlyArray<string>> = [];
@@ -1743,8 +1758,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1759,7 +1775,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               session.id,
               new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
             );
-            yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+            yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
             const alice = attached[0];
             const steering = alice?.hooks.sharedControl;
             if (alice === undefined || steering === undefined) {
@@ -1878,7 +1894,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           between: (gap) =>
             Effect.gen(function* () {
               seen.aliceEnded = (gap.world.processes.get(gap.alice.id)?.exitedAt ?? null) !== null;
-              const launched = yield* (yield* SessionEngine)
+              const launched = yield* (yield* LaunchActions)
                 .launch(gap.sessionId, LAUNCH_ARGV, { over: NoLiveAgent })
                 .pipe(Effect.result);
               seen.launch = launched._tag === "Failure" ? launched.failure._tag : "launched";
@@ -1922,7 +1938,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               }
               const stopsBefore = gap.stops.length;
               const hold = yield* gap.holdNextLaunch;
-              const restarting = yield* (yield* SessionEngine)
+              const restarting = yield* (yield* LaunchActions)
                 .launch(gap.sessionId, LAUNCH_ARGV, { over: Restart })
                 .pipe(Effect.forkChild);
               yield* hold.held;
@@ -1954,8 +1970,8 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         yield* inTheHandOverGap({
           between: (gap) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              yield* engine.stop(gap.sessionId).pipe(Effect.ignore);
+              const launchActions = yield* LaunchActions;
+              yield* launchActions.stop(gap.sessionId).pipe(Effect.ignore);
             }),
           after: (gap) =>
             Effect.gen(function* () {
@@ -2037,8 +2053,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -2053,7 +2070,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               session.id,
               new Session({ ...row, sharedControlEnabledAt: now(), sharedControlEverAt: now() }),
             );
-            yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+            yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
             const alice = attached[0];
             const steering = alice?.hooks.sharedControl;
             if (alice === undefined || steering === undefined) {
@@ -2080,7 +2097,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               }
             }
             if (options.thenIdle === true) {
-              yield* engine.stop(session.id, "idle");
+              yield* launchActions.stop(session.id, "idle");
               // The settle lands off the stop's path; its write to the row is the signal.
               yield* signalled(writes)(
                 () => (world.sessions.get(session.id)?.settledAt ?? null) !== null,
@@ -2338,8 +2355,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2350,11 +2368,11 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           const row = world.sessions.get(session.id);
           if (row === undefined) return yield* Effect.die("no session");
           world.sessions.set(session.id, new Session({ ...row, sharedControlEnabledAt: now() }));
-          const followUp = yield* engine
+          const followUp = yield* launchActions
             .launchFollowUp(session.id, "fix the review comment", "corr-1", MARIA)
             .pipe(Effect.flip);
           refusals.push(followUp.message);
-          const launched = yield* engine
+          const launched = yield* launchActions
             .launchProtocol(session.id, { mode: "protocol", prompt: "start here" }, MARIA)
             .pipe(Effect.flip);
           refusals.push(launched.message);
@@ -2408,8 +2426,10 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const conversationActions = yield* ConversationActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2418,16 +2438,16 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             start: { kind: "base", base: null },
           });
           // Alice's own process in a person executor: it runs as her.
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const alice = attached[0]?.process;
           expect(alice?.runsAs).toBe("user-fixture");
           if (alice === undefined) return yield* Effect.die("no protocol process");
           asking = askedBy(alice.id, session.id);
-          const steerer = yield* engine
+          const steerer = yield* conversationActions
             .respondRequest(AgentRequestId.make("request-1"), { decision: "accept" }, MARIA)
             .pipe(Effect.flip);
           refusals.push(steerer.message);
-          yield* engine.respondRequest(
+          yield* conversationActions.respondRequest(
             AgentRequestId.make("request-1"),
             { decision: "accept" },
             "user-fixture",
@@ -2504,8 +2524,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const conversationActions = yield* ConversationActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: options.harness,
             label: null,
@@ -2525,7 +2546,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
                 : { sharedControlUserIds: [options.grantedTo] }),
             }),
           );
-          const sent = yield* engine
+          const sent = yield* conversationActions
             .submitTurn(session.id, "please", options.author)
             .pipe(Effect.result);
           if (sent._tag === "Failure" && sent.failure._tag === "SessionTurnRefusedError") {
@@ -2733,8 +2754,9 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2742,13 +2764,13 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["claude"]);
-          const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+          yield* launchActions.launch(holder.id, ["claude"]);
+          const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          yield* engine.launch(joined.id, ["claude"]);
+          yield* launchActions.launch(joined.id, ["claude"]);
         }),
       {
         captured: makeMemoryCaptureStore(),

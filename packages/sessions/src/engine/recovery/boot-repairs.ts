@@ -87,7 +87,9 @@ import { type EndRecording, runIsGone, SUPERVISE_RETRY } from "../drains.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
-import { SessionLaunches } from "../launches.ts";
+import { LaunchGating } from "../launches/gate.ts";
+import { HandOvers } from "../launches/hand-over.ts";
+import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { accessStopReason } from "../recovery.ts";
@@ -95,7 +97,7 @@ import type { LaunchCancelledError } from "../refusals.ts";
 import type { LaunchRefusedError } from "../refusals.ts";
 import type { ProtocolProcessError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 
 /** What BootRepairs offers the rest of the engine. */
 export interface BootRepairsShape {
@@ -126,14 +128,16 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
     | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
-    | SessionLaunches
+    | LaunchGating
+    | HandOvers
+    | ProtocolLaunches
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
@@ -142,8 +146,10 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture, owned } = yield* SessionPrincipals;
-    const { closeProcessPty, notStopped } = yield* WorkspaceServices;
-    const { queuedLaunch, rehydrateInputOf, launchProtocol } = yield* SessionLaunches;
+    const { closeProcessPty, notStopped } = yield* ProcessExits;
+    const { queuedLaunch } = yield* LaunchGating;
+    const { rehydrateInputOf } = yield* HandOvers;
+    const { launchProtocol } = yield* ProtocolLaunches;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { finishAgentProcess, observeAgentEnd } = yield* AgentEnds;
     const { harnessStateFor } = yield* CaptureHarvests;
@@ -425,14 +431,16 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
     | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
-    | SessionLaunches
+    | LaunchGating
+    | HandOvers
+    | ProtocolLaunches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootRepairs,
@@ -515,11 +523,13 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorWiring.layer,
           AgentEnds.layer,
           CaptureHarvests.layer,
-          SessionLaunches.layer,
+          LaunchGating.layer,
+          HandOvers.layer,
+          ProtocolLaunches.layer,
         ),
       ),
     ),

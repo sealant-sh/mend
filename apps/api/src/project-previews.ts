@@ -17,7 +17,13 @@ import {
   previewStatusLine,
   type PreviewDeclaration,
 } from "@mend/domain/workbench";
-import { ProjectLocalWorktrees, SessionEngine, WorktreeReads } from "@mend/sessions";
+import {
+  ProjectLocalWorktrees,
+  WorktreeReads,
+  SessionCreateActions,
+  LaunchActions,
+  ServiceActions,
+} from "@mend/sessions";
 import {
   LEGACY_MEND_TOML,
   MEND_TOML,
@@ -63,7 +69,9 @@ const make: Effect.Effect<
   | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
-  | SessionEngine
+  | SessionCreateActions
+  | LaunchActions
+  | ServiceActions
   | WorktreeReads
   | PreviewSetupConfig
   | PreviewReadNeeds
@@ -76,7 +84,9 @@ const make: Effect.Effect<
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
   const local = yield* ProjectLocalWorktrees;
-  const engine = yield* SessionEngine;
+  const sessionCreateActions = yield* SessionCreateActions;
+  const launchActions = yield* LaunchActions;
+  const serviceActions = yield* ServiceActions;
   const reads = yield* WorktreeReads;
   const { setup } = yield* PreviewSetupConfig;
   const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionsRepo>();
@@ -279,7 +289,7 @@ const make: Effect.Effect<
             Effect.provideContext(readContext),
             Effect.mapError((error) => refused(error.message)),
           );
-          holder = yield* engine
+          holder = yield* sessionCreateActions
             .provisionSessionIn(worktreeId, {
               harness: "shell",
               label: SESSION_LABEL,
@@ -292,7 +302,7 @@ const make: Effect.Effect<
               ),
             );
         }
-        yield* engine
+        yield* launchActions
           .wakeWorkspace(holder.id, { reason: "preview", runsAs: userId })
           .pipe(
             Effect.mapError(() =>
@@ -301,7 +311,7 @@ const make: Effect.Effect<
               ),
             ),
           );
-        const current = yield* engine
+        const current = yield* serviceActions
           .serviceDeclarations(holder.id)
           .pipe(
             Effect.mapError(() =>
@@ -320,7 +330,7 @@ const make: Effect.Effect<
           return yield* refused(
             `The target worktree needs a runnable HTTP Service named ${declared.service} in .mend/mend.toml.`,
           );
-        yield* engine
+        yield* serviceActions
           .runServiceRecipe(holder.id, declared.service, { kind: "person", userId })
           .pipe(
             Effect.catchTag("ServiceStartUnderWayError", () => Effect.succeed(null)),
@@ -343,7 +353,9 @@ export const ProjectPreviewsLive: Layer.Layer<
   | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
-  | SessionEngine
+  | SessionCreateActions
+  | LaunchActions
+  | ServiceActions
   | WorktreeReads
   | PreviewSetupConfig
   | PreviewReadNeeds

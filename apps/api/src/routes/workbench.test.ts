@@ -32,8 +32,15 @@ import {
   SettingsRepo,
   makeEventPublisherMemory,
 } from "@mend/db";
-import { defaultWorkspaceImage, newOrganizationSettings } from "@mend/domain";
-import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
+import {
+  defaultWorkspaceImage,
+  newOrganizationSettings,
+  OrganizationId,
+  ProjectId,
+  SessionId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import {
   Organization,
@@ -47,8 +54,19 @@ import {
 } from "@mend/domain/workbench";
 import { JobEnqueueError, JobRunner } from "@mend/jobs";
 import { SealantClient, workspaceRuntimesReportOf, WorkspaceRuntimesReport } from "@mend/sealant";
-import { ResourceStatusReadsNone, ResourceStatusReads } from "@mend/sessions";
-import { SessionEngine, WorktreeReads } from "@mend/sessions";
+import {
+  ResourceStatusReadsNone,
+  ResourceStatusReads,
+  WorktreeReads,
+  type SessionEngineServices,
+  LaunchActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  ServiceActions,
+  MaintenanceActions,
+} from "@mend/sessions";
 import {
   AgentBridge,
   DeploymentConfig,
@@ -332,7 +350,7 @@ type ProjectRouteServices =
   | WorktreesRepo
   | ServicesRepo
   | ServiceForwardsRepo
-  | SessionEngine
+  | SessionEngineServices
   | HotWorkspacesRepo
   | ImportedConversationsRepo
   | SealantClient
@@ -391,10 +409,16 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(UserGitAccessRepo, { mode: () => Effect.succeed("mend-key") }),
   Layer.mock(MendKeys, {}),
   Layer.mock(ServiceForwardsRepo, {}),
-  Layer.mock(SessionEngine, {
+  Layer.mock(LaunchActions, {
     launchUnderWay: () => false,
     personLayoutPossible: () => Effect.succeed(false),
   }),
+  Layer.mock(SessionCreateActions, {}),
+  Layer.mock(ConversationActions, {}),
+  Layer.mock(ChangeActions, {}),
+  Layer.mock(TerminalActions, {}),
+  Layer.mock(ServiceActions, {}),
+  Layer.mock(MaintenanceActions, {}),
   Layer.mock(HotWorkspacesRepo, {}),
   Layer.mock(ImportedConversationsRepo, { undeliveredAmong: () => Effect.succeed(new Set()) }),
   Layer.mock(SealantClient, {}),

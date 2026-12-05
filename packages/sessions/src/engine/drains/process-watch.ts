@@ -95,10 +95,11 @@ import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WorkspaceRetiringError, LaunchRefusedError } from "../refusals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { AgentEnds } from "./agent-ends.ts";
 import { SessionReconcileLink } from "./reconcile-link.ts";
 
@@ -143,12 +144,13 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SealantClient
     | SessionProcessesRepo
     | LaunchRegistry
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | AgentConversationRepo
     | ProtocolHost
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
@@ -168,9 +170,10 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const { owned } = yield* SessionPrincipals;
-    const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
+    const { startAsPerson } = yield* PersonDeliveries;
     const { closeFailed, markProcessExited, closeProcessPty, notStopped, stoppedAfterAll } =
-      yield* WorkspaceServices;
+      yield* ProcessExits;
     const { endWaitingOfSettled, settleRunsOfSettled, betweenLaunches } = yield* SessionRunWrites;
     const { observeAgentEnd, finishIfRecorded } = yield* AgentEnds;
     const { endServiceAttempt } = yield* ServiceLifecycles;
@@ -514,12 +517,13 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SealantClient
     | SessionProcessesRepo
     | LaunchRegistry
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | AgentConversationRepo
     | ProtocolHost
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
@@ -605,10 +609,11 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
         Layer.mergeAll(
           SessionPrincipals.layer,
           LaunchRegistry.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorEnds.layer,
           SessionReconcileLink.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
+          PersonDeliveries.layer,
           ExecutorLayouts.layer,
           ServiceLifecycles.layer,
           AgentEnds.layer,

@@ -53,9 +53,10 @@ import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
   type CaptureFlushObservation,
   type PullRequestOpenedEvent,
-  SessionEngine,
   WorkspaceGitHooks,
   WorktreeReads,
+  ChangeActions,
+  LaunchActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -417,20 +418,24 @@ const layer = Layer.mergeAll(
         return Effect.succeed({ landing: row, pullRequest: { _tag: "off" as const } });
       }),
   }),
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    flushCaptures: () =>
-      Effect.gen(function* () {
-        world.flushAsks += 1;
-        world.timeline.push("flush-start");
-        if (world.flushGate !== null) {
-          yield* Deferred.succeed(world.flushGate.started, undefined);
-          yield* Deferred.await(world.flushGate.release);
-        }
-        world.timeline.push("flush-completed");
-        return world.flushes.shift() ?? "flushed";
-      }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(ChangeActions, {
+      flushCaptures: () =>
+        Effect.gen(function* () {
+          world.flushAsks += 1;
+          world.timeline.push("flush-start");
+          if (world.flushGate !== null) {
+            yield* Deferred.succeed(world.flushGate.started, undefined);
+            yield* Deferred.await(world.flushGate.release);
+          }
+          world.timeline.push("flush-completed");
+          return world.flushes.shift() ?? "flushed";
+        }),
+    }),
+  ),
   Layer.succeed(
     NetworkConfig,
     makePublicNetwork(Schema.decodeUnknownSync(PublicOrigin)(APP_URL), []),

@@ -38,8 +38,13 @@ import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/dom
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { ResourceStatusReadsNone, ResourceStatusReads } from "@mend/sessions";
-import { SessionEngine, WorktreeReads } from "@mend/sessions";
+import {
+  ResourceStatusReadsNone,
+  ResourceStatusReads,
+  WorktreeReads,
+  LaunchActions,
+  MaintenanceActions,
+} from "@mend/sessions";
 import {
   AgentBridge,
   DeploymentConfig,
@@ -150,11 +155,15 @@ const unused = Layer.mergeAll(
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
   ResourceStatusReadsNone,
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    personLayoutPossible: () => Effect.succeed(false),
-    reconcileHotSessions: () => Effect.void,
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+      personLayoutPossible: () => Effect.succeed(false),
+    }),
+    Layer.mock(MaintenanceActions, {
+      reconcileHotSessions: () => Effect.void,
+    }),
+  ),
   Layer.mock(HotWorkspacesRepo, {}),
   Layer.mock(SealantClient, {}),
   Layer.mock(JobRunner, {}),

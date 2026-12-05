@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { AgentMemoryRepo, piProfileDigest, agentMemoryDigest } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { PiProfile, Project, SessionProcess } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { harnessHomePathOf, processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -92,8 +92,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -102,7 +103,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           const skillsRoot = path.join(
             harnessHomePathOf(project.storePath, session.id),
@@ -140,8 +141,9 @@ describe("SessionEngine", () => {
           const project = yield* setup(tmp, world);
           const noInheritance = new Project({ ...project, inheritUserSkills: false });
           world.projects.set(project.id, noInheritance);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -150,7 +152,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           const skillsRoot = path.join(
             harnessHomePathOf(project.storePath, session.id),
@@ -197,9 +199,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           const start = (harness: string) =>
-            engine.provision({
+            sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -208,9 +211,9 @@ describe("SessionEngine", () => {
               start: { kind: "base", base: null },
             });
           const pi = yield* start("pi");
-          yield* engine.launch(pi.id, ["pi"]);
+          yield* launchActions.launch(pi.id, ["pi"]);
           const codex = yield* start("codex");
-          yield* engine.launch(codex.id, ["codex"]);
+          yield* launchActions.launch(codex.id, ["codex"]);
 
           const delivered = (sessionId: typeof pi.id) =>
             path.join(
@@ -248,8 +251,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "pi",
             label: null,
@@ -260,7 +264,7 @@ describe("SessionEngine", () => {
           const home = harnessHomePathOf(project.storePath, session.id);
           plantForeignPiProfile(home);
           fs.writeFileSync(path.join(home, ".mend"), "not a directory");
-          const failure = yield* engine.launch(session.id, ["pi"]).pipe(Effect.flip);
+          const failure = yield* launchActions.launch(session.id, ["pi"]).pipe(Effect.flip);
           expect(failure).toMatchObject({
             _tag: "LaunchStepFailedError",
             reason: "pi-profile-not-delivered",
@@ -281,9 +285,10 @@ describe("SessionEngine", () => {
           (_world, dir) => setup(dir, world),
           (_world, _dir, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
               const provision = (ownerUserId: string) =>
-                engine.provision({
+                sessionCreateActions.provision({
                   projectId: project.id,
                   harness: "pi",
                   label: null,
@@ -292,14 +297,14 @@ describe("SessionEngine", () => {
                   start: { kind: "base", base: null },
                 });
               const session = yield* provision("owner-a");
-              yield* engine.launch(session.id, ["pi"]);
+              yield* launchActions.launch(session.id, ["pi"]);
               const workspaceId =
                 [...world.processes.values()].find((process) => process.sessionId === session.id)
                   ?.sealantWorkspaceId ?? SealantWorkspaceId.make("workspace-1");
               const shell = liveProcessRow("shell-a", session.id, workspaceId, "shell", null);
               world.processes.set(shell.id, shell);
               const stopAgent = Effect.gen(function* () {
-                yield* engine.stop(session.id);
+                yield* launchActions.stop(session.id);
                 const agentLive = () =>
                   [...world.processes.values()].some(
                     (process) =>
@@ -316,7 +321,12 @@ describe("SessionEngine", () => {
               // No pi runs there: the profile the harness home holds is moved aside, as at a launch.
               yield* stopAgent;
               plantForeignPiProfile(home);
-              yield* engine.launchFollowUp(session.id, "Carry on.", "follow-up:pi-1", "owner-a");
+              yield* launchActions.launchFollowUp(
+                session.id,
+                "Carry on.",
+                "follow-up:pi-1",
+                "owner-a",
+              );
               expect(fs.existsSync(profile)).toBe(false);
               expect(
                 fs.readdirSync(path.join(home, ".mend/pi-profile-kept")).length,
@@ -329,7 +339,12 @@ describe("SessionEngine", () => {
               const other = yield* provision("owner-b");
               const theirs = liveProcessRow("pi-b", other.id, workspaceId, "agent-pty", "pi");
               world.processes.set(theirs.id, theirs);
-              yield* engine.launchFollowUp(session.id, "Carry on.", "follow-up:pi-2", "owner-a");
+              yield* launchActions.launchFollowUp(
+                session.id,
+                "Carry on.",
+                "follow-up:pi-2",
+                "owner-a",
+              );
               expect(fs.existsSync(profile)).toBe(true);
             }),
           { fixture: { world, tmp }, sealantLayer: sealantLaunchLayer(created) },
@@ -344,9 +359,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           const start = () =>
-            engine.provision({
+            sessionCreateActions.provision({
               projectId: project.id,
               harness: "pi",
               label: null,
@@ -357,7 +373,7 @@ describe("SessionEngine", () => {
           const moved = yield* start();
           const movedHome = harnessHomePathOf(project.storePath, moved.id);
           plantForeignPiProfile(movedHome);
-          yield* engine.launch(moved.id, ["pi"]);
+          yield* launchActions.launch(moved.id, ["pi"]);
           expect(fs.existsSync(path.join(movedHome, ".pi/agent/mend/profile"))).toBe(false);
           const kept = fs.readdirSync(path.join(movedHome, ".mend/pi-profile-kept"));
           expect(kept).toHaveLength(1);
@@ -367,7 +383,7 @@ describe("SessionEngine", () => {
           const stuckHome = harnessHomePathOf(project.storePath, stuck.id);
           plantForeignPiProfile(stuckHome);
           fs.writeFileSync(path.join(stuckHome, ".mend"), "not a directory");
-          const failure = yield* engine.launch(stuck.id, ["pi"]).pipe(Effect.flip);
+          const failure = yield* launchActions.launch(stuck.id, ["pi"]).pipe(Effect.flip);
           expect(failure).toMatchObject({
             _tag: "LaunchStepFailedError",
             reason: "pi-profile-not-delivered",
@@ -406,8 +422,9 @@ describe("SessionEngine", () => {
           (world, dir) => setup(dir, world),
           (_world, _dir, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -415,13 +432,13 @@ describe("SessionEngine", () => {
                 ownerUserId: "owner-memory",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               const home = harnessHomePathOf(project.storePath, session.id);
               expect(fs.readFileSync(path.join(home, index.path), "utf8")).toBe("- one\n");
 
               // The agent learned something, then the session stopped.
               fs.writeFileSync(path.join(home, root, "learned.md"), "the API listens on 3101\n");
-              yield* engine.stop(session.id);
+              yield* launchActions.stop(session.id);
               yield* Deferred.await(readBackDone);
               const [readBack] = readBacks;
               expect(readBack?.userId).toBe("owner-memory");
@@ -475,9 +492,10 @@ describe("SessionEngine", () => {
           (world, dir) => setup(dir, world),
           (world, _dir, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
               const provision = () =>
-                engine.provision({
+                sessionCreateActions.provision({
                   projectId: project.id,
                   harness: "codex",
                   label: null,
@@ -489,7 +507,7 @@ describe("SessionEngine", () => {
               // ended eight hours ago.
               for (const providerSessionId of [summarisedId, pendingId]) {
                 const earlier = yield* provision();
-                yield* engine.launch(earlier.id, ["codex"]);
+                yield* launchActions.launch(earlier.id, ["codex"]);
                 const agent = [...world.processes.values()].find(
                   (row) => row.sessionId === earlier.id && row.kind === "agent-pty",
                 );
@@ -516,7 +534,7 @@ describe("SessionEngine", () => {
               }
 
               const session = yield* provision();
-              yield* engine.launch(session.id, ["codex"]);
+              yield* launchActions.launch(session.id, ["codex"]);
               const home = harnessHomePathOf(project.storePath, session.id);
               const carried = path.join(
                 home,

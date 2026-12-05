@@ -2,12 +2,15 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { Auth } from "@mend/auth";
-import type { TicketCredential } from "@mend/db";
-import { EventBusLive } from "@mend/db";
+import { type TicketCredential, EventBusLive } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ForwardSessionOwner } from "@mend/sealant";
-import { ResourceRuntimeNone } from "@mend/sessions";
-import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import {
+  ResourceRuntimeNone,
+  WorkspaceCaller,
+  LaunchActions,
+  ServiceActions,
+} from "@mend/sessions";
 import { Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -124,10 +127,14 @@ describe.skipIf(postgres.skip)("the API's HTTP tier with previews on", () => {
           lendingToEveryone,
           forwards.layer,
           Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-          Layer.mock(SessionEngine, {
-            ensurePreviewRunning: () => Effect.die("the preview is running"),
-            launchUnderWay: () => false,
-          }),
+          Layer.mergeAll(
+            Layer.mock(ServiceActions, {
+              ensurePreviewRunning: () => Effect.die("the preview is running"),
+            }),
+            Layer.mock(LaunchActions, {
+              launchUnderWay: () => false,
+            }),
+          ),
         ),
       ),
       Layer.provideMerge(repos),

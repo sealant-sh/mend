@@ -32,7 +32,8 @@ import { BlobStore, BlobNotFoundError, BlobStoreError, GitError } from "@mend/st
 import { Deferred, Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SessionEngine } from "../engine/service.ts";
+import { ChangeActions } from "../engine/actions/change-actions.ts";
+import { LaunchActions } from "../engine/actions/launch-actions.ts";
 import {
   type RecordedVideo,
   RecorderRefusal,
@@ -42,7 +43,7 @@ import {
 } from "../screen/recorder.ts";
 import { ScreenStartError } from "../screen/screen-host.ts";
 import { Screens, type ScreenCallAnswer, type ScreenRefusal } from "../screen/screens.ts";
-import type { Caller } from "./caller.ts";
+import { type Caller } from "./caller.ts";
 import { ProofCaptures, ProofCapturesLive } from "./proof-captures.ts";
 
 const SESSION = SessionId.make("proof-session");
@@ -187,19 +188,23 @@ const fixture = (
         }),
         Layer.mock(WorktreeChangesRepo, { bySession: () => Effect.succeed(change) }),
         Layer.mock(AgentConversationRepo, { listTurns: () => Effect.succeed([]) }),
-        Layer.mock(SessionEngine, {
-          launchUnderWay: () => false,
-          checkpointNow: (_, trigger) =>
-            Effect.suspend(() => {
-              checkpoints += 1;
-              expect(trigger).toBe("proof-capture");
-              return options.checkpointFailed
-                ? Effect.fail(
-                    new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "unavailable" }),
-                  )
-                : Effect.succeed(checkpoint);
-            }),
-        }),
+        Layer.mergeAll(
+          Layer.mock(LaunchActions, {
+            launchUnderWay: () => false,
+          }),
+          Layer.mock(ChangeActions, {
+            checkpointNow: (_, trigger) =>
+              Effect.suspend(() => {
+                checkpoints += 1;
+                expect(trigger).toBe("proof-capture");
+                return options.checkpointFailed
+                  ? Effect.fail(
+                      new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "unavailable" }),
+                    )
+                  : Effect.succeed(checkpoint);
+              }),
+          }),
+        ),
         Layer.mock(Screens, {
           waitForActs: () => options.waitForActs ?? Effect.succeed("idle"),
           authorize: (who) =>

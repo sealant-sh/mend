@@ -91,7 +91,7 @@ import { WorktreeLeases } from "../capture/worktree-leases.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { NothingUnsavedError } from "../errors.ts";
-import { SessionLaunches } from "../launches.ts";
+import { StopRuns } from "../launches/stop-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { StopNotObservedError } from "../refusals.ts";
@@ -136,7 +136,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceLookups
     | WorkspaceTermination
     | SessionReconciles
-    | SessionLaunches
+    | StopRuns
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -147,7 +147,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const { capture } = yield* SessionPrincipals;
-    const { stop } = yield* SessionLaunches;
+    const { stop } = yield* StopRuns;
     const { executorAnswersOf } = yield* ExecutorIdentity;
     const { discards, discardSealed, drains, savedWhileDiscarding, lastReadings } =
       yield* DrainRegistry;
@@ -376,7 +376,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceLookups
     | WorkspaceTermination
     | SessionReconciles
-    | SessionLaunches
+    | StopRuns
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionDiscards,
@@ -468,7 +468,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
           WorkspaceLookups.layer,
           WorkspaceTermination.layer,
           SessionReconciles.layer,
-          SessionLaunches.layer,
+          StopRuns.layer,
         ),
       ),
     ),

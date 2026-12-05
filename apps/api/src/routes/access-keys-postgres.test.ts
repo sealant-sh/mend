@@ -64,7 +64,12 @@ import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { ResourceStatusReadsNone, SessionEngine, WorktreeReads } from "@mend/sessions";
+import {
+  ResourceStatusReadsNone,
+  WorktreeReads,
+  LaunchActions,
+  MaintenanceActions,
+} from "@mend/sessions";
 import {
   AgentBridge,
   DeploymentConfig,
@@ -175,12 +180,16 @@ const unused = Layer.mergeAll(
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
   ResourceStatusReadsNone,
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    personLayoutPossible: () => Effect.succeed(false),
-    reconcileHotSessions: () => Effect.void,
-    windDownPerson: () => Effect.succeed({ stopped: 0, retired: [], remaining: 0 }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+      personLayoutPossible: () => Effect.succeed(false),
+    }),
+    Layer.mock(MaintenanceActions, {
+      reconcileHotSessions: () => Effect.void,
+      windDownPerson: () => Effect.succeed({ stopped: 0, retired: [], remaining: 0 }),
+    }),
+  ),
   Layer.mock(ConnectionRegistry, {
     closeForUser: () => Effect.succeed(0),
     closeForMembership: () => Effect.succeed(0),

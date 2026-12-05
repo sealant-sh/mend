@@ -11,7 +11,7 @@ import {
 import { AuditEventsRepo, FoldersRepo, ProjectMountsRepo } from "@mend/db";
 import { FolderId, type OrganizationId, type ProjectId } from "@mend/domain";
 import { FOLDER_MAX_LISTED_FILES, type Folder } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { MaintenanceActions } from "@mend/sessions";
 import { FolderStore, folderDirectory, StoreConfig } from "@mend/store";
 import { Cause, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -269,7 +269,7 @@ export const FoldersGroupLive = HttpApiBuilder.group(MendApi, "folders", (handle
           });
         }
         yield* folders.setForProject(params.id, payload.selections);
-        yield* (yield* SessionEngine).reconcileHotSessions(params.id);
+        yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
         return yield* projectFolderViews(params.id);
       }),
     ),

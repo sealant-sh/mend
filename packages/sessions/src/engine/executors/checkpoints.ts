@@ -195,7 +195,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
         {
           readonly checkpoint: Checkpoint;
           readonly captureId: string | null;
-          readonly gitHead: import("@mend/domain").Sha | null;
+          readonly gitHead: Sha | null;
         },
         SessionRepositoryError | CapturesBehindError
       > =>

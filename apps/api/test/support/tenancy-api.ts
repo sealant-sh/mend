@@ -8,13 +8,12 @@ import {
   EventBus,
   makeEventBus,
   EventPublisher,
-} from "@mend/db";
-import { ExecutorRepo } from "@mend/db";
-import { ProofArtifactsRepo } from "@mend/db";
-import { McpAppsRepo } from "@mend/db";
-import { DopplerRepo, GithubLoginsRepo } from "@mend/db";
-import { ProjectNameTakenError } from "@mend/db";
-import {
+  ExecutorRepo,
+  ProofArtifactsRepo,
+  McpAppsRepo,
+  DopplerRepo,
+  GithubLoginsRepo,
+  ProjectNameTakenError,
   AccessKeysRepo,
   AccessPoliciesRepo,
   AuditEventsRepo,
@@ -114,8 +113,6 @@ import {
   McpAppError,
   Project,
   type ServerBoatFacts,
-} from "@mend/domain/workbench";
-import {
   emptyHarnessModelCatalog,
   type Session,
   type SessionProcess,
@@ -134,14 +131,10 @@ import {
   OrganizationExecutor,
   SessionRepository,
   SessionScopeRegistry,
-} from "@mend/sessions";
-import {
   readWorktreeTables,
   ResourceTableReads,
   ResourceStatusReads,
   ResourceStatusReadsLive,
-} from "@mend/sessions";
-import {
   CaptureRuntime,
   DotfilesCloner,
   FollowUpDelivery,
@@ -154,17 +147,24 @@ import {
   ResourceLoads,
   Screens,
   ServiceHost,
-  SessionEngine,
   ProjectLocalWorktreesLive,
   WorkspaceCaller,
   WorktreeReads,
   WORKTREE_STAMP,
   MEND_TOML_PATHS,
   WorktreeServiceRestarts,
+  SessionCreateActions,
+  LaunchActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  ServiceActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import { SlackApi } from "@mend/slack/client";
-import { BlobStore, GitOpsRunner } from "@mend/store";
 import {
+  BlobStore,
+  GitOpsRunner,
   AgentBridge,
   DeploymentConfig,
   DotfilesStore,
@@ -233,8 +233,11 @@ import { EventsRoutes } from "../../src/routes/events.ts";
 import { Gh } from "../../src/routes/github.ts";
 import { ServiceTunnelRoutes } from "../../src/routes/service-tunnel.ts";
 import { TtyRoutes } from "../../src/routes/tty.ts";
-import { TerminalProjects, TerminalProjectsLive } from "../../src/routes/upgrade-tickets.ts";
-import { UrlBearers } from "../../src/routes/upgrade-tickets.ts";
+import {
+  TerminalProjects,
+  TerminalProjectsLive,
+  UrlBearers,
+} from "../../src/routes/upgrade-tickets.ts";
 import { CheckpointRequestLimit } from "../../src/routes/workbench.ts";
 import { RawReadStallLimit } from "../../src/routes/worktrees.ts";
 import { ScreenRtc } from "../../src/screen-rtc.ts";
@@ -247,8 +250,36 @@ import { SessionStarts } from "../../src/session-starts.ts";
 import { SessionSteeringLive } from "../../src/session-steering.ts";
 import { SshKeyRevoker } from "../../src/ssh-key-revocation.ts";
 import { TenancyConfig } from "../../src/tenancy.ts";
-import { createTenancyWorld, type HarnessUser, type TenancyWorld } from "./tenancy-harness.ts";
-import { recording } from "./tenancy-harness.ts";
+import {
+  createTenancyWorld,
+  type HarnessUser,
+  type TenancyWorld,
+  recording,
+} from "./tenancy-harness.ts";
+
+/** Every engine service's methods: a test mocks the ones it needs by name, as `engine`. */
+type EngineMethods = SessionCreateActions["Service"] &
+  LaunchActions["Service"] &
+  ConversationActions["Service"] &
+  ChangeActions["Service"] &
+  TerminalActions["Service"] &
+  ServiceActions["Service"] &
+  MaintenanceActions["Service"];
+
+/** The engine's services, each recording its calls as `engine.<method>`. */
+const engineRecordings = (
+  implementation: Layer.PartialEffectful<EngineMethods>,
+  calls: Array<string>,
+) =>
+  Layer.mergeAll(
+    recording(SessionCreateActions, "engine", implementation, calls),
+    recording(LaunchActions, "engine", implementation, calls),
+    recording(ConversationActions, "engine", implementation, calls),
+    recording(ChangeActions, "engine", implementation, calls),
+    recording(TerminalActions, "engine", implementation, calls),
+    recording(ServiceActions, "engine", implementation, calls),
+    recording(MaintenanceActions, "engine", implementation, calls),
+  );
 
 export interface TenancyApi {
   readonly world: TenancyWorld;
@@ -477,7 +508,7 @@ export const createTenancyApi = async (
       readonly gitOps?: Layer.PartialEffectful<SessionGitOpsRepo["Service"]>;
       readonly reads?: Layer.PartialEffectful<WorktreeReads["Service"]>;
       readonly checkpoints?: Layer.PartialEffectful<CheckpointsRepo["Service"]>;
-      readonly engine?: Layer.PartialEffectful<SessionEngine["Service"]>;
+      readonly engine?: Layer.PartialEffectful<EngineMethods>;
       readonly screensRepo?: Layer.PartialEffectful<ScreensRepo["Service"]>;
       readonly controlEvents?: Layer.PartialEffectful<SessionControlEventsRepo["Service"]>;
       readonly sharedControl?: Layer.PartialEffectful<SessionSharedControlRepo["Service"]>;
@@ -1072,9 +1103,7 @@ export const createTenancyApi = async (
       ),
       Layer.succeed(CaptureRuntime, { enabled: false }),
       recording(FollowUpDelivery, "followUpDelivery", {}, calls),
-      recording(
-        SessionEngine,
-        "engine",
+      engineRecordings(
         {
           launchUnderWay: () => false,
           // Turning shared control off cancels the turns others queued (docs/adr/0016).

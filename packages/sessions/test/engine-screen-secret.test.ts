@@ -4,7 +4,9 @@ import {
   SessionChannelNetworkHostLive,
   SessionChannelRegistry,
   SessionChannelRegistryLive,
-  SessionEngine,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
 } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -42,10 +44,12 @@ describe("the screen's secret over the session channel (ADR 0020)", () => {
         yield* withScreens(
           (world) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const terminalActions = yield* TerminalActions;
               const [project] = [...world.projects.values()];
               if (project === undefined) throw new Error("no project");
-              const session = yield* engine.provision({
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -53,12 +57,12 @@ describe("the screen's secret over the session channel (ADR 0020)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               const socket = servedSocketApis.get(session.id);
               const launchId = world.executorLaunches.get(session.id)?.launchId;
               if (socket === undefined || launchId === undefined) throw new Error("not launched");
               registry.register(session.id, socket);
-              yield* Effect.ignore(engine.startScreen(session.id));
+              yield* Effect.ignore(terminalActions.startScreen(session.id));
               const ask = (token: string) =>
                 Effect.promise(() =>
                   fetch(`http://${network.address}/session/screen-secret`, {

@@ -42,7 +42,7 @@ import {
 } from "@mend/domain";
 import { type AuditData, canSeeProject } from "@mend/domain/workbench";
 import { WorkspaceRuntimesReport } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
 import { Effect } from "effect";
 
@@ -180,10 +180,10 @@ export const organizationSettingsView = (
 const rewarmProjects = (organizationId: OrganizationId) =>
   Effect.gen(function* () {
     const projects = yield* (yield* ProjectsRepo).listForOrganization(organizationId);
-    const engine = yield* SessionEngine;
+    const maintenanceActions = yield* MaintenanceActions;
     yield* Effect.forEach(
       projects.filter((project) => project.hotSessions > 0),
-      (project) => engine.reconcileHotSessions(project.id),
+      (project) => maintenanceActions.reconcileHotSessions(project.id),
       { discard: true },
     );
   });

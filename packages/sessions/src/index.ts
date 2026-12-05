@@ -40,7 +40,6 @@ export {
   WorkspaceRetiringError,
 } from "./engine/refusals.ts";
 export {
-  SessionEngine,
   WORKSPACE_MEND_TOML,
   type BoatAccountStandbys,
   type CaptureDiscardResult,
@@ -50,7 +49,23 @@ export {
   type StandbyDrain,
   type StopSessionReach,
 } from "./engine/service.ts";
-export { SessionEngineLive } from "./engine.ts";
+export { SessionEngineLayer, type SessionEngineServices } from "./engine.ts";
+export { ChangeActions, type ChangeActionsShape } from "./engine/actions/change-actions.ts";
+export {
+  ConversationActions,
+  type ConversationActionsShape,
+} from "./engine/actions/conversation-actions.ts";
+export { LaunchActions, type LaunchActionsShape } from "./engine/actions/launch-actions.ts";
+export {
+  MaintenanceActions,
+  type MaintenanceActionsShape,
+} from "./engine/actions/maintenance-actions.ts";
+export { ServiceActions, type ServiceActionsShape } from "./engine/actions/service-actions.ts";
+export {
+  SessionCreateActions,
+  type SessionCreateActionsShape,
+} from "./engine/actions/session-create-actions.ts";
+export { TerminalActions, type TerminalActionsShape } from "./engine/actions/terminal-actions.ts";
 export {
   SessionScopeRegistry,
   type SessionLiveState,
@@ -66,7 +81,7 @@ export {
 } from "./engine/conversation-feed.ts";
 export { launchPhaseWords } from "./engine/session-words.ts";
 export { personExecPrefix } from "./engine/executors.ts";
-export { linkedProjectMountPath } from "./engine/provisioning/workspace-create.ts";
+export { linkedProjectMountPath } from "./engine/provisioning/workspace-inputs.ts";
 export { EXECUTOR_RETIRED, STOPPED_LOST_SIGHT, STOPPED_NOT_MEMBER } from "./engine/recovery.ts";
 export * from "./local-worktrees.ts";
 export { ScreenNeedsPersonError } from "./screen-process.ts";

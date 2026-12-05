@@ -9,8 +9,8 @@ import {
   ExecutorIdentity,
   ExecutorIdentityLive,
   sessionCookiePolicy,
+  type ExecutorIdentityFailure,
 } from "@mend/auth";
-import type { ExecutorIdentityFailure } from "@mend/auth";
 import {
   AgentConversationRepoLive,
   SessionHistoryRepoLive,
@@ -138,8 +138,8 @@ import {
   UsersRepoLive,
   UpgradeTicketsRepoLive,
   EventBusLive,
+  type SessionNotFoundError,
 } from "@mend/db";
-import type { SessionNotFoundError } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
 import {
   BriefCompiler,
@@ -186,8 +186,8 @@ import {
   startRunToolLayer,
   SummaryObserverLive,
   SummaryObserveWorkerLive,
+  type PushSendError,
 } from "@mend/jobs";
-import type { PushSendError } from "@mend/jobs";
 import {
   LandingDescriptions,
   LandingDescriptionsLive,
@@ -217,8 +217,8 @@ import {
   SealantLiveFromEnv,
   WorkspaceRuntimesReportLive,
 } from "@mend/sealant";
-import { ProofCapturesLive } from "@mend/sessions";
 import {
+  ProofCapturesLive,
   CaptureChannelLive,
   CaptureGitVerifierLive,
   CaptureRemotesLive,
@@ -269,8 +269,7 @@ import {
   ServiceHostLive,
   PageCheckWorker,
   SessionPagesLive,
-  SessionEngine,
-  SessionEngineLive as SessionEngineBaseLive,
+  SessionEngineLayer as SessionEngineBaseLive,
   SessionScopeRegistry,
   ProjectLocalWorktreesLive,
   SessionChannelNetworkHostLive,
@@ -284,6 +283,7 @@ import {
   type WorktreeReads,
   WorktreeReadsCapturedLive,
   WorktreeReadsColocatedLive,
+  type SessionEngineServices,
 } from "@mend/sessions";
 import { SlackApiLive } from "@mend/slack/client";
 import { SlackSocketLive } from "@mend/slack/socket";
@@ -317,8 +317,7 @@ import {
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
-import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
-import type { HttpServerError } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServerResponse, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccessLive } from "./access.ts";
@@ -328,8 +327,7 @@ import { Budgets, BudgetsLive } from "./budgets.ts";
 import { ConnectionRegistryLive } from "./connections.ts";
 import { ConversationImportLive } from "./conversation-import.ts";
 import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
-import { ExposureConfigLive } from "./exposure.ts";
-import type { ExposureRefused } from "./exposure.ts";
+import { ExposureConfigLive, type ExposureRefused } from "./exposure.ts";
 import { GithubIdentityLive } from "./github-identity.ts";
 import { HandoffStartLive } from "./handoff-start.ts";
 import { apiMiddleware } from "./http-middleware.ts";
@@ -338,8 +336,11 @@ import { MachineBoatReportLive } from "./machine-boat.ts";
 import { MemberRemovalLive } from "./member-removal.ts";
 import { OwnerLandingLive } from "./owner-landing.ts";
 import { PageViewTokensLive } from "./page-view-tokens.ts";
-import { PreviewSetupConfig, PreviewSetupConfigLive } from "./preview-config.ts";
-import type { PreviewConfigRefused } from "./preview-config.ts";
+import {
+  PreviewSetupConfig,
+  PreviewSetupConfigLive,
+  type PreviewConfigRefused,
+} from "./preview-config.ts";
 import type { PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewIdentityLive } from "./preview-identity.ts";
 import { PreviewPreparationLive } from "./preview-preparation.ts";
@@ -363,8 +364,7 @@ import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
-import { TerminalProjectsLive } from "./routes/upgrade-tickets.ts";
-import { UrlBearersLive } from "./routes/upgrade-tickets.ts";
+import { TerminalProjectsLive, UrlBearersLive } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
 import { ScreenRecorderLive } from "./screen-recorder.ts";
 import { ScreenRtcLive } from "./screen-rtc.ts";
@@ -382,8 +382,7 @@ import { SlackReportEventsLive } from "./slack-report-events.ts";
 import { SlackRunnerLive } from "./slack-runner.ts";
 import { SlackLinkedMentionWorkerLive, SlackSocketsLive } from "./slack-worker.ts";
 import { SshKeyRevocationScheduleLive, SshKeyRevokerLive } from "./ssh-key-revocation.ts";
-import { TenancyConfigLive } from "./tenancy.ts";
-import type { TenancyRefused } from "./tenancy.ts";
+import { TenancyConfigLive, type TenancyRefused } from "./tenancy.ts";
 import { WorkspaceLandingLive } from "./workspace-landing.ts";
 
 /**
@@ -612,7 +611,7 @@ const MendMcpLayer: Layer.Layer<
   | ScreenRecorder
   | ScreensRepo
   | UsersRepo
-  | SessionEngine
+  | SessionEngineServices
   | ProofArtifactsRepo
   | WorktreeChangesRepo
   | AgentConversationRepo
@@ -908,7 +907,7 @@ const InferenceWorkersLive = Layer.effectDiscard(
       | SessionsRepo
       | ProjectsRepo
       | SettingsRepo
-      | SessionEngine
+      | SessionEngineServices
       | SessionNamer
       | AgentConversationRepo
     >();
@@ -1223,7 +1222,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const landingGit: Layer.Layer<
     LandingGit,
     Layer.Error<typeof captureStore>,
-    SessionEngine | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
+    SessionEngineServices | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
   > = captured ? LandingGitCapturedLive.pipe(Layer.provide(captureStore)) : LandingGitColocatedLive;
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).

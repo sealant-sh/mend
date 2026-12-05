@@ -40,7 +40,7 @@ import {
   SealantClients,
   type SealantPlatformError,
 } from "@mend/sealant";
-import { type BoatAccountStandbys, SessionEngine, type StandbyDrain } from "@mend/sessions";
+import { type BoatAccountStandbys, type StandbyDrain, MaintenanceActions } from "@mend/sessions";
 import { Clock, Context, DateTime, Duration, Effect, Redacted, Result } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -441,10 +441,10 @@ const personStatusOf = (
  */
 const rewarmStandbys = (found: OrganizationMembership) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const maintenanceActions = yield* MaintenanceActions;
     const projects = yield* (yield* ProjectsRepo).listForOrganization(found.organization.id);
     for (const project of projects) {
-      if (project.hotSessions > 0) yield* engine.reconcileHotSessions(project.id);
+      if (project.hotSessions > 0) yield* maintenanceActions.reconcileHotSessions(project.id);
     }
   });
 
@@ -718,19 +718,21 @@ const checkKey = (holder: KeyHolder) =>
 const removeKey = (holder: KeyHolder) =>
   Effect.gen(function* () {
     const keys = yield* BoatKeysRepo;
-    return yield* (yield* SessionEngine).changingBoatKey(holder.found.organization.id, (standbys) =>
-      Effect.gen(function* () {
-        const existing = yield* keys.byOwner(holder.owner);
-        if (existing === null) return null;
-        const drain = yield* removeAccount(existing.sealantBoatAccountId, standbys, holder.words);
-        // Another server process may have removed the row meanwhile: it recorded that.
-        if ((yield* keys.remove(holder.owner)) === null) return null;
-        yield* record(holder.found, "boat_key.removed", existing.sealantBoatAccountId, {
-          ...holder.audit,
-          standbysDrained: drain.drained,
-        });
-        return new BoatKeyRemoval({ standbysDrained: drain.drained });
-      }),
+    return yield* (yield* MaintenanceActions).changingBoatKey(
+      holder.found.organization.id,
+      (standbys) =>
+        Effect.gen(function* () {
+          const existing = yield* keys.byOwner(holder.owner);
+          if (existing === null) return null;
+          const drain = yield* removeAccount(existing.sealantBoatAccountId, standbys, holder.words);
+          // Another server process may have removed the row meanwhile: it recorded that.
+          if ((yield* keys.remove(holder.owner)) === null) return null;
+          yield* record(holder.found, "boat_key.removed", existing.sealantBoatAccountId, {
+            ...holder.audit,
+            standbysDrained: drain.drained,
+          });
+          return new BoatKeyRemoval({ standbysDrained: drain.drained });
+        }),
     );
   });
 

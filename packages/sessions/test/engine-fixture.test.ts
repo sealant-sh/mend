@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
 
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Exit } from "effect";
 import { expect, vi } from "vitest";
@@ -24,8 +24,8 @@ it.effect(
           const project = yield* setup(directory, world);
           expect(project.createdAt.getTime()).toBe(123_000);
           yield* TestClock.adjust(100);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,

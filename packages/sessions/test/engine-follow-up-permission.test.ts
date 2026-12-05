@@ -11,7 +11,7 @@ import {
   Session,
   SessionProcess,
 } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -168,8 +168,9 @@ const followUpAfter = async (
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness,
           label: null,
@@ -177,11 +178,11 @@ const followUpAfter = async (
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        yield* engine.launch(session.id, argv);
+        yield* launchActions.launch(session.id, argv);
         if (workspace === "the workspace a shell kept") openShell(world, session.id);
         keepState(project.storePath, session.id, harness);
         stopped(world, session.id, (process) => process.kind === "shell");
-        yield* engine.launchFollowUp(
+        yield* launchActions.launchFollowUp(
           session.id,
           "Address the review comments.",
           "follow-up:review-1",
@@ -290,8 +291,9 @@ describe("a follow-up into a terminal session keeps its permission mode (SLNT-23
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -299,7 +301,7 @@ describe("a follow-up into a terminal session keeps its permission mode (SLNT-23
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(
+            yield* launchActions.launch(
               session.id,
               composeLaunchArgv(harness, {
                 mode: "pty",
@@ -308,7 +310,7 @@ describe("a follow-up into a terminal session keeps its permission mode (SLNT-23
             );
             keepState(project.storePath, session.id, harness);
             stopped(world, session.id);
-            yield* engine.launchFollowUp(
+            yield* launchActions.launchFollowUp(
               session.id,
               "Address the review comments.",
               "follow-up:review-1",
@@ -316,7 +318,7 @@ describe("a follow-up into a terminal session keeps its permission mode (SLNT-23
             );
             followUp = followUpCommand(spawned, harness);
             stopped(world, session.id);
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
           }),
         { sealantLayer: launchLayer(created, spawned) },
       );

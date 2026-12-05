@@ -2,8 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { SessionPagesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
-import { defaultWorkspaceImage } from "@mend/domain";
 import {
+  defaultWorkspaceImage,
   PageId,
   SessionId,
   ProjectId,
@@ -18,7 +18,7 @@ import { sessionStatePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SessionEngine } from "../src/engine/service.ts";
+import { ConversationActions } from "../src/engine/actions/conversation-actions.ts";
 import {
   sealantDeadLayer,
   sessionProcessesLayer,
@@ -72,7 +72,7 @@ describe("pages in a live and a settled transcript", () => {
             updatedAt: new Date(),
           });
           world.projects.set(project.id, project);
-          const engine = yield* SessionEngine;
+          const conversationActions = yield* ConversationActions;
           const session = yield* Effect.flatMap(SessionsRepo, (repo) =>
             repo.create({
               id: SessionId.make("s-pages"),
@@ -110,7 +110,7 @@ describe("pages in a live and a settled transcript", () => {
           pages.push(
             new PageRef({ ...ref("foreign"), sessionId: SessionId.make("another-session") }),
           );
-          const withoutNative = yield* engine.transcript(session.id);
+          const withoutNative = yield* conversationActions.transcript(session.id);
           expect(withoutNative.events.map((event) => event.kind)).toEqual(["page", "page"]);
           const call = { html: "<p>PRIVATE PAGE BYTES</p>", title: "Page", height: 400 };
           const native =
@@ -198,7 +198,7 @@ describe("pages in a live and a settled transcript", () => {
             fs.mkdirSync(state, { recursive: true });
             fs.writeFileSync(path.join(state, "transcript.native"), native);
           }
-          const transcript = yield* engine.transcript(session.id);
+          const transcript = yield* conversationActions.transcript(session.id);
           expect(transcript.events.map((event) => event.kind)).toEqual([
             "user",
             "page",
@@ -209,7 +209,7 @@ describe("pages in a live and a settled transcript", () => {
           expect(
             transcript.events.flatMap((event) => (event.kind === "page" ? [event.page.id] : [])),
           ).toEqual(["placed", "unplaced"]);
-          expect(yield* engine.transcript(session.id)).toEqual(transcript);
+          expect(yield* conversationActions.transcript(session.id)).toEqual(transcript);
           expect(liveReads).toBe(source === "live" ? 2 : 0);
         }),
       {

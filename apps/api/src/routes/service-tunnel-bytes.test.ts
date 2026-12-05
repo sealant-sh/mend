@@ -12,7 +12,7 @@ import {
   UpgradeTicketsRepo,
 } from "@mend/db";
 import { tunnelListener } from "@mend/network/tunnel-client";
-import { ServiceHost, ServiceHostLive, SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import { ServiceHost, ServiceHostLive, WorkspaceCaller, LaunchActions } from "@mend/sessions";
 import {
   adapterLayer,
   type DialScript,
@@ -90,7 +90,9 @@ const startTunnel = async (script: DialScript) => {
       observeStream: () => (self) => self,
     }),
     Layer.mock(SessionControlEventsRepo, { record: () => Effect.void }),
-    Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
   );
   const authorization = SessionSteeringLive.pipe(
     Layer.provideMerge(ProjectAccessLive),

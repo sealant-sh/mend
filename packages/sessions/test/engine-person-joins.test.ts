@@ -12,9 +12,9 @@ import {
   STOPPED_LOST_SIGHT,
   STOPPED_NOT_MEMBER,
   EXECUTOR_RETIRED,
-  SessionEngine,
   WorkspaceGitHooks,
   WorkspaceGitHooksLive,
+  type SessionEngineServices,
 } from "@mend/sessions";
 import { Store } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
@@ -25,6 +25,7 @@ import { describe, expect } from "vitest";
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import {
   now,
   sealantLaunchLayer,
@@ -91,10 +92,10 @@ const refusedCloses = (refuses: () => boolean) => {
  */
 const joinByAnotherPersonEffect = (
   then: (
-    engine: SessionEngine["Service"],
+    engine: EngineServices,
     world: World,
     join: JoinByAnother,
-  ) => Effect.Effect<void, unknown, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<void, unknown, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: {
     readonly closeFails?: () => boolean;
     readonly getSessionDefect?: (ptyId: string) => boolean;
@@ -222,8 +223,8 @@ const joinByAnotherPersonEffect = (
         ),
       (world, tmp, project) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const engine = yield* engineServices;
+          const holder = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -231,14 +232,14 @@ const joinByAnotherPersonEffect = (
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["claude"]);
+          yield* engine.launches.launch(holder.id, ["claude"]);
           holderWorkspace = world.sessions.get(holder.id)?.sealantWorkspaceId ?? null;
-          const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+          const joined = yield* engine.sessionCreate.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          const launched = yield* engine.launch(joined.id, ["claude"]).pipe(Effect.result);
+          const launched = yield* engine.launches.launch(joined.id, ["claude"]).pipe(Effect.result);
           if (launched._tag === "Failure") failure = launched.failure.message;
           expect(failure, "the successful join required by this scenario").toBeNull();
           joinedWorkspace = world.sessions.get(joined.id)?.sealantWorkspaceId ?? null;
@@ -368,7 +369,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
   it("after the join, the joiner's own verbs reach the executor they run in: a shell opens", async () => {
     let shell: string | null = "not asked";
     const run = await joinByAnotherPerson((engine, _world, { joined }) =>
-      engine.openShell(joined).pipe(
+      engine.terminals.openShell(joined).pipe(
         Effect.match({
           onSuccess: () => {
             shell = null;
@@ -411,9 +412,9 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
     let stopped: string | null = null;
     const run = await joinByAnotherPerson((engine, _world, { joined }) =>
       Effect.gen(function* () {
-        const service = yield* engine.runService(joined, ["pnpm", "dev"], 3000, "web");
+        const service = yield* engine.services.runService(joined, ["pnpm", "dev"], 3000, "web");
         started = service.attempts[0]?.status ?? null;
-        const after = yield* engine.stopService(service.service.id, {
+        const after = yield* engine.services.stopService(service.service.id, {
           kind: "person",
           userId: "user-maria",
         });
@@ -434,7 +435,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         const run = yield* joinByAnotherPersonEffect(
           (engine, _world, join) =>
             Effect.gen(function* () {
-              yield* engine.addRepository(join.joined, {
+              yield* engine.sessionCreate.addRepository(join.joined, {
                 project: "core",
                 name: null,
                 worktree: null,
@@ -448,7 +449,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 () => join.logs.includes("session engine: repository added"),
                 "the row settled",
               );
-              const rows = yield* engine.listRepositories(join.joined);
+              const rows = yield* engine.sessionCreate.listRepositories(join.joined);
               listed = rows.map((row) => [row.name, row.state, row.error] as const);
             }),
           {
@@ -467,10 +468,10 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
     let checkpoint: string | null = null;
     const run = await joinByAnotherPerson((engine, _world, { joined }) =>
       Effect.gen(function* () {
-        const taken = yield* engine.checkpointNow(joined, "user-mark");
+        const taken = yield* engine.changes.checkpointNow(joined, "user-mark");
         checkpoint = taken.id;
         // The transcript reads the conversation's file through the executor.
-        yield* engine.transcript(joined);
+        yield* engine.conversation.transcript(joined);
       }),
     );
     expect(run.failure).toBeNull();
@@ -491,8 +492,8 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const holder = yield* engine.provision({
+              const engine = yield* engineServices;
+              const holder = yield* engine.sessionCreate.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -500,8 +501,8 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(holder.id, ["claude"]);
-              const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+              yield* engine.launches.launch(holder.id, ["claude"]);
+              const joined = yield* engine.sessionCreate.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: MARIA,
@@ -509,7 +510,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               // The holder's lease stays live; sealant answers 404 for its workspace, whoever asks.
               lookupsRejected = true;
               const launch = yield* Effect.forkChild(
-                engine.launch(joined.id, ["claude"]).pipe(Effect.result),
+                engine.launches.launch(joined.id, ["claude"]).pipe(Effect.result),
               );
               yield* untilChanged(() => {
                 const summary = world.sessions.get(joined.id)?.summary ?? "";
@@ -562,7 +563,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           tell(join.platform.workspaceStatus(agent.workspaceId).pipe(asSealantUser(as)));
         // Removed from the organization: nothing more runs for her there.
         world.members.delete(MARIA);
-        outcomes["shell"] = yield* engine
+        outcomes["shell"] = yield* engine.terminals
           .openShell(join.joined)
           .pipe(Effect.match({ onSuccess: () => "opened", onFailure: (error) => error.message }));
         outcomes["exec"] = yield* exec(MARIA);
@@ -597,11 +598,16 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
     let ended: Record<string, unknown> = {};
     await joinByAnotherPerson((engine, world, join) =>
       Effect.gen(function* () {
-        const shell = yield* engine.openShell(join.joined);
-        const service = yield* engine.runService(join.joined, ["pnpm", "dev"], 3000, "web");
+        const shell = yield* engine.terminals.openShell(join.joined);
+        const service = yield* engine.services.runService(
+          join.joined,
+          ["pnpm", "dev"],
+          3000,
+          "web",
+        );
         const agent = joinedAgentOf(world, join.joined);
         world.members.delete(MARIA);
-        const done = yield* engine.windDownPerson(MARIA, ORGANIZATION);
+        const done = yield* engine.maintenance.windDownPerson(MARIA, ORGANIZATION);
         const rows = [...world.processes.values()].filter((p) => p.sessionId === join.joined);
         const holderLive = [...world.processes.values()].filter(
           (p) => p.sessionId === join.holder && p.exitedAt === null,
@@ -641,9 +647,9 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           (engine, world, join) =>
             Effect.gen(function* () {
               const agent = joinedAgentOf(world, join.joined);
-              const shell = yield* engine.openShell(join.joined);
+              const shell = yield* engine.terminals.openShell(join.joined);
               closing = true;
-              yield* refusingStop(engine.stop(join.joined), join);
+              yield* refusingStop(engine.launches.stop(join.joined), join);
               // Read once whatever the stop forked has had its time (review 2 of mend#558, P1).
               yield* settleWindow;
               const live = (id: string | null) =>
@@ -661,7 +667,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               // Her shell keeps this session idle: the tail completes harvest and its hook,
               // then returns before the workspace lease check.
               const tail = yield* join.armTail("agent", 0);
-              yield* engine.stop(join.joined);
+              yield* engine.launches.stop(join.joined);
               yield* tail;
               yield* settleWindow;
               state = {
@@ -699,16 +705,16 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         let state: Record<string, unknown> = {};
         yield* joinByAnotherPersonEffect((engine, world, join) =>
           Effect.gen(function* () {
-            const shell = yield* engine.openShell(join.joined);
+            const shell = yield* engine.terminals.openShell(join.joined);
             // Her agent was stopped earlier: a stop that ended a live agent keeps her shell.
             const agentTail = yield* join.armTail("agent", 0);
-            yield* engine.stop(join.joined);
+            yield* engine.launches.stop(join.joined);
             yield* agentTail;
             yield* settleWindow;
             world.members.delete(MARIA);
             // Shell close checks the lease inline; the following Stop checks it again in its tail.
             const shellTail = yield* join.armTail("sweep", 2);
-            yield* engine.windDownPerson(MARIA, ORGANIZATION);
+            yield* engine.maintenance.windDownPerson(MARIA, ORGANIZATION);
             yield* shellTail;
             yield* settleWindow;
             state = {
@@ -731,11 +737,11 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         yield* joinByAnotherPersonEffect((engine, world, join) =>
           Effect.gen(function* () {
             const agentTail = yield* join.armTail("agent");
-            yield* engine.stop(join.joined);
+            yield* engine.launches.stop(join.joined);
             yield* agentTail;
             yield* settleWindow;
             const secondTail = yield* join.armTail("sweep");
-            yield* engine.stop(join.joined);
+            yield* engine.launches.stop(join.joined);
             yield* secondTail;
             yield* settleWindow;
             state = {
@@ -773,7 +779,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               }),
             );
             const tail = yield* join.armTail("agent");
-            const done = yield* engine.reconcileAccess();
+            const done = yield* engine.maintenance.reconcileAccess();
             yield* tail;
             yield* settleWindow;
             state = {
@@ -783,7 +789,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               holderAgentLive: holderAgentLive(world, join.holder),
               stopped: [...join.stopped],
               // Nothing left to do on the next tick.
-              again: yield* engine.reconcileAccess(),
+              again: yield* engine.maintenance.reconcileAccess(),
               audit: world.audit.map((event) => ({
                 action: event.action,
                 actorUserId: event.actorUserId,
@@ -829,7 +835,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               join.project.id,
               new Project({ ...join.project, visibility: "private", createdByUserId: MARIA }),
             );
-            const whenPrivate = yield* engine.reconcileAccess();
+            const whenPrivate = yield* engine.maintenance.reconcileAccess();
             yield* settleWindow;
             const live = () => ({
               holderAgentLive: holderAgentLive(world, join.holder),
@@ -842,7 +848,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               join.project.id,
               new Project({ ...join.project, visibility: "shared", createdByUserId: MARIA }),
             );
-            const whenShared = yield* engine.reconcileAccess();
+            const whenShared = yield* engine.maintenance.reconcileAccess();
             state = {
               whenPrivate,
               afterPrivate,
@@ -878,7 +884,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               world.members.delete(MARIA);
               refusing = true;
               for (let round = 0; round < 2; round += 1) {
-                expect(yield* refusingStop(engine.reconcileAccess(), join)).toEqual({
+                expect(yield* refusingStop(engine.maintenance.reconcileAccess(), join)).toEqual({
                   stopped: 0,
                   refused: 1,
                   retired: [],
@@ -888,7 +894,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 expect(holderAgentLive(world, join.holder)).toBe(true);
               }
               refusing = false;
-              expect(yield* engine.reconcileAccess()).toEqual({
+              expect(yield* engine.maintenance.reconcileAccess()).toEqual({
                 stopped: 1,
                 refused: 0,
                 retired: [],
@@ -928,7 +934,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
             );
             if (reason === "relaunch") world.relaunches.set(session.id, "claude");
             refusing = true;
-            yield* engine.stop(session.id);
+            yield* engine.launches.stop(session.id);
             expect(world.sessions.get(session.id)?.captureDrain).toBe(reason);
             expect(world.relaunches.has(session.id)).toBe(reason === "relaunch");
             expect(holderAgentLive(world, join.holder)).toBe(true);
@@ -982,7 +988,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 }
               };
               const tail = yield* join.armTail("sweep");
-              yield* refusingStop(engine.stop(session.id), join);
+              yield* refusingStop(engine.launches.stop(session.id), join);
               yield* tail;
               yield* settleWindow;
               state = {
@@ -1016,13 +1022,13 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
     await joinByAnotherPerson(
       (engine, world, join) =>
         Effect.gen(function* () {
-          const shell = yield* engine.openShell(join.joined);
+          const shell = yield* engine.terminals.openShell(join.joined);
           refusing = true;
-          yield* engine.stopShell(shell.id);
+          yield* engine.terminals.stopShell(shell.id);
           const refused = world.sessions.get(join.joined)?.summary ?? "";
-          yield* engine.renameShell(shell.id, "renamed");
+          yield* engine.terminals.renameShell(shell.id, "renamed");
           refusing = false;
-          yield* engine.stopShell(shell.id);
+          yield* engine.terminals.stopShell(shell.id);
           state = {
             refused: refused.includes("could not be stopped"),
             after: world.sessions.get(join.joined)?.summary ?? "",
@@ -1045,7 +1051,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         yield* joinByAnotherPersonEffect((engine, world, join) =>
           Effect.gen(function* () {
             world.members.delete("user-fixture");
-            expect(yield* engine.reconcileAccess()).toEqual({
+            expect(yield* engine.maintenance.reconcileAccess()).toEqual({
               stopped: 2,
               refused: 0,
               retired: ["workspace-1"],
@@ -1070,16 +1076,20 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         Effect.gen(function* () {
           const session = world.sessions.get(join.joined);
           if (session === undefined) throw new Error("missing joined session");
-          const sibling = yield* engine.provisionSessionIn(session.worktreeId, {
+          const sibling = yield* engine.sessionCreate.provisionSessionIn(session.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          yield* engine.launch(sibling.id, ["claude"]);
+          yield* engine.launches.launch(sibling.id, ["claude"]);
           const siblingPty = joinedAgentOf(world, sibling.id);
           defectivePty = joinedAgentOf(world, join.joined).ptyId;
           world.members.delete(MARIA);
-          expect(yield* engine.reconcileAccess()).toEqual({ stopped: 1, refused: 1, retired: [] });
+          expect(yield* engine.maintenance.reconcileAccess()).toEqual({
+            stopped: 1,
+            refused: 1,
+            retired: [],
+          });
           expect(join.closed.has(siblingPty.ptyId)).toBe(true);
           expect(join.closed.has(defectivePty)).toBe(false);
           expect(holderAgentLive(world, join.holder)).toBe(true);
@@ -1111,10 +1121,14 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           (world, _tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["claude"]);
-              shells.push(yield* engine.openShell(session.id), yield* engine.openShell(session.id));
+              yield* engine.launches.launch(session.id, ["claude"]);
+              shells.push(
+                yield* engine.terminals.openShell(session.id),
+                yield* engine.terminals.openShell(session.id),
+              );
               refusing = true;
-              for (const shell of shells) yield* refusingStop(engine.stopShell(shell.id), refusals);
+              for (const shell of shells)
+                yield* refusingStop(engine.terminals.stopShell(shell.id), refusals);
               const summary = world.sessions.get(session.id)?.summary ?? "";
               expect(summary).toContain(wordsOf(shells[0]));
               expect(summary).toContain(wordsOf(shells[1]));
@@ -1125,7 +1139,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           () => Effect.void,
           (world) =>
             Effect.gen(function* () {
-              yield* SessionEngine;
+              yield* engineServices;
               const first = shells[0];
               const second = shells[1];
               if (first?.sealantSessionId == null || second?.sealantSessionId == null)
@@ -1191,12 +1205,15 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           (_world, _tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["claude"]);
-              shells.push(yield* engine.openShell(session.id), yield* engine.openShell(session.id));
+              yield* engine.launches.launch(session.id, ["claude"]);
+              shells.push(
+                yield* engine.terminals.openShell(session.id),
+                yield* engine.terminals.openShell(session.id),
+              );
               refusing = true;
               const refused = shells[0];
               if (refused === undefined) throw new Error("missing shell");
-              yield* refusingStop(engine.stopShell(refused.id), refusals);
+              yield* refusingStop(engine.terminals.stopShell(refused.id), refusals);
               refusing = false;
             }),
           options,
@@ -1205,7 +1222,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           () => Effect.void,
           (world) =>
             Effect.gen(function* () {
-              yield* SessionEngine;
+              yield* engineServices;
               const refused = shells[0];
               const healthy = shells[1];
               if (refused?.sealantSessionId == null || healthy?.sealantSessionId == null)
@@ -1254,12 +1271,12 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
             const agent = joinedAgentOf(world, join.joined);
             world.members.delete("user-fixture");
             // Nothing new runs in it for anyone: the creator's identity is no longer lent.
-            const refused = yield* engine
+            const refused = yield* engine.terminals
               .openShell(join.joined)
               .pipe(
                 Effect.match({ onSuccess: () => "opened", onFailure: (error) => error.message }),
               );
-            const done = yield* engine.windDownPerson("user-fixture", ORGANIZATION);
+            const done = yield* engine.maintenance.windDownPerson("user-fixture", ORGANIZATION);
             yield* join.untilChanged(() => join.stopped.length > 0, "the retired executor's stop");
             const joined = world.sessions.get(join.joined);
             state = {
@@ -1294,7 +1311,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         world.members.delete(MARIA);
         const session = world.sessions.get(join.joined);
         if (session === undefined) throw new Error("no joined session");
-        holds = yield* engine.captureHolds(session.worktreeId);
+        holds = yield* engine.changes.captureHolds(session.worktreeId);
       }),
     );
     // The executor itself holds the worktree, seen as its creator sees it, not only the lease.

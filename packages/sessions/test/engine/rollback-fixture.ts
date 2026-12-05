@@ -35,7 +35,14 @@ import {
   SealantClient,
   SealantPlatformError,
 } from "@mend/sealant";
-import { SessionEngine, startFromBase } from "@mend/sessions";
+import {
+  startFromBase,
+  SessionCreateActions,
+  LaunchActions,
+  ChangeActions,
+  ServiceActions,
+  ConversationActions,
+} from "@mend/sessions";
 import { makeFsBlobStore, worktreePathOf } from "@mend/store";
 import { Sealant, type InteractiveSession } from "@sealant/sdk";
 import { Effect, Layer, Redacted, Schema } from "effect";
@@ -808,8 +815,12 @@ export const rollbackCases = (
               (w, directory) =>
                 Effect.gen(function* () {
                   const project = yield* setup(directory, w);
-                  const engine = yield* SessionEngine;
-                  const session = yield* engine.provision({
+                  const sessionCreateActions = yield* SessionCreateActions;
+                  const launchActions = yield* LaunchActions;
+                  const changeActions = yield* ChangeActions;
+                  const serviceActions = yield* ServiceActions;
+                  const conversationActions = yield* ConversationActions;
+                  const session = yield* sessionCreateActions.provision({
                     projectId: project.id,
                     harness,
                     label: null,
@@ -924,7 +935,7 @@ export const rollbackCases = (
                       session.id,
                       new Session({ ...beforeWake, sealantWorkspaceId: null, status: "completed" }),
                     );
-                    yield* engine.wakeWorkspace(session.id, { reason: "rollback" });
+                    yield* launchActions.wakeWorkspace(session.id, { reason: "rollback" });
                     yield* withDatabase(
                       Effect.gen(function* () {
                         const processes = yield* SessionProcessesRepo;
@@ -1026,7 +1037,7 @@ export const rollbackCases = (
                     w.executorLaunches.delete(session.id);
                     w.executorLaunches.set(holder.id, { workspaceId, launchId: "rollback-launch" });
                     const effectsBefore = scripts.length;
-                    const refused = yield* engine.rollbackSession(input).pipe(Effect.result);
+                    const refused = yield* changeActions.rollbackSession(input).pipe(Effect.result);
                     expect(refused).toMatchObject({ failure: { code: "login_required" } });
                     expect(opened).toBe(0);
                     expect(scripts).toHaveLength(effectsBefore);
@@ -1056,7 +1067,7 @@ export const rollbackCases = (
                       opened,
                       credentials: credentialPosts.length,
                     };
-                    const denied = yield* engine.rollbackSession(input).pipe(Effect.result);
+                    const denied = yield* changeActions.rollbackSession(input).pipe(Effect.result);
                     expect(denied).toMatchObject({ failure: { code: "login_required" } });
                     expect({
                       scripts: scripts.length,
@@ -1066,10 +1077,15 @@ export const rollbackCases = (
                     memory.leases.set(session.worktreeId, ownLease);
                   }
                   const service = ownService
-                    ? yield* engine.runService(session.id, ["sh", "-c", "sleep 600"], 5173, "web")
+                    ? yield* serviceActions.runService(
+                        session.id,
+                        ["sh", "-c", "sleep 600"],
+                        5173,
+                        "web",
+                      )
                     : null;
                   if (failSave) {
-                    const refused = yield* engine.rollbackSession(input);
+                    const refused = yield* changeActions.rollbackSession(input);
                     expect(refused.progress).toMatchObject({ kind: "failed", recoveryId: null });
                     const view = yield* Effect.promise(() =>
                       run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.read(session.id))),
@@ -1091,7 +1107,7 @@ export const rollbackCases = (
                     }
                     input = { ...input, commandId: `${input.commandId}-retry` };
                   }
-                  const result = yield* engine.rollbackSession(input);
+                  const result = yield* changeActions.rollbackSession(input);
                   expect(result.progress, JSON.stringify(result.progress)).toMatchObject({
                     kind: "complete",
                     result: {
@@ -1099,7 +1115,7 @@ export const rollbackCases = (
                       files: "restored",
                     },
                   });
-                  const replay = yield* engine.rollbackSession(input);
+                  const replay = yield* changeActions.rollbackSession(input);
                   expect(replay).toEqual(result);
                   if (service !== null) {
                     const attempts = yield* Effect.promise(() =>
@@ -1228,7 +1244,7 @@ export const rollbackCases = (
                       opened,
                       credentials: credentialPosts.length,
                     };
-                    const denied = yield* engine
+                    const denied = yield* conversationActions
                       .submitTurn(session.id, "must not dispatch", "user-fixture")
                       .pipe(Effect.result);
                     expect(denied).toMatchObject({ _tag: "Failure" });
@@ -1251,7 +1267,7 @@ export const rollbackCases = (
                     const original = fs.readFileSync(staged);
                     fs.writeFileSync(staged, "modified retained history\n");
                     const before = opened;
-                    const refused = yield* engine
+                    const refused = yield* launchActions
                       .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.result);
                     expect(refused).toMatchObject({ _tag: "Failure" });
@@ -1273,7 +1289,7 @@ export const rollbackCases = (
                     }),
                   );
                   const beforeNext = scripts.length;
-                  yield* engine.launchProtocol(
+                  yield* launchActions.launchProtocol(
                     session.id,
                     { mode: "protocol", model: "gpt-test", effort: "medium" },
                     "user-fixture",
@@ -1296,7 +1312,7 @@ export const rollbackCases = (
                         script.includes(rows.view.nativeBinding?.key ?? "missing-binding"),
                       ),
                   ).toBe(layout === "person");
-                  const next = yield* engine.submitTurn(
+                  const next = yield* conversationActions.submitTurn(
                     session.id,
                     "new words after Undo",
                     "user-fixture",
@@ -1341,7 +1357,7 @@ export const rollbackCases = (
                       }),
                     );
                     w.processes.delete("supporting-shell");
-                    const repeated = yield* engine.rollbackSession({
+                    const repeated = yield* changeActions.rollbackSession({
                       ...input,
                       commandId: `${input.commandId}-second`,
                       request: {
@@ -1373,7 +1389,7 @@ export const rollbackCases = (
                         }),
                       );
                       refuseNextPreparation = true;
-                      const interrupted = yield* engine.rollbackSession({
+                      const interrupted = yield* changeActions.rollbackSession({
                         ...input,
                         commandId: `${input.commandId}-recovery`,
                         request: {
@@ -1383,7 +1399,7 @@ export const rollbackCases = (
                       });
                       expect(interrupted.progress).toMatchObject({ kind: "recoveryRequired" });
                       confirmRecoveryStop = true;
-                      const recovered = yield* engine.recoverRollback({
+                      const recovered = yield* changeActions.recoverRollback({
                         actor: "user-fixture",
                         operationId: interrupted.id,
                         expectedProgressVersion: interrupted.version,
@@ -1433,7 +1449,7 @@ export const rollbackCases = (
                       new Session({ ...stoppedSession, status: "completed" }),
                     );
                     const openedBeforeMissing = opened;
-                    const denied = yield* engine
+                    const denied = yield* launchActions
                       .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.result);
                     expect(denied).toMatchObject({

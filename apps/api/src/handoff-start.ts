@@ -15,7 +15,7 @@ import {
   type Worktree,
   type WorktreeHandoff,
 } from "@mend/domain/workbench";
-import { SessionEngine, type LaunchSlot } from "@mend/sessions";
+import { type LaunchSlot, LaunchActions, SessionCreateActions } from "@mend/sessions";
 import {
   AgentBridge,
   DeploymentConfig,
@@ -96,7 +96,9 @@ const previousOf = (
 
 export const makeHandoffStart = Effect.gen(function* () {
   const access = yield* ProjectAccess;
-  const engine = yield* SessionEngine;
+  const { detach } = yield* LaunchActions;
+  const launchActions = yield* LaunchActions;
+  const sessionCreateActions = yield* SessionCreateActions;
   const budgets = yield* Budgets;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
@@ -214,8 +216,8 @@ export const makeHandoffStart = Effect.gen(function* () {
       take: (effect) => budgets.withLaunchSlot(userId, effect),
       refused: budgetMessage("accountLaunchesInFlight", budgets.limits.accountLaunchesInFlight),
     };
-    const fiber = yield* engine.detach(
-      engine.holdWorkspace(session.id, slot).pipe(
+    const fiber = yield* detach(
+      launchActions.holdWorkspace(session.id, slot).pipe(
         Effect.catch((error) =>
           Effect.logWarning("handoff: the hold failed").pipe(
             Effect.annotateLogs({
@@ -245,7 +247,7 @@ export const makeHandoffStart = Effect.gen(function* () {
       .at(-1);
     return (
       own ??
-      (yield* engine
+      (yield* sessionCreateActions
         .provisionSessionIn(worktree.id, {
           harness: query.harness,
           label: null,
@@ -313,7 +315,7 @@ export const makeHandoffStart = Effect.gen(function* () {
         return passed.has(candidate);
       });
       const previous = previousOf(rows, passed, userId, localBranch);
-      const outcome = yield* engine
+      const outcome = yield* sessionCreateActions
         .provision({
           projectId: project.id,
           harness: query.harness,
@@ -434,7 +436,7 @@ export const makeHandoffStart = Effect.gen(function* () {
     if (joined !== undefined) return yield* Deferred.await(joined);
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
-    yield* engine.detach(
+    yield* detach(
       budgets.withHandoffSlot(userId, receive(project, userId, query, bytes, snapshot)).pipe(
         Effect.flatMap((received) =>
           received === null
@@ -464,7 +466,8 @@ export const HandoffStartLive: Layer.Layer<
   | DeploymentConfig
   | MendKeys
   | ProjectAccess
-  | SessionEngine
+  | LaunchActions
+  | SessionCreateActions
   | SessionsRepo
   | SourcePolicy
   | Store

@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import type { SessionId } from "@mend/domain";
 import { type AgentTurn, composeLaunchArgv, Session, SessionProcess } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -75,8 +75,9 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -84,7 +85,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launchProtocol(
+            yield* launchActions.launchProtocol(
               session.id,
               { mode: "protocol", prompt: "say hi", permissionMode: "ask" },
               "user-fixture",
@@ -98,7 +99,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
             );
             turns.push(completedTurnOf(conversation));
             writeHomeTranscript(project.storePath, session.id, harness, providerSessionId);
-            yield* engine.switchMode(session.id, "pty", { mode: "pty" }, null);
+            yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, null);
             return liveAgent(world.processes.values(), "agent-pty");
           }),
         {
@@ -130,8 +131,9 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -139,7 +141,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(
+            yield* launchActions.launch(
               session.id,
               composeLaunchArgv(harness, { mode: "pty", permissionMode: "ask" }),
             );
@@ -150,7 +152,7 @@ describe("a mode switch keeps the session's permission mode and conversation (SL
               pty.id,
               new SessionProcess({ ...pty, providerSessionId: TERMINAL_CONVERSATION }),
             );
-            yield* engine.switchMode(session.id, "protocol", { mode: "protocol" }, null);
+            yield* launchActions.switchMode(session.id, "protocol", { mode: "protocol" }, null);
             return liveAgent(world.processes.values(), "agent-protocol");
           }),
         {
@@ -259,8 +261,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -268,7 +271,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(
+            yield* launchActions.launch(
               session.id,
               composeLaunchArgv(harness, { mode: "pty", permissionMode: "ask" }),
             );
@@ -284,7 +287,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
             );
             fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
             stopped(world, session.id);
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
             return liveAgent(world.processes.values(), "agent-pty");
           }),
         { sealantLayer: resumingLayer(created, spawned) },
@@ -305,8 +308,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -314,7 +318,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(
+          yield* launchActions.launch(
             session.id,
             composeLaunchArgv("claude", { mode: "pty", permissionMode: "ask" }),
           );
@@ -331,7 +335,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
           fs.writeFileSync(path.join(stateDir, "transcript.native"), claudeTranscript);
           fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
           stopped(world, session.id);
-          yield* engine.resumeSession(session.id, "codex");
+          yield* launchActions.resumeSession(session.id, "codex");
           return liveAgent(world.processes.values(), "agent-pty");
         }),
       { sealantLayer: resumingLayer(created, spawned) },
@@ -350,8 +354,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -359,7 +364,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(
+          yield* launchActions.launch(
             session.id,
             composeLaunchArgv("claude", { mode: "pty", permissionMode: "ask" }),
           );
@@ -376,7 +381,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
           fs.writeFileSync(path.join(stateDir, "transcript.native"), claudeTranscript);
           fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
           stopped(world, session.id);
-          yield* engine.resumeSession(session.id, "opencode");
+          yield* launchActions.resumeSession(session.id, "opencode");
           return {
             process: liveAgent(world.processes.values(), "agent-pty"),
             opencode: observeOpencodePrompt(spawned.at(-1) ?? [], tmp),
@@ -403,8 +408,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -412,7 +418,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, composeLaunchArgv(harness, { mode: "pty" }));
+            yield* launchActions.launch(session.id, composeLaunchArgv(harness, { mode: "pty" }));
             const stateDir = sessionStatePathOf(project.storePath, session.id);
             fs.mkdirSync(stateDir, { recursive: true });
             fs.writeFileSync(
@@ -425,13 +431,13 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
             );
             fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
             stopped(world, session.id);
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
             expect(ranFrom(spawned, harness)).toContain(BYPASS_FLAGS[harness === "claude" ? 0 : 1]);
-            yield* engine.switchMode(session.id, "protocol", { mode: "protocol" }, null);
+            yield* launchActions.switchMode(session.id, "protocol", { mode: "protocol" }, null);
             const conversation = liveAgent(world.processes.values(), "agent-protocol");
             expect(conversation?.protocolOptions?.permissionMode).toBe("bypass");
             turnCompleted(world, turns, project.storePath, session.id, harness, RESUMED);
-            yield* engine.switchMode(session.id, "pty", { mode: "pty" }, null);
+            yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, null);
             expect(liveAgent(world.processes.values(), "agent-pty")).toBeDefined();
             expect(ranFrom(spawned, harness)).toContain(BYPASS_FLAGS[harness === "claude" ? 0 : 1]);
           }),
@@ -457,8 +463,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -466,7 +473,7 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(
+            yield* launchActions.launch(
               session.id,
               composeLaunchArgv(harness, { mode: "pty", permissionMode: "ask" }),
             );
@@ -481,9 +488,9 @@ describe("a Resume keeps the session's permission mode (SLNT-147)", () => {
               }),
             );
             for (let round = 0; round < 2; round += 1) {
-              yield* engine.switchMode(session.id, "protocol", { mode: "protocol" }, null);
+              yield* launchActions.switchMode(session.id, "protocol", { mode: "protocol" }, null);
               turnCompleted(world, turns, project.storePath, session.id, harness, RESUMED);
-              yield* engine.switchMode(session.id, "pty", { mode: "pty" }, null);
+              yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, null);
               const ran = ranFrom(spawned, harness);
               for (const flag of BYPASS_FLAGS) expect(ran).not.toContain(flag);
               expect(ran.join(" ")).toContain(askFlags(harness).join(" "));
@@ -518,8 +525,9 @@ describe("a mode switch to the terminal takes the permission mode it names (SLNT
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -527,7 +535,7 @@ describe("a mode switch to the terminal takes the permission mode it names (SLNT
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launchProtocol(
+            yield* launchActions.launchProtocol(
               session.id,
               { mode: "protocol", prompt: "say hi", permissionMode: ran },
               "user-fixture",
@@ -539,7 +547,7 @@ describe("a mode switch to the terminal takes the permission mode it names (SLNT
               new SessionProcess({ ...conversation, providerSessionId }),
             );
             turnCompleted(world, turns, project.storePath, session.id, "claude", providerSessionId);
-            yield* engine.switchMode(
+            yield* launchActions.switchMode(
               session.id,
               "pty",
               { mode: "pty", permissionMode: requested },
@@ -580,8 +588,9 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -589,7 +598,7 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, [harness, ...permission]);
+            yield* launchActions.launch(session.id, [harness, ...permission]);
             const stateDir = sessionStatePathOf(project.storePath, session.id);
             fs.mkdirSync(stateDir, { recursive: true });
             fs.writeFileSync(
@@ -598,7 +607,7 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
             );
             fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
             stopped(world, session.id);
-            yield* engine.resumeSession(session.id, null);
+            yield* launchActions.resumeSession(session.id, null);
           }),
         { sealantLayer: resumingLayer(created, spawned) },
       );
@@ -618,8 +627,9 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -627,7 +637,7 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude", "--permission-mode", "plan"]);
+          yield* launchActions.launch(session.id, ["claude", "--permission-mode", "plan"]);
           const stateDir = sessionStatePathOf(project.storePath, session.id);
           fs.mkdirSync(stateDir, { recursive: true });
           fs.writeFileSync(
@@ -641,7 +651,7 @@ describe("a Resume on the same harness keeps the permission the terminal ran wit
           fs.writeFileSync(path.join(stateDir, "transcript.native"), claudeTranscript);
           fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
           stopped(world, session.id);
-          yield* engine.resumeSession(session.id, "codex");
+          yield* launchActions.resumeSession(session.id, "codex");
         }),
       { sealantLayer: resumingLayer(created, spawned) },
     );

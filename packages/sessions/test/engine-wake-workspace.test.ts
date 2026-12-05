@@ -1,6 +1,6 @@
 import { isWakeShell, protocolIdleReading, protocolIdleStopDue } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Schedule } from "effect";
 import { expect, it } from "vitest";
@@ -16,8 +16,9 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -25,8 +26,8 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        yield* engine.wakeWorkspace(session.id, { reason: "screen" });
-        yield* engine.stop(session.id);
+        yield* launchActions.wakeWorkspace(session.id, { reason: "screen" });
+        yield* launchActions.stop(session.id);
         yield* Effect.sync(() => world.sessions.get(session.id)?.status).pipe(
           Effect.repeat({
             until: (status) => status === "stopped" || status === "completed",
@@ -41,7 +42,7 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
           Effect.provide(platform),
         );
         expect(yield* statusOf).toBe("stopped");
-        const woken = yield* engine.wakeWorkspace(session.id, { reason: "screen" });
+        const woken = yield* launchActions.wakeWorkspace(session.id, { reason: "screen" });
         const rows = [...world.processes.values()].filter((row) => row.sessionId === session.id);
         const live = rows.filter((row) => row.exitedAt === null);
         expect(live).toHaveLength(1);
@@ -60,7 +61,7 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
         expect(reading.kind).toBe("idle");
         if (reading.kind !== "idle") return yield* Effect.die("wake shell held the workspace");
         expect(protocolIdleStopDue(reading, reading.since.getTime() + 15 * 60_000, 15)).toBe(true);
-        yield* engine.stop(session.id, "idle · stopped after 15 min · reply to resume");
+        yield* launchActions.stop(session.id, "idle · stopped after 15 min · reply to resume");
         yield* Effect.sync(() => world.sessions.get(session.id)?.status).pipe(
           Effect.repeat({
             until: (status) => status === "stopped" || status === "completed",
@@ -99,8 +100,9 @@ it("refuses a concurrent screen wake with session_starting", async () => {
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -109,10 +111,12 @@ it("refuses a concurrent screen wake with session_starting", async () => {
           start: { kind: "base", base: null },
         });
         const first = yield* Effect.forkChild(
-          engine.wakeWorkspace(session.id, { reason: "screen" }),
+          launchActions.wakeWorkspace(session.id, { reason: "screen" }),
         );
         yield* Deferred.await(opening);
-        const refused = yield* Effect.flip(engine.wakeWorkspace(session.id, { reason: "screen" }));
+        const refused = yield* Effect.flip(
+          launchActions.wakeWorkspace(session.id, { reason: "screen" }),
+        );
         expect(refused).toMatchObject({ _tag: "SessionBusyError", reason: "launch-under-way" });
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(first);

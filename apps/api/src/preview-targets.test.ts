@@ -2,7 +2,12 @@ import { PreviewsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { PreviewId, SessionProcessId } from "@mend/domain";
 import { PreviewStartRefusal, type PreviewStartRequest } from "@mend/domain/workbench";
-import { PreviewStartRefused, ResourceRuntimeNone, SessionEngine } from "@mend/sessions";
+import {
+  PreviewStartRefused,
+  ResourceRuntimeNone,
+  LaunchActions,
+  ServiceActions,
+} from "@mend/sessions";
 import { Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -35,10 +40,14 @@ const run = <A, E>(
 ) => {
   const repos = previewReposLayer(seeded().url);
   // `Layer.mock` needs every plain-function member; the gateway calls only the start.
-  const engine = Layer.mock(SessionEngine, {
-    ensurePreviewRunning: start,
-    launchUnderWay: () => false,
-  });
+  const engine = Layer.mergeAll(
+    Layer.mock(ServiceActions, {
+      ensurePreviewRunning: start,
+    }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+  );
   return Effect.runPromise(
     effect.pipe(
       Effect.provide(

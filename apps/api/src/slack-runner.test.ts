@@ -71,14 +71,16 @@ import {
 import { SlackReports } from "@mend/jobs";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
 import { currentSealantRequestPriority, SealantClients, SealantPrincipal } from "@mend/sealant";
-import { ResourceStatusReadsNone } from "@mend/sessions";
 import {
+  ResourceStatusReadsNone,
   ProtocolHostNotLiveError,
-  SessionEngine,
   SessionNotLiveError,
   SessionTurnRefusedError,
   storePastedImage,
+  ConversationActions,
+  LaunchActions,
 } from "@mend/sessions";
+import { type EngineServices } from "@mend/sessions/testing";
 import {
   channelDefaultActionId,
   channelSettingsBlockId,
@@ -248,7 +250,7 @@ const account = (
 interface WorldOptions {
   readonly submitRefused?: SessionTurnRefusedError;
   /** What the engine does with a turn once it is noted; a queued turn unless said. */
-  readonly submitTurn?: SessionEngine["Service"]["submitTurn"];
+  readonly submitTurn?: EngineServices["conversation"]["submitTurn"];
   /** Collects every log line, as JSON. */
   readonly logs?: string[];
   readonly steeringRefused?: string;
@@ -778,60 +780,62 @@ const world = (options: WorldOptions = {}) => {
       record: (event) =>
         note(`controls.record:${event.sessionId}:${event.kind}:${event.actorUserId}`),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      // Co-located: into the session's harness home under the store, as the engine writes it.
-      storePastedImage: (sessionId, bytes, sender) =>
-        Effect.gen(function* () {
-          pastedAs.push(`${sessionId}:${sender}`);
-          if (options.imagesNotLive === true) {
-            return yield* new SessionNotLiveError({ sessionId });
-          }
-          const session =
-            sessionsCreated.get(sessionId) ??
-            (earlierSession !== null && sessionId === EARLIER ? earlierSession : null);
-          if (session === null || storeRoot === undefined) {
-            return yield* new SessionNotFoundError({ sessionId });
-          }
-          return yield* storePastedImage(
-            harnessHomePathOf(path.join(storeRoot, session.projectId), sessionId),
-            bytes,
-          );
-        }),
-      // The sender's own login, as a person-layout worktree asks for it (docs/adr/0016).
-      steeringRefusal: (session, sender) =>
-        Effect.sync(() => {
-          steeringChecks.push({ sessionId: session.id, sender });
-          return options.steeringRefused ?? null;
-        }),
-      stopSession: (sessionId) =>
-        note(`engine.stopSession:${sessionId}`).pipe(
-          Effect.andThen(
-            options.stopFails === true
-              ? Effect.fail(new SessionNotFoundError({ sessionId }))
-              : Effect.succeed({ workspace: "none", runningSessions: [], services: [] } as const),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+        stopSession: (sessionId) =>
+          note(`engine.stopSession:${sessionId}`).pipe(
+            Effect.andThen(
+              options.stopFails === true
+                ? Effect.fail(new SessionNotFoundError({ sessionId }))
+                : Effect.succeed({ workspace: "none", runningSessions: [], services: [] } as const),
+            ),
           ),
-        ),
-      submitTurn: (sessionId, input, author) =>
-        Effect.gen(function* () {
-          yield* note(`engine.submitTurn:${sessionId}:${author}:${input}`);
-          if (options.submitTurn !== undefined) {
-            return yield* options.submitTurn(sessionId, input, author);
-          }
-          if (options.submitRefused !== undefined) return yield* options.submitRefused;
-          if (earlier?.live === false)
-            return yield* new ProtocolHostNotLiveError({ processId: sessionId });
-          return agentTurn(sessionId, "queued", 2);
-        }),
-      respondRequest: (requestId, response, decidedBy) =>
-        note(
-          `engine.respondRequest:${requestId}:${decidedBy}:${JSON.stringify("answers" in response ? response.answers : response.decision)}`,
-        ).pipe(
-          Effect.andThen(
-            question === null ? Effect.die("no question in this test") : Effect.succeed(question),
+      }),
+      Layer.mock(ConversationActions, {
+        storePastedImage: (sessionId, bytes, sender) =>
+          Effect.gen(function* () {
+            pastedAs.push(`${sessionId}:${sender}`);
+            if (options.imagesNotLive === true) {
+              return yield* new SessionNotLiveError({ sessionId });
+            }
+            const session =
+              sessionsCreated.get(sessionId) ??
+              (earlierSession !== null && sessionId === EARLIER ? earlierSession : null);
+            if (session === null || storeRoot === undefined) {
+              return yield* new SessionNotFoundError({ sessionId });
+            }
+            return yield* storePastedImage(
+              harnessHomePathOf(path.join(storeRoot, session.projectId), sessionId),
+              bytes,
+            );
+          }),
+        submitTurn: (sessionId, input, author) =>
+          Effect.gen(function* () {
+            yield* note(`engine.submitTurn:${sessionId}:${author}:${input}`);
+            if (options.submitTurn !== undefined) {
+              return yield* options.submitTurn(sessionId, input, author);
+            }
+            if (options.submitRefused !== undefined) return yield* options.submitRefused;
+            if (earlier?.live === false)
+              return yield* new ProtocolHostNotLiveError({ processId: sessionId });
+            return agentTurn(sessionId, "queued", 2);
+          }),
+        respondRequest: (requestId, response, decidedBy) =>
+          note(
+            `engine.respondRequest:${requestId}:${decidedBy}:${JSON.stringify("answers" in response ? response.answers : response.decision)}`,
+          ).pipe(
+            Effect.andThen(
+              question === null ? Effect.die("no question in this test") : Effect.succeed(question),
+            ),
           ),
-        ),
-    }),
+        steeringRefusal: (session, sender) =>
+          Effect.sync(() => {
+            steeringChecks.push({ sessionId: session.id, sender });
+            return options.steeringRefused ?? null;
+          }),
+      }),
+    ),
     Layer.mock(Store, {
       listTopLevel: (dir) =>
         dir.endsWith(billing.id)

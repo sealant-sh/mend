@@ -15,7 +15,7 @@ import {
   type SkillOwner,
 } from "@mend/db";
 import type { ProjectId, SkillId } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
+import { MaintenanceActions } from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -44,10 +44,10 @@ const rejected = (
 /** New sessions read skills at provision, so pooled skeletons rebake on a library change. */
 const rewarmForOwner = (owner: SkillOwner) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const maintenanceActions = yield* MaintenanceActions;
     const projects = yield* ProjectsRepo;
     if (owner.scope === "project") {
-      yield* engine.reconcileHotSessions(owner.projectId);
+      yield* maintenanceActions.reconcileHotSessions(owner.projectId);
       return;
     }
     // A user's library feeds sessions in their own organization only.
@@ -56,7 +56,7 @@ const rewarmForOwner = (owner: SkillOwner) =>
     const all = yield* projects.listForOrganization(viewer.organizationId);
     yield* Effect.forEach(
       all.filter((project) => project.hotSessions > 0),
-      (project) => engine.reconcileHotSessions(project.id),
+      (project) => maintenanceActions.reconcileHotSessions(project.id),
     );
   });
 

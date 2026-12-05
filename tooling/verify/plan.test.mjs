@@ -84,9 +84,9 @@ test("product source owes a judgement, a run and screenshots; its tests and docs
 });
 
 test("code a model covers owes that model, and gated suites name their gate", () => {
-  const formal = formalObligations(root, ["packages/sessions/src/engine/hot-pool.ts"]).find(
-    (obligation) => obligation.kind === "formal",
-  );
+  const formal = formalObligations(root, [
+    "packages/sessions/src/engine/hot-pool/hot-session-claims.ts",
+  ]).find((obligation) => obligation.kind === "formal");
   assert.equal(formal?.model, "standby-discard");
   const gated = matchObligations(map, ["apps/cli/src/server-docker-volumes.ts"]).find(
     (obligation) => obligation.gate !== undefined,

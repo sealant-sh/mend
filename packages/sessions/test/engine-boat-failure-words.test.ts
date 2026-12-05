@@ -77,7 +77,7 @@ describe("a Boat launch Boat refused, in the table's words for the key that deci
           (world, tmp) =>
             Effect.gen(function* () {
               const { engine, session } = yield* launchOnce(world, tmp);
-              const error = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              const error = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               if (error._tag !== "SealantPlatformError")
                 throw new Error("launch lost its platform failure");
               const failure = error.boat;

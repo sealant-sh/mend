@@ -9,12 +9,18 @@ import {
   previewStartId,
   serviceStartCorrelation,
 } from "@mend/domain/workbench";
-import { ResourceRuntimeNone } from "@mend/sessions";
 import {
+  ResourceRuntimeNone,
   type PreviewStartDeclined,
   PreviewStartRefused,
-  SessionEngine,
   WorkspaceCaller,
+  LaunchActions,
+  ServiceActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, Scope } from "effect";
 import { SqlClient } from "effect/sql";
@@ -198,10 +204,19 @@ export const acceptanceGateway = (
             lendingToEveryone,
             forwards.layer,
             Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-            Layer.mock(SessionEngine, {
-              ensurePreviewRunning: startFor,
-              launchUnderWay: () => false,
-            }),
+            Layer.mergeAll(
+              Layer.mock(ServiceActions, {
+                ensurePreviewRunning: startFor,
+              }),
+              Layer.mock(LaunchActions, {
+                launchUnderWay: () => false,
+              }),
+              Layer.mock(SessionCreateActions, {}),
+              Layer.mock(ConversationActions, {}),
+              Layer.mock(ChangeActions, {}),
+              Layer.mock(TerminalActions, {}),
+              Layer.mock(MaintenanceActions, {}),
+            ),
           ),
         ),
         Layer.provide(Layer.succeedContext(repos)),

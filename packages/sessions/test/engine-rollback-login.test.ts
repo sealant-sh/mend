@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 
 import { CheckpointId } from "@mend/domain";
 import { TurnBoundaryId } from "@mend/domain/workbench";
-import { SessionEngine, startFromBase } from "@mend/sessions";
+import { startFromBase, SessionCreateActions, ChangeActions } from "@mend/sessions";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 
@@ -18,8 +18,9 @@ it("refuses a fresh rollback before admission when the asker's provider login is
       (world, directory) =>
         Effect.gen(function* () {
           const project = yield* setup(directory, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const changeActions = yield* ChangeActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -27,7 +28,7 @@ it("refuses a fresh rollback before admission when the asker's provider login is
             start: startFromBase(null),
             ownerUserId: "user-fixture",
           });
-          const result = yield* engine
+          const result = yield* changeActions
             .rollbackSession({
               actor: "user-fixture",
               commandId: "fresh-rollback",

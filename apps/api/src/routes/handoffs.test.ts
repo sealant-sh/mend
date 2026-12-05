@@ -15,7 +15,8 @@ import {
   type WorktreeHandoff,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import { HandoffReplayedError, type SessionEngine, WorktreeNameTakenError } from "@mend/sessions";
+import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
+import { type EngineServices } from "@mend/sessions/testing";
 import { skippedFreshen, Store, StoreConfig } from "@mend/store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";
@@ -92,7 +93,7 @@ const worldWith = async (
 ) => {
   let count = 0;
   const checkpoints = new Set<string>();
-  const provision: SessionEngine["Service"]["provision"] = (input) =>
+  const provision: EngineServices["sessionCreate"]["provision"] = (input) =>
     Effect.gen(function* () {
       count += 1;
       const worktreeId = WorktreeId.make(`worktree-handoff-${count}`);

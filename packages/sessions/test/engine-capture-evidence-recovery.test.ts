@@ -4,14 +4,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { SessionId } from "@mend/domain";
-import { Project, Session, executorEndOf } from "@mend/domain/workbench";
-import { type HostUserNamespaces, hostUserNamespacesRefusal } from "@mend/domain/workbench";
-import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
 import {
-  type CaptureCompletionSeal,
-  SessionEngine,
-  WorkspaceHostUserNamespaces,
-} from "@mend/sessions";
+  Project,
+  Session,
+  executorEndOf,
+  type HostUserNamespaces,
+  hostUserNamespacesRefusal,
+} from "@mend/domain/workbench";
+import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
+import { type CaptureCompletionSeal, WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { captureKeys, SHALLOW_REPOSITORY_REASON } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
@@ -29,6 +30,7 @@ import {
   shipHarnessCapture,
 } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   captureAnswer,
   drawnLine,
@@ -66,7 +68,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -87,7 +89,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
                   headN: built.manifest.n - 1,
                 },
               });
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.capturePending === 1,
                 "owner pending status persisted",
@@ -188,7 +190,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -201,7 +203,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
               );
               // No origin: an older daemon's answer.
               sample = flushReport(1, 0, { epoch });
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.capturePending === 1,
                 "owner pending status persisted",
@@ -348,7 +350,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
               Effect.gen(function* () {
                 const { engine, session } = yield* provisionIn(project);
                 sessionId = session.id;
-                yield* engine.launch(session.id, ["codex"]);
+                yield* engine.launches.launch(session.id, ["codex"]);
                 const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
                 const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
                 const built = yield* shipHarnessCapture(
@@ -384,7 +386,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
                   },
                 });
                 unsavedEvidenceWriteFailure.enabled = true;
-                yield* engine.refreshCaptureStatus(session.id);
+                yield* engine.changes.refreshCaptureStatus(session.id);
                 // The answer's publication fails: its fence stays, marked unpublished.
                 yield* clock.untilChanged(
                   () => [...world.evidenceFences.values()].some((fence) => fence.unpublished),
@@ -418,7 +420,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
             () => Effect.void,
             (world) =>
               Effect.gen(function* () {
-                yield* SessionEngine;
+                yield* engineServices;
                 yield* clock.untilChanged(
                   () => sessionId !== undefined && world.sessions.get(sessionId)?.settledAt != null,
                   "the restarted engine settles the ended executor",
@@ -521,7 +523,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
               sessionId = session.id;
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -556,7 +558,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "review 8 #4").pipe(Effect.exit);
+              yield* engine.changes.flushCaptures(session.id, "review 8 #4").pipe(Effect.exit);
               // The answer is published, then its log fails: both are signalled.
               yield* clock.untilChanged(
                 () =>
@@ -593,7 +595,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
           () => Effect.void,
           (world) =>
             Effect.gen(function* () {
-              yield* SessionEngine;
+              yield* engineServices;
               yield* clock.untilChanged(
                 () => sessionId !== undefined && world.sessions.get(sessionId)?.settledAt != null,
                 "the restarted engine settles the ended executor",
@@ -635,7 +637,7 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -671,7 +673,7 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "recovery boot's failure");
+              yield* engine.changes.flushCaptures(session.id, "recovery boot's failure");
               sample = Object.assign(flushReport(0, 1, { epoch }), {
                 complete: false,
                 incompleteReason: "in-progress",
@@ -684,10 +686,10 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "delayed pre-seal answer");
+              yield* engine.changes.flushCaptures(session.id, "delayed pre-seal answer");
               // Every later answer is lost: only what is kept decides.
               sample = null;
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               // The drain either reads not saved, or (the defect) attests the old seal and stops.
               yield* clock.untilChanged(
                 () =>
@@ -771,8 +773,8 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               // Every flush reads work pending: the drain stalls out `stallSeconds` after it
               // began and keeps the workspace.
               yield* Deferred.await(flushAsked);
@@ -786,7 +788,7 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
               // The discard's own Stop marks a checkpoint, and the harvest the Stop put off takes
               // another: each waits `CHECKPOINT_WAIT` for the executor's capture to register.
               const refusing = yield* Effect.forkChild(
-                engine.discardUnsavedAndStop(session.id).pipe(Effect.flip),
+                engine.launches.discardUnsavedAndStop(session.id).pipe(Effect.flip),
               );
               yield* clock.expireCheckpointWait;
               yield* clock.expireCheckpointWait;
@@ -815,7 +817,9 @@ describe("SessionEngine ninth review (2026-09-28)", () => {
               platformKeeps = false;
               // The second discard's Stop marks its checkpoint too; the platform then ends the
               // workspace on the first look.
-              const discarding = yield* Effect.forkChild(engine.discardUnsavedAndStop(session.id));
+              const discarding = yield* Effect.forkChild(
+                engine.launches.discardUnsavedAndStop(session.id),
+              );
               yield* clock.expireCheckpointWait;
               yield* Fiber.join(discarding);
               expect(stops).toEqual(["discard", "discard"]);
@@ -874,7 +878,7 @@ describe("review 10 #7 a direct complete answer", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -910,7 +914,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "recovery boot's failure");
+              yield* engine.changes.flushCaptures(session.id, "recovery boot's failure");
               sample = Object.assign(flushReport(0, 1, { epoch }), {
                 complete: false,
                 incompleteReason: "in-progress",
@@ -923,7 +927,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "delayed pre-seal answer");
+              yield* engine.changes.flushCaptures(session.id, "delayed pre-seal answer");
               // The drain's FINAL is answered by a delayed complete from the old boot.
               sample = Object.assign(flushReport(0, 1, { epoch }), {
                 complete: true,
@@ -937,7 +941,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () =>
                   world.sessions.get(session.id)?.captureNotSavedAt != null ||
@@ -1037,7 +1041,7 @@ describe("review 10 #7 a direct complete answer", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const launch = world.executorLaunches.get(session.id)?.launchId ?? "";
               const built = yield* shipHarnessCapture(
@@ -1073,7 +1077,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "recovery boot's failure");
+              yield* engine.changes.flushCaptures(session.id, "recovery boot's failure");
               sample = Object.assign(flushReport(0, 1, { epoch }), {
                 complete: false,
                 incompleteReason: "in-progress",
@@ -1086,7 +1090,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.flushCaptures(session.id, "delayed pre-seal answer");
+              yield* engine.changes.flushCaptures(session.id, "delayed pre-seal answer");
               // The drain's FINAL is answered by a delayed complete from the old boot.
               sample = Object.assign(flushReport(0, 1, { epoch }), {
                 complete: true,
@@ -1100,7 +1104,7 @@ describe("review 10 #7 a direct complete answer", () => {
                   headN: built.manifest.n,
                 },
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () =>
                   world.sessions.get(session.id)?.captureNotSavedAt != null ||
@@ -1198,7 +1202,7 @@ it(
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           const launch = world.executorLaunches.get(session.id)?.launchId;
           if (launch === undefined) throw new Error("missing launch");
           const api = servedSocketApis.get(session.id)?.captureAs?.(launch);
@@ -1251,8 +1255,8 @@ it("refuses to start a session on a SHA-256 project with the reason", async () =
       );
       execFileSync("git", ["clone", "-q", "--bare", work, sha256]);
       world.projects.set(project.id, new Project({ ...project, storePath: sha256 }));
-      const engine = yield* SessionEngine;
-      const refused = yield* engine
+      const engine = yield* engineServices;
+      const refused = yield* engine.sessionCreate
         .provision({
           projectId: project.id,
           harness: "codex",
@@ -1295,8 +1299,8 @@ it("refuses to start a session on a shallow project with the reason", async () =
       // As an adoption before the refusal stored it: history stops at the newest commit.
       execFileSync("git", ["clone", "-q", "--bare", "--depth", "1", `file://${work}`, shallow]);
       world.projects.set(project.id, new Project({ ...project, storePath: shallow }));
-      const engine = yield* SessionEngine;
-      const refused = yield* engine
+      const engine = yield* engineServices;
+      const refused = yield* engine.sessionCreate
         .provision({
           projectId: project.id,
           harness: "codex",
@@ -1332,12 +1336,12 @@ it.effect(
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             expect(world.sessions.get(session.id)?.status).toBe("running");
             killed = true;
             const afterExpiry = Date.now() + 1_000_000;
             memory.clock.now = () => afterExpiry;
-            yield* engine.reapCaptureLeases();
+            yield* engine.maintenance.reapCaptureLeases();
             // The reaper's stop is answered `kept`: the session reads retained from that answer,
             // with no wait on the executor's end.
             yield* clock.untilChanged(
@@ -1387,7 +1391,7 @@ it("a launch on a host that refuses user namespaces fails before any workspace i
     (world, tmp) =>
       Effect.gen(function* () {
         const { engine, session } = yield* launchOnce(world, tmp);
-        const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+        const refused = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
         expect(refused).toMatchObject({
           _tag: "LaunchRefusedError",
           reason: "host-user-namespaces",
@@ -1400,7 +1404,7 @@ it("a launch on a host that refuses user namespaces fails before any workspace i
 
         // The operator applies the setting: no restart, the next launch reads the host again.
         observed = { allowed: true };
-        yield* engine.launch(session.id, ["codex"]);
+        yield* engine.launches.launch(session.id, ["codex"]);
         expect(created).toHaveLength(1);
         expect(world.sessions.get(session.id)?.status).toBe("running");
         expect(reads).toBe(2);
@@ -1440,7 +1444,7 @@ it.each([
           session.id,
           new Session({ ...current, status: "stopped", settledAt: new Date(), summary }),
         );
-        yield* engine.launch(session.id, ["codex"]);
+        yield* engine.launches.launch(session.id, ["codex"]);
         const after = world.sessions.get(session.id);
         expect(after?.status).toBe("running");
         expect(drawnLine(after?.summary)).toBeNull();
@@ -1464,9 +1468,9 @@ it.effect(
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             // A Service's open forward retains the workspace across the agent's end.
-            const service = yield* engine.addService(session.id, 5432, "db");
+            const service = yield* engine.services.addService(session.id, 5432, "db");
             const agent = [...world.processes.values()].find(
               (p) => p.sessionId === session.id && p.kind === "agent-pty",
             );
@@ -1492,7 +1496,7 @@ it.effect(
             expect(world.services.get(service.service.id)?.currentForwardId).not.toBeNull();
             // The connection recovers and the resume opens a new process in the retained workspace.
             answering = true;
-            const resumed = yield* engine.resumeSession(session.id, "shell");
+            const resumed = yield* engine.launches.resumeSession(session.id, "shell");
             yield* TestClock.adjust(Duration.millis(150));
             expect(created).toHaveLength(1);
             expect(stopped).toEqual([]);

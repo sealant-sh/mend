@@ -31,7 +31,7 @@ import {
   isTextConversationFile,
   type Project,
 } from "@mend/domain/workbench";
-import { backfillFromNative, SessionEngine } from "@mend/sessions";
+import { backfillFromNative, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { Deferred, Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
@@ -264,7 +264,8 @@ export class ConversationImport extends Context.Service<
 
 export const makeConversationImport = Effect.gen(function* () {
   const access = yield* ProjectAccess;
-  const engine = yield* SessionEngine;
+  const sessionCreateActions = yield* SessionCreateActions;
+  const { detach } = yield* LaunchActions;
   const budgets = yield* Budgets;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
@@ -366,7 +367,7 @@ export const makeConversationImport = Effect.gen(function* () {
       Effect.provideService(Budgets, budgets),
       Effect.provideService(SessionsRepo, sessions),
     );
-    return yield* engine
+    return yield* sessionCreateActions
       .provisionSessionIn(worktreeId, {
         harness: header.harness,
         label: header.title ?? null,
@@ -484,7 +485,7 @@ export const makeConversationImport = Effect.gen(function* () {
     }
     const deferred = Deferred.makeUnsafe<ConversationImported, ImportError>();
     inFlight.set(key, deferred);
-    yield* engine.detach(
+    yield* detach(
       budgets.withHandoffSlot(userId, land(project, userId, target, checked)).pipe(
         Effect.flatMap((landed) =>
           landed === null
@@ -514,7 +515,8 @@ export const ConversationImportLive: Layer.Layer<
   | RemovalFencesRepo
   | ImportedConversationsRepo
   | ProjectAccess
-  | SessionEngine
+  | SessionCreateActions
+  | LaunchActions
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo

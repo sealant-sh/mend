@@ -30,7 +30,8 @@ import {
   ScreensLive,
   ScreenWorkerModule,
   ScreenWorkersLive,
-  SessionEngine,
+  ChangeActions,
+  LaunchActions,
 } from "@mend/sessions";
 import {
   dockerReady,
@@ -182,13 +183,17 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
           }),
           Layer.mock(WorktreeChangesRepo, { bySession: () => Effect.succeed(change) }),
           Layer.mock(AgentConversationRepo, { listTurns: () => Effect.succeed([]) }),
-          Layer.mock(SessionEngine, {
-            launchUnderWay: () => false,
-            checkpointNow: () =>
-              Effect.fail(
-                new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "no git fixture" }),
-              ),
-          }),
+          Layer.mergeAll(
+            Layer.mock(LaunchActions, {
+              launchUnderWay: () => false,
+            }),
+            Layer.mock(ChangeActions, {
+              checkpointNow: () =>
+                Effect.fail(
+                  new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "no git fixture" }),
+                ),
+            }),
+          ),
         ),
       ),
     );

@@ -15,7 +15,7 @@ import {
   SealantPrincipal,
   currentSealantRequestPriority,
 } from "@mend/sealant";
-import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import { WorkspaceCaller, LaunchActions, TerminalActions } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
 import {
   type Cause,
@@ -252,16 +252,19 @@ const startServer = async (
           audits.push(event);
         }),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      // The owner's terminal on a terminal agent (SLNT-1235): counted while the socket is open.
-      terminalClient: () => Effect.void,
-      personTyped: (processId) =>
-        Effect.sync(() => {
-          typed.push(processId);
-          return clears;
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(TerminalActions, {
+        terminalClient: () => Effect.void,
+        personTyped: (processId) =>
+          Effect.sync(() => {
+            typed.push(processId);
+            return clears;
+          }),
+      }),
+    ),
   );
   const authorization = SessionSteeringLive.pipe(
     Layer.provideMerge(ProjectAccessLive),

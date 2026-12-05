@@ -1,7 +1,7 @@
 import { SessionId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
@@ -11,6 +11,7 @@ import type {
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
 
+import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer, memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock } from "./engine/clock-fixture.ts";
@@ -46,8 +47,10 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const first = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const first = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -56,20 +59,24 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
             start: { kind: "base", base: null },
           });
           via = first.id;
-          yield* engine.launch(first.id, ["codex"]);
-          yield* engine.openShell(first.id);
+          yield* launchActions.launch(first.id, ["codex"]);
+          yield* terminalActions.openShell(first.id);
           // The holder's own delivery, through its own socket.
           expect(answers).toEqual(["answered"]);
 
           // A second session of the same owner joins the executor: its delivery, through the
           // socket the workspace mounts (the first session's), is answered.
-          const sibling = yield* engine.provisionSessionIn(first.worktreeId, {
+          const sibling = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
           });
           const converse = (sessionId: SessionId, owner: string) =>
-            engine.launchProtocol(sessionId, { mode: "protocol", permissionMode: "bypass" }, owner);
+            launchActions.launchProtocol(
+              sessionId,
+              { mode: "protocol", permissionMode: "bypass" },
+              owner,
+            );
           yield* converse(sibling.id, "user-fixture");
           expect(world.sessions.get(sibling.id)?.sealantWorkspaceId).toBe("workspace-1");
           expect(answers).toEqual(["answered", "answered"]);
@@ -77,7 +84,7 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
           // Maria's session in the same worktree: no delivery of hers there (another person's
           // home), but her socket is served. A retained run of the sibling presents its ticket
           // through her socket: refused, and spent.
-          const maria = yield* engine.provisionSessionIn(first.worktreeId, {
+          const maria = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-maria",
@@ -85,7 +92,7 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
           yield* converse(maria.id, "user-maria");
           expect(answers).toHaveLength(2);
           via = maria.id;
-          yield* engine.stop(sibling.id);
+          yield* launchActions.stop(sibling.id);
           yield* converse(sibling.id, "user-fixture");
           expect(created).toHaveLength(1);
           expect(answers).toEqual([
@@ -175,14 +182,16 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
           (world, _tmp, project) =>
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-              const engine = yield* SessionEngine;
-              yield* engine.reconcileHotSessions(project.id);
+              const maintenanceActions = yield* MaintenanceActions;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              yield* maintenanceActions.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
               );
               const session = yield* clock.claim(
-                engine.provision({
+                sessionCreateActions.provision({
                   projectId: project.id,
                   harness: "codex",
                   label: null,
@@ -192,7 +201,7 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
                 }),
               );
               executor = session.id;
-              yield* engine.launch(session.id, ["codex"]);
+              yield* launchActions.launch(session.id, ["codex"]);
               expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBe("workspace-1");
               expect(answers).toEqual([
                 "refused: this pickup ticket is another executor's",
@@ -246,14 +255,16 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
         (world, _tmp, project) =>
           Effect.gen(function* () {
             world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-            const engine = yield* SessionEngine;
-            yield* engine.reconcileHotSessions(project.id);
+            const maintenanceActions = yield* MaintenanceActions;
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            yield* maintenanceActions.reconcileHotSessions(project.id);
             yield* clock.untilReady(
               () => pool.entries.some((entry) => entry.status === "ready"),
               "a standby",
             );
             const session = yield* clock.claim(
-              engine.provision({
+              sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -263,7 +274,7 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
               }),
             );
             executor = session.id;
-            yield* engine.launch(session.id, ["codex"]);
+            yield* launchActions.launch(session.id, ["codex"]);
             expect(answers).toEqual(["answered"]);
           }),
         {

@@ -94,9 +94,9 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
-import { HotPool } from "../hot-pool.ts";
-import { SessionLaunches } from "../launches.ts";
-import { TERMINAL_RETURN_GRACE } from "../launches/mode-switch.ts";
+import { HotPoolReconciles } from "../hot-pool/hot-pool-reconciles.ts";
+import { HotSessionClaims } from "../hot-pool/hot-session-claims.ts";
+import { TERMINAL_RETURN_GRACE, ModeSwitches } from "../launches/mode-switch.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ACCESS_RECONCILE_MS } from "../recovery.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
@@ -128,10 +128,11 @@ const boot: Effect.Effect<
   | ExecutorLayouts
   | ProcessWatch
   | SessionReconciles
-  | SessionLaunches
+  | ModeSwitches
   | AccessWindDown
   | SessionProvisioning
-  | HotPool
+  | HotSessionClaims
+  | HotPoolReconciles
   | BootResume
   | Retirements
   | CaptureReaper
@@ -154,8 +155,9 @@ const boot: Effect.Effect<
   const harnessLayouts = yield* HarnessLayoutsRepo;
   const harnessLayoutConfig = yield* HarnessLayoutConfig;
   const { capture, owned, detach } = yield* SessionPrincipals;
-  const { returnToConversation } = yield* SessionLaunches;
-  const { rebindExecutorScopes, hotPoolSweep } = yield* HotPool;
+  const { returnToConversation } = yield* ModeSwitches;
+  const { rebindExecutorScopes } = yield* HotSessionClaims;
+  const { hotPoolSweep } = yield* HotPoolReconciles;
   const { reconcileLoginsAtStartup } = yield* SessionProvisioning;
   const { pickups, identityAnswers } = yield* ExecutorPickups;
   const { renewWorkspaceLease } = yield* ExecutorWiring;
@@ -518,10 +520,11 @@ export const RecoveryBootLayer: Layer.Layer<
       ExecutorLayouts.layer,
       ProcessWatch.layer,
       SessionReconciles.layer,
-      SessionLaunches.layer,
+      ModeSwitches.layer,
       AccessWindDown.layer,
       SessionProvisioning.layer,
-      HotPool.layer,
+      HotSessionClaims.layer,
+      HotPoolReconciles.layer,
       BootResume.layer,
       Retirements.layer,
       CaptureReaper.layer,

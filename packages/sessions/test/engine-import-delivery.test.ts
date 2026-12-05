@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import { ProjectId, type SessionId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
-import { type PersonSessionOptions } from "@mend/sealant";
-import { ProtocolHost, SessionEngine } from "@mend/sessions";
+import type { PersonSessionOptions } from "@mend/sealant";
+import { ProtocolHost, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -136,8 +136,9 @@ describe("an imported conversation at its session's first launch", () => {
       (state, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, state);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -147,7 +148,7 @@ describe("an imported conversation at its session's first launch", () => {
           });
           seedImport(world.memory, session.id, project.id);
 
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
 
           const written = writtenFiles(world.execCalls);
           const delivered = written.get(DELIVERED)?.toString("utf8") ?? "";
@@ -165,9 +166,9 @@ describe("an imported conversation at its session's first launch", () => {
           expect(world.memory.rows.get(session.id)?.row.deliveredAt).not.toBeNull();
 
           // A relaunch resumes the session's own saved state: the import is not written again.
-          yield* engine.stop(session.id);
+          yield* launchActions.stop(session.id);
           world.execCalls.length = 0;
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           expect(writtenFiles(world.execCalls).has(DELIVERED)).toBe(false);
           expect(world.attached).toHaveLength(2);
         }),
@@ -181,8 +182,9 @@ describe("an imported conversation at its session's first launch", () => {
       (state, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, state);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -192,7 +194,7 @@ describe("an imported conversation at its session's first launch", () => {
           });
           seedImport(world.memory, session.id, project.id);
 
-          const refused = yield* engine.launch(session.id, ["claude"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.flip);
           expect(refused).toMatchObject({ _tag: "LaunchRefusedError", reason: "native-fork" });
           expect(refused.message).toMatch(/Send a message to this imported conversation/);
           expect(writtenFiles(world.execCalls).has(DELIVERED)).toBe(false);
@@ -260,8 +262,9 @@ describe("an imported conversation in the person layout", () => {
       (state, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, state);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -271,7 +274,7 @@ describe("an imported conversation in the person layout", () => {
           });
           sessionId = session.id;
           seedImport(memory, session.id, project.id);
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
         }),
       {
         captured: makeMemoryCaptureStore(),

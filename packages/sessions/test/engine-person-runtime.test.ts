@@ -13,8 +13,8 @@ import {
   Session,
   SessionReferenceMount,
   SessionExtraMount,
+  type HarnessLayout,
 } from "@mend/domain/workbench";
-import type { HarnessLayout } from "@mend/domain/workbench";
 import {
   type HomeLogins,
   PersonLayoutPlatform,
@@ -22,7 +22,6 @@ import {
   SealantPlatformError,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -45,6 +44,7 @@ import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
 import { SNAPSHOT, dotfilesStoreLayer } from "./engine/capture-fixture.ts";
 import { signalWrites, signalled } from "./engine/clock-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import {
   agentMemoryLayerOf,
   launchSkill,
@@ -223,7 +223,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
       | Effect.Effect<{ exitCode: number; stdout: string; stderr: string }, SealantPlatformError>
       | undefined;
     readonly inspect?: (
-      engine: SessionEngine["Service"],
+      engine: EngineServices,
       world: World,
       ids: { readonly holder: SessionId; readonly joined: SessionId | null },
       run: DeliveryRun,
@@ -236,13 +236,13 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
     readonly loginReleaseGrace?: Duration.Duration;
     /** The join itself, when the test drives it (a waited install.sh). */
     readonly joinWith?: (
-      engine: SessionEngine["Service"],
+      engine: EngineServices,
       world: World,
       joined: SessionId,
       run: DeliveryRun,
     ) => Effect.Effect<void, unknown>;
     readonly launchWith?: (
-      engine: SessionEngine["Service"],
+      engine: EngineServices,
       world: World,
       holder: SessionId,
       run: DeliveryRun,
@@ -273,8 +273,8 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const engine = yield* engineServices;
+            const holder = yield* engine.sessionCreate.provision({
               projectId: project.id,
               harness: holderHarness,
               label: null,
@@ -284,7 +284,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             });
             options.before?.(holder.worktreeId);
             if (options.launchWith === undefined) {
-              yield* engine.launch(holder.id, [holderHarness]);
+              yield* engine.launches.launch(holder.id, [holderHarness]);
             } else {
               yield* options.launchWith(engine, world, holder.id, view());
             }
@@ -292,14 +292,14 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             let joined: SessionId | null = null;
             if (options.join !== null) {
               const joinHarness = options.join ?? "claude";
-              const session = yield* engine.provisionSessionIn(holder.worktreeId, {
+              const session = yield* engine.sessionCreate.provisionSessionIn(holder.worktreeId, {
                 harness: joinHarness,
                 label: null,
                 ownerUserId: MARIA,
               });
               joined = session.id;
               if (options.joinWith === undefined) {
-                yield* engine.launch(session.id, [joinHarness]);
+                yield* engine.launches.launch(session.id, [joinHarness]);
               } else {
                 yield* options.joinWith(engine, world, session.id, view());
               }
@@ -376,7 +376,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           },
           launchWith: (engine, world, holder) =>
             Effect.gen(function* () {
-              yield* engine.launch(holder, ["bash"]);
+              yield* engine.launches.launch(holder, ["bash"]);
               const session = world.sessions.get(holder);
               if (session === undefined) return yield* Effect.die("no holder");
               world.sessions.set(
@@ -425,8 +425,9 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           holderHarness: "shell",
           join: "shell",
           launchWith: (engine, _world, holder) =>
-            engine.launch(holder, ["bash"]).pipe(Effect.asVoid),
-          joinWith: (engine, _world, joined) => engine.launch(joined, ["bash"]).pipe(Effect.asVoid),
+            engine.launches.launch(holder, ["bash"]).pipe(Effect.asVoid),
+          joinWith: (engine, _world, joined) =>
+            engine.launches.launch(joined, ["bash"]).pipe(Effect.asVoid),
         });
         expect(shells.execs.filter((argv) => named(argv, "mend-note"))).toHaveLength(0);
       }),
@@ -590,9 +591,13 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           inspect: (engine, _world, ids, current) =>
             Effect.gen(function* () {
               const from = current.execs.length;
-              const own = yield* engine.storePastedImage(ids.holder, PNG, "user-fixture");
+              const own = yield* engine.conversation.storePastedImage(
+                ids.holder,
+                PNG,
+                "user-fixture",
+              );
               // Maria has run nothing here yet: she is made first, as her first process would be.
-              const steered = yield* engine.storePastedImage(ids.holder, PNG, MARIA);
+              const steered = yield* engine.conversation.storePastedImage(ids.holder, PNG, MARIA);
               seen = { holder: ids.holder, from, own: own.path, steered: steered.path };
             }),
         });
@@ -657,7 +662,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
                 holder = ids.holder;
                 const from = current.execs.length;
                 const processes = world.processes.size;
-                const placed = yield* engine
+                const placed = yield* engine.conversation
                   .storePastedImage(ids.holder, PNG, MARIA)
                   .pipe(Effect.result);
                 expect(world.processes.size).toBe(processes);
@@ -715,9 +720,9 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
                   (session) => session.ownerUserId === "user-fixture",
                 );
                 if (holder === undefined) throw new Error("no holder");
-                yield* engine.storePastedImage(holder.id, PNG, MARIA);
+                yield* engine.conversation.storePastedImage(holder.id, PNG, MARIA);
                 pasted = current.execs.length;
-                yield* engine.launch(joined, ["claude"]);
+                yield* engine.launches.launch(joined, ["claude"]);
               }),
           });
           const joinPart: DeliveryRun = {
@@ -747,7 +752,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           inspect: (engine, _world, ids, current) =>
             Effect.gen(function* () {
               const from = current.execs.length;
-              const placed = yield* engine.storePastedImage(ids.holder, PNG, MARIA);
+              const placed = yield* engine.conversation.storePastedImage(ids.holder, PNG, MARIA);
               seen = { from, path: placed.path };
             }),
         });
@@ -816,12 +821,12 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             const holder = world.sessions.get(ids.holder);
             if (holder === undefined) throw new Error("no holder");
             from = seen.execs.length;
-            const second = yield* engine.provisionSessionIn(holder.worktreeId, {
+            const second = yield* engine.sessionCreate.provisionSessionIn(holder.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: "user-fixture",
             });
-            yield* engine.launch(second.id, ["claude"]);
+            yield* engine.launches.launch(second.id, ["claude"]);
           }),
       });
       const cold = { ...run, execs: run.execs.slice(0, from), users: run.users.slice(0, from) };
@@ -1105,7 +1110,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               expect(scrubsOf(seen)).toEqual([
                 { user: LAUNCHER, database: `/home/${LAUNCHER}/.local/share/opencode/opencode.db` },
               ]);
-              yield* engine.stop(ids.holder);
+              yield* engine.launches.stop(ids.holder);
               // The exit's scrub runs off the stop's path; its exec is the signal.
               yield* signalled(scrubs)(
                 () => scrubsOf(seen).length === 2,
@@ -1170,7 +1175,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             : undefined,
         joinWith: (engine, _world, joined, seen) =>
           Effect.gen(function* () {
-            refused = (yield* engine.launch(joined, ["pi"]).pipe(Effect.flip)).message;
+            refused = (yield* engine.launches.launch(joined, ["pi"]).pipe(Effect.flip)).message;
             // The release runs off the refusal's path: sealant's delete is what it left to wait for.
             yield* signalled(releases)(
               () => seen.calls.includes(`delete:/home/${JOINER}`),
@@ -1225,7 +1230,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               : undefined,
           joinWith: (engine, _world, joined, seen) =>
             Effect.gen(function* () {
-              refused = (yield* engine.launch(joined, ["pi"]).pipe(Effect.flip)).message;
+              refused = (yield* engine.launches.launch(joined, ["pi"]).pipe(Effect.flip)).message;
               // The release runs off the refusal's path: sealant's delete is what it left to wait for.
               yield* signalled(releases)(
                 () => seen.calls.includes(`delete:/home/${JOINER}`),
@@ -1281,7 +1286,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           launchWith: (engine, _world, holder, seen) =>
             Effect.gen(function* () {
               const launching = yield* Effect.forkChild(
-                engine.launch(holder, ["opencode"]).pipe(Effect.flip),
+                engine.launches.launch(holder, ["opencode"]).pipe(Effect.flip),
               );
               yield* threeAttempts(seen);
               failure = (yield* Fiber.join(launching)).message;
@@ -1349,7 +1354,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           prepareWorld: (world) => signalWrites(world.sessions, writes),
           launchWith: (engine, _world, holder, seen) =>
             Effect.gen(function* () {
-              const launching = yield* Effect.forkChild(engine.launch(holder, ["claude"]));
+              const launching = yield* Effect.forkChild(engine.launches.launch(holder, ["claude"]));
               // Applied as Alice into her home; her agent waits for her install.sh, bounded.
               yield* Queue.take(waits);
               expect(seen.calls).toContain(`dotfiles:${LAUNCHER}:/home/${LAUNCHER}`);
@@ -1453,7 +1458,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           prepareWorld: (world) => signalWrites(world.sessions, writes),
           joinWith: (engine, _world, joined) =>
             Effect.gen(function* () {
-              const joining = yield* Effect.forkChild(engine.launch(joined, ["claude"]));
+              const joining = yield* Effect.forkChild(engine.launches.launch(joined, ["claude"]));
               yield* signalled(asked)(() => applies.includes(JOINER), "her apply asked of sealant");
               // Her start waits its bound (200 ms) for the apply, then goes on without it.
               yield* Queue.take(bounds);
@@ -1564,7 +1569,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           joinWith: (engine, _world, joined) =>
             Effect.gen(function* () {
               const first = yield* Effect.forkChild(
-                engine.launch(joined, ["claude"]).pipe(Effect.flip),
+                engine.launches.launch(joined, ["claude"]).pipe(Effect.flip),
               );
               yield* signalled(asked)(() => applies.includes(JOINER), "her apply asked of sealant");
               yield* Queue.take(bounds);
@@ -1583,7 +1588,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
               // apply was seen through asks sealant again: a different scenario).
               yield* TestClock.adjust("200 millis");
               yield* Queue.takeAll(bounds);
-              const second = yield* Effect.forkChild(engine.launch(joined, ["claude"]));
+              const second = yield* Effect.forkChild(engine.launches.launch(joined, ["claude"]));
               yield* Queue.take(bounds);
               // The apply lands 900 ms after it was asked: the start waits for it, asking nothing.
               yield* TestClock.adjust(549);
@@ -1631,18 +1636,20 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           joinWith: (engine, world, joined, seen) =>
             Effect.gen(function* () {
               // Her first agent starts beside her install.sh.
-              yield* engine.launch(joined, ["claude"]);
+              yield* engine.launches.launch(joined, ["claude"]);
               expect(world.sessions.get(joined)?.summary ?? "").toContain("install.sh running");
               // She turns the setting on and starts a second session while it still runs.
               waitsForInstall = true;
               const holderWorktree = world.sessions.get(joined)?.worktreeId;
               if (holderWorktree === undefined) throw new Error("no worktree");
-              const second = yield* engine.provisionSessionIn(holderWorktree, {
+              const second = yield* engine.sessionCreate.provisionSessionIn(holderWorktree, {
                 harness: "claude",
                 label: null,
                 ownerUserId: MARIA,
               });
-              const starting = yield* Effect.forkChild(engine.launch(second.id, ["claude"]));
+              const starting = yield* Effect.forkChild(
+                engine.launches.launch(second.id, ["claude"]),
+              );
               // Her second start waits for it, bounded.
               yield* Queue.take(waits);
               expect(seen.opened.filter((options) => options.user?.name === JOINER)).toHaveLength(
@@ -1732,7 +1739,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         },
         joinWith: (engine, world, joined, seen) =>
           Effect.gen(function* () {
-            const joining = yield* Effect.forkChild(engine.launch(joined, ["claude"]));
+            const joining = yield* Effect.forkChild(engine.launches.launch(joined, ["claude"]));
             // Her start waits for it, bounded.
             yield* Queue.take(waits);
             expect(seen.opened.filter((options) => options.user?.name === JOINER)).toHaveLength(0);

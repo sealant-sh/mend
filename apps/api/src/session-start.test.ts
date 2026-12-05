@@ -38,12 +38,14 @@ import {
 import { JobRunner } from "@mend/jobs";
 import {
   SessionAgentLiveError,
-  SessionEngine,
   SessionLaunchSetupError,
   SessionMovedOnError,
   type LaunchAdmission,
   type LaunchOver,
+  LaunchActions,
+  SessionCreateActions,
 } from "@mend/sessions";
+import { type EngineServices } from "@mend/sessions/testing";
 import { GitError } from "@mend/store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
@@ -167,7 +169,7 @@ const startWorld = (
   } = {},
 ) => {
   const effects: Array<string> = [];
-  const provisions: Array<Parameters<SessionEngine["Service"]["provision"]>[0]> = [];
+  const provisions: Array<Parameters<EngineServices["sessionCreate"]["provision"]>[0]> = [];
   const settlements: Array<Parameters<SessionsRepo["Service"]["settle"]>> = [];
   const fibers: Array<Fiber.Fiber<unknown, unknown>> = [];
   /** What each engine launch was asked to launch over. */
@@ -249,77 +251,83 @@ const startWorld = (
                 });
             }),
         }),
-        Layer.mock(SessionEngine, {
-          launchUnderWay: () => false,
-          detach: (effect) =>
-            effect.pipe(
-              Effect.onExit(() =>
-                options.launchFinished === undefined
-                  ? Effect.void
-                  : Deferred.succeed(options.launchFinished, undefined),
+        Layer.mergeAll(
+          Layer.mock(LaunchActions, {
+            launchUnderWay: () => false,
+            launchProtocol: (sessionId, start, author, _correlation, _fresh, admission) =>
+              note(
+                `engine.launchProtocol:${sessionId}:${author}:${start.model ?? "-"}:${start.effort ?? "-"}:${start.prompt}`,
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => void launches.push({ over: admission?.over }))),
+                Effect.andThen(admitted(admission)),
+                Effect.andThen(
+                  options.launchEntered === undefined
+                    ? Effect.void
+                    : Deferred.succeed(options.launchEntered, undefined),
+                ),
+                Effect.andThen(
+                  options.launchGate === undefined
+                    ? Effect.void
+                    : Deferred.await(options.launchGate),
+                ),
+                Effect.andThen(
+                  options.launchFailure === undefined
+                    ? Effect.succeed(provisioned(author))
+                    : Effect.fail(options.launchFailure),
+                ),
               ),
-              Effect.forkDetach,
-              Effect.tap((fiber) =>
-                Effect.sync(() => {
-                  fibers.push(fiber);
-                }),
+            launch: (sessionId, argv, admission) =>
+              note(`engine.launch:${sessionId}:${argv.join(" ")}`).pipe(
+                Effect.tap(() => Effect.sync(() => void launches.push({ over: admission?.over }))),
+                Effect.andThen(admitted(admission)),
+                Effect.andThen(
+                  options.launchFailure === undefined
+                    ? Effect.succeed(provisioned("alice"))
+                    : Effect.fail(options.launchFailure),
+                ),
               ),
-            ),
-          provision: (input) =>
-            Effect.sync(() => void provisions.push(input)).pipe(
-              Effect.andThen(
-                note(
-                  `engine.provision:${input.projectId}:${input.ownerUserId}:${input.origin}${input.autoLand === null || input.autoLand === undefined ? "" : `:land=${input.autoLand}`}${input.harnessLayout === undefined ? "" : `:layout=${input.harnessLayout}`}`,
-                ).pipe(
-                  Effect.andThen(
-                    options.provisionFailure === undefined
-                      ? Effect.succeed(
-                          new Session({
-                            ...provisioned(
-                              input.ownerUserId,
-                              options.origin ?? "mend",
-                              options.sessionAutoLand ?? input.autoLand ?? null,
-                            ),
-                            label: input.label,
-                            purpose: input.purpose ?? null,
-                          }),
-                        )
-                      : Effect.fail(options.provisionFailure),
+            detach: (effect) =>
+              effect.pipe(
+                Effect.onExit(() =>
+                  options.launchFinished === undefined
+                    ? Effect.void
+                    : Deferred.succeed(options.launchFinished, undefined),
+                ),
+                Effect.forkDetach,
+                Effect.tap((fiber) =>
+                  Effect.sync(() => {
+                    fibers.push(fiber);
+                  }),
+                ),
+              ),
+          }),
+          Layer.mock(SessionCreateActions, {
+            provision: (input) =>
+              Effect.sync(() => void provisions.push(input)).pipe(
+                Effect.andThen(
+                  note(
+                    `engine.provision:${input.projectId}:${input.ownerUserId}:${input.origin}${input.autoLand === null || input.autoLand === undefined ? "" : `:land=${input.autoLand}`}${input.harnessLayout === undefined ? "" : `:layout=${input.harnessLayout}`}`,
+                  ).pipe(
+                    Effect.andThen(
+                      options.provisionFailure === undefined
+                        ? Effect.succeed(
+                            new Session({
+                              ...provisioned(
+                                input.ownerUserId,
+                                options.origin ?? "mend",
+                                options.sessionAutoLand ?? input.autoLand ?? null,
+                              ),
+                              label: input.label,
+                              purpose: input.purpose ?? null,
+                            }),
+                          )
+                        : Effect.fail(options.provisionFailure),
+                    ),
                   ),
                 ),
               ),
-            ),
-          launchProtocol: (sessionId, start, author, _correlation, _fresh, admission) =>
-            note(
-              `engine.launchProtocol:${sessionId}:${author}:${start.model ?? "-"}:${start.effort ?? "-"}:${start.prompt}`,
-            ).pipe(
-              Effect.tap(() => Effect.sync(() => void launches.push({ over: admission?.over }))),
-              Effect.andThen(admitted(admission)),
-              Effect.andThen(
-                options.launchEntered === undefined
-                  ? Effect.void
-                  : Deferred.succeed(options.launchEntered, undefined),
-              ),
-              Effect.andThen(
-                options.launchGate === undefined ? Effect.void : Deferred.await(options.launchGate),
-              ),
-              Effect.andThen(
-                options.launchFailure === undefined
-                  ? Effect.succeed(provisioned(author))
-                  : Effect.fail(options.launchFailure),
-              ),
-            ),
-          launch: (sessionId, argv, admission) =>
-            note(`engine.launch:${sessionId}:${argv.join(" ")}`).pipe(
-              Effect.tap(() => Effect.sync(() => void launches.push({ over: admission?.over }))),
-              Effect.andThen(admitted(admission)),
-              Effect.andThen(
-                options.launchFailure === undefined
-                  ? Effect.succeed(provisioned("alice"))
-                  : Effect.fail(options.launchFailure),
-              ),
-            ),
-        }),
+          }),
+        ),
         Layer.mock(PreviewsRepo, {
           projectPreview: () =>
             Effect.succeed(

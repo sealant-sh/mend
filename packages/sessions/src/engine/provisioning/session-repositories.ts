@@ -6,6 +6,21 @@ import {
   ProjectsRepo,
   WorktreesRepo,
   SessionRepositoriesRepo,
+  type SessionNotFoundError,
+  type ProjectNotFoundError,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionChannelTokensRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type SessionProcessesRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type CheckpointsRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type OrganizationSettingsRepo,
 } from "@mend/db";
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
@@ -18,11 +33,28 @@ import {
   isRepositoryName,
   repositoryPath,
 } from "@mend/domain/workbench";
-import { asSealantUser, SealantClient, type WorkspaceRef } from "@mend/sealant";
-import { refuseRemoteCredentials, unsupportedRepositoryReason, GitError } from "@mend/store";
-import { Effect } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import {
+  asSealantUser,
+  SealantClient,
+  type WorkspaceRef,
+  type SealantPlatformError,
+} from "@mend/sealant";
+import {
+  refuseRemoteCredentials,
+  unsupportedRepositoryReason,
+  GitError,
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DeploymentConfig,
+} from "@mend/store";
+import { Effect, Context, Layer } from "effect";
 
 import { workspaceRemoteUrl } from "../../capture-remotes.ts";
+import { type CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import {
   type AddableProject,
   repositoryCloneScript,
@@ -33,11 +65,18 @@ import {
   repositoryRelinkScript,
   parseRelinkReport,
 } from "../../session-repositories.ts";
-import { startFromBase } from "../../session-repository.ts";
+import {
+  startFromBase,
+  type SessionRepositoryError,
+  type SessionRepository,
+} from "../../session-repository.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { RepositoryAddError } from "../errors.ts";
 import { WorktreeCreation } from "../executors/worktree-creation.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /**
  * A project whose repository Mend does not support — SHA-256 objects (`unsupportedRepositoryReason`;
@@ -62,30 +101,64 @@ export const refuseUnsupportedProject = (project: Project) =>
     ),
   );
 
-export type SessionRepositoryLinksDeps = Pick<WorkspaceFiles, "workspaceForSupportingProcess">;
+/** The repositories a session holds beside its own (ADR 0011): listed, added from another project, and linked again after a restore. */
+export interface SessionRepositoryLinksShape {
+  /**
+   * After a restore the nested directories are back and the symlinks are not (they sit
+   * outside the captured root): relink every repository that is there and mark the ones
+   * that are not `missing`, so the record says what the workspace holds.
+   */
+  readonly relinkRepositories: (
+    session: Session,
+    workspace: WorkspaceRef,
+  ) => Effect.Effect<readonly SessionRepositoryRow[], SealantPlatformError>;
+  readonly listRepositories: (
+    sessionId: SessionId,
+  ) => Effect.Effect<readonly SessionRepositoryRow[], SessionNotFoundError>;
+  readonly addableProjects: (
+    sessionId: SessionId,
+  ) => Effect.Effect<AddableProject[], SessionNotFoundError | ProjectNotFoundError>;
+  readonly addRepository: (
+    sessionId: SessionId,
+    input: {
+      readonly project: string;
+      readonly name: string | null;
+      readonly worktree: string | null;
+    },
+  ) => Effect.Effect<
+    SessionRepositoryRow,
+    SessionNotFoundError | RepositoryAddError | SessionRepositoryError
+  >;
+  /** The origins of the repositories a session holds beside its own (ADR 0011). */
+  readonly sessionRepositoryOrigins: (sessionId: SessionId) => Effect.Effect<string[]>;
+}
 
-/**
- * The repositories a session holds beside its own (ADR 0011): listed, added from another project,
- * and linked again after a restore.
- */
-export const makeSessionRepositoryLinks = (deps: SessionRepositoryLinksDeps) =>
-  Effect.gen(function* () {
-    const { workspaceForSupportingProcess } = deps;
-
+/** The repositories a session holds beside its own (ADR 0011): listed, added from another project, and linked again after a restore. */
+export class SessionRepositoryLinks extends Context.Service<
+  SessionRepositoryLinks,
+  SessionRepositoryLinksShape
+>()("@mend/sessions/engine/provisioning/SessionRepositoryLinks") {
+  static readonly make: Effect.Effect<
+    SessionRepositoryLinksShape,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | SessionRepositoriesRepo
+    | OrganizationsRepo
+    | SessionPrincipals
+    | WorktreeCreation
+  > = Effect.gen(function* () {
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-
     const sessions = yield* SessionsRepo;
-
     const projects = yield* ProjectsRepo;
-
     const worktreesRepo = yield* WorktreesRepo;
-
     const sessionRepositories = yield* SessionRepositoriesRepo;
-
     const organizations = yield* OrganizationsRepo;
-
     const { detach } = yield* SessionPrincipals;
-
     const { createWorktreeIn } = yield* WorktreeCreation;
 
     // ─── Repositories in a session (docs/adr/0011) ─────────────────────────────────────────
@@ -458,13 +531,68 @@ export const makeSessionRepositoryLinks = (deps: SessionRepositoryLinksDeps) =>
       return yield* sessionRepositories.listForSession(session.id);
     });
 
-    return {
+    return SessionRepositoryLinks.of({
       relinkRepositories,
       listRepositories,
       addableProjects,
       addRepository,
       sessionRepositoryOrigins,
-    };
+    });
   });
-
-export type SessionRepositoryLinks = Effect.Success<ReturnType<typeof makeSessionRepositoryLinks>>;
+  static readonly layerNoDeps: Layer.Layer<
+    SessionRepositoryLinks,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | SessionRepositoriesRepo
+    | OrganizationsRepo
+    | SessionPrincipals
+    | WorktreeCreation
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    SessionRepositoryLinks,
+    never,
+    | SealantClient
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
+    | ProjectsRepo
+    | WorktreesRepo
+    | SessionRepositoriesRepo
+    | OrganizationsRepo
+    | SessionRepository
+    | HotWorkspacesRepo
+    | CaptureDrainPolicy
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | ServiceForwardsRepo
+    | SetupRunsRepo
+    | ResourceRuntime
+    | CheckpointsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | SourcePolicy
+    | InstanceRolesRepo
+    | MendKeys
+    | AgentBridge
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(WorkspaceFiles.layer, WorktreeCreation.layer, SessionPrincipals.layer),
+      ),
+    ),
+  );
+}

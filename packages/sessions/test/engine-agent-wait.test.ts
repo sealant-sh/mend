@@ -8,7 +8,7 @@ import {
   currentAgentProcess,
   liveAgentsReading,
 } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
@@ -74,7 +74,10 @@ const own = (
 
 const withTerminalSession = <A, E>(
   harness: HookedHarness,
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionEngine>,
+  work: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
   spawned: Array<ReadonlyArray<string>> = [],
 ) => {
   const created: Array<CreateOptions> = [];
@@ -82,8 +85,9 @@ const withTerminalSession = <A, E>(
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness,
           label: null,
@@ -91,7 +95,7 @@ const withTerminalSession = <A, E>(
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        yield* engine.launch(session.id, [harness]);
+        yield* launchActions.launch(session.id, [harness]);
         expect(agentOf(world, session.id)?.kind).toBe("agent-pty");
         return yield* work(world, session.id);
       }),
@@ -100,7 +104,10 @@ const withTerminalSession = <A, E>(
 };
 
 const withClaudeSession = <A, E>(
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionEngine>,
+  work: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
   spawned: Array<ReadonlyArray<string>> = [],
 ) => withTerminalSession("claude", work, spawned);
 
@@ -260,9 +267,9 @@ describe("a terminal agent's hooks (G4)", () => {
   it("keeps the wait across a reconcile some other process start runs", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         yield* hookOf(sessionId)(own(world, sessionId, "PermissionRequest", { tool: "Bash" }));
-        yield* engine.openShell(sessionId);
+        yield* terminalActions.openShell(sessionId);
         expect(statusOf(world, sessionId)).toBe("waiting");
         expect(agentOf(world, sessionId)?.waiting?.tool).toBe("Bash");
       }),
@@ -272,17 +279,17 @@ describe("a terminal agent's hooks (G4)", () => {
   it("clears the wait when the person types in the agent's terminal, not in a shell beside it", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         yield* hookOf(sessionId)(own(world, sessionId, "PermissionRequest", { tool: "Bash" }));
-        const shell = yield* engine.openShell(sessionId);
-        expect(yield* engine.personTyped(shell.id, new Date())).toBe(false);
+        const shell = yield* terminalActions.openShell(sessionId);
+        expect(yield* terminalActions.personTyped(shell.id, new Date())).toBe(false);
         expect(statusOf(world, sessionId)).toBe("waiting");
         const agent = agentOf(world, sessionId);
         if (agent === null) throw new Error("no agent");
-        expect(yield* engine.personTyped(agent.id, new Date())).toBe(true);
+        expect(yield* terminalActions.personTyped(agent.id, new Date())).toBe(true);
         expect(statusOf(world, sessionId)).toBe("running");
         expect(agentOf(world, sessionId)?.waiting).toBeNull();
-        expect(yield* engine.personTyped(agent.id, new Date())).toBe(false);
+        expect(yield* terminalActions.personTyped(agent.id, new Date())).toBe(false);
       }),
     );
   });
@@ -290,12 +297,14 @@ describe("a terminal agent's hooks (G4)", () => {
   it("keeps a wait that opened after the key", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         yield* hookOf(sessionId)(own(world, sessionId, "PermissionRequest", { tool: "Bash" }));
         const asked = agentOf(world, sessionId);
         const wait = asked?.waiting ?? null;
         if (asked === null || wait === null) throw new Error("no wait");
-        expect(yield* engine.personTyped(asked.id, new Date(wait.since.getTime() - 1))).toBe(false);
+        expect(
+          yield* terminalActions.personTyped(asked.id, new Date(wait.since.getTime() - 1)),
+        ).toBe(false);
         expect(statusOf(world, sessionId)).toBe("waiting");
         expect(agentOf(world, sessionId)?.waiting).toEqual(wait);
       }),
@@ -305,11 +314,11 @@ describe("a terminal agent's hooks (G4)", () => {
   it("keeps a finished turn idle through keys, until a prompt is submitted", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         yield* hookOf(sessionId)(own(world, sessionId, "Stop"));
         const agent = agentOf(world, sessionId);
         if (agent === null) throw new Error("no agent");
-        expect(yield* engine.personTyped(agent.id, new Date())).toBe(false);
+        expect(yield* terminalActions.personTyped(agent.id, new Date())).toBe(false);
         expect(statusOf(world, sessionId)).toBe("idle");
         expect(lineOf(world, sessionId)).toBe("idle · claude finished its turn");
         yield* hookOf(sessionId)(own(world, sessionId, "UserPromptSubmit"));
@@ -321,10 +330,10 @@ describe("a terminal agent's hooks (G4)", () => {
   it("brings no wait back from a report that arrives after the agent ended", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         const hook = hookOf(sessionId);
         yield* hook(own(world, sessionId, "PermissionRequest", { tool: "Bash" }));
-        yield* engine.stop(sessionId);
+        yield* launchActions.stop(sessionId);
         const ended = agentOf(world, sessionId);
         expect(ended?.exitedAt).not.toBeNull();
         expect(ended?.waiting).toBeNull();
@@ -495,7 +504,7 @@ describe("a terminal agent's hooks (G4)", () => {
   it("clears only the wait a key read, not one that replaced it at the same time", async () => {
     await withClaudeSession((world, sessionId) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         yield* changeWait(world, sessionId, 1);
         const agent = agentOf(world, sessionId);
         const read = agent?.waiting ?? null;
@@ -506,7 +515,7 @@ describe("a terminal agent's hooks (G4)", () => {
           agent.id,
           (process) => new SessionProcess({ ...process, waiting: replacement }),
         );
-        expect(yield* engine.personTyped(agent.id, new Date())).toBe(false);
+        expect(yield* terminalActions.personTyped(agent.id, new Date())).toBe(false);
         expect(agentOf(world, sessionId)?.waiting).toEqual(replacement);
       }),
     );

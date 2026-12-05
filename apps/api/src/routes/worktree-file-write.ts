@@ -8,7 +8,7 @@ import {
 import { SessionsRepo } from "@mend/db";
 import { SessionId, type WorktreeId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { ChangeActions } from "@mend/sessions";
 import { isWorktreeRelativePath } from "@mend/store";
 import { Effect } from "effect";
 
@@ -21,7 +21,7 @@ export const writeWorktreeContents = (
 ): Effect.Effect<
   { readonly path: string },
   WorktreeNotFound | RemovalInProgress | SessionNotSteerable | StoreFailure,
-  ProjectAccess | CurrentUser | SessionsRepo | SessionEngine
+  ProjectAccess | CurrentUser | SessionsRepo | ChangeActions
 > =>
   Effect.gen(function* () {
     const worktree = yield* (yield* ProjectAccess)
@@ -45,7 +45,7 @@ export const writeWorktreeContents = (
       return yield* new StoreFailure({
         message: "write a text file of at most 1 MiB inside the worktree, outside .git",
       });
-    yield* (yield* SessionEngine)
+    yield* (yield* ChangeActions)
       .writeWorktreeFile(first.id, input.path, input.contents, caller)
       .pipe(
         Effect.mapError(

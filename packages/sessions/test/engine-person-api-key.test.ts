@@ -10,7 +10,7 @@ import {
   SealantPlatformError,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -136,8 +136,9 @@ describe("Claude on a person's placed API key (docs/adr/0018, decision 1)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -145,19 +146,19 @@ describe("Claude on a person's placed API key (docs/adr/0018, decision 1)", () =
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["claude"]);
-          const terminal = yield* engine.provisionSessionIn(holder.worktreeId, {
+          yield* launchActions.launch(holder.id, ["claude"]);
+          const terminal = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          yield* engine.launch(terminal.id, ["claude"]);
-          const conversation = yield* engine.provisionSessionIn(holder.worktreeId, {
+          yield* launchActions.launch(terminal.id, ["claude"]);
+          const conversation = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          yield* engine.launchProtocol(conversation.id, { mode: "protocol" }, MARIA);
+          yield* launchActions.launchProtocol(conversation.id, { mode: "protocol" }, MARIA);
         }),
       {
         captured: makeMemoryCaptureStore(),
@@ -217,8 +218,9 @@ describe("Claude on a person's placed API key (docs/adr/0018, decision 1)", () =
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -226,7 +228,7 @@ describe("Claude on a person's placed API key (docs/adr/0018, decision 1)", () =
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
         }),
       {
         captured: makeMemoryCaptureStore(),
@@ -272,8 +274,9 @@ describe("a Claude key where everyone's logins share one home (docs/adr/0018, de
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -281,7 +284,7 @@ describe("a Claude key where everyone's logins share one home (docs/adr/0018, de
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const refused = yield* engine.launch(session.id, ["claude"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.flip);
           return {
             message: refused.message,
             summary: world.sessions.get(session.id)?.summary ?? null,
@@ -323,8 +326,9 @@ const launchFresh = (
 ) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "claude",
       label: null,
@@ -334,11 +338,11 @@ const launchFresh = (
     });
     const outcomes: Array<string | null> = [];
     for (let launch = 0; launch < times; launch += 1) {
-      const outcome = yield* engine.launch(session.id, ["claude"]).pipe(Effect.result);
+      const outcome = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.result);
       outcomes.push(outcome._tag === "Failure" ? outcome.failure.message : null);
       if (outcome._tag === "Success") {
         lines.push(world.sessions.get(session.id)?.summary ?? null);
-        yield* engine.stop(session.id);
+        yield* launchActions.stop(session.id);
       }
     }
     return outcomes;

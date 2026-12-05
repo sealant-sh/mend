@@ -19,7 +19,6 @@ import {
   type PreviewStartRefused,
   ServiceBindError,
   ServiceHost,
-  SessionEngine,
 } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result } from "effect";
@@ -27,6 +26,7 @@ import { describe, expect, it } from "vitest";
 
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { shipCaptureFiles } from "./engine/capture-fixture.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   now,
   previewsRepoOf,
@@ -186,8 +186,8 @@ const listeningPort = (dead: ReadonlySet<string>) => {
 const preparePreview = (world: World, tmp: string, creatorRecorded = false) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const engine = yield* engineServices;
+    const session = yield* engine.sessionCreate.provision({
       projectId: project.id,
       harness: "codex",
       label: null,
@@ -198,11 +198,19 @@ const preparePreview = (world: World, tmp: string, creatorRecorded = false) =>
     if (creatorRecorded) {
       world.executorLaunches.set(session.id, { workspaceId: "workspace-1", launchId: "launch-1" });
     }
-    yield* engine.launch(session.id, ["codex"]);
-    const web = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-      kind: "person",
-      userId: OWNER,
-    });
+    yield* engine.launches.launch(session.id, ["codex"]);
+    const web = yield* engine.services.runService(
+      session.id,
+      ["pnpm", "dev"],
+      3000,
+      "web",
+      "tcp",
+      "http",
+      {
+        kind: "person",
+        userId: OWNER,
+      },
+    );
     const worktreeId = world.sessions.get(session.id)?.worktreeId;
     if (worktreeId === undefined) return yield* Effect.die("missing session row");
     const preview: Preview = {
@@ -293,7 +301,7 @@ describe("a preview's idle deadline", () => {
             scope: "project",
           };
           world.previews.set(fixed.id, fixed);
-          const dependency = yield* engine.runService(
+          const dependency = yield* engine.services.runService(
             session.id,
             ["pnpm", "database"],
             5432,
@@ -316,9 +324,9 @@ describe("a preview's idle deadline", () => {
           }
           expect(dependency.service.currentAttemptId).not.toBeNull();
           yield* repo.touchActivity(new Map([[preview.id, new Date()]]));
-          expect(yield* engine.stopIdlePreview(preview.id, source, idleMs, Effect.void)).toBe(
-            false,
-          );
+          expect(
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+          ).toBe(false);
           expect(world.processes.get(source)?.exitedAt).toBeNull();
           // Age the stored fixture, as if thirty minutes had elapsed since that request.
           world.previewActivity.set(preview.id, {
@@ -328,7 +336,9 @@ describe("a preview's idle deadline", () => {
             idleStoppedAt: null,
             idleMinutes: null,
           });
-          expect(yield* engine.stopIdlePreview(preview.id, source, idleMs, Effect.void)).toBe(true);
+          expect(
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+          ).toBe(true);
           expect(world.processes.get(source)?.exitedAt).not.toBeNull();
           expect(yield* repo.activityOf(preview.id)).toMatchObject({
             idleStoppedAttemptId: source,
@@ -338,9 +348,9 @@ describe("a preview's idle deadline", () => {
           expect(world.previewControls.get(preview.id) ?? PREVIEW_CONTROL_INITIAL).toEqual(
             PREVIEW_CONTROL_INITIAL,
           );
-          expect(yield* engine.stopIdlePreview(preview.id, source, idleMs, Effect.void)).toBe(
-            false,
-          );
+          expect(
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+          ).toBe(false);
           expect(world.services.get(service.id)?.currentAttemptId).toBeNull();
           expect(world.services.get(dependency.service.id)?.currentAttemptId).toBe(
             dependency.service.currentAttemptId,
@@ -368,7 +378,7 @@ describe("a preview's control", () => {
             "the agent's own Stop, over its socket",
           ).toEqual(PREVIEW_CONTROL_INITIAL);
 
-          const crashed = yield* engine.runService(
+          const crashed = yield* engine.services.runService(
             session.id,
             ["pnpm", "dev"],
             3000,
@@ -382,7 +392,7 @@ describe("a preview's control", () => {
             crashedAttempt.id,
             new SessionProcess({ ...crashedAttempt, exitedAt: now(), status: "exited" }),
           );
-          yield* engine.stopService(service.id, bySteerer);
+          yield* engine.services.stopService(service.id, bySteerer);
           expect(
             world.previewControls.get(preview.id),
             "a steerer's Stop after a crash",
@@ -392,16 +402,24 @@ describe("a preview's control", () => {
             by: STEERER,
           });
 
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
           expect(world.previewControls.get(preview.id)).toEqual({
             _tag: "Automatic",
             revision: 2,
           });
           platform.control.failClose = true;
-          const unclosed = yield* engine.stopService(service.id, byOwner);
+          const unclosed = yield* engine.services.stopService(service.id, byOwner);
           expect(
             unclosed.attempts.at(-1)?.exitedAt,
             "the process is still recorded live",
@@ -412,7 +430,7 @@ describe("a preview's control", () => {
             by: OWNER,
           });
           platform.control.failClose = false;
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           expect(world.previewControls.get(preview.id)).toMatchObject({ revision: 3 });
         }),
       { sealantLayer: platform.layer, forwardAdapterLayer: port.layer },
@@ -427,7 +445,7 @@ describe("a preview's control", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, session } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           const stopped = world.previewControls.get(preview.id);
           expect(stopped).toMatchObject({ _tag: "Stopped", revision: 1 });
 
@@ -440,17 +458,25 @@ describe("a preview's control", () => {
             "the agent's own start and restart",
           ).toEqual(stopped);
 
-          yield* engine.restartService(service.id, { kind: "person", userId: STEERER });
+          yield* engine.services.restartService(service.id, { kind: "person", userId: STEERER });
           expect(world.previewControls.get(preview.id), "a steerer's restart").toEqual({
             _tag: "Automatic",
             revision: 2,
           });
 
-          yield* engine.stopService(service.id, bySteerer);
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
+          yield* engine.services.stopService(service.id, bySteerer);
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
           expect(world.previewControls.get(preview.id), "the owner's start").toEqual({
             _tag: "Automatic",
             revision: 4,
@@ -470,7 +496,7 @@ describe("a preview's control between two same-named Services in one worktree", 
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, session } = yield* preparePreview(world, tmp);
-          const joined = yield* engine.provision({
+          const joined = yield* engine.sessionCreate.provision({
             projectId: session.projectId,
             harness: "codex",
             label: null,
@@ -481,8 +507,8 @@ describe("a preview's control between two same-named Services in one worktree", 
           expect(joined.worktreeId, "the second session joins the first's worktree").toBe(
             session.worktreeId,
           );
-          yield* engine.launch(joined.id, ["codex"]);
-          const theirs = yield* engine.runService(
+          yield* engine.launches.launch(joined.id, ["codex"]);
+          const theirs = yield* engine.services.runService(
             joined.id,
             ["pnpm", "dev"],
             3000,
@@ -491,21 +517,29 @@ describe("a preview's control between two same-named Services in one worktree", 
             "http",
             { kind: "person", userId: STEERER },
           );
-          yield* engine.stopService(theirs.service.id, bySteerer);
+          yield* engine.services.stopService(theirs.service.id, bySteerer);
           expect(
             world.previewControls.get(preview.id) ?? PREVIEW_CONTROL_INITIAL,
             "the owner of the Service the preview does not select stopped theirs",
           ).toEqual(PREVIEW_CONTROL_INITIAL);
 
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           expect(world.previewControls.get(preview.id), "the selected one's owner").toMatchObject({
             _tag: "Stopped",
             revision: 1,
           });
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
           expect(world.previewControls.get(preview.id)).toEqual({
             _tag: "Automatic",
             revision: 2,
@@ -525,7 +559,7 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           platform.control.workspaceStopped = true;
           const agentsBefore = [...world.processes.values()].filter(
             (row) => row.kind !== "service",
@@ -533,8 +567,8 @@ describe("ensurePreviewRunning", () => {
           const request = requestFor(world, preview, source);
           const [first, second] = yield* Effect.all(
             [
-              engine.ensurePreviewRunning(request, Effect.void),
-              engine.ensurePreviewRunning(request, Effect.void),
+              engine.services.ensurePreviewRunning(request, Effect.void),
+              engine.services.ensurePreviewRunning(request, Effect.void),
             ],
             { concurrency: "unbounded" },
           );
@@ -558,7 +592,7 @@ describe("ensurePreviewRunning", () => {
           Effect.gen(function* () {
             port.state.world = world;
             const { engine, session, service, preview, source } = yield* preparePreview(world, tmp);
-            yield* engine.stopService(service.id, idle);
+            yield* engine.services.stopService(service.id, idle);
             const lease = captured.leases.get(session.worktreeId);
             if (lease === undefined) return yield* Effect.die("missing lease");
             yield* shipCaptureFiles(tmp, captured, session.worktreeId, lease.epoch, {
@@ -577,8 +611,8 @@ describe("ensurePreviewRunning", () => {
             const request = requestFor(world, preview, source);
             const results = yield* Effect.all(
               [
-                Effect.result(engine.ensurePreviewRunning(request, Effect.void)),
-                Effect.result(engine.ensurePreviewRunning(request, Effect.void)),
+                Effect.result(engine.services.ensurePreviewRunning(request, Effect.void)),
+                Effect.result(engine.services.ensurePreviewRunning(request, Effect.void)),
               ],
               { concurrency: "unbounded" },
             );
@@ -588,7 +622,7 @@ describe("ensurePreviewRunning", () => {
                 if (Result.isFailure(result))
                   expect(result.failure).toMatchObject({ reason: "workspace-not-live" });
               }
-              yield* Effect.result(engine.ensurePreviewRunning(request, Effect.void));
+              yield* Effect.result(engine.services.ensurePreviewRunning(request, Effect.void));
             } else {
               for (const result of results) expect(Result.isSuccess(result)).toBe(true);
               expect(results[0]).toEqual(results[1]);
@@ -622,7 +656,9 @@ describe("ensurePreviewRunning", () => {
               expect(liveShells.every(isWakeShell)).toBe(true);
               const running = world.services.get(service.id)?.currentAttemptId;
               if (running == null) return yield* Effect.die("no current service attempt");
-              expect(yield* engine.stopIdlePreview(preview.id, running, 0, Effect.void)).toBe(true);
+              expect(
+                yield* engine.services.stopIdlePreview(preview.id, running, 0, Effect.void),
+              ).toBe(true);
               const wokenSession = world.sessions.get(session.id);
               if (wokenSession === undefined) return yield* Effect.die("no session");
               const reading = protocolIdleReading({
@@ -639,7 +675,10 @@ describe("ensurePreviewRunning", () => {
               expect(protocolIdleStopDue(reading, reading.since.getTime() + 15 * 60_000, 15)).toBe(
                 true,
               );
-              yield* engine.stop(session.id, "idle · stopped after 15 min · reply to resume");
+              yield* engine.launches.stop(
+                session.id,
+                "idle · stopped after 15 min · reply to resume",
+              );
               expect([...world.processes.values()].filter((row) => row.exitedAt === null)).toEqual(
                 [],
               );
@@ -658,13 +697,13 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const before = platform.opened.length;
           const request = requestFor(world, preview, source);
           const [first, second] = yield* Effect.all(
             [
-              engine.ensurePreviewRunning(request, NO_BUDGET_CLAIM),
-              engine.ensurePreviewRunning(request, NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(request, NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(request, NO_BUDGET_CLAIM),
             ],
             { concurrency: "unbounded" },
           );
@@ -679,7 +718,10 @@ describe("ensurePreviewRunning", () => {
           expect(started?.sealantSessionId).not.toBeNull();
           expect(world.reachedAttempts.has(first), "readiness names the attempt").toBe(true);
           expect(
-            yield* engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+            yield* engine.services.ensurePreviewRunning(
+              requestFor(world, preview, source),
+              NO_BUDGET_CLAIM,
+            ),
           ).toBe(first);
           expect(platform.opened.length - before).toBe(1);
         }),
@@ -695,13 +737,13 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, session } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const known = new Set(serviceAttempts(world, service.id).map((attempt) => attempt.id));
           const gate = yield* Deferred.make<void>();
           platform.gate.current = gate;
           const before = platform.opened.length;
           const run = yield* Effect.forkChild(
-            engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
+            engine.services.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
               kind: "person",
               userId: OWNER,
             }),
@@ -714,7 +756,10 @@ describe("ensurePreviewRunning", () => {
           expect(attempt.sealantSessionId, "its process is still opening").toBeNull();
           const joined = yield* Effect.forkChild(
             refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, attempt.id), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, attempt.id),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           );
           yield* Effect.sleep("200 millis");
@@ -735,17 +780,23 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           platform.control.exitOnOpen = true;
           const before = platform.opened.length;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("command-failed");
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("command-failed");
           expect(platform.opened.length - before).toBe(1);
@@ -763,7 +814,7 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const request = requestFor(world, preview, source);
           const sourceRow = world.processes.get(source);
           if (sourceRow === undefined) return yield* Effect.die("missing source row");
@@ -783,9 +834,9 @@ describe("ensurePreviewRunning", () => {
             }),
           );
           const before = platform.opened.length;
-          expect(yield* refusalOf(engine.ensurePreviewRunning(request, NO_BUDGET_CLAIM))).toBe(
-            "start-unconfirmed",
-          );
+          expect(
+            yield* refusalOf(engine.services.ensurePreviewRunning(request, NO_BUDGET_CLAIM)),
+          ).toBe("start-unconfirmed");
           expect(platform.opened.length).toBe(before);
         }),
       { sealantLayer: platform.layer, forwardAdapterLayer: port.layer },
@@ -800,20 +851,23 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const known = new Set(serviceAttempts(world, service.id).map((attempt) => attempt.id));
           const gate = yield* Deferred.make<void>();
           platform.gate.current = gate;
           const start = yield* Effect.forkChild(
             refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           );
           yield* until(
             () => serviceAttempts(world, service.id).some((attempt) => !known.has(attempt.id)),
             "the request's attempt",
           );
-          const stop = yield* Effect.forkChild(engine.stopService(service.id, byOwner));
+          const stop = yield* Effect.forkChild(engine.services.stopService(service.id, byOwner));
           yield* until(
             () => world.previewControls.get(preview.id)?._tag === "Stopped",
             "the owner's Stop recorded before its turn",
@@ -845,12 +899,15 @@ describe("ensurePreviewRunning", () => {
             ready: { _tag: "Tcp", timeoutMs: 1_000 },
             depends: [],
           });
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           port.state.warmupMs = 2_500;
           const began = Date.now();
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("start-expired");
           expect(Date.now() - began).toBeLessThan(2_500);
@@ -867,13 +924,16 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const known = new Set(serviceAttempts(world, service.id).map((attempt) => attempt.id));
           const gate = yield* Deferred.make<void>();
           platform.gate.current = gate;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source, 300), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source, 300),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("start-expired");
           const accepted = () =>
@@ -896,27 +956,41 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source, session } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("stopped");
 
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
-          yield* engine.stopService(service.id, idle);
-          const stale = { ...requestFor(world, preview, source), revision: 0 };
-          expect(yield* refusalOf(engine.ensurePreviewRunning(stale, NO_BUDGET_CLAIM))).toBe(
-            "control-changed",
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
           );
+          yield* engine.services.stopService(service.id, idle);
+          const stale = { ...requestFor(world, preview, source), revision: 0 };
+          expect(
+            yield* refusalOf(engine.services.ensurePreviewRunning(stale, NO_BUDGET_CLAIM)),
+          ).toBe("control-changed");
           const latest = serviceAttempts(world, service.id).at(-1)?.id;
           if (latest === undefined) return yield* Effect.die("missing attempt");
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
             "the newer attempt is the source",
           ).toBe("control-changed");
@@ -925,7 +999,10 @@ describe("ensurePreviewRunning", () => {
           const before = platform.opened.length;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, latest), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, latest),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("port-occupied");
           expect(platform.opened.length).toBe(before);
@@ -936,7 +1013,10 @@ describe("ensurePreviewRunning", () => {
           world.sessions.set(session.id, new Session({ ...row, sealantWorkspaceId: null }));
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, latest), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, latest),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("workspace-not-live");
           expect(platform.opened.length).toBe(before);
@@ -953,49 +1033,63 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, source, session } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const claims: Array<string> = [];
           const claimAs = (who: string) => Effect.sync(() => void claims.push(who));
           const request = requestFor(world, preview, source);
           const [first, second] = yield* Effect.all(
             [
-              engine.ensurePreviewRunning(request, claimAs("first")),
-              engine.ensurePreviewRunning(request, claimAs("second")),
+              engine.services.ensurePreviewRunning(request, claimAs("first")),
+              engine.services.ensurePreviewRunning(request, claimAs("second")),
             ],
             { concurrency: "unbounded" },
           );
           expect(second).toBe(first);
           expect(claims, "one launch, one claim").toHaveLength(1);
           expect(
-            yield* engine.ensurePreviewRunning(requestFor(world, preview, source), claimAs("late")),
+            yield* engine.services.ensurePreviewRunning(
+              requestFor(world, preview, source),
+              claimAs("late"),
+            ),
           ).toBe(first);
           expect(claims, "joining a running attempt claims nothing").toHaveLength(1);
 
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           platform.control.exitOnOpen = true;
           const failing = yield* wakeFor(world, preview);
-          expect(yield* refusalOf(engine.ensurePreviewRunning(failing, claimAs("fails")))).toBe(
-            "command-failed",
-          );
-          expect(yield* refusalOf(engine.ensurePreviewRunning(failing, claimAs("again")))).toBe(
-            "command-failed",
-          );
+          expect(
+            yield* refusalOf(engine.services.ensurePreviewRunning(failing, claimAs("fails"))),
+          ).toBe("command-failed");
+          expect(
+            yield* refusalOf(engine.services.ensurePreviewRunning(failing, claimAs("again"))),
+          ).toBe("command-failed");
           expect(claims, "an earlier failure is answered without a claim").toEqual([
             "first",
             "fails",
           ]);
 
           platform.control.exitOnOpen = false;
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
+          yield* engine.services.stopService(service.id, idle);
           const before = platform.opened.length;
           const declined = new PreviewStartDeclined();
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(yield* wakeFor(world, preview), Effect.fail(declined)),
+              engine.services.ensurePreviewRunning(
+                yield* wakeFor(world, preview),
+                Effect.fail(declined),
+              ),
             ),
           ).toBe("declined");
           expect(platform.opened.length, "a declined claim starts nothing").toBe(before);
@@ -1013,17 +1107,17 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           host.state.failing = true;
           const served = yield* refusalOf(
-            engine.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
+            engine.services.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
           );
           expect(served, "served while its host port did not bind").toMatchObject({
             started: expect.any(String),
           });
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const woken = yield* refusalOf(
-            engine.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
+            engine.services.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
           );
           expect(woken, "the next request starts it again").toMatchObject({
             started: expect.any(String),
@@ -1046,14 +1140,17 @@ describe("ensurePreviewRunning", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           const known = new Set(serviceAttempts(world, service.id).map((attempt) => attempt.id));
           port.state.warmupMs = 400;
           const gate = yield* Deferred.make<void>();
           platform.gate.current = gate;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(yield* wakeFor(world, preview, 300), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                yield* wakeFor(world, preview, 300),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("start-expired");
           platform.gate.current = null;
@@ -1061,10 +1158,10 @@ describe("ensurePreviewRunning", () => {
           const late = () =>
             serviceAttempts(world, service.id).find((attempt) => !known.has(attempt.id));
           yield* until(() => late()?.status === "running", "the late start to finish");
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           yield* until(() => late()?.exitedAt != null, "the late start to stop");
           const woken = yield* refusalOf(
-            engine.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
+            engine.services.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
           );
           expect(woken, "the next request starts it again").toMatchObject({
             started: expect.any(String),
@@ -1088,12 +1185,15 @@ describe("ensurePreviewRunning", () => {
             true,
           );
           expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBe("workspace-1");
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.stopService(service.id, idle);
           world.serviceStarters.set(service.id, "user-carol");
           const before = platform.opened.length;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, source), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, source),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("starter-no-standing");
           expect(platform.opened.length).toBe(before);
@@ -1119,13 +1219,21 @@ describe("a preview's control under people's concurrent intents", () => {
             scope: "project",
           };
           world.previews.set(fixed.id, fixed);
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           for (const id of [preview.id, fixed.id])
             expect(world.previewControls.get(id)).toMatchObject({ _tag: "Stopped", by: OWNER });
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
           for (const id of [preview.id, fixed.id])
             expect(world.previewControls.get(id)).toMatchObject({ _tag: "Automatic" });
         }),
@@ -1144,10 +1252,10 @@ describe("a preview's control under people's concurrent intents", () => {
           const held = yield* Deferred.make<void>();
           platform.closing.gate = held;
           const restart = yield* Effect.forkChild(
-            engine.restartService(service.id, { kind: "person", userId: STEERER }),
+            engine.services.restartService(service.id, { kind: "person", userId: STEERER }),
           );
           yield* until(() => platform.closing.waiting > 0, "the restart to hold the lifecycle");
-          const stop = yield* Effect.forkChild(engine.stopService(service.id, byOwner));
+          const stop = yield* Effect.forkChild(engine.services.stopService(service.id, byOwner));
           yield* until(
             () => world.previewControls.get(preview.id)?._tag === "Stopped",
             "the owner's Stop recorded before its turn",
@@ -1175,7 +1283,7 @@ describe("a person's Stop and a run the agent started", () => {
         Effect.gen(function* () {
           port.state.world = world;
           const { engine, service, preview, session } = yield* preparePreview(world, tmp);
-          yield* engine.stopService(service.id, byOwner);
+          yield* engine.services.stopService(service.id, byOwner);
           const agent = servedSocketApis.get(session.id);
           if (agent === undefined) return yield* Effect.die("the session serves no socket");
           yield* agent.runService(["pnpm", "dev"], 3000, "web", "tcp", "http");
@@ -1193,19 +1301,30 @@ describe("a person's Stop and a run the agent started", () => {
           const before = platform.opened.length;
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(requestFor(world, preview, latest), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(
+                requestFor(world, preview, latest),
+                NO_BUDGET_CLAIM,
+              ),
             ),
           ).toBe("stopped");
           expect(platform.opened.length, "a request starts nothing").toBe(before);
 
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
-            kind: "person",
-            userId: OWNER,
-          });
-          yield* engine.stopService(service.id, idle);
+          yield* engine.services.runService(
+            session.id,
+            ["pnpm", "dev"],
+            3000,
+            "web",
+            "tcp",
+            "http",
+            {
+              kind: "person",
+              userId: OWNER,
+            },
+          );
+          yield* engine.services.stopService(service.id, idle);
           expect(
             yield* refusalOf(
-              engine.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
+              engine.services.ensurePreviewRunning(yield* wakeFor(world, preview), NO_BUDGET_CLAIM),
             ),
             "a person's Start cleared the Stop",
           ).toMatchObject({ started: expect.any(String) });

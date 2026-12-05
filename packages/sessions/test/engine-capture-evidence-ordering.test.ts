@@ -1,6 +1,6 @@
 import { Project } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
-import { type CaptureCompletionSeal } from "@mend/sessions";
+import type { CaptureCompletionSeal } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect } from "effect";
@@ -47,13 +47,13 @@ const joinedObservesUnsaved = (
 ) =>
   Effect.gen(function* () {
     const { engine, session } = yield* provisionIn(project);
-    yield* engine.launch(session.id, ["codex"]);
-    const joined = yield* engine.provisionSessionIn(session.worktreeId, {
+    yield* engine.launches.launch(session.id, ["codex"]);
+    const joined = yield* engine.sessionCreate.provisionSessionIn(session.worktreeId, {
       harness: "claude",
       label: null,
       ownerUserId: "user-fixture",
     });
-    yield* engine.launch(joined.id, ["claude"]);
+    yield* engine.launches.launch(joined.id, ["claude"]);
     const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
     const built = yield* shipHarnessCapture(
       tmp,
@@ -89,7 +89,7 @@ const joinedObservesUnsaved = (
     answer.current = "unsaved";
     // The joined session's stop marks a checkpoint while the owner's executor still holds the
     // worktree: it waits `CHECKPOINT_WAIT` for one to register before it reads the head.
-    yield* clock.checkpointWait(engine.stop(joined.id));
+    yield* clock.checkpointWait(engine.launches.stop(joined.id));
     yield* clock.untilChanged(
       () => world.captureUnsaved.has(joined.id),
       "the joined session's unsaved answer",
@@ -162,7 +162,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
                 answer,
                 clock,
               );
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the owner's drain reads not saved",
@@ -310,7 +310,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
               // The wall clocks say the seal came last; the executor says otherwise.
               expect(evidence?.at.getTime()).toBeLessThan(seal.sealedAt.getTime());
               expect(evidence?.position?.observation).toBe(SEAL_STAMP.observation + 1);
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the owner's drain reads not saved",
@@ -454,7 +454,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
               const evidence = world.executorEvidence.get("workspace-1")?.unsaved.at(-1);
               expect(evidence?.at.getTime()).toBeGreaterThan(seal.sealedAt.getTime());
               expect(evidence?.position?.observation).toBe(SEAL_STAMP.observation - 1);
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => stopOptions.some((options) => options?.completion !== undefined),
                 "the owner attests the seal",
@@ -511,7 +511,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const built = yield* shipHarnessCapture(
                 tmp,
@@ -532,14 +532,14 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
               });
               sealed = true;
               // A status read of the executor is asked, and its answer held on the way.
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* Deferred.await(asked);
               expect(
                 [...world.evidenceFences.values()].some(
                   (fence) => fence.workspaceId === "workspace-1",
                 ),
               ).toBe(true);
-              yield* Effect.forkChild(engine.stop(session.id));
+              yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* TestClock.withLive(
                 until(
                   () =>
@@ -644,7 +644,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
               );
               // The per-session row goes with the session; the executor's evidence does not.
               world.captureUnsaved.delete(joined.id);
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the owner's drain reads not saved",
@@ -683,7 +683,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
-            yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+            yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
             const original = world.executorCreates.get(session.id);
             if (original === undefined) throw new Error("missing original reserved create");
             const originalEpoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
@@ -693,13 +693,13 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
             // Lookup still sees nothing, but the original request may commit after it; a 404 from
             // validation before the platform's idempotent replay cannot disprove that executor.
             lose = false;
-            const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+            const refused = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
             expect(refused._tag === "SealantPlatformError" && refused.status).toBe(404);
             expect(createKeys).toEqual([original, original]);
             expect(world.executorCreates.get(session.id)).toBe(original);
             expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             expect(memory.leases.get(session.worktreeId)?.epoch).toBe(originalEpoch);
-            expect(yield* engine.captureHolds(session.worktreeId)).not.toEqual([]);
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).not.toEqual([]);
             yield* api.heartbeat({ worktree_id: session.worktreeId, epoch: originalEpoch });
           }),
         {

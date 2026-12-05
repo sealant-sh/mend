@@ -7,7 +7,7 @@ import {
   encodeConversationArchive,
   Session,
 } from "@mend/domain/workbench";
-import type { SessionEngine } from "@mend/sessions";
+import { type EngineServices } from "@mend/sessions/testing";
 import { Effect, Result, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -249,7 +249,10 @@ const worldWith = async (limits: Parameters<typeof createTenancyApi>[0] = {}) =>
   // The sessions a launch is under way for, as the engine answers it.
   const launching = new Set<SessionId>();
   let count = 0;
-  const provisionSessionIn: SessionEngine["Service"]["provisionSessionIn"] = (worktreeId, input) =>
+  const provisionSessionIn: EngineServices["sessionCreate"]["provisionSessionIn"] = (
+    worktreeId,
+    input,
+  ) =>
     Effect.sync(() => {
       count += 1;
       const session = new Session({

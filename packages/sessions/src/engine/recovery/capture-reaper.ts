@@ -93,7 +93,7 @@ import { LAUNCH_STOP_UNOBSERVED_SUMMARY } from "../drains.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
-import { SessionLaunches } from "../launches.ts";
+import { ExecutorCreates } from "../launches/executor-create.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
@@ -135,7 +135,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | ExecutorEnds
     | WorkspaceTermination
     | SessionReconciles
-    | SessionLaunches
+    | ExecutorCreates
     | SessionProvisioning
     | PlannedRelaunches
     | CaptureStatusReads
@@ -152,7 +152,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     const sessionRuns = yield* SessionRunsRepo;
     const { capture } = yield* SessionPrincipals;
     const { ACTIVE_STATUSES } = yield* SessionWords;
-    const { resolveExecutorCreate, settleInterruptedLaunch } = yield* SessionLaunches;
+    const { resolveExecutorCreate, settleInterruptedLaunch } = yield* ExecutorCreates;
     const { reconcileStaleRuns } = yield* SessionProvisioning;
     const { keptDrains, keptDrainState, drains } = yield* DrainRegistry;
     const { lookupWorkspace } = yield* WorkspaceLookups;
@@ -474,7 +474,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | ExecutorEnds
     | WorkspaceTermination
     | SessionReconciles
-    | SessionLaunches
+    | ExecutorCreates
     | SessionProvisioning
     | PlannedRelaunches
     | CaptureStatusReads
@@ -572,7 +572,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
           ExecutorEnds.layer,
           WorkspaceTermination.layer,
           SessionReconciles.layer,
-          SessionLaunches.layer,
+          ExecutorCreates.layer,
           SessionProvisioning.layer,
           PlannedRelaunches.layer,
           CaptureStatusReads.layer,

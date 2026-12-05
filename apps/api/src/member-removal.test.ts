@@ -15,7 +15,7 @@ import {
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
 import { SealantClients, SealantPlatformError } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
@@ -250,20 +250,26 @@ const removalWorld = (
           }),
       }),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      cancelQueuedTurnsBy: (userId, sessionIds) =>
-        note(`engine.cancelQueuedTurnsBy:${userId}:${sessionIds.length}`).pipe(Effect.as(0)),
-      windDownPerson: (userId, organizationId) =>
-        note(`engine.windDownPerson:${userId}:${organizationId}`).pipe(
-          Effect.as({ stopped: 1, retired: [], remaining: 0 }),
-        ),
-      reconcileHotSessions: (projectId) =>
-        note(`engine.reconcileHotSessions:${projectId}`).pipe(
-          Effect.andThen(Deferred.succeed(woundDown, undefined)),
-          Effect.asVoid,
-        ),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(ConversationActions, {
+        cancelQueuedTurnsBy: (userId, sessionIds) =>
+          note(`engine.cancelQueuedTurnsBy:${userId}:${sessionIds.length}`).pipe(Effect.as(0)),
+      }),
+      Layer.mock(MaintenanceActions, {
+        windDownPerson: (userId, organizationId) =>
+          note(`engine.windDownPerson:${userId}:${organizationId}`).pipe(
+            Effect.as({ stopped: 1, retired: [], remaining: 0 }),
+          ),
+        reconcileHotSessions: (projectId) =>
+          note(`engine.reconcileHotSessions:${projectId}`).pipe(
+            Effect.andThen(Deferred.succeed(woundDown, undefined)),
+            Effect.asVoid,
+          ),
+      }),
+    ),
   );
   const layer = MemberRemovalLive.pipe(Layer.provideMerge(SshKeyRevokerLive), Layer.provide(deps));
   const makeDue = (userId: string) => {

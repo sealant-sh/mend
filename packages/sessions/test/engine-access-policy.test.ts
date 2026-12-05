@@ -13,7 +13,8 @@ import {
   AccessPolicyEnforcement,
   AccessPolicyEnforcementLive,
   AccessPolicyStore,
-  SessionEngine,
+  SessionCreateActions,
+  LaunchActions,
 } from "@mend/sessions";
 import type { CreateOptions, RevokeAccessOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -87,8 +88,9 @@ const launchUnder = (
     (world, tmp) =>
       Effect.gen(function* () {
         const adopted = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: adopted.id,
           harness: "codex",
           label: null,
@@ -107,7 +109,7 @@ const launchUnder = (
             }),
           );
         }
-        const outcome = yield* engine.launch(session.id, ["codex"]).pipe(Effect.result);
+        const outcome = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.result);
         return { outcome, session: world.sessions.get(session.id) };
       }),
     {
@@ -265,8 +267,8 @@ describe("Apply updated policy", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const adopted = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: adopted.id,
             harness: "codex",
             label: null,

@@ -1,4 +1,4 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, SessionNotFoundError } from "@mend/db";
 import { SessionsRepo } from "@mend/db";
 import { SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -352,18 +352,48 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What SessionWords offers the rest of the engine. */
+export interface SessionWordsShape {
+  readonly resourceEnvOf: (
+    session: Session,
+    workspace: WorkspaceRef,
+    launcher: string | null,
+    say: boolean,
+  ) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly sayLaunchPhase: (sessionId: SessionId, words: string) => Effect.Effect<void>;
+  readonly clearAgentStartingWords: (
+    sessionId: SessionId,
+  ) => Effect.Effect<void, SessionNotFoundError>;
+  readonly launchLoginOfWorkspace: (
+    session: Session,
+    workspaceId: SealantWorkspaceId,
+  ) => Effect.Effect<string | null>;
+  readonly remoteSshResetLine: (sessionId: SessionId) => (resolved: boolean) => Effect.Effect<void>;
+  readonly noteLaunchWords: (
+    sessionId: SessionId,
+    words: string,
+  ) => Effect.Effect<void, SessionNotFoundError>;
+  readonly replaceLaunchWords: (
+    sessionId: SessionId,
+    from: string,
+    to: string,
+  ) => Effect.Effect<void, SessionNotFoundError>;
+  readonly watchLaunchPhase: (sessionId: SessionId) => (workspaceId: string) => Effect.Effect<void>;
+  readonly clearStaleStartSummary: (
+    sessionId: SessionId,
+  ) => Effect.Effect<void, SessionNotFoundError>;
+  readonly ACTIVE_STATUSES: Set<string>;
+}
+
 /**
  * What a session's line says while it starts and runs: launch phases, start summaries, the words a
  * launch leaves.
  */
-export class SessionWords extends Context.Service<SessionWords, Effect.Success<typeof build>>()(
+export class SessionWords extends Context.Service<SessionWords, SessionWordsShape>()(
   "@mend/sessions/engine/SessionWords",
 ) {
-  static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
-    never,
-    SessionWordsRequirementsNoDeps
-  > = build;
+  static readonly make: Effect.Effect<SessionWordsShape, never, SessionWordsRequirementsNoDeps> =
+    build;
   static readonly layerNoDeps: Layer.Layer<SessionWords, never, SessionWordsRequirementsNoDeps> =
     Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<SessionWords, never, SessionWordsRequirements> =

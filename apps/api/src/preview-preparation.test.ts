@@ -7,8 +7,8 @@ import {
   SessionsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
+  ProjectNotFoundError,
 } from "@mend/db";
-import { ProjectNotFoundError } from "@mend/db";
 import {
   AgentTurnId,
   ChangeId,
@@ -35,9 +35,11 @@ import {
 import { SealantPlatformError } from "@mend/sealant";
 import {
   type CaptureFlushObservation,
-  SessionEngine,
   WorktreeNotCapturedError,
   WorktreeReads,
+  ChangeActions,
+  LaunchActions,
+  ServiceActions,
 } from "@mend/sessions";
 import type { ChangedFile } from "@mend/store";
 import { Deferred, Duration, Effect, Layer } from "effect";
@@ -310,23 +312,29 @@ const layer = Layer.mergeAll(
         });
       }),
   }),
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    flushCaptures: () =>
-      Effect.gen(function* () {
-        world.timeline.push("flush");
-        if (world.flushGate !== null) {
-          yield* Deferred.succeed(world.flushGate.started, undefined);
-          yield* Deferred.await(world.flushGate.release);
-        }
-        return world.flushes.shift() ?? "flushed";
-      }),
-    preparePreview: (_session, turnId, hold) =>
-      Effect.suspend(() => {
-        world.timeline.push(`prepare:${turnId}`);
-        return world.prepared(hold);
-      }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(ChangeActions, {
+      flushCaptures: () =>
+        Effect.gen(function* () {
+          world.timeline.push("flush");
+          if (world.flushGate !== null) {
+            yield* Deferred.succeed(world.flushGate.started, undefined);
+            yield* Deferred.await(world.flushGate.release);
+          }
+          return world.flushes.shift() ?? "flushed";
+        }),
+    }),
+    Layer.mock(ServiceActions, {
+      preparePreview: (_session, turnId, hold) =>
+        Effect.suspend(() => {
+          world.timeline.push(`prepare:${turnId}`);
+          return world.prepared(hold);
+        }),
+    }),
+  ),
 );
 
 const look = (times = 1, leaseMs?: number) =>

@@ -36,7 +36,7 @@ import {
 } from "@mend/landing";
 import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
-import { SessionEngine, WorkspaceGitHooks, WorktreeReads } from "@mend/sessions";
+import { WorkspaceGitHooks, WorktreeReads, ChangeActions } from "@mend/sessions";
 import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
 
@@ -154,7 +154,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const reader = yield* RequestIntentReader;
     const lander = yield* OwnerLanding;
     const network = yield* NetworkConfig;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
     const hooks = yield* WorkspaceGitHooks;
     const clock = yield* Clock.Clock;
     const now = options.now ?? (() => clock.currentTimeMillisUnsafe());
@@ -264,7 +264,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const caughtUp = (session: Session, turn: AgentTurn) =>
       Effect.gen(function* () {
         for (let attempt = 1; attempt <= flushAttempts; attempt += 1) {
-          const observed = yield* engine
+          const observed = yield* changeActions
             .flushCaptures(session.id, `automatic landing · turn ${turn.ordinal}`)
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed("none" as const)));
           if (observed !== "incomplete") return true;
@@ -545,7 +545,7 @@ export const AutomaticLandingLive: Layer.Layer<
   | OwnerLanding
   | ProjectsRepo
   | RequestIntentReader
-  | SessionEngine
+  | ChangeActions
   | SessionsRepo
   | SettingsRepo
   | SlackInstallsRepo

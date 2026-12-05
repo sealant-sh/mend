@@ -19,8 +19,8 @@ import {
   Sha,
   ViewerConnectionId,
   WorktreeId,
+  type SessionRuntime,
 } from "@mend/domain";
-import type { SessionRuntime } from "@mend/domain";
 import {
   workspaceWakeLaunchId,
   AgentRequest,
@@ -32,7 +32,7 @@ import {
   type CaptureReading,
   type SessionProcessKind,
 } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { ChangeActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -285,33 +285,40 @@ const world = (options: WorldOptions = {}) => {
     Layer.mock(SessionControlEventsRepo, {
       record: (event) => Effect.sync(() => void state.control.push(event)),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      stopScreen: (sessionId, reason) =>
-        Effect.sync(() => void state.screenStops.push(`${sessionId} · ${reason}`)),
-      readCaptures: () =>
-        Effect.sync(() => {
-          const answer = options.captures?.[state.captureReads] ?? options.captures?.at(-1) ?? null;
-          state.captureReads += 1;
-          return answer;
-        }),
-      stop: (sessionId, summary) =>
-        options.stopFails === true
-          ? Effect.die(new Error("the platform did not answer"))
-          : Effect.sync(() => {
-              state.stops.push({ sessionId, summary: summary ?? null });
-              state.processes = state.processes.map((process) =>
-                process.id === AGENT
-                  ? new SessionProcess({ ...process, status: "stopped", exitedAt: new Date() })
-                  : process,
-              );
-              state.session = new Session({
-                ...sessionRow("stopped", new Date()),
-                summary: summary ?? null,
-                idleStoppedAt: state.idleStoppedAt,
-              });
-            }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+        stop: (sessionId, summary) =>
+          options.stopFails === true
+            ? Effect.die(new Error("the platform did not answer"))
+            : Effect.sync(() => {
+                state.stops.push({ sessionId, summary: summary ?? null });
+                state.processes = state.processes.map((process) =>
+                  process.id === AGENT
+                    ? new SessionProcess({ ...process, status: "stopped", exitedAt: new Date() })
+                    : process,
+                );
+                state.session = new Session({
+                  ...sessionRow("stopped", new Date()),
+                  summary: summary ?? null,
+                  idleStoppedAt: state.idleStoppedAt,
+                });
+              }),
+      }),
+      Layer.mock(TerminalActions, {
+        stopScreen: (sessionId, reason) =>
+          Effect.sync(() => void state.screenStops.push(`${sessionId} · ${reason}`)),
+      }),
+      Layer.mock(ChangeActions, {
+        readCaptures: () =>
+          Effect.sync(() => {
+            const answer =
+              options.captures?.[state.captureReads] ?? options.captures?.at(-1) ?? null;
+            state.captureReads += 1;
+            return answer;
+          }),
+      }),
+    ),
     ConfigProvider.layer(
       ConfigProvider.fromUnknown(
         options.minutes === undefined ? {} : { MEND_PROTOCOL_IDLE_STOP_MINUTES: options.minutes },

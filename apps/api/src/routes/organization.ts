@@ -35,7 +35,7 @@ import {
   organizationNameIssue,
 } from "@mend/domain/workbench";
 import { handedLinkPath } from "@mend/network";
-import { SessionEngine } from "@mend/sessions";
+import { MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Clock, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -411,7 +411,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
           subjectId: params.id,
           data: { fromUserId: creator },
         });
-        yield* (yield* SessionEngine).reconcileHotSessions(params.id);
+        yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
         return taken;
       }),
     )

@@ -211,8 +211,8 @@ import {
 } from "@mend/domain/workbench";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
 import { asSealantUser, SealantClient, WorkspaceRuntimesReport } from "@mend/sealant";
-import { ResourceStatusReads } from "@mend/sessions";
 import {
+  ResourceStatusReads,
   CaptureRuntime,
   detectInstall,
   DotfilesCloner,
@@ -220,13 +220,19 @@ import {
   FollowUpDelivery,
   LAUNCH_ADMISSION,
   type ReadStamp,
-  SessionEngine,
   type SessionTurnRefusedError,
   startFromBase,
   WorkspaceCaller,
   WorktreeReads,
   type WorktreeReadError,
   stampLabel,
+  LaunchActions,
+  SessionCreateActions,
+  TerminalActions,
+  ConversationActions,
+  ServiceActions,
+  ChangeActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -459,18 +465,18 @@ const projectSessionVisibility = <
  */
 const rewarmHotSessions = (projectId: ProjectId) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
-    yield* engine.reconcileHotSessions(projectId);
+    const maintenanceActions = yield* MaintenanceActions;
+    yield* maintenanceActions.reconcileHotSessions(projectId);
   });
 
 /** Dotfiles are per-user, so a change touches every project that keeps hot workspaces. */
 const rewarmAllHotSessions = Effect.gen(function* () {
   const projects = yield* ProjectsRepo;
-  const engine = yield* SessionEngine;
+  const maintenanceActions = yield* MaintenanceActions;
   const all = yield* projects.listAll();
   yield* Effect.forEach(
     all.filter((project) => project.hotSessions > 0),
-    (project) => engine.reconcileHotSessions(project.id),
+    (project) => maintenanceActions.reconcileHotSessions(project.id),
   );
 });
 
@@ -496,7 +502,7 @@ const resumingInto = <A, E, R>(
           Option.getOrNull,
         );
         if (runsInTerminal(mode)) return yield* Effect.fail(refused);
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         // Another request's resume got there first (its agent is live), or is still under way
         // (waited for): either way this request's resume is made.
         const joined = yield* resumeAgent(sessionId, null, false).pipe(
@@ -504,7 +510,7 @@ const resumingInto = <A, E, R>(
           Effect.catchTag("SessionResumeRefusedError", (refusal) =>
             refusal.reason === "agent-live"
               ? Effect.succeed(false)
-              : engine.awaitLaunch(sessionId).pipe(Effect.as(true)),
+              : launchActions.awaitLaunch(sessionId).pipe(Effect.as(true)),
           ),
         );
         if (!joined) return yield* attempt;
@@ -532,8 +538,8 @@ const asStoreFailure = (error: { readonly message: string }) =>
  */
 const resumeAgent = (sessionId: SessionId, harness: string | null, fresh: boolean) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
-    return yield* engine.resumeSession(sessionId, harness, fresh).pipe(
+    const launchActions = yield* LaunchActions;
+    return yield* launchActions.resumeSession(sessionId, harness, fresh).pipe(
       Effect.catchTag("SessionNotFoundError", () => Effect.fail(new NotFound({ id: sessionId }))),
       Effect.catchTag("LegacyBenchReadOnlyError", () =>
         Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
@@ -875,10 +881,10 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         // by default, listed only on request (`mend sessions --all`). Its worktree still lists.
         // With per-person homes possible, each session with the people live in its executor and
         // its retirement (docs/adr/0016, decision 13); otherwise the plain read, at no cost.
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         const sessionVisibility = projectSessionVisibility(
           yield* withWorkspaceFacts(
-            (yield* engine.personLayoutPossible())
+            (yield* launchActions.personLayoutPossible())
               ? yield* sessions.listForProjectView(params.id)
               : yield* sessions.listForProject(params.id),
             "list",
@@ -902,7 +908,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           if (list === undefined) bySession.set(row.sessionId, [row]);
           else list.push(row);
         }
-        const launching = asLaunching((yield* SessionEngine).launchUnderWay);
+        const launching = asLaunching((yield* LaunchActions).launchUnderWay);
         return new ProjectDetail({
           project,
           sessions: projectSessions.map(launching),
@@ -988,7 +994,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           data: { visibility: project.visibility },
         });
         // Who may run here changed: standbys warmed for accounts that lost access drain.
-        yield* (yield* SessionEngine).reconcileHotSessions(params.id);
+        yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1073,12 +1079,12 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const engine = yield* SessionEngine;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setApplyDotfiles(params.id, payload.applyDotfiles)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Dotfiles are a create-time workspace input — rewarm the pool.
-        yield* engine.reconcileHotSessions(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1108,12 +1114,12 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const engine = yield* SessionEngine;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setInheritUserSkills(params.id, payload.inheritUserSkills)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Skills are materialized before workspace boot, so ready skeletons must be rebuilt.
-        yield* engine.reconcileHotSessions(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1121,11 +1127,11 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const engine = yield* SessionEngine;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setHotSessions(params.id, payload.hotSessions)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        yield* engine.reconcileHotSessions(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1743,7 +1749,7 @@ export const ProjectLinksGroupLive = HttpApiBuilder.group(MendApi, "projectLinks
       Effect.gen(function* () {
         const links = yield* ProjectLinksRepo;
         const worktrees = yield* WorktreesRepo;
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
         const access = yield* ProjectAccess;
         yield* access.manageProject(params.id);
         if (payload.linkedProjectId === params.id) {
@@ -1790,7 +1796,7 @@ export const ProjectLinksGroupLive = HttpApiBuilder.group(MendApi, "projectLinks
         }
         const target =
           worktreeName === ""
-            ? yield* engine
+            ? yield* sessionCreateActions
                 .ensureWorktree(
                   linked.id,
                   { name: linked.defaultBranch, start: startFromBase(null) },
@@ -2747,7 +2753,7 @@ const readSharedControl = (sessionId: SessionId) =>
       session,
       yield* access.viewer(),
       people,
-      yield* (yield* SessionEngine).steersPerPerson(session),
+      yield* (yield* SessionCreateActions).steersPerPerson(session),
     );
   });
 
@@ -2851,9 +2857,9 @@ const importedWaitingOf = (sessions: ReadonlyArray<Session>) =>
     const undelivered = yield* (yield* ImportedConversationsRepo).undeliveredAmong(
       sessions.map((session) => session.id),
     );
-    const engine = yield* SessionEngine;
+    const launchActions = yield* LaunchActions;
     return (session: Session): boolean =>
-      undelivered.has(session.id) && !engine.launchUnderWay(session.id);
+      undelivered.has(session.id) && !launchActions.launchUnderWay(session.id);
   });
 
 /**
@@ -2946,7 +2952,7 @@ const inboxRowsOf = (input: {
 }) =>
   Effect.gen(function* () {
     const sessionIds = input.sessions.map((session) => session.id);
-    const launching = asLaunching((yield* SessionEngine).launchUnderWay);
+    const launching = asLaunching((yield* LaunchActions).launchUnderWay);
     const conversations = yield* AgentConversationRepo;
     // What a running agent is doing: the newest item of only the running sessions, one index
     // step each.
@@ -3178,7 +3184,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // when per-person homes are possible at all; otherwise the plain read, at no cost.
         const active = yield* withWorkspaceFacts(
           yield* access.filterByProject(
-            (yield* (yield* SessionEngine).personLayoutPossible())
+            (yield* (yield* LaunchActions).personLayoutPossible())
               ? yield* sessions.listActiveView()
               : yield* sessions.listActive(),
           ),
@@ -3233,7 +3239,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const changes = yield* WorktreeChangesRepo;
         const landings = yield* ChangeLandingsRepo;
         const session = yield* withWorkspaceFactsOf(
-          (yield* (yield* SessionEngine).personLayoutPossible())
+          (yield* (yield* LaunchActions).personLayoutPossible())
             ? yield* (yield* ProjectAccess).sessionView(params.id)
             : yield* (yield* ProjectAccess).session(params.id),
           query.resources === "omit" ? "none" : "full",
@@ -3241,7 +3247,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // Someone is looking: read the running executor's capture status (throttled, in the
         // background) so a failing snap shows now, not at the reaper's next read. The answer
         // reaches the view as a session event.
-        yield* (yield* SessionEngine).refreshCaptureStatus(params.id);
+        yield* (yield* ChangeActions).refreshCaptureStatus(params.id);
         // The chain and the change belong to the worktree: this is what makes
         // slices spanning several conversations reviewable from any of them.
         const sessionCheckpoints = yield* checkpoints.listForWorktree(session.worktreeId);
@@ -3273,11 +3279,11 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             }),
         );
         return new SessionDetail({
-          session: asLaunching((yield* SessionEngine).launchUnderWay)(session),
+          session: asLaunching((yield* LaunchActions).launchUnderWay)(session),
           control: sessionControlView(
             session,
             viewer,
-            yield* (yield* SessionEngine).steersPerPerson(session),
+            yield* (yield* SessionCreateActions).steersPerPerson(session),
           ),
           checkpoints: sessionCheckpoints,
           change,
@@ -3288,7 +3294,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           currentAgent: currentAgentProcess(rows),
           liveServices:
             (yield* (yield* ServicesRepo).liveCountsForSessions([session.id])).get(session.id) ?? 0,
-          preReleaseMemory: yield* (yield* SessionEngine).preReleaseMemory(session.worktreeId),
+          preReleaseMemory: yield* (yield* SessionCreateActions).preReleaseMemory(
+            session.worktreeId,
+          ),
           launchAdmission: LAUNCH_ADMISSION,
         });
       }).pipe(
@@ -3308,7 +3316,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("wakeScreen", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* SessionSteering).session(params.id);
-        yield* (yield* SessionEngine)
+        yield* (yield* TerminalActions)
           .wakeScreen(params.id)
           .pipe(
             Effect.mapError((error) =>
@@ -3343,8 +3351,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             ),
           );
         const caller = yield* CurrentUser;
-        const engine = yield* SessionEngine;
-        const send = engine.sendMessage({
+        const conversationActions = yield* ConversationActions;
+        const send = conversationActions.sendMessage({
           sessionId: params.id,
           sender: caller.user.id,
           ...(payload.historyPosition === undefined
@@ -3406,8 +3414,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             message: OPENCODE_NOT_STEERABLE,
           });
         }
-        const engine = yield* SessionEngine;
-        return yield* engine
+        const conversationActions = yield* ConversationActions;
+        return yield* conversationActions
           .submitTurn(params.id, payload.input, caller.user.id, payload.selection)
           .pipe(
             Effect.tap(() => nameOnMessage(session)),
@@ -3432,11 +3440,11 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const session = yield* steering.session(params.id);
         const caller = yield* CurrentUser;
         const bytes = Buffer.from(payload.contentsBase64, "base64");
-        const engine = yield* SessionEngine;
+        const conversationActions = yield* ConversationActions;
         // Co-located: the mounted harness home on this machine. Capture mode: the live
         // workspace's own, through exec, as the caller in a person executor (docs/adr/0016); no
         // live workspace is `SessionNotLive`, unless the upload asks to resume a conversation.
-        const store = engine.storePastedImage(
+        const store = conversationActions.storePastedImage(
           session.id,
           new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
           caller.user.id,
@@ -3470,7 +3478,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine)
+        return yield* (yield* SessionCreateActions)
           .workspaceRetirement(params.id, caller.user.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
@@ -3483,7 +3491,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        yield* (yield* SessionEngine)
+        yield* (yield* LaunchActions)
           .replaceWorkspaceNow(params.id, caller.user.id, payload.seen)
           .pipe(
             Effect.catchTags({
@@ -3499,7 +3507,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("conversationWait", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        return yield* (yield* SessionEngine).conversationWait(params.id);
+        return yield* (yield* ConversationActions).conversationWait(params.id);
       }),
     )
     .handle("endBackgroundWork", ({ params, payload }) =>
@@ -3507,7 +3515,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         const session = yield* steering.session(params.id);
         const caller = yield* CurrentUser;
-        yield* (yield* SessionEngine)
+        yield* (yield* ConversationActions)
           .endBackgroundWork(session.id, caller.user.id, { kind: payload.kind, id: payload.id })
           .pipe(
             Effect.catchTags({
@@ -3526,7 +3534,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const { session } = yield* (yield* SessionSteering).turn(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine)
+        return yield* (yield* ConversationActions)
           .steerTurn({
             turnId: params.id,
             input: payload.input,
@@ -3582,8 +3590,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
             message: "Only the person who sent this turn, or the session's owner, withdraws it.",
           });
         }
-        const engine = yield* SessionEngine;
-        yield* engine
+        const conversationActions = yield* ConversationActions;
+        yield* conversationActions
           .interruptTurn(params.id)
           .pipe(
             Effect.catchTag("ProtocolHostNotLiveError", (error) =>
@@ -3651,9 +3659,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         const asked = yield* steering.agentRequest(params.id);
-        const engine = yield* SessionEngine;
+        const conversationActions = yield* ConversationActions;
         const caller = yield* CurrentUser;
-        return yield* engine.respondRequest(params.id, payload, caller.user.id).pipe(
+        return yield* conversationActions.respondRequest(params.id, payload, caller.user.id).pipe(
           Effect.catchTag("ProtocolHostNotLiveError", (error) =>
             Effect.fail(new ProtocolSessionNotLive({ processId: error.processId })),
           ),
@@ -3685,10 +3693,10 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // control is shared (docs/adr/0013, "Shells are the owner's").
         const steering = yield* SessionSteering;
         yield* steering.owned(params.id);
-        const engine = yield* SessionEngine;
+        const terminalActions = yield* TerminalActions;
         // In a person-layout executor the shell runs as whoever opened it (docs/adr/0016).
         const caller = yield* CurrentUser;
-        const shell = yield* engine.openShell(params.id, caller.user.id).pipe(
+        const shell = yield* terminalActions.openShell(params.id, caller.user.id).pipe(
           Effect.catchTag("SessionNotFoundError", () =>
             Effect.fail(new NotFound({ id: params.id })),
           ),
@@ -3708,8 +3716,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.process(params.id);
-        const engine = yield* SessionEngine;
-        return yield* engine
+        const terminalActions = yield* TerminalActions;
+        return yield* terminalActions
           .stopShell(params.id)
           .pipe(
             Effect.catchTag("ShellProcessNotFoundError", () =>
@@ -3722,8 +3730,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.process(params.id);
-        const engine = yield* SessionEngine;
-        return yield* engine.renameShell(params.id, payload.label).pipe(
+        const terminalActions = yield* TerminalActions;
+        return yield* terminalActions.renameShell(params.id, payload.label).pipe(
           Effect.catchTag("ShellProcessNotFoundError", () =>
             Effect.fail(new NotFound({ id: params.id })),
           ),
@@ -3737,8 +3745,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* refuseReservedSessionPort(yield* steering.session(params.id), payload.port);
-        const engine = yield* SessionEngine;
-        return yield* engine
+        const serviceActions = yield* ServiceActions;
+        return yield* serviceActions
           .addService(
             params.id,
             payload.port,
@@ -3767,9 +3775,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const session = yield* steering.session(params.id);
         yield* requireOwnerRuns(session, "command");
         yield* refuseReservedSessionPort(session, payload.port);
-        const engine = yield* SessionEngine;
+        const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* engine
+        return yield* serviceActions
           .runService(
             params.id,
             payload.argv,
@@ -3803,9 +3811,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         // A recipe is a command, and the worktree's copy (which a turn may edit) wins.
         yield* requireOwnerRuns(yield* steering.session(params.id), "command");
-        const engine = yield* SessionEngine;
+        const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* engine
+        return yield* serviceActions
           .runServiceRecipe(
             params.id,
             payload.name,
@@ -3842,8 +3850,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const session = yield* (yield* ProjectAccess).session(params.id);
         // The session's own worktree copy wins — an agent's edit counts. The engine reads it
         // beside the worktree when co-located, else from the session's live workspace.
-        const engine = yield* SessionEngine;
-        return yield* engine.listServiceRecipes(session.id).pipe(
+        const serviceActions = yield* ServiceActions;
+        return yield* serviceActions.listServiceRecipes(session.id).pipe(
           engineFailureAsStoreFailure,
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
@@ -3855,7 +3863,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("serviceStart", ({ params }) =>
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
-        const progress = yield* (yield* SessionEngine)
+        const progress = yield* (yield* ServiceActions)
           .serviceStartProgress(session.id, params.startId)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
@@ -3869,7 +3877,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("declarations", ({ params }) =>
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
-        return yield* (yield* SessionEngine).serviceDeclarations(session.id).pipe(
+        return yield* (yield* ServiceActions).serviceDeclarations(session.id).pipe(
           engineFailureAsStoreFailure,
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
@@ -3979,9 +3987,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.service(params.id);
-        const engine = yield* SessionEngine;
+        const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* engine
+        return yield* serviceActions
           .restartService(params.id, { kind: "person", userId: caller.user.id })
           .pipe(
             Effect.catchTag("ServiceNotFoundError", () =>
@@ -3999,9 +4007,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.service(params.id);
-        const engine = yield* SessionEngine;
+        const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* engine
+        return yield* serviceActions
           .stopService(params.id, { kind: "person", userId: caller.user.id })
           .pipe(
             Effect.catchTag("ServiceNotFoundError", () =>
@@ -4037,8 +4045,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         let current = session;
         if (LIVE_STATES.has(current.status) || liveProcesses.length > 0) {
-          const engine = yield* SessionEngine;
-          yield* engine
+          const launchActions = yield* LaunchActions;
+          yield* launchActions
             .stop(params.id)
             .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
           current = yield* sessions
@@ -4073,7 +4081,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         // The row goes after the workspace does, never before: a row removed under its own sweep
         // leaves the workspace unaddressable (and, in capture mode, whatever it has not saved).
-        const removal = yield* (yield* SessionEngine)
+        const removal = yield* (yield* LaunchActions)
           .removeWhenStopped(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         if (removal === "removed") return new RemovalReport({ removed: true, leftover: null });
@@ -4093,9 +4101,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // The owner's act alone, even while control is shared: it spends work, not credentials.
         const steering = yield* SessionSteering;
         const before = yield* steering.owned(params.id);
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         const caller = yield* CurrentUser;
-        const discarded = yield* engine
+        const discarded = yield* launchActions
           .discardUnsavedAndStop(
             params.id,
             caller.user.name.trim() === "" ? caller.user.email : caller.user.name,
@@ -4151,10 +4159,10 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.stop(params.id);
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         const sessions = yield* SessionsRepo;
         const caller = yield* CurrentUser;
-        yield* engine
+        yield* launchActions
           .stopSession(params.id, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* recordControl(params.id, "stop", null);
@@ -4166,7 +4174,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("stopPreview", ({ params }) =>
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
-        const reach = yield* (yield* SessionEngine)
+        const reach = yield* (yield* LaunchActions)
           .stopSessionReach(session.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         const members = yield* (yield* SessionsRepo).listForWorktree(session.worktreeId);
@@ -4219,7 +4227,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         yield* steering.stop(params.id);
         const caller = yield* CurrentUser;
-        const ended = yield* (yield* SessionEngine)
+        const ended = yield* (yield* ServiceActions)
           .stopServiceStarts(params.id, payload.name, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         return { ended };
@@ -4229,10 +4237,10 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const steering = yield* SessionSteering;
         yield* steering.stop(params.id);
-        const engine = yield* SessionEngine;
+        const serviceActions = yield* ServiceActions;
         const sessions = yield* SessionsRepo;
         const caller = yield* CurrentUser;
-        const stopped = yield* engine
+        const stopped = yield* serviceActions
           .stopServices(params.id, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* recordControl(params.id, "services-stop", null);
@@ -4265,7 +4273,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           .setSharedControl(params.id, payload.enabled ? viewer.userId : null)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Turned off: the turns other people queued are not sent (decision 6).
-        if (!payload.enabled) yield* (yield* SessionEngine).cancelSteeredTurns(params.id);
+        if (!payload.enabled) yield* (yield* ConversationActions).cancelSteeredTurns(params.id);
         yield* recordControl(
           params.id,
           payload.enabled ? "shared-control-on" : "shared-control-off",
@@ -4370,7 +4378,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // Their queued turns are not sent, unless the switch for everyone still lets them steer.
         // A turn of theirs already running finishes, as when the switch is turned off.
         if (session.sharedControlEnabledAt === null) {
-          yield* (yield* SessionEngine).cancelQueuedTurnsBy(params.userId, [params.id]);
+          yield* (yield* ConversationActions).cancelQueuedTurnsBy(params.userId, [params.id]);
         }
         yield* recordControl(params.id, "shared-control-take-back", params.userId);
         yield* (yield* AuditEventsRepo).record({
@@ -4400,7 +4408,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("fork", ({ params, payload }) =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine).forkSession({
+        return yield* (yield* SessionCreateActions).forkSession({
           actor: caller.user.id,
           commandId: payload.commandId,
           request: {
@@ -4429,7 +4437,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine).rollbackSession({
+        return yield* (yield* ChangeActions).rollbackSession({
           actor: caller.user.id,
           commandId: payload.commandId,
           request: {
@@ -4457,7 +4465,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         if (receipt === null || receipt.intent.sessionId !== params.id)
           return yield* new NotFound({ id: params.operationId });
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine).recoverRollback({
+        return yield* (yield* ChangeActions).recoverRollback({
           actor: caller.user.id,
           operationId: params.operationId,
           ...payload,
@@ -4467,8 +4475,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("checkpoint", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const engine = yield* SessionEngine;
-        return yield* engine.checkpointNow(params.id, payload.trigger).pipe(
+        const changeActions = yield* ChangeActions;
+        return yield* changeActions.checkpointNow(params.id, payload.trigger).pipe(
           Effect.catchTag("SessionNotFoundError", () =>
             Effect.fail(new NotFound({ id: params.id })),
           ),
@@ -4486,7 +4494,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionEngine).restoreCheckpoint(
+        return yield* (yield* ChangeActions).restoreCheckpoint(
           params.id,
           params.checkpointId,
           caller.user.id,
@@ -4496,8 +4504,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("transcript", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const engine = yield* SessionEngine;
-        const result = yield* engine
+        const engineConversationActions = yield* ConversationActions;
+        const result = yield* engineConversationActions
           .transcript(params.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
@@ -4532,7 +4540,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         const session = yield* steering.owned(params.id);
         const caller = yield* CurrentUser;
-        const engine = yield* SessionEngine;
+        const launchActions = yield* LaunchActions;
         // A switch to a conversation continues the same session: a model or effort it names
         // wins, else the ones the session was started with, else the harness's default; the engine
         // records them once it launches (docs/models-audit.md). A switch to a terminal resumes
@@ -4544,7 +4552,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
                 effort: payload.effort ?? session.effort,
               })
             : null;
-        return yield* engine
+        return yield* launchActions
           .switchMode(
             params.id,
             payload.to,
@@ -4819,7 +4827,7 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         const slices = yield* ReviewSlicesRepo;
         const checkpoints = yield* CheckpointsRepo;
         const reads = yield* WorktreeReads;
-        const engine = yield* SessionEngine;
+        const changeActions = yield* ChangeActions;
         const caller = yield* CurrentUser;
         // No range is the whole change as it stands now: exactly what opening did before ranges.
         const range = payload.range;
@@ -4955,7 +4963,7 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         const { projectId, worktreeId, checkpointA, viaSessionId } = prepared;
         // A checkpoint taken here and never sliced (the request gave up, or lost the race below)
         // is the orphan a later open recovers.
-        const checkpointB = yield* engine.checkpointNow(viaSessionId, "review-open").pipe(
+        const checkpointB = yield* changeActions.checkpointNow(viaSessionId, "review-open").pipe(
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new NotFound({ id: viaSessionId })),
             ProjectNotFoundError: () => Effect.fail(new NotFound({ id: projectId })),

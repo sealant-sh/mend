@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
-import { ProtocolHost, SessionEngine } from "@mend/sessions";
+import { ProtocolHost, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -52,8 +52,9 @@ const restartedWorld = async () => {
       (w, dir) => setup(dir, w),
       (_world, _tmp, project) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -61,7 +62,7 @@ const restartedWorld = async () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-fixture",

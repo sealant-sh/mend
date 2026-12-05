@@ -16,7 +16,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions } from "@mend/sessions";
 import {
   Deferred,
   Effect,
@@ -135,10 +135,12 @@ const makeProcess = async (
       };
     }),
   );
-  const engine = Layer.mock(SessionEngine, {
-    detach: (effect) => Effect.forkDetach(effect),
-    launchUnderWay: () => false,
-  });
+  const engine = Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      detach: (effect) => Effect.forkDetach(effect),
+      launchUnderWay: () => false,
+    }),
+  );
   const layer = SessionStartsLive.pipe(Layer.provide(sessionStart), Layer.provide(engine));
   const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
   await runtime.runPromise(Effect.void);

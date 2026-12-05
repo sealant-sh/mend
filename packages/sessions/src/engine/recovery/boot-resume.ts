@@ -85,13 +85,17 @@ import { SessionGates } from "../capture/session-gates.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
-import { SessionLaunches } from "../launches.ts";
+import { ProcessOwnership } from "../launches/process-ownership.ts";
+import { SocketApis } from "../launches/socket-api.ts";
+import { LaunchSupervision } from "../launches/supervision.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
-import { refusalWordsIn, WorkspaceServices } from "../workspace-services.ts";
+import { refusalWordsIn } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
+import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { BootRepairs } from "./boot-repairs.ts";
 
 /** What BootResume offers the rest of the engine. */
@@ -118,7 +122,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
+    | ServiceRecords
     | ServicesRepo
     | ServiceHost
     | ScreensRepo
@@ -127,7 +132,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ProcessWatch
     | SessionSocketHost
     | SessionReconciles
-    | SessionLaunches
+    | LaunchSupervision
+    | ProcessOwnership
+    | SocketApis
     | BootRepairs
     | SessionProvisioning
   > = Effect.gen(function* () {
@@ -143,10 +150,11 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     const forwardAdapter = yield* ForwardAdapter;
     const socketHost = yield* SessionSocketHost;
     const { capture, owned } = yield* SessionPrincipals;
-    const { closeFailed, markProcessExited, attemptReadyOf, recordReadiness, recordObservation } =
-      yield* WorkspaceServices;
-    const { screenBesideAgent, forkSupervision, ownedByService, socketApiFor } =
-      yield* SessionLaunches;
+    const { closeFailed, markProcessExited } = yield* ProcessExits;
+    const { attemptReadyOf, recordReadiness, recordObservation } = yield* ServiceRecords;
+    const { screenBesideAgent, forkSupervision } = yield* LaunchSupervision;
+    const { ownedByService } = yield* ProcessOwnership;
+    const { socketApiFor } = yield* SocketApis;
     const { reconcileStaleRuns } = yield* SessionProvisioning;
     const { launchGate } = yield* SessionGates;
     const { releaseDisplayIfEnded, settleSession, watchProcess } = yield* ProcessWatch;
@@ -578,7 +586,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
+    | ServiceRecords
     | ServicesRepo
     | ServiceHost
     | ScreensRepo
@@ -587,7 +596,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ProcessWatch
     | SessionSocketHost
     | SessionReconciles
-    | SessionLaunches
+    | LaunchSupervision
+    | ProcessOwnership
+    | SocketApis
     | BootRepairs
     | SessionProvisioning
   > = Layer.effect(this, this.make);
@@ -673,11 +684,14 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionGates.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
+          ServiceRecords.layer,
           ServiceLifecycles.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,
-          SessionLaunches.layer,
+          LaunchSupervision.layer,
+          ProcessOwnership.layer,
+          SocketApis.layer,
           BootRepairs.layer,
           SessionProvisioning.layer,
         ),

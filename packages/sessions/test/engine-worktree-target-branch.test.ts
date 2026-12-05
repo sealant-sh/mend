@@ -1,4 +1,4 @@
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions } from "@mend/sessions";
 import { CaptureSections, git } from "@mend/store";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -13,13 +13,13 @@ describe("explicit worktree target branches", () => {
     await withEngine((world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
         const start: { kind: "base"; base: null; targetBranch: { refName: string } } = {
           kind: "base",
           base: null,
           targetBranch: { refName: "main" },
         };
-        const worktree = yield* engine.ensureWorktree(
+        const worktree = yield* sessionCreateActions.ensureWorktree(
           project.id,
           { name: "chosen", start },
           "owner",
@@ -41,7 +41,7 @@ describe("explicit worktree target branches", () => {
     await withEngine((world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
         const start: {
           kind: "base";
           base: null;
@@ -51,7 +51,7 @@ describe("explicit worktree target branches", () => {
           base: null,
           targetBranch: { refName: "main", newRefName: "feature/chosen" },
         };
-        const worktree = yield* engine.ensureWorktree(
+        const worktree = yield* sessionCreateActions.ensureWorktree(
           project.id,
           { name: "new-place", start },
           "owner",
@@ -70,7 +70,11 @@ describe("explicit worktree target branches", () => {
             targetBranch: { refName: string; newRefName?: string };
           } = { kind: "base", base: null, targetBranch };
           const outcome = yield* Effect.result(
-            engine.ensureWorktree(project.id, { name: null, start: refusedStart }, "owner"),
+            sessionCreateActions.ensureWorktree(
+              project.id,
+              { name: null, start: refusedStart },
+              "owner",
+            ),
           );
           expect(outcome._tag).toBe("Failure");
         }
@@ -85,9 +89,9 @@ it("creates a named branch from a commit while refusing a detached checkout", as
   await withEngine((world, tmp) =>
     Effect.gen(function* () {
       const project = yield* setup(tmp, world);
-      const engine = yield* SessionEngine;
+      const sessionCreateActions = yield* SessionCreateActions;
       const commit = yield* git(["rev-parse", "main"], project.storePath);
-      const worktree = yield* engine.ensureWorktree(
+      const worktree = yield* sessionCreateActions.ensureWorktree(
         project.id,
         {
           name: null,
@@ -116,13 +120,13 @@ it("retains the actual named branch and exact checkout in capture zero", async (
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
         const original = yield* git(["rev-parse", "main"], project.storePath);
         for (const [name, targetBranch] of [
           ["existing", { refName: "main" }],
           ["new", { refName: "main", newRefName: "feature/captured" }],
         ] as const) {
-          const worktree = yield* engine.ensureWorktree(
+          const worktree = yield* sessionCreateActions.ensureWorktree(
             project.id,
             { name, start: { kind: "base", base: null, targetBranch } },
             "owner",
@@ -138,7 +142,7 @@ it("retains the actual named branch and exact checkout in capture zero", async (
           );
         }
         const refused = yield* Effect.result(
-          engine.ensureWorktree(
+          sessionCreateActions.ensureWorktree(
             project.id,
             { name: null, start: { kind: "base", base: null, targetBranch: { refName: "main" } } },
             "owner",
@@ -156,10 +160,10 @@ it("keeps native tracking reuse and refuses conflicts without joining an existin
   await withEngine((world, tmp) =>
     Effect.gen(function* () {
       const project = yield* setup(tmp, world);
-      const engine = yield* SessionEngine;
+      const sessionCreateActions = yield* SessionCreateActions;
       const head = yield* git(["rev-parse", "main"], project.storePath);
       yield* git(["update-ref", "refs/remotes/origin/topic", head], project.storePath);
-      const worktree = yield* engine.ensureWorktree(
+      const worktree = yield* sessionCreateActions.ensureWorktree(
         project.id,
         {
           name: "remote",
@@ -177,7 +181,7 @@ it("keeps native tracking reuse and refuses conflicts without joining an existin
         [null, null, null],
       ] as const) {
         const outcome = yield* Effect.result(
-          engine.ensureWorktree(
+          sessionCreateActions.ensureWorktree(
             project.id,
             { name, start: { kind: "base", base, targetBranch: { refName: "main" } } },
             owner,
@@ -186,7 +190,7 @@ it("keeps native tracking reuse and refuses conflicts without joining an existin
         expect(outcome._tag).toBe("Failure");
       }
       const duplicate = yield* Effect.result(
-        engine.ensureWorktree(
+        sessionCreateActions.ensureWorktree(
           project.id,
           {
             name: null,

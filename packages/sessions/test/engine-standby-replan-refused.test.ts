@@ -6,7 +6,11 @@ import {
   SealantPlatformError,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { SessionEngine, SessionSocketHost, type SessionSocketApi } from "@mend/sessions";
+import {
+  SessionSocketHost,
+  type SessionSocketApi,
+  type SessionEngineServices,
+} from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
@@ -19,6 +23,7 @@ import { describe, expect } from "vitest";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer, memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock } from "./engine/clock-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import {
   captureAnswer,
   servedSocketApis,
@@ -168,7 +173,10 @@ const joinedProcess = (workspaceId: string) =>
 
 const run = (
   scenario: Scenario,
-  after?: (world: World, sessionId: SessionId) => Effect.Effect<void, unknown, SessionEngine>,
+  after?: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<void, unknown, SessionEngineServices>,
 ) =>
   Effect.gen(function* () {
     const created: Array<CreateOptions> = [];
@@ -188,7 +196,7 @@ const run = (
     let took = false;
     let asks = 0;
     let executor: SessionId | null = null;
-    let engineRef: SessionEngine["Service"] | null = null;
+    let engineRef: EngineServices | null = null;
     let world: World | null = null;
     let observation = 0;
     const stamped = (epoch: number) => ({
@@ -225,7 +233,7 @@ const run = (
           // The person's `mend stop`, on its own request: the launch carries on meanwhile.
           const stopping = executor;
           const owner = engineRef;
-          yield* Effect.forkDetach(owner.stop(stopping).pipe(Effect.ignore));
+          yield* Effect.forkDetach(owner.launches.stop(stopping).pipe(Effect.ignore));
           // The Stop marks the launch it finds under way before it ends anything.
           for (let look = 0; look < 50; look++) yield* Effect.yieldNow;
         }
@@ -344,9 +352,9 @@ const run = (
         Effect.gen(function* () {
           world = testWorld;
           testWorld.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           engineRef = engine;
-          yield* engine.reconcileHotSessions(project.id);
+          yield* engine.maintenance.reconcileHotSessions(project.id);
           yield* clock.untilReady(
             () => pool.entries.some((entry) => entry.status === "ready"),
             "a standby",
@@ -365,7 +373,7 @@ const run = (
           launch = `standby:${standby.id}`;
           alias = `standby-${standby.id}`;
           const session = yield* clock.claim(
-            engine.provision({
+            engine.sessionCreate.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -375,7 +383,9 @@ const run = (
             }),
           );
           executor = session.id;
-          const launching = yield* engine.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+          const launching = yield* engine.launches
+            .launch(session.id, ["codex"])
+            .pipe(Effect.forkChild);
           // A re-plan that never answers spends the launch's whole budget (three minutes).
           for (let look = 0; look < 400 && launching.pollUnsafe() === undefined; look++) {
             yield* TestClock.adjust(Duration.seconds(1));
@@ -643,10 +653,10 @@ describe("a claim whose re-plan is refused (SLNT-1053)", () => {
               }),
             );
             status.value = "answers";
-            const engine = yield* SessionEngine;
+            const engine = yield* engineServices;
             // The reaper takes the kept drain up again after its first wait (10 s).
             yield* TestClock.adjust(Duration.seconds(10));
-            yield* engine.reapCaptureLeases();
+            yield* engine.maintenance.reapCaptureLeases();
             for (
               let look = 0;
               look < 200 && world.sessions.get(sessionId)?.captureDrain != null;

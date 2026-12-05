@@ -1,5 +1,5 @@
 import { isWakeShell } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect } from "vitest";
@@ -18,9 +18,9 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
           (world, platform) =>
             Effect.gen(function* () {
               const { engine, session } = yield* launched(world);
-              const before = yield* engine.startScreen(session.id);
-              yield* engine.stopScreen(session.id, "idle");
-              yield* engine.stop(session.id);
+              const before = yield* engine.terminals.startScreen(session.id);
+              yield* engine.terminals.stopScreen(session.id, "idle");
+              yield* engine.launches.stop(session.id);
               yield* Effect.promise(async () => {
                 for (let attempt = 0; attempt < 100; attempt++) {
                   const current = world.sessions.get(session.id);
@@ -36,16 +36,16 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
               });
               const opened = platform.spawned.length;
               waking = true;
-              const first = yield* Effect.forkChild(engine.wakeScreen(session.id));
+              const first = yield* Effect.forkChild(engine.terminals.wakeScreen(session.id));
               yield* Deferred.await(entered);
-              expect(engine.launchUnderWay(session.id)).toBe(true);
-              const repeated = yield* Effect.forkChild(engine.wakeScreen(session.id));
+              expect(engine.launches.launchUnderWay(session.id)).toBe(true);
+              const repeated = yield* Effect.forkChild(engine.terminals.wakeScreen(session.id));
               yield* TestClock.adjust(0);
               yield* Deferred.succeed(release, undefined);
               yield* Fiber.join(first);
               const answer = yield* Fiber.await(repeated);
               expect(Exit.isSuccess(answer)).toBe(true);
-              yield* engine.wakeScreen(session.id);
+              yield* engine.terminals.wakeScreen(session.id);
               const after = yield* world.screens.ofSession(session.id);
               if (after === null || after.processId === null)
                 throw new Error("no screen after wake");
@@ -55,7 +55,7 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
                 life: { _tag: "Live", degraded: null, browserSandboxOff: false },
                 processId: after.processId,
               });
-              yield* engine.wakeScreen(session.id);
+              yield* engine.terminals.wakeScreen(session.id);
               expect(platform.spawned.slice(opened)).toHaveLength(2);
               expect(screenRows(world).filter((row) => row.exitedAt === null)).toHaveLength(1);
             }),
@@ -76,10 +76,12 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
       withScreens(
         (world, platform) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const terminalActions = yield* TerminalActions;
             const [project] = [...world.projects.values()];
             if (project === undefined) throw new Error("no project");
-            const session = yield* engine.provision({
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -87,10 +89,10 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["claude"]);
-            const before = yield* engine.startScreen(session.id);
-            yield* engine.stopScreen(session.id, "idle");
-            yield* engine.stop(session.id);
+            yield* launchActions.launch(session.id, ["claude"]);
+            const before = yield* terminalActions.startScreen(session.id);
+            yield* terminalActions.stopScreen(session.id, "idle");
+            yield* launchActions.stop(session.id);
             // Stop answers before the workspace's saved stop finishes.
             yield* Effect.promise(async () => {
               for (let attempt = 0; attempt < 100; attempt++) {
@@ -110,7 +112,7 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
             const opened = platform.spawned.length;
 
             // The fixture defects on every turn admission, protocol attach or send, and payer write.
-            yield* engine.wakeScreen(session.id);
+            yield* terminalActions.wakeScreen(session.id);
             const after = yield* world.screens.ofSession(session.id);
             expect(after?.display).toBe(before.display);
             expect(after?.workspaceId).not.toBe(before.workspaceId);
@@ -123,9 +125,9 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
             expect(platform.spawned.slice(opened)).toHaveLength(2);
             expect(world.sessions.get(session.id)?.status).toBe("idle");
             expect(world.sessions.get(session.id)?.settledAt).toBeNull();
-            expect(yield* engine.screenPasswords(session.id)).not.toBeNull();
+            expect(yield* terminalActions.screenPasswords(session.id)).not.toBeNull();
 
-            yield* engine.wakeScreen(session.id);
+            yield* terminalActions.wakeScreen(session.id);
             expect(platform.spawned.slice(opened)).toHaveLength(2);
             expect(screenRows(world).filter((row) => row.exitedAt === null)).toHaveLength(1);
           }),
@@ -137,10 +139,12 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
     withScreens(
       (world, platform) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -148,12 +152,12 @@ describe("wake a stopped screen without an agent turn (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
-          const screen = yield* engine.startScreen(session.id);
-          yield* engine.stopScreen(session.id, "idle");
+          yield* launchActions.launch(session.id, ["claude"]);
+          const screen = yield* terminalActions.startScreen(session.id);
+          yield* terminalActions.stopScreen(session.id, "idle");
           const opened = platform.spawned.length;
           const runs = [...world.sessionRuns.values()];
-          yield* engine.wakeScreen(session.id);
+          yield* terminalActions.wakeScreen(session.id);
           expect(platform.spawned.slice(opened)).toHaveLength(1);
           expect(platform.spawned.at(-1)?.[3]).toBe("mend-screen");
           expect((yield* world.screens.ofSession(session.id))?.workspaceId).toBe(

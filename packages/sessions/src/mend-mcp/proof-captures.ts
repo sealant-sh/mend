@@ -24,7 +24,7 @@ import { BlobStore } from "@mend/store";
 import { Context, DateTime, Effect, Fiber, Layer, Semaphore } from "effect";
 import { McpSchema } from "effect/ai";
 
-import { SessionEngine } from "../engine/service.ts";
+import { ChangeActions } from "../engine/actions/change-actions.ts";
 import { screenFrameBlobKey } from "../screen/frames.ts";
 import {
   ScreenRecorder,
@@ -107,7 +107,7 @@ export const ProofCapturesLive: Layer.Layer<
   | WorktreeChangesRepo
   | AgentConversationRepo
   | BlobStore
-  | SessionEngine
+  | ChangeActions
 > = Layer.effect(
   ProofCaptures,
   Effect.gen(function* () {
@@ -116,7 +116,7 @@ export const ProofCapturesLive: Layer.Layer<
     const changes = yield* WorktreeChangesRepo;
     const conversation = yield* AgentConversationRepo;
     const blobs = yield* BlobStore;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
     const screenLog = yield* ScreensRepo;
     const recorder = yield* ScreenRecorder;
     const scope = yield* Effect.scope;
@@ -217,7 +217,7 @@ export const ProofCapturesLive: Layer.Layer<
       );
 
     const sourceOf = (caller: Caller) =>
-      engine.checkpointNow(caller.sessionId, "proof-capture").pipe(
+      changeActions.checkpointNow(caller.sessionId, "proof-capture").pipe(
         Effect.map(
           (checkpoint): ProofSource => ({
             _tag: "Checkpoint",

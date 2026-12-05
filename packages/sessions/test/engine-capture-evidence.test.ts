@@ -199,9 +199,9 @@ describe("SessionEngine received evidence beats stored evidence (review 2026-09-
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               yield* sealCurrent(world, tmp, memory, records, session);
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the drain's not saved",
@@ -255,14 +255,14 @@ describe("SessionEngine received evidence beats stored evidence (review 2026-09-
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const seal = yield* sealCurrent(world, tmp, memory, records, session);
               const workspaceId = world.sessions.get(session.id)?.sealantWorkspaceId ?? "";
               unsavedAfterSeal(world, workspaceId, seal, {
                 at: new Date((yield* Clock.currentTimeMillis) + 1_000),
                 words: "incomplete · changed",
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the drain's not saved",
@@ -312,7 +312,7 @@ describe("SessionEngine received evidence beats stored evidence (review 2026-09-
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const seal = yield* sealCurrent(world, tmp, memory, records, session);
               // Taken a moment after the head registered.
               const unsavedAt = new Date((yield* Clock.currentTimeMillis) + 1_000);
@@ -421,7 +421,7 @@ describe("SessionEngine launch-bound capture routes through the network channel 
             channel.address = host.address ?? "";
             const { engine, session } = yield* launchOnce(world, tmp);
             sessionRef = session.id;
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             const key = createKeys[0];
             expect(key).toMatch(new RegExp(`^launch:${session.id}:`));
             // Before the create answered: its own launch, never the session id.
@@ -517,7 +517,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const agent = [...world.processes.values()].find(
                 (process) => process.sessionId === session.id && process.kind === "agent-pty",
               );
@@ -550,10 +550,10 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
               // (`keptRetryFirst` on, not before) terminates it.
               answering = true;
               yield* TestClock.adjust(Duration.subtract(keptRetryFirst, Duration.millis(1)));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(saved()).toBe(false);
               yield* TestClock.adjust(Duration.millis(1));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* clock.untilChanged(saved, "the recovered executor's save");
               // Every ask of the recovered executor came with the round, at the wait's end.
               const asked = clock.flushedAt.filter((at) => at > keptAt);
@@ -612,7 +612,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
             // row, the session `starting`, and no launch here asks it again.
             world.executorCreates.set(session.id, `launch:${session.id}:${Date.now()}:k`);
             expect(world.sessions.get(session.id)?.status).toBe("starting");
-            yield* engine.reapCaptureLeases();
+            yield* engine.maintenance.reapCaptureLeases();
             const settled = world.sessions.get(session.id);
             expect(world.executorCreates.has(session.id)).toBe(false);
             expect(settled?.sealantWorkspaceId).toBeNull();
@@ -666,7 +666,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
                 summary: "launch failed · the harness never started",
               }),
             );
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             const after = world.sessions.get(session.id);
             expect(after?.status).toBe("running");
             expect(drawnLine(after?.summary)).toBeNull();
@@ -696,7 +696,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
                 `launch:${session.id}:${yield* Clock.currentTimeMillis}:k`,
               );
               expect(world.sessions.get(session.id)?.status).toBe("starting");
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               // The reaper forks the found executor's drain; it reads the executor gone and
               // settles the launch.
               yield* clock.untilChanged(
@@ -753,7 +753,7 @@ describe("SessionEngine a failed launch's words follow its executor (e2e run 6 #
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the drain kept",
@@ -765,7 +765,7 @@ describe("SessionEngine a failed launch's words follow its executor (e2e run 6 #
               for (let round = 0; round < 50; round += 1) {
                 if (world.sessions.get(session.id)?.summary?.includes("executor lost") === true)
                   break;
-                yield* engine.reapCaptureLeases();
+                yield* engine.maintenance.reapCaptureLeases();
                 yield* TestClock.adjust(Duration.millis(100));
               }
               const settled = world.sessions.get(session.id);
@@ -825,7 +825,7 @@ describe("SessionEngine a recovered executor's accepted seal is the session's wo
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const agent = [...world.processes.values()].find(
                 (process) => process.sessionId === session.id && process.kind === "agent-pty",
               );

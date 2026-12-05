@@ -1,5 +1,5 @@
 import { SealantPlatformError } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -49,8 +49,9 @@ const launchOn = (
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -58,7 +59,7 @@ const launchOn = (
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        return yield* engine.launch(session.id, ["codex"]).pipe(Effect.result);
+        return yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.result);
       }),
     {
       captured: makeMemoryCaptureStore(),

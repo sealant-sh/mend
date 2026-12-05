@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { CaptureStoreRepo } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { Session } from "@mend/domain/workbench";
-import { SessionEngine, startFromBase } from "@mend/sessions";
+import { startFromBase } from "@mend/sessions";
 import { BlobStore, skippedFreshen, Store, type AdmittedHandoff } from "@mend/store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -13,6 +13,7 @@ import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect } from "vitest";
 
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   freeLaunchSlot,
   sealantLaunchLayer,
@@ -46,8 +47,8 @@ const provisionHandoff = (
   admitted: AdmittedHandoff,
   owner = "user-fixture",
 ) =>
-  Effect.flatMap(SessionEngine, (engine) =>
-    engine.provision({
+  Effect.flatMap(engineServices, (engine) =>
+    engine.sessionCreate.provision({
       projectId: ProjectId.make(projectId),
       harness: "codex",
       label: null,
@@ -120,8 +121,8 @@ describe("SessionEngine handoff", () => {
           const bundle = buildHandoffBundle(checkoutIn(tmp));
           const admitted = yield* admitIn(project.storePath, bundle.bytes);
           const session = yield* provisionHandoff(project.id, "fix-login", admitted);
-          const engine = yield* SessionEngine;
-          const opened = yield* engine.checkpointNow(session.id, "review-open");
+          const engine = yield* engineServices;
+          const opened = yield* engine.changes.checkpointNow(session.id, "review-open");
           expect(checkpointsOf(world, session.worktreeId)).toEqual([
             [0, bundle.mergeBase],
             [1, bundle.checkpoint],
@@ -149,8 +150,8 @@ describe("SessionEngine handoff", () => {
           const first = yield* provisionHandoff(project.id, "fix-login", admitted);
           const worktreeId = first.worktreeId;
           crashAfterRow(world, memory, first);
-          const engine = yield* SessionEngine;
-          const replayed = yield* engine.provisionSessionIn(worktreeId, {
+          const engine = yield* engineServices;
+          const replayed = yield* engine.sessionCreate.provisionSessionIn(worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -165,7 +166,7 @@ describe("SessionEngine handoff", () => {
             (change) => change.worktreeId === worktreeId,
           );
           expect(changes.map((change) => change.baseSha)).toEqual([bundle.mergeBase]);
-          yield* engine.provisionSessionIn(worktreeId, {
+          yield* engine.sessionCreate.provisionSessionIn(worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -193,8 +194,8 @@ describe("SessionEngine handoff", () => {
           const admitted = yield* admitIn(project.storePath, bundle.bytes);
           const first = yield* provisionHandoff(project.id, "fix-login", admitted);
           crashAfterRow(world, memory, first);
-          const engine = yield* SessionEngine;
-          const joined = yield* engine.provision({
+          const engine = yield* engineServices;
+          const joined = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -232,8 +233,8 @@ describe("SessionEngine handoff", () => {
           const first = yield* provisionHandoff(project.id, "fix-login", admitted);
           const worktreeId = first.worktreeId;
           crashAfterRow(world, memory, first);
-          const engine = yield* SessionEngine;
-          const next = engine.provisionSessionIn(worktreeId, {
+          const engine = yield* engineServices;
+          const next = engine.sessionCreate.provisionSessionIn(worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -291,9 +292,9 @@ describe("SessionEngine handoff", () => {
             epoch: 1,
             expiresAt: memory.clock.now() + 30_000,
           });
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           const joining = yield* Effect.forkChild(
-            engine.provisionSessionIn(worktreeId, {
+            engine.sessionCreate.provisionSessionIn(worktreeId, {
               harness: "codex",
               label: null,
               ownerUserId: "user-fixture",
@@ -341,8 +342,8 @@ describe("SessionEngine handoff", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const legacy = yield* engine.ensureWorktree(
+          const engine = yield* engineServices;
+          const legacy = yield* engine.sessionCreate.ensureWorktree(
             project.id,
             { name: "older", start: startFromBase(null) },
             "user-fixture",
@@ -352,7 +353,7 @@ describe("SessionEngine handoff", () => {
           for (const [id, capture] of memory.captures) {
             if (capture.worktreeId === legacy.id) memory.captures.delete(id);
           }
-          const joined = yield* engine.provision({
+          const joined = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -362,7 +363,7 @@ describe("SessionEngine handoff", () => {
           });
           expect(joined.worktreeId).toBe(legacy.id);
           expect(memory.chains.get(legacy.id)?.headCapture ?? null).toBeNull();
-          yield* engine.launch(joined.id, ["codex"]);
+          yield* engine.launches.launch(joined.id, ["codex"]);
           expect(memory.chains.get(legacy.id)?.headN).toBe(0);
         }),
       { captured: memory, sealantLayer: sealantLaunchLayer(created) },
@@ -377,7 +378,7 @@ describe("SessionEngine handoff", () => {
           const project = yield* setup(tmp, world);
           const bundle = buildHandoffBundle(checkoutIn(tmp));
           const admitted = yield* admitIn(project.storePath, bundle.bytes);
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           const refused = yield* provisionHandoff(project.id, "fix-login", admitted);
           world.sessions.set(
             refused.id,
@@ -389,7 +390,9 @@ describe("SessionEngine handoff", () => {
                 "launch failed: budget reached · 4 launches starting at once for one account",
             }),
           );
-          const resumed = yield* engine.resumeSession(refused.id, null).pipe(Effect.result);
+          const resumed = yield* engine.launches
+            .resumeSession(refused.id, null)
+            .pipe(Effect.result);
           if (Result.isFailure(resumed) && resumed.failure._tag === "HarnessStateNotFoundError") {
             expect(resumed.failure.message).toBe(
               `Saved harness state is missing for session ${refused.id}.`,
@@ -397,10 +400,10 @@ describe("SessionEngine handoff", () => {
           } else {
             expect.unreachable("resume started a session whose harness never ran");
           }
-          const launched = yield* engine.launch(refused.id, ["codex", "finish the tests"]);
+          const launched = yield* engine.launches.launch(refused.id, ["codex", "finish the tests"]);
           expect(launched.status).toBe("running");
 
-          const held = yield* engine.holdWorkspace(
+          const held = yield* engine.launches.holdWorkspace(
             (yield* provisionHandoff(
               project.id,
               "fix-login-2",
@@ -414,7 +417,7 @@ describe("SessionEngine handoff", () => {
             freeLaunchSlot,
           );
           expect(held.status).toBe("idle");
-          const agent = yield* engine.launch(held.id, ["codex", "finish the tests"]);
+          const agent = yield* engine.launches.launch(held.id, ["codex", "finish the tests"]);
           expect(agent.status).toBe("running");
           expect(
             [...world.processes.values()]
@@ -433,18 +436,20 @@ describe("SessionEngine handoff", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           const bundle = buildHandoffBundle(checkoutIn(tmp));
           const session = yield* provisionHandoff(
             project.id,
             "fix-login",
             yield* admitIn(project.storePath, bundle.bytes),
           );
-          const hold = yield* engine.holdWorkspace(session.id, freeLaunchSlot).pipe(Effect.result);
+          const hold = yield* engine.launches
+            .holdWorkspace(session.id, freeLaunchSlot)
+            .pipe(Effect.result);
           expect(Result.isFailure(hold)).toBe(true);
           expect(world.sessions.get(session.id)?.status).toBe("failed");
           // `POST /sessions/:id/resume {harness: "shell"}`.
-          const resumed = yield* engine.resumeSession(session.id, "shell");
+          const resumed = yield* engine.launches.resumeSession(session.id, "shell");
           expect(resumed.status).toBe("running");
           expect(created).toHaveLength(2);
           expect(
@@ -481,21 +486,21 @@ describe("SessionEngine handoff", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           const bundle = buildHandoffBundle(checkoutIn(tmp));
           const handedOff = yield* provisionHandoff(
             project.id,
             "fix-login",
             yield* admitIn(project.storePath, bundle.bytes),
           );
-          const first = yield* engine
+          const first = yield* engine.launches
             .launch(handedOff.id, ["codex", "finish the tests"])
             .pipe(Effect.result);
           expect(Result.isFailure(first)).toBe(true);
           expect(world.sessions.get(handedOff.id)?.status).toBe("failed");
           // `POST /projects/:id/sessions {harness, name: "fix-login", base: null}`, then
           // `POST /sessions/:id/launch {prompt}`.
-          const again = yield* engine.provision({
+          const again = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -504,7 +509,7 @@ describe("SessionEngine handoff", () => {
             ownerUserId: "user-fixture",
           });
           expect(again.worktreeId).toBe(handedOff.worktreeId);
-          const launched = yield* engine.launch(again.id, ["codex", "finish the tests"]);
+          const launched = yield* engine.launches.launch(again.id, ["codex", "finish the tests"]);
           expect(launched.status).toBe("running");
           expect(
             [...world.processes.values()]
@@ -542,10 +547,10 @@ describe("SessionEngine handoff", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const engine = yield* engineServices;
           const bundle = buildHandoffBundle(checkoutIn(tmp));
           const admitted = yield* admitIn(project.storePath, bundle.bytes);
-          const taken = yield* engine.ensureWorktree(
+          const taken = yield* engine.sessionCreate.ensureWorktree(
             project.id,
             { name: "fix-login", start: { kind: "base", base: null } },
             "user-fixture",

@@ -9,8 +9,9 @@ import { SealantClient, SealantPlatformError } from "@mend/sealant";
 import {
   NoLiveAgent,
   ProtocolHost,
-  SessionEngine,
   WorkspaceHostUserNamespaces,
+  SessionCreateActions,
+  LaunchActions,
 } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
@@ -107,8 +108,9 @@ const restartedWorld = async () => {
       (w, dir) => setup(dir, w),
       (_world, _tmp, project) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -116,7 +118,7 @@ const restartedWorld = async () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-fixture",
@@ -171,13 +173,13 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
             () => Effect.void,
             () =>
               Effect.gen(function* () {
-                const engine = yield* SessionEngine;
+                const launchActions = yield* LaunchActions;
                 yield* Deferred.await(relaunchHeld);
                 // Recovery ended the old agent and is starting its replacement: nothing is live.
                 expect(world.processes.get(survivor.id)?.exitedAt).not.toBeNull();
                 expect(liveAgents(world, sessionId)).toEqual([]);
 
-                const refused = yield* engine
+                const refused = yield* launchActions
                   .launch(sessionId, ["claude"], { over: NoLiveAgent })
                   .pipe(Effect.flip);
 
@@ -272,11 +274,11 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
             () => Effect.void,
             () =>
               Effect.gen(function* () {
-                const engine = yield* SessionEngine;
+                const launchActions = yield* LaunchActions;
                 yield* Deferred.await(probeHeld);
                 // An explicit restart, admitted while the old agent still reads live, held before
                 // it replaces the workspace.
-                const launching = yield* engine
+                const launching = yield* launchActions
                   .launch(sessionId, ["claude"])
                   .pipe(Effect.forkChild);
                 yield* Deferred.await(launchHeld);

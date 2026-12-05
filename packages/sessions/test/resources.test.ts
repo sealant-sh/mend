@@ -57,8 +57,9 @@ import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } fro
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
+import { ConversationActions } from "../src/engine/actions/conversation-actions.ts";
+import { ServiceActions } from "../src/engine/actions/service-actions.ts";
 import { SessionTurnRefusedError } from "../src/engine/errors.ts";
-import { SessionEngine } from "../src/engine/service.ts";
 import {
   type AppendResourceTableResult,
   ResourceTableWrites,
@@ -1254,42 +1255,44 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
           yield* sessions.setStatus(SESSION, "running", SessionStatus.literals);
           const live = WorktreeServiceRestartsLive.pipe(
             Layer.provide(
-              Layer.mock(SessionEngine, {
-                launchUnderWay: () => false,
-                sendMessage: (input) =>
-                  Effect.gen(function* () {
-                    sent.push({
-                      sessionId: input.sessionId,
-                      sender: input.sender,
-                      message: input.input,
-                    });
-                    if (refusal === null)
-                      return {
-                        _tag: "Turn" as const,
-                        messageId: SessionMessageId.make("6dd5c2a6-0a8c-4980-8b24-bfb298ecf18f"),
-                        explanation: "queued",
-                        turn: new AgentTurn({
-                          id: AgentTurnId.make("resource-switch-turn"),
-                          sessionId: input.sessionId,
-                          processId: SessionProcessId.make("resource-agent"),
-                          ordinal: 0,
-                          author: input.sender,
-                          input: input.input,
-                          status: "queued",
-                          providerTurnId: null,
-                          error: null,
-                          usage: null,
-                          createdAt: new Date(),
-                          startedAt: null,
-                          endedAt: null,
-                        }),
-                      };
-                    return yield* new SessionTurnRefusedError({
-                      sessionId: input.sessionId,
-                      message: refusal,
-                    });
-                  }),
-              }),
+              Layer.mergeAll(
+                Layer.mock(ServiceActions, {}),
+                Layer.mock(ConversationActions, {
+                  sendMessage: (input) =>
+                    Effect.gen(function* () {
+                      sent.push({
+                        sessionId: input.sessionId,
+                        sender: input.sender,
+                        message: input.input,
+                      });
+                      if (refusal === null)
+                        return {
+                          _tag: "Turn" as const,
+                          messageId: SessionMessageId.make("6dd5c2a6-0a8c-4980-8b24-bfb298ecf18f"),
+                          explanation: "queued",
+                          turn: new AgentTurn({
+                            id: AgentTurnId.make("resource-switch-turn"),
+                            sessionId: input.sessionId,
+                            processId: SessionProcessId.make("resource-agent"),
+                            ordinal: 0,
+                            author: input.sender,
+                            input: input.input,
+                            status: "queued",
+                            providerTurnId: null,
+                            error: null,
+                            usage: null,
+                            createdAt: new Date(),
+                            startedAt: null,
+                            endedAt: null,
+                          }),
+                        };
+                      return yield* new SessionTurnRefusedError({
+                        sessionId: input.sessionId,
+                        message: refusal,
+                      });
+                    }),
+                }),
+              ),
             ),
           );
           const failed = yield* Effect.flatMap(WorktreeServiceRestarts, (service) =>

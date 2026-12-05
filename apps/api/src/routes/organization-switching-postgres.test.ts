@@ -32,7 +32,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -118,14 +118,18 @@ const authLayer = Layer.effect(
 );
 
 const recorded = Layer.mergeAll(
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    windDownPerson: (userId, organizationId) =>
-      Effect.sync(() => void effects.push(`windDown:${userId}:${organizationId}`)).pipe(
-        Effect.as({ stopped: 0, retired: [], remaining: 0 }),
-      ),
-    reconcileHotSessions: () => Effect.void,
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(MaintenanceActions, {
+      windDownPerson: (userId, organizationId) =>
+        Effect.sync(() => void effects.push(`windDown:${userId}:${organizationId}`)).pipe(
+          Effect.as({ stopped: 0, retired: [], remaining: 0 }),
+        ),
+      reconcileHotSessions: () => Effect.void,
+    }),
+  ),
   Layer.mock(ConnectionRegistry, {
     closeForUser: (userId) =>
       Effect.sync(() => void effects.push(`closeAll:${userId}`)).pipe(Effect.as(0)),

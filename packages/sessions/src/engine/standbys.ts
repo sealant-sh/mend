@@ -22,15 +22,21 @@ import type {
   OrganizationsRepo,
   InstanceRolesRepo,
   HarnessLayoutsRepo,
+  SessionNotFoundError,
 } from "@mend/db";
 import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
-import { type HotWorkspace, type Session } from "@mend/domain/workbench";
+import {
+  type HotWorkspace,
+  type Session,
+  type SessionReferenceMount,
+  type SessionExtraMount,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import { type CaptureOwnerMap, asSealantUser, SealantClient } from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, MendKeys, AgentBridge } from "@mend/store";
-import { type WorkspaceCaptureReplanned } from "@sealant/sdk";
+import { type WorkspaceCaptureReplanned, type WorkspaceCaptureOwnerMap } from "@sealant/sdk";
 import { Effect, Duration, Result, Option, Clock, Context, Layer } from "effect";
 
 import type { CaptureRuntime, CaptureDrainPolicy } from "../capture-runtime.ts";
@@ -488,18 +494,71 @@ const build = Effect.gen(function* () {
   return { drainHotWorkspace, adoptClaimedWorkspace, replanClaimedStandby };
 });
 
+/** What Standbys offers the rest of the engine. */
+export interface StandbysShape {
+  readonly drainHotWorkspace: (
+    entry: HotWorkspace,
+    options?: { readonly keepWorktree?: boolean },
+  ) => Effect.Effect<boolean>;
+  readonly adoptClaimedWorkspace: (entry: HotWorkspace) => Effect.Effect<{
+    workspace: WorkspaceRef;
+    workspaceImage:
+      | {
+          readonly mode: "family";
+          readonly os: "fedora" | "arch" | "nix" | "ubuntu";
+          readonly packages: readonly string[];
+          readonly shell: "bash" | "zsh" | "fish";
+          readonly services: { readonly docker: boolean };
+          readonly screen: boolean;
+        }
+      | {
+          readonly mode: "custom";
+          readonly baseImage: string;
+          readonly packages: readonly string[];
+          readonly setupCommands: readonly string[];
+          readonly services: { readonly docker: boolean };
+        };
+    boatKey: "person" | "organization" | "server" | null;
+    dotfiles: {
+      readonly repository: { readonly url: string; readonly ref: string | null } | null;
+      readonly snapshotSha: string | null;
+      readonly notApplied: readonly {
+        readonly source: "repository" | "snapshot";
+        readonly reason: string;
+      }[];
+    };
+    environmentManifest: {
+      readonly environmentVariableNames: readonly string[];
+      readonly secretNames: readonly string[];
+      readonly environmentRevision: number;
+      readonly secretRevision: number;
+      readonly clusterBindingRevision?: number | undefined;
+      readonly clusterBindingNames?: readonly string[] | undefined;
+      readonly clusterServiceAccount?: string | null | undefined;
+    };
+    referenceMounts: readonly SessionReferenceMount[];
+    extraMounts: readonly SessionExtraMount[];
+    executorLayout: "shared";
+    layoutFallback: null;
+    remoteSsh: "owner" | "unbound" | "not-taken";
+    opencodeRestored: never[];
+    personDotfiles: never[];
+  } | null>;
+  readonly replanClaimedStandby: (
+    session: Session,
+    workspace: WorkspaceRef,
+    expectedOwnerMap: WorkspaceCaptureOwnerMap | null,
+  ) => Effect.Effect<{ restoredFrom: number | null } | null, SessionNotFoundError>;
+}
+
 /**
  * A claimed standby on its way to being a session's executor: its adoption, its re-plan, and the
  * drain that discards it when no session takes it (docs/formal/standby-discard).
  */
-export class Standbys extends Context.Service<Standbys, Effect.Success<typeof build>>()(
+export class Standbys extends Context.Service<Standbys, StandbysShape>()(
   "@mend/sessions/engine/Standbys",
 ) {
-  static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
-    never,
-    StandbysRequirementsNoDeps
-  > = build;
+  static readonly make: Effect.Effect<StandbysShape, never, StandbysRequirementsNoDeps> = build;
   static readonly layerNoDeps: Layer.Layer<Standbys, never, StandbysRequirementsNoDeps> =
     Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<Standbys, never, StandbysRequirements> = this.layerNoDeps.pipe(

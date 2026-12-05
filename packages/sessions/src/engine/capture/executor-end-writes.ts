@@ -29,7 +29,7 @@ export interface ExecutorEndWritesShape {
     sessionId: SessionId,
     workspaceId: SealantWorkspaceId,
     detail: string | null,
-    retained?: any,
+    retained?: boolean,
   ) => Effect.Effect<void, SessionNotFoundError>;
 }
 

@@ -14,11 +14,11 @@ import {
   Session,
   type SendMessageInput,
 } from "@mend/domain/workbench";
+import { ConversationActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { SessionEngine } from "../src/engine/service.ts";
 import { ProtocolHost, ProtocolHostNotLiveError } from "../src/protocol-host.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {
@@ -118,12 +118,12 @@ describe("SessionEngine send rule", () => {
               runId: SealantRunId.make("run-message"),
               processLive: false,
             });
-            const engine = yield* SessionEngine;
+            const conversationActions = yield* ConversationActions;
             const input = {
               ...request(),
               intent: example.queue ? ("queue" as const) : ("default" as const),
             };
-            const outcome = yield* engine.sendMessage(input).pipe(Effect.result);
+            const outcome = yield* conversationActions.sendMessage(input).pipe(Effect.result);
             if (example.result === "Ambiguous") {
               expect(outcome).toMatchObject({
                 _tag: "Failure",
@@ -144,7 +144,7 @@ describe("SessionEngine send rule", () => {
               const session = world.sessions.get(sessionId);
               if (session === undefined) return yield* Effect.die("missing session");
               world.sessions.set(sessionId, new Session({ ...session, settledAt: new Date() }));
-              const replay = yield* engine.sendMessage(input);
+              const replay = yield* conversationActions.sendMessage(input);
               expect(replay.messageId).toBe(receipt.messageId);
               expect(replay._tag).toBe(receipt._tag);
               expect(replay._tag === "Steer" ? replay.steer.id : replay.turn.id).toBe(
@@ -205,7 +205,7 @@ describe("SessionEngine send rule", () => {
             runId: SealantRunId.make("run-message"),
             processLive: false,
           });
-          const result = yield* (yield* SessionEngine).sendMessage(input);
+          const result = yield* (yield* ConversationActions).sendMessage(input);
           expect(result).toMatchObject({
             _tag: "Turn",
             turn: { input: input.input, status: "queued" },
@@ -238,10 +238,10 @@ describe("SessionEngine send rule", () => {
             processLive: false,
           });
           const admitted = yield* store.admitTurnMessage(input, processId, "no-own-running-turn");
-          const engine = yield* SessionEngine;
-          expect(yield* engine.sendMessage(input)).toEqual(admitted.result);
+          const conversationActions = yield* ConversationActions;
+          expect(yield* conversationActions.sendMessage(input)).toEqual(admitted.result);
           expect(
-            yield* engine
+            yield* conversationActions
               .sendMessage({ ...input, clientMessageId: ClientMessageId.make(crypto.randomUUID()) })
               .pipe(Effect.flip),
           ).toMatchObject({ _tag: "SessionTurnRefusedError" });

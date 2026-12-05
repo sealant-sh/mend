@@ -22,10 +22,12 @@ import {
 import { type ProjectPreview, Session, Worktree } from "@mend/domain/workbench";
 import {
   ProjectLocalWorktrees,
-  SessionEngine,
   ServiceStartUnderWayError,
   WORKTREE_STAMP,
   WorktreeReads,
+  LaunchActions,
+  ServiceActions,
+  SessionCreateActions,
 } from "@mend/sessions";
 import { parseMendToml, resolveDeclarations } from "@mend/sessions/recipes";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -162,40 +164,48 @@ const world = () => {
             listUnsettledForOwner: () => Effect.succeed([]),
             countUnsettledForOrganization: () => Effect.succeed(0),
           }),
-          Layer.mock(SessionEngine, {
-            launchUnderWay: () => false,
-            provisionSessionIn: (_id, input) =>
-              Effect.sync(() => {
-                calls.push("session:create");
-                expect(input).toMatchObject({
-                  harness: "shell",
-                  autoLand: false,
-                  ownerUserId: "alice",
-                });
-                return (state.holder = new Session({
-                  ...makeSession(SessionId.make("preview-holder"), PROJECT, CHECKOUT.id, "alice"),
-                  harness: "shell",
-                  label: input.label,
-                }));
-              }),
-            wakeWorkspace: () =>
-              Effect.sync(() => {
-                calls.push("workspace:wake");
-                if (state.holder === null) throw new Error("no preview holder");
-                return state.holder;
-              }),
-            serviceDeclarations: () =>
-              parseMendToml(state.config, ".mend/mend.toml").pipe(
-                Effect.map((parsed) => resolveDeclarations(parsed, [])),
-              ),
-            runServiceRecipe: (_id, name, cause) =>
-              Effect.sync(() => {
-                calls.push(`service:${name}`);
-                expect(cause).toEqual({ kind: "person", userId: "alice" });
-              }).pipe(
-                Effect.andThen(Effect.fail(new ServiceStartUnderWayError({ message: "starting" }))),
-              ),
-          }),
+          Layer.mergeAll(
+            Layer.mock(LaunchActions, {
+              launchUnderWay: () => false,
+              wakeWorkspace: () =>
+                Effect.sync(() => {
+                  calls.push("workspace:wake");
+                  if (state.holder === null) throw new Error("no preview holder");
+                  return state.holder;
+                }),
+            }),
+            Layer.mock(SessionCreateActions, {
+              provisionSessionIn: (_id, input) =>
+                Effect.sync(() => {
+                  calls.push("session:create");
+                  expect(input).toMatchObject({
+                    harness: "shell",
+                    autoLand: false,
+                    ownerUserId: "alice",
+                  });
+                  return (state.holder = new Session({
+                    ...makeSession(SessionId.make("preview-holder"), PROJECT, CHECKOUT.id, "alice"),
+                    harness: "shell",
+                    label: input.label,
+                  }));
+                }),
+            }),
+            Layer.mock(ServiceActions, {
+              serviceDeclarations: () =>
+                parseMendToml(state.config, ".mend/mend.toml").pipe(
+                  Effect.map((parsed) => resolveDeclarations(parsed, [])),
+                ),
+              runServiceRecipe: (_id, name, cause) =>
+                Effect.sync(() => {
+                  calls.push(`service:${name}`);
+                  expect(cause).toEqual({ kind: "person", userId: "alice" });
+                }).pipe(
+                  Effect.andThen(
+                    Effect.fail(new ServiceStartUnderWayError({ message: "starting" })),
+                  ),
+                ),
+            }),
+          ),
           Layer.mock(ServicesRepo, {}),
           Layer.mock(SessionProcessesRepo, {}),
           Layer.mock(ServiceObservationsRepo, {}),

@@ -9,11 +9,11 @@ import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import type { Worktree } from "@mend/domain/workbench";
 import { Context, Effect, Layer } from "effect";
 
-import { SessionEngine } from "./engine/service.ts";
+import { SessionCreateActions } from "./engine/actions/session-create-actions.ts";
 
 /** Failures of the engine's checkout, checkpoint, and change creation. */
 export type LocalWorktreeStartError = Effect.Error<
-  ReturnType<SessionEngine["Service"]["ensureWorktree"]>
+  ReturnType<SessionCreateActions["Service"]["ensureWorktree"]>
 >;
 
 /** The one shared Local worktree, common to project previews and Local conversations. */
@@ -34,14 +34,14 @@ export class ProjectLocalWorktrees extends Context.Service<
 export const ProjectLocalWorktreesLive: Layer.Layer<
   ProjectLocalWorktrees,
   never,
-  ProjectsRepo | WorktreesRepo | ProjectLocalWorktreesRepo | SessionEngine
+  ProjectsRepo | WorktreesRepo | ProjectLocalWorktreesRepo | SessionCreateActions
 > = Layer.effect(
   ProjectLocalWorktrees,
   Effect.gen(function* () {
     const projects = yield* ProjectsRepo;
     const worktrees = yield* WorktreesRepo;
     const allocations = yield* ProjectLocalWorktreesRepo;
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
     // One start per project at a time; a project nobody starts keeps no permit.
     const starts = yield* makeKeyedLocks<ProjectId>();
     const find = Effect.fnUntraced(function* (projectId: ProjectId) {
@@ -61,7 +61,7 @@ export const ProjectLocalWorktreesLive: Layer.Layer<
         Effect.gen(function* () {
           yield* projects.byId(projectId);
           const worktreeId = yield* allocations.reserve(projectId);
-          return yield* engine.ensureWorktree(
+          return yield* sessionCreateActions.ensureWorktree(
             projectId,
             { name: null, start: { kind: "local", worktreeId } },
             ownerUserId,

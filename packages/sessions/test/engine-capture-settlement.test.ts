@@ -22,7 +22,7 @@ import {
   type GitVerification,
   type RegisterSealOutcome,
   type CaptureCompletionSeal,
-  SessionEngine,
+  type SessionEngineServices,
 } from "@mend/sessions";
 import { BlobStoreFsLive, captureKeys, sha256Hex } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
@@ -49,6 +49,7 @@ import {
   until,
 } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   recordingProtocolHostLayer,
   sealantLaunchLayer,
@@ -181,11 +182,11 @@ describe("a Stop the person made in Mend (box, 2026-10-05)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               // The person's view asks for the executor's status as they press Stop.
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* Deferred.await(statusAsked);
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               // The executor answers the status read 150 ms after the final flush; the drain,
               // waiting for that answer, looks every 25 ms (`EVIDENCE_SETTLE_LOOK`) and reads
               // the evidence settled on its next look.
@@ -278,13 +279,13 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               // The drain read the executor saved and asked the platform to stop it.
               yield* Deferred.await(stopAsked);
               expect(kinds).toEqual(["final"]);
               const head = memory.chains.get(session.worktreeId)?.headN ?? null;
-              const taken = yield* engine
+              const taken = yield* engine.changes
                 .checkpointNow(session.id, "review-open")
                 .pipe(Effect.timeoutOption(Duration.seconds(5)));
               expect(Option.isSome(taken)).toBe(true);
@@ -343,14 +344,14 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* kinds.untilChanged(
                 () => kinds.items.includes("final"),
                 "the drain's final flush",
               );
               const review = yield* Effect.forkChild(
-                engine.checkpointNow(session.id, "review-open"),
+                engine.changes.checkpointNow(session.id, "review-open"),
               );
               // The review looks at the drain every 50 ms (`DRAIN_WORD_LOOK`): four looks find
               // the final flush still on its way.
@@ -424,12 +425,12 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* Deferred.await(stopAsked);
               diskChanged = true;
               const landing = yield* Effect.forkChild(
-                engine.landingCheckpoint(session.id, "user-mark"),
+                engine.changes.landingCheckpoint(session.id, "user-mark"),
               );
               yield* TestClock.adjust(Duration.seconds(2));
               // Neither the old tree nor a flush asked of the executor the Stop holds.
@@ -497,11 +498,11 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* Deferred.await(stopAsked);
               const landing = yield* Effect.forkChild(
-                engine.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
+                engine.changes.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
               );
               // The landing's wait (`landingStopWait`, 1 s here) runs out, not a moment before.
               yield* TestClock.adjust(999);
@@ -573,8 +574,8 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               expect(yield* Queue.take(asked)).toBe(1);
               wallOffset = -60_000;
               expect(wallClock.currentTimeMillisUnsafe()).toBe(
@@ -582,7 +583,7 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
               );
               expect(wallClock.currentTimeNanosUnsafe()).toBe(baseClock.currentTimeNanosUnsafe());
               const review = yield* Effect.forkChild(
-                engine.checkpointNow(session.id, "review-open"),
+                engine.changes.checkpointNow(session.id, "review-open"),
               );
               // Two of the review's looks (`DRAIN_WORD_LOOK`, 50 ms) find no answer yet.
               yield* TestClock.adjust(Duration.millis(100));
@@ -675,11 +676,11 @@ describe("a review opened while a Stop ends the executor (packaged acceptance, a
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* Deferred.await(stopAsked);
               const landing = yield* Effect.forkChild(
-                engine.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
+                engine.changes.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
               );
               yield* TestClock.adjust(Duration.millis(100));
               wallOffset = -60_000;
@@ -743,8 +744,8 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               // The default stall window is 600 s: only a reason that cannot complete keeps it now.
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
@@ -759,16 +760,16 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
               expect(events).not.toContain("workspace-1");
               expect(leaseHeld(memory, session.worktreeId, session.id)).toBe(true);
               // Nothing changed: the next sweep inside the first wait sends no FINAL.
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(60));
               expect(finals()).toBe(1);
               // The first wait (`keptRetryFirst`, 300 ms from the kept reading) runs out, not a
               // moment before: then one more FINAL, kept again at once.
               yield* TestClock.adjust(Duration.millis(239));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(finals()).toBe(1);
               yield* TestClock.adjust(Duration.millis(1));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* kinds.untilChanged(() => finals() > 1, "the retry after the first wait");
               // Counted from the retry's FINAL: the harvest reads the workspace before it.
               const looked = looks.items.length;
@@ -782,7 +783,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
               yield* TestClock.adjust(Duration.millis(60));
               const afterRetry = finals();
               // Kept again at once: nothing more until the doubled wait, however many ticks.
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(100));
               expect(finals()).toBe(afterRetry);
               expect(world.sessions.get(session.id)?.captureNotSavedAt).not.toBeNull();
@@ -849,7 +850,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
       readonly once: (condition: () => boolean, label: string) => Effect.Effect<void>;
       /** Wakes on every flush the platform was asked for. */
       readonly flushed: (condition: () => boolean, label: string) => Effect.Effect<void>;
-    }) => Effect.Effect<void, unknown, SessionEngine>,
+    }) => Effect.Effect<void, unknown, SessionEngineServices>,
     // A row an older Mend recorded `failed` before this process checked it.
     staleFailedRow = false,
   ) =>
@@ -870,7 +871,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             const lease = memory.leases.get(session.worktreeId);
             const chain = memory.chains.get(session.worktreeId);
             const launchId = lease?.launchId ?? null;
@@ -922,7 +923,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
               registered = yield* register;
             }
             sealingHead = manifest.n;
-            yield* engine.stop(session.id);
+            yield* engine.launches.stop(session.id);
             yield* body({
               world,
               session,
@@ -1034,13 +1035,13 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               expect(world.sessions.get(session.id)?.status).toBe("running");
               // Nothing has read it yet: nothing to say.
               const before = world.sessions.get(session.id);
               expect(before === undefined ? "gone" : captureStatusLine(before)).toBeNull();
               // The reaper reads a running executor's status on its own.
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureFailingSince != null,
                 "the failing snap on the session",
@@ -1050,12 +1051,12 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
                 "capture failing since 16:29:51 UTC · EIO: tree/db.sqlite",
               );
               // Within the interval the reaper does not ask again.
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(60));
               expect(reads).toBe(1);
               // A client's view asks (throttled per session); the snaps succeed again.
               failing = false;
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureFailingSince === null,
                 "the failure cleared",
@@ -1109,8 +1110,8 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.reapCaptureLeases();
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.maintenance.reapCaptureLeases();
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureOverdueStep != null,
                 "the overdue step on the session",
@@ -1122,7 +1123,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
               expect(shown?.captureOverdueSince?.toISOString()).toBe("2026-09-28T06:54:14.000Z");
               // The step ended: nothing to say.
               overdue = false;
-              yield* engine.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureOverdueStep === null,
                 "the overdue step cleared",
@@ -1175,9 +1176,9 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               stopping = true;
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* Deferred.await(flushAsked);
               yield* TestClock.adjust(999);
               expect(world.sessions.get(session.id)?.captureNotSavedAt).toBeNull();
@@ -1188,7 +1189,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
                   "the kept workspace after the real flush",
                 ),
               );
-              const discarding = yield* engine
+              const discarding = yield* engine.launches
                 .discardUnsavedAndStop(session.id, "Ada Lovelace")
                 .pipe(Effect.forkChild);
               yield* waits.expire(session.worktreeId);
@@ -1265,7 +1266,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               dir = tmp;
               const { engine, session } = yield* provisionIn(project);
               worktree = session.worktreeId;
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               /** Every status the session's row went through, one entry per change. */
               const seen = () =>
                 observed.rows
@@ -1332,7 +1333,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
                 expect(world.sessions.get(session.id)?.status).toBe("stopping");
               }
               // The owner's stop, while the watcher may still be looking.
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* events.untilChanged(
                 () => events.items.includes("workspace-1"),
                 "the workspace stop",
@@ -1448,9 +1449,9 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const looked = looks.items.length;
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               // The first FINAL answers `changed`, and the drain, looking at the executor, reads
               // it: not saved. It asks again after its poll interval (10 ms).
               yield* kinds.untilChanged(
@@ -1511,8 +1512,8 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept workspace",
@@ -1524,7 +1525,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               const before = finals();
               // Past the kept drain's wait (`keptRetryFirst`, 300 ms).
               yield* TestClock.adjust(Duration.millis(300));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* kinds.untilChanged(() => finals() - before >= 2, "the kept round's FINALs");
               // Every further answer is `changed`, asked every poll interval: nothing stops.
               yield* TestClock.adjust(Duration.millis(200));
@@ -1580,7 +1581,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const marks = () =>
                 world.checkpoints.filter(
                   (c) => c.worktreeId === session.worktreeId && c.trigger === "user-mark",
@@ -1591,7 +1592,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               world.checkpointHold.current = new Promise<void>((resolve) => {
                 release = resolve;
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* events.untilChanged(
                 () => events.items.includes("flush:workspace-1"),
                 "the final flush",
@@ -1611,7 +1612,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               world.checkpointHold.current = null;
               release?.();
               yield* TestClock.adjust(Duration.millis(300));
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* events.untilChanged(
                 () => events.items.includes("workspace-1"),
                 "the workspace stop",
@@ -1662,8 +1663,8 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept workspace",
@@ -1675,7 +1676,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
                 // Past the kept drain's wait (`keptRetryFirst`, doubled each unchanged round).
                 yield* TestClock.adjust(Duration.millis(350 * round));
                 const before = finals();
-                yield* engine.reapCaptureLeases();
+                yield* engine.maintenance.reapCaptureLeases();
                 yield* kinds.untilChanged(() => finals() > before, `kept round ${round}`);
                 // The round's drain looks at the executor after the harvest's FINAL and reuses its
                 // answer: the next round's reap comes only once this round's sweep is over.
@@ -1737,7 +1738,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const saved = yield* shipHarnessCapture(
                 tmp,
                 memory,
@@ -1747,7 +1748,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
                 "auto",
               );
               stopping = true;
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* Deferred.await(flushAsked);
 
               yield* TestClock.withLive(
@@ -1757,7 +1758,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
                 ),
               );
               const askedAt = clock.currentTimeMillisUnsafe();
-              const discarding = yield* engine
+              const discarding = yield* engine.launches
                 .discardUnsavedAndStop(session.id, "Ada Lovelace")
                 .pipe(Effect.forkChild);
               yield* waits.expire(session.worktreeId);
@@ -1848,7 +1849,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const built = yield* shipHarnessCapture(
                 tmp,
@@ -1949,7 +1950,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
             const built = yield* shipHarnessCapture(
               tmp,
@@ -2078,7 +2079,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const built = yield* shipHarnessCapture(
                 tmp,
@@ -2096,7 +2097,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                 n: built.manifest.n,
                 sealedAt: new Date(),
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* stopOptions.untilChanged(() => stopOptions.items.length > 0, "the stop");
               // sealant names the executor by its runtime identity, recorded at launch.
               expect(stopOptions.items[0]?.completion).toEqual({
@@ -2137,7 +2138,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
               const built = yield* shipHarnessCapture(
                 tmp,
@@ -2155,7 +2156,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                 n: built.manifest.n,
                 sealedAt: new Date(),
               });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* stopOptions.untilChanged(() => stopOptions.items.length > 0, "the stop");
               expect(stopOptions.items[0]?.completion).toBeUndefined();
             }),
@@ -2184,8 +2185,8 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* observed.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept drain",
@@ -2227,8 +2228,8 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               yield* stopOptions.untilChanged(() => stopOptions.items.length > 0, "the stop");
               expect(stopOptions.items[0]?.completion).toBeUndefined();
             }),
@@ -2258,16 +2259,16 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              expect(yield* engine.flushCaptures(session.id, "landing")).toBe("incomplete");
+              yield* engine.launches.launch(session.id, ["codex"]);
+              expect(yield* engine.changes.flushCaptures(session.id, "landing")).toBe("incomplete");
               const refused = yield* retries.run(
-                engine.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
+                engine.changes.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
               );
               expect(refused._tag).toBe("CapturesBehindError");
               expect(world.sessions.get(session.id)?.captureFailingError).toContain("unreadable");
               readable = true;
-              expect(yield* engine.flushCaptures(session.id, "landing")).toBe("flushed");
-              const taken = yield* engine.landingCheckpoint(session.id, "user-mark");
+              expect(yield* engine.changes.flushCaptures(session.id, "landing")).toBe("flushed");
+              const taken = yield* engine.changes.landingCheckpoint(session.id, "user-mark");
               expect(taken.captureId).toBe(memory.chains.get(session.worktreeId)?.headCapture);
             }),
           {
@@ -2310,9 +2311,9 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             logs.length = 0;
-            expect(yield* engine.flushCaptures(session.id, "landing")).toBe("incomplete");
+            expect(yield* engine.changes.flushCaptures(session.id, "landing")).toBe("incomplete");
             const flushed = logs.filter((line) => line.includes("capture flush ·"));
             expect(flushed).toEqual([
               "session engine: capture flush · partial · unreadable · observed",
@@ -2354,14 +2355,14 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               logs.length = 0;
-              expect(yield* engine.flushCaptures(session.id, "landing")).toBe("incomplete");
+              expect(yield* engine.changes.flushCaptures(session.id, "landing")).toBe("incomplete");
               expect(logs.filter((line) => line.includes("capture flush ·"))).toEqual([
                 "session engine: capture flush · partial · snapshot health not reported · observed",
               ]);
               const refused = yield* retries.run(
-                engine.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
+                engine.changes.landingCheckpoint(session.id, "user-mark").pipe(Effect.flip),
               );
               expect(refused._tag).toBe("CapturesBehindError");
             }),
@@ -2408,8 +2409,8 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
-            yield* engine.launch(session.id, ["codex"]);
-            expect(yield* engine.flushCaptures(session.id, "landing")).toBe("flushed");
+            yield* engine.launches.launch(session.id, ["codex"]);
+            expect(yield* engine.changes.flushCaptures(session.id, "landing")).toBe("flushed");
           }),
         {
           captured: memory,
@@ -2451,7 +2452,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              const failed = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              const failed = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               expect(failed._tag).toBe("SessionLaunchSetupError");
               expect(created).toHaveLength(1);
               // Addressable from the moment the platform accepted it, before the setup ran.
@@ -2461,9 +2462,9 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
               yield* stops.untilChanged(() => stops.items.length > 0, "the drain's stop");
               expect(kinds).toContain("final");
               expect(stops.items).toEqual(["drain"]);
-              const holds = yield* engine.captureHolds(session.worktreeId);
+              const holds = yield* engine.changes.captureHolds(session.worktreeId);
               expect(holds.map((hold) => hold.sessionId)).toContain(session.id);
-              expect(yield* engine.removeWhenStopped(session.id)).toBe("pending");
+              expect(yield* engine.launches.removeWhenStopped(session.id)).toBe("pending");
               expect(world.sessions.has(session.id)).toBe(true);
               expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             }),
@@ -2506,7 +2507,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               yield* observed.untilChanged(
                 () =>
                   stops.length > 0 &&
@@ -2553,11 +2554,11 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              const failed = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              const failed = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               expect(failed._tag).toBe("SealantPlatformError");
               expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBe("workspace-1");
               yield* stops.untilChanged(() => stops.items.length > 0, "the drain's stop");
-              expect(yield* engine.removeWhenStopped(session.id)).toBe("pending");
+              expect(yield* engine.launches.removeWhenStopped(session.id)).toBe("pending");
               expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             }),
           {
@@ -2596,18 +2597,18 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                 yield* repo.claim(session.worktreeId, session.id, 30);
               }).pipe(Effect.provide(memory.layer));
               expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBeNull();
-              const holds = yield* engine.captureHolds(session.worktreeId);
+              const holds = yield* engine.changes.captureHolds(session.worktreeId);
               expect(holds).toEqual([{ sessionId: session.id, kind: "lease" }]);
-              expect(yield* engine.removeWhenStopped(session.id)).toBe("pending");
+              expect(yield* engine.launches.removeWhenStopped(session.id)).toBe("pending");
               expect(world.sessions.has(session.id)).toBe(true);
               // Lapsed: still nobody's end.
               const lease = memory.leases.get(session.worktreeId);
               if (lease !== undefined) lease.expiresAt = memory.clock.now() - 1000;
-              expect(yield* engine.captureHolds(session.worktreeId)).toEqual([
+              expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([
                 { sessionId: session.id, kind: "lease" },
               ]);
               expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
-              const second = yield* engine.provisionSessionIn(session.worktreeId, {
+              const second = yield* engine.sessionCreate.provisionSessionIn(session.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
@@ -2618,7 +2619,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
               // there (adjusted earlier, while the launch is still in its native preparation, the
               // looks would count for nothing and the wait would park on a clock nobody moves).
               const launching = yield* Effect.forkChild(
-                engine.launch(second.id, ["claude"]).pipe(Effect.flip),
+                engine.launches.launch(second.id, ["claude"]).pipe(Effect.flip),
               );
               yield* observed.untilChanged(
                 () => (world.sessions.get(second.id)?.summary ?? "").includes("waiting"),
@@ -2635,7 +2636,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                 reason: "worktree-leased",
               });
               expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(100));
               expect(world.sessions.has(session.id)).toBe(true);
             }),
@@ -2659,15 +2660,15 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
               ownerId = session.id;
-              yield* engine.launch(session.id, ["codex"]);
-              const second = yield* engine.provisionSessionIn(session.worktreeId, {
+              yield* engine.launches.launch(session.id, ["codex"]);
+              const second = yield* engine.sessionCreate.provisionSessionIn(session.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
               });
               joinedId = second.id;
-              yield* engine.launch(second.id, ["claude"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(second.id, ["claude"]);
+              yield* engine.launches.stop(session.id);
               // The owner settles, and its drain, finding the worktree in use, ends.
               yield* observed.untilChanged(() => {
                 const owner = world.sessions.get(session.id);
@@ -2683,7 +2684,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
         yield* withEngineEffect(
           () =>
             Effect.gen(function* () {
-              yield* SessionEngine;
+              yield* engineServices;
               expect([...servedSocketApis.keys()]).toContain(joinedId);
               expect([...servedSocketApis.keys()]).toContain(ownerId);
             }),
@@ -2707,7 +2708,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const process = [...world.processes.values()].find((p) => p.sessionId === session.id);
               if (process === undefined) throw new Error("missing process");
               // The crash point: the relaunched process row carries the correlation, its opening
@@ -2732,7 +2733,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                   resumeId: null,
                 }),
               );
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* submitted.untilChanged(() => submitted.items.length > 0, "the opening turn");
               yield* observed.untilChanged(
                 () => !world.relaunches.has(session.id),
@@ -2769,7 +2770,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const process = [...world.processes.values()].find((p) => p.sessionId === session.id);
               if (process === undefined) throw new Error("missing process");
               // Live, but nothing here hosts it (not reattached yet): nobody can take the turn.
@@ -2792,7 +2793,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                   resumeId: null,
                 }),
               );
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* observed.untilChanged(
                 () =>
                   world.sessions
@@ -2825,7 +2826,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const process = [...world.processes.values()].find((p) => p.sessionId === session.id);
               if (process === undefined) throw new Error("missing process");
               world.processes.set(
@@ -2858,7 +2859,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                   resumeId: null,
                 }),
               );
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* observed.untilChanged(
                 () => !world.relaunches.has(session.id),
                 "the plan's clear",
@@ -2890,7 +2891,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               yield* shipHarnessCapture(
                 tmp,
                 memory,
@@ -2898,7 +2899,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
                 memory.leases.get(session.worktreeId)?.epoch ?? 0,
                 crypto.randomUUID(),
               );
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               // The deadline is read in the background and kept once known.
               yield* logs.untilChanged(
                 () => logs.items.some((line) => line.includes("the platform's deadline")),
@@ -2906,7 +2907,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
               );
               expect(asked).toBeGreaterThan(0);
               // The cap is 60 s away, inside the 600 s lead: the replacement is due now.
-              yield* engine.reapCaptureLeases();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* created.untilChanged(
                 () => created.items.length === 2,
                 "the replacement launch",
@@ -2942,7 +2943,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               const agent = [...world.processes.values()].find(
                 (process) => process.sessionId === session.id && process.kind === "agent-pty",
               );

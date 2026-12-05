@@ -4,7 +4,7 @@
 import type { SealedMcpServer } from "@mend/db";
 import { McpServerId, type SessionId } from "@mend/domain";
 import { McpServerName, McpServerUrl, Session, type McpTransport } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -99,8 +99,9 @@ const launch = async (input: {
       Effect.gen(function* () {
         world = at;
         const project = yield* setup(tmp, at);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: input.harness,
           label: null,
@@ -115,9 +116,9 @@ const launch = async (input: {
           at.sessions.set(session.id, new Session({ ...row, sharedControlEverAt: now() }));
         }
         if (input.protocol) {
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
         } else {
-          yield* engine.launch(session.id, [input.harness]);
+          yield* launchActions.launch(session.id, [input.harness]);
         }
       }),
     {

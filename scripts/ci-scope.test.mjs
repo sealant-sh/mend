@@ -67,7 +67,7 @@ test("selects dependent jobs from committed paths while root, manifests and unkn
     ["packages/store/src/git.ts", only({ mobile: true, packaging: true, store: true })],
     // Code a model's COVERAGE names runs that model; so does the model, but not its prose.
     [
-      "packages/sessions/src/engine/hot-pool.ts",
+      "packages/sessions/src/engine/hot-pool/hot-session-claims.ts",
       only({ mobile: true, packaging: true, formal: true }),
     ],
     ["docs/formal/standby-discard/StandbyDiscard.tla", only({ formal: true })],

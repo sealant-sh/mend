@@ -20,13 +20,14 @@ import {
   ForwardAdapter,
   type ForwardReady,
   type ForwardTarget,
-  SessionEngine,
+  type SessionEngineServices,
 } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { provisionIn } from "./engine/capture-fixture.ts";
+import { type EngineServices } from "./engine/engine-services.ts";
 import {
   agentConversationStub,
   sealantLaunchLayer,
@@ -103,10 +104,10 @@ const answers200: Layer.Layer<ForwardAdapter> = Layer.succeed(ForwardAdapter, {
     }),
 });
 
-type Prepared = Effect.Success<ReturnType<SessionEngine["Service"]["preparePreview"]>>;
+type Prepared = Effect.Success<ReturnType<EngineServices["services"]["preparePreview"]>>;
 
 interface Harness {
-  readonly engine: SessionEngine["Service"];
+  readonly engine: EngineServices;
   readonly world: World;
   readonly sessionId: SessionId;
   readonly write: (file: string, text: string) => void;
@@ -133,7 +134,9 @@ interface Harness {
   readonly senderByTurn: Map<number, string>;
 }
 
-const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, SessionEngine>) => {
+const withPreview = (
+  run: (harness: Harness) => Effect.Effect<void, unknown, SessionEngineServices>,
+) => {
   const created: CreateOptions[] = [];
   const timeline: string[] = [];
   const spawned: ReadonlyArray<string>[] = [];
@@ -145,7 +148,7 @@ const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, Ses
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
         const { engine, session } = yield* provisionIn(project);
-        yield* engine.launch(session.id, ["codex"]);
+        yield* engine.launches.launch(session.id, ["codex"]);
         const dir = path.join(tmp, "store", "fixture", "worktrees", session.worktree);
         const write = (file: string, text: string) => fs.writeFileSync(path.join(dir, file), text);
         write("pnpm-lock.yaml", LOCK_A);
@@ -167,12 +170,12 @@ const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, Ses
           workspace,
           sibling: () =>
             Effect.gen(function* () {
-              const second = yield* engine.provisionSessionIn(session.worktreeId, {
+              const second = yield* engine.sessionCreate.provisionSessionIn(session.worktreeId, {
                 harness: "codex",
                 label: null,
                 ownerUserId: OWNER,
               });
-              yield* engine.launch(second.id, ["codex"]);
+              yield* engine.launches.launch(second.id, ["codex"]);
               return second.id;
             }),
           prepare: (n, hold, sessionId = session.id) =>
@@ -185,7 +188,7 @@ const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, Ses
                   ),
                 holds: hold?.holds ?? Effect.succeed(true),
               };
-              const outcome = yield* engine.preparePreview(
+              const outcome = yield* engine.services.preparePreview(
                 sessionId,
                 AgentTurnId.make(`turn-${n}`),
                 recording,
@@ -264,8 +267,8 @@ const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, Ses
 
 const startedOnceThenAgentStopped = (harness: Harness) =>
   Effect.gen(function* () {
-    yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
-    yield* harness.engine.stopServices(harness.sessionId, agentStop);
+    yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
+    yield* harness.engine.services.stopServices(harness.sessionId, agentStop);
   });
 
 const commandsAfter = (timeline: ReadonlyArray<string>, from: number) => timeline.slice(from);
@@ -305,7 +308,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
   it("leaves a running preview alone, and says when the turn changed its setup inputs", () =>
     withPreview((harness) =>
       Effect.gen(function* () {
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
         const before = harness.timeline.length;
 
         const unchanged = yield* harness.prepare(1);
@@ -328,7 +331,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
   it("starts a running preview again from the file once the turn changed its recipe, as the turn's sender", () =>
     withPreview((harness) =>
       Effect.gen(function* () {
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
         const first = harness.webOf();
         harness.write("mend.toml", EDITED);
         harness.write("pnpm-lock.yaml", LOCK_B);
@@ -359,7 +362,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
   it("restarts the preview selected in a sibling session as the turn's sender", () =>
     withPreview((harness) =>
       Effect.gen(function* () {
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
         const original = harness.webOf();
         const sibling = yield* harness.sibling();
         harness.write("mend.toml", EDITED);
@@ -383,9 +386,9 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
   it("starts nothing a person stopped; the agent's own stop does not hold it", () =>
     withPreview((harness) =>
       Effect.gen(function* () {
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
-        yield* harness.engine.stopServices(harness.sessionId, agentStop);
-        yield* harness.engine.stopService(harness.webOf(), steererStop);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.stopServices(harness.sessionId, agentStop);
+        yield* harness.engine.services.stopService(harness.webOf(), steererStop);
         const before = harness.timeline.length;
 
         const stopped = yield* harness.prepare(1);
@@ -396,8 +399,8 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
         });
         expect(commandsAfter(harness.timeline, before)).toEqual([]);
 
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
-        yield* harness.engine.stopServices(harness.sessionId, agentStop);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.stopServices(harness.sessionId, agentStop);
         const agentStopped = yield* harness.prepare(2);
         expect(agentStopped.outcome).toMatchObject({ _tag: "Started", service: "web" });
       }),
@@ -408,7 +411,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
       Effect.gen(function* () {
         yield* startedOnceThenAgentStopped(harness);
         harness.write("pnpm-lock.yaml", LOCK_B);
-        harness.setup.during = harness.engine
+        harness.setup.during = harness.engine.services
           .stopServiceStarts(harness.sessionId, "web", steererStop)
           .pipe(Effect.orDie, Effect.asVoid);
         const before = harness.timeline.length;
@@ -435,7 +438,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
         harness.setup.during = Deferred.succeed(setupRuns, undefined).pipe(
           Effect.andThen(Deferred.await(release)),
         );
-        const starting = yield* harness.engine
+        const starting = yield* harness.engine.services
           .runServiceRecipe(harness.sessionId, "web", ownerStart)
           .pipe(Effect.exit, Effect.forkChild);
         yield* Deferred.await(setupRuns);
@@ -443,7 +446,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
           [...harness.world.services.values()].some((service) => service.name === "web"),
           "web has no row yet",
         ).toBe(false);
-        yield* harness.engine.stopServiceStarts(harness.sessionId, "web", steererStop);
+        yield* harness.engine.services.stopServiceStarts(harness.sessionId, "web", steererStop);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(starting);
         harness.setup.during = null;
@@ -465,7 +468,7 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
       Effect.gen(function* () {
         yield* startedOnceThenAgentStopped(harness);
         harness.write("pnpm-lock.yaml", LOCK_B);
-        harness.setup.during = harness.engine
+        harness.setup.during = harness.engine.services
           .stopServiceStarts(harness.sessionId, "web", agentStop)
           .pipe(Effect.orDie, Effect.asVoid);
 
@@ -611,7 +614,10 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
         yield* Deferred.succeed(release, undefined);
         const startId = previewTurnStartId(AgentTurnId.make("turn-1"));
         for (let tick = 0; tick < 200; tick += 1) {
-          const progress = yield* harness.engine.serviceStartProgress(harness.sessionId, startId);
+          const progress = yield* harness.engine.services.serviceStartProgress(
+            harness.sessionId,
+            startId,
+          );
           if (progress === null || progress.state !== "running") break;
           yield* Effect.sleep("25 millis");
         }
@@ -793,8 +799,8 @@ describe("preparing the preview after a changed turn (ADR 0017, After the agent 
   it("a project without [preview] starts nothing", () =>
     withPreview((harness) =>
       Effect.gen(function* () {
-        yield* harness.engine.runServiceRecipe(harness.sessionId, "web", ownerStart);
-        yield* harness.engine.stopServices(harness.sessionId, agentStop);
+        yield* harness.engine.services.runServiceRecipe(harness.sessionId, "web", ownerStart);
+        yield* harness.engine.services.stopServices(harness.sessionId, agentStop);
         harness.write("mend.toml", RECIPES.replace('[preview]\nservice = "web"\n', ""));
         const before = harness.timeline.length;
         const { outcome } = yield* harness.prepare(1);
@@ -812,7 +818,10 @@ describe("a visit wakes a recipe preview", () => {
         const source = harness.world.services.get(harness.webOf())?.currentAttemptId;
         if (source == null) return yield* Effect.die("missing source");
         const previewId = harness.previewId();
-        yield* harness.engine.stopService(harness.webOf(), { kind: "system", reason: "idle" });
+        yield* harness.engine.services.stopService(harness.webOf(), {
+          kind: "system",
+          reason: "idle",
+        });
         harness.write("pnpm-lock.yaml", LOCK_B);
         harness.setup.exitCode = 1;
         const request = {
@@ -828,7 +837,7 @@ describe("a visit wakes a recipe preview", () => {
         const before = harness.timeline.length;
         for (let visit = 0; visit < 2; visit += 1) {
           expect(
-            yield* harness.engine.ensurePreviewRunning(request, claim).pipe(Effect.result),
+            yield* harness.engine.services.ensurePreviewRunning(request, claim).pipe(Effect.result),
           ).toMatchObject({ _tag: "Failure", failure: { reason: "command-failed" } });
         }
         expect(harness.timeline.slice(before)).toEqual(["setup:pnpm install --frozen-lockfile"]);
@@ -844,7 +853,10 @@ describe("a visit wakes a recipe preview", () => {
         const source = service?.currentAttemptId;
         if (source == null) return yield* Effect.die("missing source");
         const previewId = harness.previewId();
-        yield* harness.engine.stopService(harness.webOf(), { kind: "system", reason: "idle" });
+        yield* harness.engine.services.stopService(harness.webOf(), {
+          kind: "system",
+          reason: "idle",
+        });
         harness.write("pnpm-lock.yaml", LOCK_B);
         harness.write("mend.toml", EDITED);
         const request = {
@@ -856,8 +868,8 @@ describe("a visit wakes a recipe preview", () => {
         const before = harness.timeline.length;
         const [first, second] = yield* Effect.all(
           [
-            harness.engine.ensurePreviewRunning(request, Effect.void),
-            harness.engine.ensurePreviewRunning(request, Effect.void),
+            harness.engine.services.ensurePreviewRunning(request, Effect.void),
+            harness.engine.services.ensurePreviewRunning(request, Effect.void),
           ],
           { concurrency: "unbounded" },
         );

@@ -16,7 +16,7 @@ import {
   type SessionNamingInput,
 } from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions, ConversationActions } from "@mend/sessions";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -73,10 +73,14 @@ const world = (options: {
       openingMessages: (sessionId, count) =>
         Effect.succeed(sessionId === SESSION ? options.recorded.slice(0, count) : []),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      transcript: () => Effect.succeed({ sourceHarness: options.session.harness, events: [] }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(ConversationActions, {
+        transcript: () => Effect.succeed({ sourceHarness: options.session.harness, events: [] }),
+      }),
+    ),
     options.namer ??
       Layer.mock(SessionNamer, {
         name: (input) =>

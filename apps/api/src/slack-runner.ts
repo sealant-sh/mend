@@ -24,8 +24,8 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import { ProjectId, SessionId, type OrganizationId } from "@mend/domain";
-import { pullRequestMediaLine } from "@mend/domain/workbench";
 import {
+  pullRequestMediaLine,
   currentAgentProcess,
   isCredentialProvider,
   isLiveProcess,
@@ -50,8 +50,12 @@ import {
 import { SlackReports } from "@mend/jobs";
 import { makeWindowLimiter } from "@mend/network";
 import { asSealantUser, SealantClients, withInteractiveSealant } from "@mend/sealant";
-import { ResourceStatusReads } from "@mend/sessions";
-import { PASTED_IMAGE_TYPES, SessionEngine } from "@mend/sessions";
+import {
+  ResourceStatusReads,
+  PASTED_IMAGE_TYPES,
+  ConversationActions,
+  LaunchActions,
+} from "@mend/sessions";
 import {
   answersFromMention,
   channelDefaultChanged,
@@ -709,7 +713,9 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const sealant = yield* SealantClients;
     const reader = yield* ThreadProjectReader;
     const store = yield* Store;
-    const engine = yield* SessionEngine;
+    const conversationActions = yield* ConversationActions;
+    const launchActions = yield* LaunchActions;
+    const engineConversationActions = yield* ConversationActions;
     const steering = yield* SessionSteering;
     const conversations = yield* AgentConversationRepo;
     const controls = yield* SessionControlEventsRepo;
@@ -914,7 +920,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
             );
             continue;
           }
-          const stored = yield* engine
+          const stored = yield* conversationActions
             .storePastedImage(sessionId, fetched.success.bytes, sender)
             .pipe(Effect.result);
           if (stored._tag === "Failure") {
@@ -1197,7 +1203,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
       userId: string,
       { thread, session }: SwitchedSession,
     ) {
-      const stoppedByEngine = yield* engine
+      const stoppedByEngine = yield* launchActions
         .stopSession(session.id, { kind: "person", userId })
         .pipe(Effect.exit);
       if (stoppedByEngine._tag === "Failure") {
@@ -1591,7 +1597,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         yield* refuse(token, mention, notResumed(noCredential), true);
         return false;
       }
-      const steeringRefused = yield* engine.steeringRefusal(session, userId);
+      const steeringRefused = yield* engineConversationActions.steeringRefusal(session, userId);
       if (steeringRefused !== null) {
         yield* refuse(token, mention, notResumed(steeringRefused), true);
         return false;
@@ -1697,7 +1703,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
           if (answer.kind === "refused") {
             return yield* refuse(token, mention, notAnswered(answer.reason), false);
           }
-          const answered = yield* engine
+          const answered = yield* conversationActions
             .respondRequest(question.id, { answers: answer.answers }, userId)
             .pipe(Effect.result);
           if (answered._tag === "Success") {
@@ -1722,7 +1728,9 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         requestFiles: mention.files,
         images: new Map(attached.map((image) => [image.file.id, image])),
       });
-      const sent = yield* engine.submitTurn(session.id, turn, userId).pipe(Effect.result);
+      const sent = yield* conversationActions
+        .submitTurn(session.id, turn, userId)
+        .pipe(Effect.result);
       // A turn the sender could not run on their own login (docs/adr/0016, decision 6), or one to
       // another person's opencode session: said, and nothing is resumed or started in its place.
       if (sent._tag === "Failure" && sent.failure._tag === "SessionTurnRefusedError") {
@@ -2296,7 +2304,8 @@ export const SlackRunnerLive: Layer.Layer<
   | SealantClients
   | SecretCipher
   | SessionControlEventsRepo
-  | SessionEngine
+  | ConversationActions
+  | LaunchActions
   | ResourceStatusReads
   | SessionProcessesRepo
   | SessionStart

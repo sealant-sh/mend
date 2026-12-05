@@ -1,16 +1,18 @@
-import {
-  prepareNativeHistorySeed,
-  type AgentStartOptions,
-  nativeHistoryPaths,
-  NativeHistoryError,
-  rewriteNativeConversation,
-} from "@mend/agent-protocol";
+import { rewriteNativeConversation } from "@mend/agent-protocol";
 import {
   SessionsRepo,
   HarnessLayoutsRepo,
   ImportedConversationsRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
+  type ImportedConversation,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -21,6 +23,7 @@ import {
   isConversationTranscript,
   type SessionProcess,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   type PlacedLogin,
@@ -28,9 +31,11 @@ import {
   PersonLayoutPlatform,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { Effect, Schema } from "effect";
+import { type DeploymentConfig } from "@mend/store";
+import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { claudePlanFileArgv } from "../../claude-plan-file.ts";
 import { CLAUDE_AGENT_HOOKS } from "../../claude-settings.ts";
 import {
@@ -39,28 +44,25 @@ import {
   type ConversationHarness,
   conversationDirOf,
   conversationHomeOf,
+  type ConversationReport,
 } from "../../conversation-home.ts";
-import { layoutRefused } from "../../harness-layout-steps.ts";
+import { layoutRefused, type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { processUserOf, savedDirOf } from "../../harness-layout.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
-import { nativeSeedProbeArgv, nativeHistoryReadArgv } from "../../native-fork-seed.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type PersonExec } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
-import { ExecutorPickups } from "../executors/pickups.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import {
-  type EngineRefusal,
-  LaunchRefusedError,
-  LaunchStepFailedError,
-  SessionBusyError,
-} from "../refusals.ts";
+import { type EngineRefusal, LaunchRefusedError, SessionBusyError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
-
-const nativeBootstrapRefused = (message: string) =>
-  new LaunchRefusedError({ reason: "native-fork", message: message });
+import { NativeHistories } from "./native-histories.ts";
+import { nativeBootstrapRefused } from "./native-histories.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /**
  * Permission prompts are the harness re-asking a question Mend already
@@ -83,40 +85,150 @@ export const TakenAheadRef = Context.Reference<TakenAhead | null>("@mend/session
   defaultValue: () => null,
 });
 
-export type ConversationStartsDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+/** Where a launch's conversation starts from: the session's conversation home, an imported conversation, and taking a conversation over for a new process. */
+export interface ConversationStartsShape {
+  /**
+   * The one live agent process of a conversation (decision 6), taken by every start path in a
+   * person-layout executor: refused while a process the platform has not reported exited
+   * holds it, an unreachable executor's included, so nobody starts a second.
+   */
+  readonly takeConversation: (
+    sessionId: SessionId,
+    launchId: string,
+    replacedProcess: string | null,
+  ) => Effect.Effect<number, SessionBusyError>;
+  /**
+   * Scheduled prompts in a person-layout executor (docs/adr/0016, decision 6): a durable cron
+   * lives in the worktree and fires in whichever Claude process next holds its lock there, so
+   * only the worktree's change owner's own Claude processes run with crons on (the
+   * `personal` settings, the session-state switch only); anyone else's personal Claude
+   * processes get the `no-cron` settings, which a repository's `env` cannot turn back on. The
+   * settings go inline on the command line, so no file has to exist in the executor. A
+   * launch that names its own `--settings` is left as it is. A terminal Claude, root's
+   * included, also gets `CLAUDE_AGENT_HOOKS`.
+   */
+  readonly withClaudeSettings: (
+    session: Session,
+    argv: ReadonlyArray<string>,
+    runsAs: string | null,
+    terminal: boolean,
+    login: PlacedLogin | undefined,
+  ) => Effect.Effect<ReadonlyArray<string>>;
+  /**
+   * Whether a protocol agent of `session` runs in its conversation home in the executor of
+   * `launchId` (docs/adr/0016, decision 6): a Claude or Codex conversation in a person-layout
+   * executor that shared control is on for now, or that moved into `C` before (once shared
+   * from the move on, until the session ends, also once control is turned off). Null
+   * otherwise; with the flag off and nothing recorded, nothing is read.
+   */
+  readonly conversationOf: (
+    session: Session,
+    launchId: string | null,
+    terminal?: boolean,
+  ) => Effect.Effect<
+    | { harness: ConversationHarness; owner: string; move: boolean; revisionKey: string }
+    | { harness: ConversationHarness; owner: string; move: boolean; revisionKey?: never }
+    | null
+  >;
+  /** The session's imported conversation (SLNT-895) while its first agent has not started over it. */
+  readonly undeliveredImportOf: (session: Session) => Effect.Effect<ImportedConversation | null>;
+  /**
+   * The restart path of a once-shared conversation (decision 6): its next agent process, as
+   * `sender`, in the conversation home, with the conversation moved into `C` the first time.
+   * The sender's own user, home and logins come first (`startAsPerson`); then the hand-over:
+   * the seed staged beside the old process's stop, its take, `H`'s login released, the
+   * exchange, the sender's login written. What starts binds to the take's fence.
+   */
+  readonly startInConversation: (input: {
+    readonly session: Session;
+    readonly workspace: WorkspaceRef;
+    readonly launchId: string;
+    readonly conversation: {
+      readonly harness: ConversationHarness;
+      readonly owner: string;
+      readonly move: boolean;
+      readonly revisionKey?: string;
+    };
+    readonly sender: string;
+    /** The sender's own person environment (`processAs`). */
+    readonly personEnv: Readonly<Record<string, string>>;
+    readonly providerSessionId: string | null;
+    readonly model: string | null;
+    readonly stop: Effect.Effect<void, SealantPlatformError | EngineRefusal> | null;
+    /** The process `stop` ends, which the take is made from; null when none runs. */
+    readonly replacing?: string | null;
+    /** A hand-over's check at the stop (`HandOverCheck.stillQuiescent`). */
+    readonly beforeStop?: Effect.Effect<boolean>;
+  }) => Effect.Effect<
+    {
+      runsAs: string;
+      env: Readonly<Record<string, string>>;
+      resumePath: string | null;
+      moved: boolean;
+      staged: ConversationReport;
+      fence: number | null;
+      login: PlacedLogin | undefined;
+    },
+    SealantPlatformError | EngineRefusal
+  >;
+  /**
+   * A person's imported conversation (SLNT-895), written into this launch's harness home before
+   * its first agent starts, rewritten with every path for `/workspace/repo` and this home: the
+   * session's conversation home (`C`, seen as `H`) in the person layout, else the shared
+   * home. The agent then resumes the conversation by its own id. Undefined when the session
+   * holds none, or its first agent already started over it; a later launch resumes through
+   * the ordinary saved state.
+   */
+  readonly prepareImportedConversation: (
+    session: Session,
+    workspace: WorkspaceRef,
+    protocol: boolean,
+    conversationOwner: string | null,
+  ) => Effect.Effect<
+    { providerSessionId: string; resumePath: string | null } | undefined,
+    LaunchRefusedError
+  >;
+  /** The same native plan scope on launch, resume and surviving-pipe reattachment. */
+  readonly claudePlanFileFor: (
+    process: SessionProcess,
+  ) => Effect.Effect<
+    ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined
+  >;
+}
 
-/**
- * Where a launch's conversation starts from: the session's conversation home, a native fork, an
- * imported conversation, and taking a conversation over for a new process.
- */
-export const makeConversationStarts = (deps: ConversationStartsDeps) =>
-  Effect.gen(function* () {
-    const { writeWorkspaceFiles } = deps;
-
+/** Where a launch's conversation starts from: the session's conversation home, an imported conversation, and taking a conversation over for a new process. */
+export class ConversationStarts extends Context.Service<
+  ConversationStarts,
+  ConversationStartsShape
+>()("@mend/sessions/engine/provisioning/ConversationStarts") {
+  static readonly make: Effect.Effect<
+    ConversationStartsShape,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorLayouts
+    | NativeHistories
+  > = Effect.gen(function* () {
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-
-    const conversations = yield* AgentConversationRepo;
-
     const sessions = yield* SessionsRepo;
-
     const history = yield* SessionHistoryRepo;
-
     const importedConversations = yield* ImportedConversationsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
-    const personPlatform = yield* PersonLayoutPlatform;
-
     const { capture } = yield* SessionPrincipals;
-
     const { noteLaunchWords } = yield* SessionWords;
-
-    const { layoutSteps, executorLayoutOf, requireSharedLoginHolder, conversationSteps } =
-      yield* ExecutorLayouts;
-    const { execAsPerson } = yield* ExecutorPickups;
+    const { layoutSteps, requireSharedLoginHolder, conversationSteps } = yield* ExecutorLayouts;
+    const { unusedHistoryReplacement } = yield* NativeHistories;
 
     /**
      * Scheduled prompts in a person-layout executor (docs/adr/0016, decision 6): a durable cron
@@ -208,319 +320,6 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
         readonly owner: string;
         readonly move: boolean;
       };
-    });
-
-    const deliverNativeBootstrap = Effect.fn("SessionEngine.deliverNativeBootstrap")(function* (
-      seed: {
-        readonly manifest: import("@mend/domain/workbench").NativeHistorySeed;
-        readonly files: ReadonlyArray<{
-          readonly relativePath: string;
-          readonly content: string;
-        }>;
-      },
-      session: Session,
-      workspace: WorkspaceRef,
-      root: string,
-      nativeHome: string,
-      childSessionId: string,
-      purpose: "fork" | "rollback",
-      as?: PersonExec,
-    ) {
-      const holder = root !== nativeHome && nativeHome === HARNESS_HOME_MOUNT_PATH;
-      const prepared = yield* prepareNativeHistorySeed({
-        ...seed,
-        home: nativeHome,
-        childSessionId,
-        isolateNativeState: holder,
-      }).pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
-      const deliver = (target: string, files: typeof prepared.files, refs: typeof prepared.refs) =>
-        Effect.gen(function* () {
-          const probe = () =>
-            Effect.gen(function* () {
-              const argv = nativeSeedProbeArgv(target, refs);
-              const result = yield* as === undefined
-                ? sealant.exec(workspace.id, argv)
-                : execAsPerson(workspace, as, argv);
-              if (result.exitCode !== 0)
-                return yield* nativeBootstrapRefused(
-                  "The retained native seed contains a link or modified file. Recovery is required before sending.",
-                );
-              return yield* Schema.decodeUnknownEffect(
-                Schema.fromJsonString(Schema.Array(Schema.String)),
-              )(result.stdout).pipe(
-                Effect.mapError(() =>
-                  nativeBootstrapRefused("The retained native seed could not be verified."),
-                ),
-              );
-            });
-          const missing = new Set(yield* probe());
-          yield* writeWorkspaceFiles(
-            session,
-            workspace,
-            files
-              .filter((file) => missing.has(file.relativePath))
-              .map((file) => ({
-                path: `${target}/${file.relativePath}`,
-                bytes: new TextEncoder().encode(file.content),
-                within: { root: target, directoryMode: 0o700, fileMode: 0o600 },
-              })),
-            "workspace-files",
-            as,
-          ).pipe(
-            Effect.mapError(() =>
-              nativeBootstrapRefused(
-                "The retained native history could not be delivered to the child.",
-              ),
-            ),
-          );
-          if ((yield* probe()).length !== 0)
-            return yield* nativeBootstrapRefused("The retained native seed is incomplete.");
-        });
-      yield* deliver(root, prepared.files, prepared.refs);
-      if (holder) {
-        const auxiliary = prepared.files.filter(
-          (file) => file.relativePath !== prepared.selectedFile.relativePath,
-        );
-        const refs = prepared.refs.filter(
-          (file) => file.relativePath !== prepared.selectedFile.relativePath,
-        );
-        if (prepared.cutoff.provider === "codex")
-          yield* deliver(nativeHome, prepared.files, prepared.refs);
-        else yield* deliver(nativeHome, auxiliary, refs);
-      }
-      return {
-        kind: "seed",
-        purpose,
-        cutoff: prepared.cutoff,
-        sourcePath: `${holder && prepared.cutoff.provider === "codex" ? nativeHome : root}/${prepared.selectedFile.relativePath}`,
-        childSessionId,
-      } satisfies NonNullable<AgentStartOptions["nativeBootstrap"]>;
-    });
-
-    const boundNativePaths = (
-      workspace: WorkspaceRef,
-      root: string,
-      provider: ConversationHarness,
-      providerSessionId: string,
-      allowUnwritten = false,
-    ) =>
-      Effect.gen(function* () {
-        const execute = (relative?: string) =>
-          sealant.exec(workspace.id, nativeHistoryReadArgv(root, relative)).pipe(
-            Effect.mapError((error) => nativeBootstrapRefused(error.message)),
-            Effect.flatMap((result) =>
-              result.exitCode === 0
-                ? Effect.succeed(result.stdout)
-                : Effect.fail(
-                    nativeBootstrapRefused(
-                      "The bound native history could not be read without following links.",
-                    ),
-                  ),
-            ),
-          );
-        const paths = yield* execute().pipe(
-          Effect.flatMap(
-            Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String))),
-          ),
-          Effect.mapError(() =>
-            nativeBootstrapRefused("The bound native history could not be listed."),
-          ),
-        );
-        return yield* nativeHistoryPaths({
-          provider,
-          sessionId: providerSessionId,
-          paths,
-          allowUnwritten,
-          read: (relative) =>
-            execute(relative).pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String))),
-              Effect.mapError(
-                () =>
-                  new NativeHistoryError({
-                    message: "The selected native file could not be read.",
-                  }),
-              ),
-            ),
-        }).pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
-      });
-
-    /** Claude initialize can acknowledge a prefix before writing the replacement transcript. */
-    const unusedHistoryReplacement = (session: Session) =>
-      Effect.gen(function* () {
-        if (session.harness !== "claude") return null;
-        const binding = yield* history.nativeBinding?.(session.id) ?? Effect.succeed(null);
-        if (binding === null) return null;
-        const position = yield* history.historyPosition(session.id);
-        const turns = yield* conversations.listTurns(session.id);
-        if (
-          turns.some(
-            (turn) =>
-              turn.bornHistoryRevision === position?.historyRevision &&
-              (turn.startedAt !== null || turn.providerTurnId !== null),
-          )
-        )
-          return null;
-        const view = yield* history.read(session.id);
-        const operation = view.rollback;
-        if (
-          operation === undefined ||
-          operation === null ||
-          operation.progress.kind !== "complete" ||
-          operation.intent.toRevision !== position?.historyRevision
-        )
-          return yield* nativeBootstrapRefused(
-            "The replacement's exact source receipt is unavailable.",
-          );
-        const boundary = yield* history.boundary(operation.intent.targetBoundaryId);
-        if (boundary === null)
-          return yield* nativeBootstrapRefused(
-            "The replacement's exact native source is unavailable.",
-          );
-        return { binding, boundary };
-      });
-
-    /** Consume a retained seed only in the child's ordinary, isolated launch home. */
-    const prepareNativeFork = Effect.fn("SessionEngine.prepareNativeFork")(function* (
-      session: Session,
-      workspace: WorkspaceRef,
-      protocol: boolean,
-      conversationOwner: string | null,
-      resumePath: string | null,
-    ) {
-      const activeBinding = yield* history.nativeBinding?.(session.id) ?? Effect.succeed(null);
-      if (activeBinding !== null) {
-        const unused = yield* unusedHistoryReplacement(session);
-        if (unused === null || resumePath !== null) {
-          if (activeBinding.location === "holderHome")
-            yield* boundNativePaths(
-              workspace,
-              historyBindingPaths(activeBinding, session.id).saved,
-              activeBinding.provider,
-              activeBinding.providerSessionId,
-            ).pipe(
-              Effect.mapError(
-                (error) =>
-                  new LaunchStepFailedError({
-                    reason: "conversation-not-placed",
-                    message: error.message,
-                  }),
-              ),
-            );
-          return undefined;
-        }
-        if (!protocol)
-          return yield* nativeBootstrapRefused(
-            "Send a conversation message to materialize this retained prefix before switching modes.",
-          );
-        const { boundary, binding } = unused;
-        if (boundary.nativeSeedId === null) {
-          if (
-            boundary.anchor.kind !== "threadStart" ||
-            boundary.originProof?.beforeFirstDispatch !== true
-          )
-            return yield* nativeBootstrapRefused("This replacement has no proved empty origin.");
-          return {
-            kind: "emptyOrigin",
-            purpose: "rollback",
-            childSessionId: binding.providerSessionId,
-          } satisfies NonNullable<AgentStartOptions["nativeBootstrap"]>;
-        }
-        const seed = yield* history.seed(boundary.nativeSeedId);
-        if (seed === null)
-          return yield* nativeBootstrapRefused(
-            "This replacement's exact native prefix is unavailable.",
-          );
-        const person = yield* harnessLayouts
-          .ensureIdentity(binding.ownerId)
-          .pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
-        const as: PersonExec | undefined =
-          capture === null ||
-          (yield* executorLayoutOf(session, session.sealantWorkspaceId)) !== "person"
-            ? undefined
-            : {
-                person,
-                user: processUserOf(person),
-                sessionId: session.id,
-                places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, person),
-              };
-        return yield* deliverNativeBootstrap(
-          seed,
-          session,
-          workspace,
-          historyBindingPaths(binding, session.id).seed,
-          historyBindingPaths(binding, session.id).home,
-          binding.providerSessionId,
-          "rollback",
-          as,
-        );
-      }
-      const retained = yield* history.fork(session.id);
-      if (retained === null) return undefined;
-      if (!protocol)
-        return yield* nativeBootstrapRefused(
-          "Prepare this fork with a conversation message before switching to terminal mode.",
-        );
-      if (session.ownerUserId === null)
-        return yield* nativeBootstrapRefused("This fork has no owner login.");
-      if (!isConversationHarness(session.harness))
-        return yield* nativeBootstrapRefused("This fork has an unsupported native provider.");
-      const login = yield* personPlatform.loginOf(session.ownerUserId, session.harness);
-      if (login._tag !== "active")
-        return yield* nativeBootstrapRefused(
-          "Connect and select your own provider login before sending to this fork.",
-        );
-      const progress = retained.operation.progress;
-      if (progress.kind !== "awaitingNative" && progress.kind !== "complete")
-        return yield* nativeBootstrapRefused(
-          "The fork's files are not prepared. Retry its original fork command.",
-        );
-      if (capture !== null && conversationOwner === null)
-        return yield* nativeBootstrapRefused(
-          "This fork requires an isolated person conversation home.",
-        );
-      if (progress.kind === "complete") {
-        // A durable binding is not evidence of a saved native file. In particular Claude's
-        // initialize acknowledges the cutoff before it creates a transcript. Never turn a
-        // missing, already-used child into a new conversation.
-        if (resumePath !== null || capture === null) return undefined;
-        const turns = yield* conversations.listTurns(session.id);
-        if (session.harness !== "claude" || turns.length > 0)
-          return yield* nativeBootstrapRefused(
-            "The bound native child history is unavailable. Recovery is required before another message can run.",
-          );
-      }
-      const seed = yield* history.seed(retained.provenance.sourceNativeSeedId);
-      if (seed === null || seed.manifest.cutoff.provider !== session.harness)
-        return yield* nativeBootstrapRefused("The fork's retained native history is unavailable.");
-      const root =
-        conversationOwner === null
-          ? HARNESS_HOME_MOUNT_PATH
-          : conversationDirOf(HARNESS_HOME_MOUNT_PATH, conversationOwner, session.id);
-      const person =
-        conversationOwner === null
-          ? null
-          : yield* harnessLayouts
-              .ensureIdentity(session.ownerUserId)
-              .pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
-      const as: PersonExec | undefined =
-        person === null
-          ? undefined
-          : {
-              person,
-              user: processUserOf(person),
-              sessionId: session.id,
-              places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, person),
-            };
-      return yield* deliverNativeBootstrap(
-        seed,
-        session,
-        workspace,
-        root,
-        conversationOwner === null ? HARNESS_HOME_MOUNT_PATH : conversationHomeOf(session.id),
-        session.id,
-        "fork",
-        as,
-      );
     });
 
     /**
@@ -792,19 +591,66 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
       return { ...handed, runsAs: sender.accountId };
     });
 
-    return {
+    return ConversationStarts.of({
       takeConversation,
       withClaudeSettings,
       conversationOf,
       undeliveredImportOf,
       startInConversation,
-      prepareNativeFork,
       prepareImportedConversation,
       claudePlanFileFor,
-      unusedHistoryReplacement,
-      boundNativePaths,
-      deliverNativeBootstrap,
-    };
+    });
   });
-
-export type ConversationStarts = Effect.Success<ReturnType<typeof makeConversationStarts>>;
+  static readonly layerNoDeps: Layer.Layer<
+    ConversationStarts,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorLayouts
+    | NativeHistories
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    ConversationStarts,
+    never,
+    | SealantClient
+    | SessionsRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | OrganizationsRepo
+    | UserGitAuthorRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | CaptureDrainPolicy
+    | AgentConversationRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorLayouts.layer,
+          WorkspaceFiles.layer,
+          SessionWords.layer,
+          NativeHistories.layer,
+        ),
+      ),
+    ),
+  );
+}

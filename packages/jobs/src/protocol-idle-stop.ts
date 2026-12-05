@@ -21,7 +21,7 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { ChangeActions, LaunchActions } from "@mend/sessions";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
 import * as Context from "effect/Context";
@@ -84,7 +84,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
   | ServicesRepo
   | SealantClient
   | SessionControlEventsRepo
-  | SessionEngine
+  | ChangeActions
+  | LaunchActions
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo
@@ -98,7 +99,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
     const services = yield* ServicesRepo;
     const screens = yield* ScreensRepo;
     const controlEvents = yield* SessionControlEventsRepo;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
+    const launchActions = yield* LaunchActions;
     const worktrees = yield* WorktreesRepo;
     const shellOutput = makeTerminalOutput(yield* SealantClient, "protocol idle stop");
     const summary = idleStopSummary(minutes);
@@ -160,7 +162,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
       // Capture mode: an executor with captures still to ship is not idle — a stop now would only
       // sit draining them (docs/adr/0002, "Stop drains, then terminates"). Asked only of a session
       // otherwise due, so an idle pass flushes nobody else.
-      const captures = yield* engine
+      const captures = yield* changeActions
         .readCaptures(session.id)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       const reading = protocolIdleReading({
@@ -190,7 +192,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
       }
       const retryBefore = new Date(nowMs - Duration.toMillis(IDLE_STOP_CLAIM_RETRY));
       if (!(yield* sessions.claimIdleStop(session.id, retryBefore))) return false;
-      const stopped = yield* engine.stop(session.id, summary).pipe(Effect.exit);
+      const stopped = yield* launchActions.stop(session.id, summary).pipe(Effect.exit);
       if (stopped._tag === "Failure") {
         yield* sessions.releaseIdleStop(session.id);
         yield* Effect.logWarning("protocol idle stop: the stop failed").pipe(

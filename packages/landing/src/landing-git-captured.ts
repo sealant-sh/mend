@@ -1,7 +1,7 @@
 import { CaptureStoreRepo, CheckpointsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import type { Checkpoint } from "@mend/domain/workbench";
-import { derivedPackPrefix, ensureCaptureCache, SessionEngine } from "@mend/sessions";
+import { derivedPackPrefix, ensureCaptureCache, ChangeActions } from "@mend/sessions";
 import {
   BlobStore,
   type BlobStoreError,
@@ -61,11 +61,12 @@ const HEAD_MOVED_ATTEMPTS = 3;
 export const LandingGitCapturedLive: Layer.Layer<
   LandingGit,
   never,
-  SessionEngine | CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | CheckpointsRepo
+  ChangeActions | CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const engineChangeActions = yield* ChangeActions;
+    const changeActions = yield* ChangeActions;
     const repo = yield* CaptureStoreRepo;
     const blobs = yield* BlobStore;
     const runner = yield* GitOpsRunner;
@@ -131,7 +132,7 @@ export const LandingGitCapturedLive: Layer.Layer<
         : Effect.succeed(place.project.originUrl);
 
     return {
-      withMutation: engine.withWorktreeGit,
+      withMutation: engineChangeActions.withWorktreeGit,
       // Every landing comes through here — the Land panel, Slack's button, `mend land` and a
       // completed turn — so this is where it waits for the executor's captures
       // (`landingCheckpoint`): a flush that caught up, or a known absence of anything more.
@@ -141,7 +142,7 @@ export const LandingGitCapturedLive: Layer.Layer<
       checkpoint: (scope, trigger) =>
         Effect.gen(function* () {
           for (let attempt = 1; ; attempt += 1) {
-            const taken = yield* engine.landingCheckpoint(scope.session.id, trigger).pipe(
+            const taken = yield* changeActions.landingCheckpoint(scope.session.id, trigger).pipe(
               Effect.tapError((error) =>
                 error._tag === "GitError" || error._tag === "CapturesBehindError"
                   ? Effect.void

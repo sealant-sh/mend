@@ -20,9 +20,9 @@ import {
 import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import { LaunchActions, type LaunchActionsShape } from "./engine/actions/launch-actions.ts";
 import { SessionNotLiveError } from "./engine/errors.ts";
 import { isAgentLive } from "./engine/refusals.ts";
-import { SessionEngine } from "./engine/service.ts";
 
 export interface DeliverFollowUpInput {
   readonly sessionId: SessionId;
@@ -48,16 +48,16 @@ export class FollowUpDeliveryInputError extends Schema.TaggedError<FollowUpDeliv
 export class FollowUpLauncher extends Context.Service<
   FollowUpLauncher,
   {
-    readonly launch: typeof SessionEngine.Service.launchFollowUp;
+    readonly launch: LaunchActionsShape["launchFollowUp"];
   }
 >()("@mend/sessions/FollowUpLauncher") {}
 
-export const FollowUpLauncherLive: Layer.Layer<FollowUpLauncher, never, SessionEngine> =
+export const FollowUpLauncherLive: Layer.Layer<FollowUpLauncher, never, LaunchActions> =
   Layer.effect(
     FollowUpLauncher,
     Effect.gen(function* () {
-      const engine = yield* SessionEngine;
-      return { launch: engine.launchFollowUp };
+      const launchActions = yield* LaunchActions;
+      return { launch: launchActions.launchFollowUp };
     }),
   );
 

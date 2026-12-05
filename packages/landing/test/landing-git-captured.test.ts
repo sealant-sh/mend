@@ -7,7 +7,7 @@ import { it as effectIt } from "@effect/vitest";
 import { CaptureStoreRepo, CheckpointsRepo, SessionNotFoundError, StoreRefsRepo } from "@mend/db";
 import { Sha, WorktreeId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
-import { CapturesBehindError, SessionEngine } from "@mend/sessions";
+import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   BlobStore,
   GitOpsRunner,
@@ -767,28 +767,31 @@ describe("a capture-backed landing's checkpoint", () => {
   it("waits for the executor's captures and lands nothing while they are behind", async () => {
     const world = makeWorld();
     const asked: string[] = [];
-    const engine = Layer.mock(SessionEngine, {
-      withWorktreeGit: (_id, effect) => effect,
-      launchUnderWay: () => false,
-      // The old path: a checkpoint of whatever head is registered, caught up or not.
-      checkpointNow: (_sessionId, trigger) =>
-        Effect.sync(() => {
-          asked.push("checkpointNow");
-          return checkpointOf(world, 1, Sha.make("1".repeat(40)), trigger);
-        }),
-      landingCheckpoint: () =>
-        Effect.sync(() => void asked.push("landingCheckpoint")).pipe(
-          Effect.andThen(
-            Effect.fail(
-              new CapturesBehindError({
-                worktreeId: world.worktree.id,
-                attempts: 4,
-                stopping: false,
-              }),
+    const engine = Layer.mergeAll(
+      Layer.mock(ChangeActions, {
+        withWorktreeGit: (_id, effect) => effect,
+        checkpointNow: (_sessionId, trigger) =>
+          Effect.sync(() => {
+            asked.push("checkpointNow");
+            return checkpointOf(world, 1, Sha.make("1".repeat(40)), trigger);
+          }),
+        landingCheckpoint: () =>
+          Effect.sync(() => void asked.push("landingCheckpoint")).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new CapturesBehindError({
+                  worktreeId: world.worktree.id,
+                  attempts: 4,
+                  stopping: false,
+                }),
+              ),
             ),
           ),
-        ),
-    });
+      }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+    );
     const layer = LandingGitCapturedLive.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -816,12 +819,16 @@ describe("a capture-backed landing's checkpoint", () => {
 
   it("describes a missing session without exposing the internal error tag", async () => {
     const world = makeWorld();
-    const engine = Layer.mock(SessionEngine, {
-      withWorktreeGit: (_id, effect) => effect,
-      launchUnderWay: () => false,
-      landingCheckpoint: () =>
-        Effect.fail(new SessionNotFoundError({ sessionId: world.session.id })),
-    });
+    const engine = Layer.mergeAll(
+      Layer.mock(ChangeActions, {
+        withWorktreeGit: (_id, effect) => effect,
+        landingCheckpoint: () =>
+          Effect.fail(new SessionNotFoundError({ sessionId: world.session.id })),
+      }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+    );
     const layer = LandingGitCapturedLive.pipe(
       Layer.provide(
         Layer.mergeAll(

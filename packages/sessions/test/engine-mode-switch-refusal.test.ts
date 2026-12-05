@@ -9,7 +9,6 @@ import {
   harvestHarnessStateScript,
   ProtocolHost,
   ProtocolHostNotLiveError,
-  SessionEngine,
 } from "@mend/sessions";
 import { harnessHomePathOf, processStatePathOf } from "@mend/store";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
@@ -18,6 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import { ModeSwitchFailedError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   completedTurnOf,
   fakeExecRun,
@@ -183,8 +183,8 @@ const conversationWorld = (
 const launchConversation = (world: World, tmp: string, prompt?: string) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const engine = yield* engineServices;
+    const session = yield* engine.sessionCreate.provision({
       projectId: project.id,
       harness: "claude",
       label: null,
@@ -192,7 +192,7 @@ const launchConversation = (world: World, tmp: string, prompt?: string) =>
       ownerUserId: "user-fixture",
       start: { kind: "base", base: null },
     });
-    yield* engine.launchProtocol(
+    yield* engine.launches.launchProtocol(
       session.id,
       prompt === undefined ? { mode: "protocol" } : { mode: "protocol", prompt },
       "user-fixture",
@@ -254,8 +254,8 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const engine = yield* engineServices;
+          const session = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -263,15 +263,15 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
-          refusal = yield* engine
+          yield* engine.launches.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           after = world.sessions.get(session.id);
           conversation = [...world.processes.values()].find(
             (process) => process.sessionId === session.id && process.kind === "agent-protocol",
           );
-          const turn = yield* engine
+          const turn = yield* engine.conversation
             .submitTurn(session.id, "still here?", "user-fixture")
             .pipe(Effect.result);
           laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
@@ -315,7 +315,7 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
               transcript: false,
             });
             before = world.processes.get(conversation.id);
-            refusal = yield* engine
+            refusal = yield* engine.launches
               .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
               .pipe(Effect.flip);
             after = world.processes.get(conversation.id);
@@ -326,7 +326,7 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
                 "manifest.json",
               ),
             );
-            const turn = yield* engine
+            const turn = yield* engine.conversation
               .submitTurn(session.id, "still here?", "user-fixture")
               .pipe(Effect.result);
             laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
@@ -365,7 +365,7 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
           firstTurnCompleted(world, run.turns, project.storePath, conversation, {
             status: "running",
           });
-          refusal = yield* engine
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           status = world.sessions.get(session.id)?.status;
@@ -404,13 +404,13 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
           );
           firstTurnCompleted(world, run.turns, project.storePath, conversation);
           failNextOpen = true;
-          refusal = yield* engine
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           status = world.sessions.get(session.id)?.status;
           original = world.processes.get(conversation.id);
           conversations = liveOf(world, session.id, "agent-protocol");
-          const turn = yield* engine
+          const turn = yield* engine.conversation
             .submitTurn(session.id, "still here?", "user-fixture")
             .pipe(Effect.result);
           laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
@@ -445,12 +445,12 @@ describe("a mode switch to the terminal whose conversation the platform does not
             "say hi",
           );
           firstTurnCompleted(world, run.turns, project.storePath, conversation);
-          refusal = yield* engine
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           row = world.processes.get(conversation.id);
           status = world.sessions.get(session.id)?.status;
-          const turn = yield* engine
+          const turn = yield* engine.conversation
             .submitTurn(session.id, "still here?", "user-fixture")
             .pipe(Effect.result);
           laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
@@ -483,7 +483,7 @@ const switchAfterACompletedTurn = async (closeAnswersOnceTheWatcherSawTheExit: b
           "say hi",
         );
         firstTurnCompleted(world, run.turns, project.storePath, conversation);
-        const switched = yield* engine
+        const switched = yield* engine.launches
           .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
           .pipe(Effect.result);
         outcome = Result.isSuccess(switched) ? "switched" : (codeOf(switched.failure) ?? "failed");
@@ -552,7 +552,7 @@ describe("a mode switch to the terminal beside the conversation's own end (SLNT-
           if (pty === null) return yield* Effect.die("no pipe");
           run.ptyStates.set(pty, { status: "exited", exitCode: 0, outputHighWater: 0n });
           yield* Deferred.await(harvestStarted);
-          const switched = yield* engine
+          const switched = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.result, Effect.forkChild);
           yield* Effect.sleep("200 millis");
@@ -594,11 +594,11 @@ describe("a mode switch to the terminal beside the conversation's own end (SLNT-
             "say hi",
           );
           firstTurnCompleted(world, run.turns, project.storePath, conversation);
-          const switched = yield* engine
+          const switched = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(harvestStarted);
-          const stop = yield* engine
+          const stop = yield* engine.launches
             .stop(session.id)
             .pipe(Effect.timeout("10 seconds"), Effect.result);
           stopped = Result.isSuccess(stop) ? "stopped" : "stop did not return";
@@ -666,7 +666,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
           });
           yield* Deferred.succeed(runEnds, undefined);
           yield* Deferred.await(harvestStarted);
-          const switched = yield* engine
+          const switched = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.result, Effect.forkChild);
           yield* Effect.sleep("200 millis");
@@ -714,7 +714,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
             const later = new Date(Date.now() + 60_000);
             fs.utimesSync(homeTranscriptOf(project.storePath, session.id, NEWER), later, later);
             failNextOpen = terminalFails;
-            const switched = yield* engine
+            const switched = yield* engine.launches
               .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
               .pipe(Effect.result);
             outcome = Result.isSuccess(switched)
@@ -760,7 +760,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
             firstTurnCompleted(world, run.turns, project.storePath, conversation);
             fs.chmodSync(homeTranscriptOf(project.storePath, session.id, PROVIDER), 0o000);
             before = world.processes.get(conversation.id);
-            refusal = yield* engine
+            refusal = yield* engine.launches
               .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
               .pipe(Effect.flip);
             after = world.processes.get(conversation.id);
@@ -807,7 +807,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
             new SessionProcess({ ...current, providerSessionId: PROVIDER }),
           );
           writeHomeTranscript(project.storePath, session.id, "claude", PROVIDER);
-          refusal = yield* engine
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           ended = world.processes.get(conversation.id)?.exitedAt;
@@ -840,11 +840,11 @@ describe("a mode switch to the terminal continues the conversation it checked (S
             "say hi",
           );
           firstTurnCompleted(world, run.turns, project.storePath, conversation);
-          refusal = yield* engine
+          refusal = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           conversations = liveOf(world, session.id, "agent-protocol");
-          const turn = yield* engine
+          const turn = yield* engine.conversation
             .submitTurn(session.id, "still here?", "user-fixture")
             .pipe(Effect.result);
           laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
@@ -882,12 +882,12 @@ describe("a mode switch to the terminal continues the conversation it checked (S
           );
           firstTurnCompleted(world, run.turns, project.storePath, conversation);
           holdTurns = true;
-          const switched = yield* engine
+          const switched = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(checking);
           holdTurns = false;
-          const stop = yield* engine
+          const stop = yield* engine.launches
             .stop(session.id)
             .pipe(Effect.timeout("10 seconds"), Effect.result);
           stopped = Result.isSuccess(stop) ? "stopped" : "stop did not return";
@@ -938,7 +938,7 @@ describe("a mode switch to the terminal continues the conversation it checked (S
             transcript: false,
           });
           holdTurns = true;
-          const switched = yield* engine
+          const switched = yield* engine.launches
             .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip, Effect.forkChild);
           yield* Deferred.await(checking);

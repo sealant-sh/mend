@@ -9,7 +9,7 @@ import {
   type PlacedLogin,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { SessionOptions } from "@sealant/sdk";
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -93,8 +93,9 @@ const launchBeside = (harness: "claude" | "codex") => {
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const holder = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const holder = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness,
           label: null,
@@ -102,19 +103,19 @@ const launchBeside = (harness: "claude" | "codex") => {
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        yield* engine.launch(holder.id, [harness]);
-        const terminal = yield* engine.provisionSessionIn(holder.worktreeId, {
+        yield* launchActions.launch(holder.id, [harness]);
+        const terminal = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
           harness,
           label: null,
           ownerUserId: MARIA,
         });
-        yield* engine.launch(terminal.id, [harness]);
-        const conversation = yield* engine.provisionSessionIn(holder.worktreeId, {
+        yield* launchActions.launch(terminal.id, [harness]);
+        const conversation = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
           harness,
           label: null,
           ownerUserId: MARIA,
         });
-        yield* engine.launchProtocol(conversation.id, { mode: "protocol" }, MARIA);
+        yield* launchActions.launchProtocol(conversation.id, { mode: "protocol" }, MARIA);
       }),
     {
       captured: makeMemoryCaptureStore(),

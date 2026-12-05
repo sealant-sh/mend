@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { HotWorkspacesRepo } from "@mend/db";
 import { AgentTurnId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -53,8 +53,10 @@ describe("setup sessions start nothing", () => {
               installCommand: "echo install-must-not-run",
             });
             world.projects.set(project.id, project);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const serviceActions = yield* ServiceActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: "Set up this project",
@@ -68,11 +70,11 @@ describe("setup sessions start nothing", () => {
             expect(session.purpose).toBe("setup");
             expect(session.autoLand).toBe(false);
             expect(world.worktrees.get(session.worktreeId)?.name).toBe(`wt-${session.worktreeId}`);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* launchActions.launch(session.id, ["codex"]);
             const dir = path.join(tmp, "store", "fixture", "worktrees", session.worktree, ".mend");
             fs.mkdirSync(dir, { recursive: true });
             fs.writeFileSync(path.join(dir, "mend.toml"), RECIPES);
-            const outcome = yield* engine.preparePreview(
+            const outcome = yield* serviceActions.preparePreview(
               session.id,
               AgentTurnId.make("completed-setup-turn"),
               {

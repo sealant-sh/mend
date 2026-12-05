@@ -1,7 +1,7 @@
 import { DopplerRepo, linuxLoginNameOf } from "@mend/db";
 import { ProjectId, SessionId } from "@mend/domain";
 import { DOPPLER_CONFIG_PATH, Session } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -53,8 +53,9 @@ describe("Doppler launch through personal secret-file delivery", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           projectId = project.id;
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId,
             harness: "codex",
             label: null,
@@ -63,8 +64,8 @@ describe("Doppler launch through personal secret-file delivery", () => {
             start: { kind: "base", base: null },
           });
           active = session.id;
-          yield* engine.launch(session.id, ["codex"]);
-          const steered = yield* engine.provisionSessionIn(session.worktreeId, {
+          yield* launchActions.launch(session.id, ["codex"]);
+          const steered = yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -74,7 +75,7 @@ describe("Doppler launch through personal secret-file delivery", () => {
             steered.id,
             new Session({ ...steered, sharedControlEnabledAt: new Date() }),
           );
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             steered.id,
             { mode: "protocol", prompt: "follow up" },
             MARIA,

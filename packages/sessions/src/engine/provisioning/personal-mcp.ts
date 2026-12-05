@@ -7,6 +7,12 @@ import {
   PiProfilesRepo,
   McpServersRepo,
   HarnessLayoutsRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type OrganizationSettingsRepo,
+  type SessionsRepo,
+  type SessionChannelTokensRepo,
 } from "@mend/db";
 import {
   type Session,
@@ -16,10 +22,12 @@ import {
   mcpServerUrlIssue,
   McpServerUrl,
 } from "@mend/domain/workbench";
-import { type ProcessUser, type WorkspaceRef } from "@mend/sealant";
-import { type SecretCipherError, SecretCipher } from "@mend/store";
-import { Effect, Cause, Clock, Schema } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import { type ProcessUser, type WorkspaceRef, type SealantClient } from "@mend/sealant";
+import { type SecretCipherError, SecretCipher, type DeploymentConfig } from "@mend/store";
+import { Effect, Cause, Clock, Schema, Context, Layer } from "effect";
 
+import { type CaptureRuntime } from "../../capture-runtime.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import {
   type McpPerson,
@@ -39,8 +47,11 @@ import {
   PI_PROFILE_SECRET_FILE,
   type PiProfilePlan,
 } from "../../pi-profile.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type PersonExec } from "../executors.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /** A launch that carries none of a person's MCP servers, and what its session line says. */
 const noPersonalMcp = (why: string, words: string | null = null) =>
@@ -60,20 +71,57 @@ const mcpUrlOfSealed = (url: string) =>
     ? Effect.succeed(McpServerUrl.make(url))
     : Effect.die(new Error("an MCP server's sealed URL is not a server URL"));
 
-export type PersonalMcpDeliveryDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+/** A person's MCP servers in a launch: unsealed, their sign-ins kept, and written where the harness reads them. */
+export interface PersonalMcpDeliveryShape {
+  /**
+   * The person's own MCP servers for one agent process (docs/adr/0024): read, unsealed, planned
+   * for the harness (`planPersonalMcp`) and written 0600 as the process's user through the
+   * pickup writer, never on argv. `person` is `mcpPersonOf`'s answer at the call site; `as`
+   * the person-layout user the process runs as, root when null. What the session line says
+   * comes back with it, for after the launch's stale words go. Never fails the launch: a
+   * server list that cannot be read or written is said, and the agent starts without it.
+   */
+  readonly personalMcpFor: (input: {
+    readonly session: Session;
+    readonly workspace: WorkspaceRef;
+    /** What the process runs: the session's harness. */
+    readonly harness: string;
+    readonly person: McpPerson;
+    readonly as: { readonly accountId: string; readonly user: ProcessUser } | null;
+  }) => Effect.Effect<{ readonly mcp: PersonalMcp; readonly words: string | null }>;
+  /**
+   * Keep a harvested sign-in for the server it names (`keepSignIn`). Claude reports the full URL
+   * it called, and a row keeps a sealed URL's shown form, so the URL is matched here, unsealed,
+   * and the repository is handed the URL as the row keeps it.
+   */
+  readonly keepMcpSignIn: (
+    accountId: string,
+    observed: McpSignInObserved,
+  ) => Effect.Effect<McpSignInKept>;
+  /**
+   * pi's profile with the person's own MCP servers merged into its `mcp.json` (docs/adr/0024),
+   * written with the rest of the profile: pi reads MCP servers only through an MCP extension
+   * there. A list that cannot be read leaves the profile as the person sent it.
+   */
+  readonly withPersonalPiMcp: (
+    plan: PiProfilePlan,
+    accountId: string,
+  ) => Effect.Effect<PiProfilePlan>;
+}
 
-/**
- * A person's MCP servers in a launch: unsealed, their sign-ins kept, and written where the harness
- * reads them.
- */
-export const makePersonalMcpDelivery = (deps: PersonalMcpDeliveryDeps) =>
-  Effect.gen(function* () {
-    const { writeWorkspaceFiles } = deps;
-
+/** A person's MCP servers in a launch: unsealed, their sign-ins kept, and written where the harness reads them. */
+export class PersonalMcpDelivery extends Context.Service<
+  PersonalMcpDelivery,
+  PersonalMcpDeliveryShape
+>()("@mend/sessions/engine/provisioning/PersonalMcpDelivery") {
+  static readonly make: Effect.Effect<
+    PersonalMcpDeliveryShape,
+    never,
+    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | HarnessLayoutsRepo
+  > = Effect.gen(function* () {
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const piProfiles = yield* PiProfilesRepo;
-
     const mcpServers = yield* McpServersRepo;
-
     const secretCipher = yield* SecretCipher;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -336,7 +384,33 @@ export const makePersonalMcpDelivery = (deps: PersonalMcpDeliveryDeps) =>
         ),
       );
 
-    return { personalMcpFor, keepMcpSignIn, withPersonalPiMcp };
+    return PersonalMcpDelivery.of({ personalMcpFor, keepMcpSignIn, withPersonalPiMcp });
   });
-
-export type PersonalMcpDelivery = Effect.Success<ReturnType<typeof makePersonalMcpDelivery>>;
+  static readonly layerNoDeps: Layer.Layer<
+    PersonalMcpDelivery,
+    never,
+    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | HarnessLayoutsRepo
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    PersonalMcpDelivery,
+    never,
+    | SealantClient
+    | PiProfilesRepo
+    | SessionsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | HarnessLayoutsRepo
+    | SecretCipher
+    | McpServersRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(WorkspaceFiles.layer))),
+  );
+}

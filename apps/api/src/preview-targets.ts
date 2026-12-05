@@ -17,7 +17,7 @@ import {
   type PreviewStartDeclined,
   type PreviewStartRefused,
   ResourceRuntime,
-  SessionEngine,
+  ServiceActions,
 } from "@mend/sessions";
 import { Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
@@ -72,12 +72,13 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
 export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
-  PreviewsRepo | SessionEngine | SessionProcessesRepo | SessionsRepo | ResourceRuntime
+  PreviewsRepo | ServiceActions | SessionProcessesRepo | SessionsRepo | ResourceRuntime
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
-    const engine = yield* SessionEngine;
+    const engineServiceActions = yield* ServiceActions;
+    const serviceActions = yield* ServiceActions;
     const processes = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
     const resources = yield* ResourceRuntime;
@@ -101,7 +102,7 @@ export const PreviewTargetsLive: Layer.Layer<
         }),
       touchActivity: previews.touchActivity,
       idleCandidates: previews.idleCandidates,
-      stopIdle: engine.stopIdlePreview,
+      stopIdle: engineServiceActions.stopIdlePreview,
       snapshot: (id) =>
         previews
           .gatewaySnapshot(id)
@@ -124,7 +125,7 @@ export const PreviewTargetsLive: Layer.Layer<
             ),
           ),
       ensureRunning: (request, claim) =>
-        engine.ensurePreviewRunning(request, claim).pipe(
+        serviceActions.ensurePreviewRunning(request, claim).pipe(
           withSealantRequestPriority("interactive"),
           Effect.catchTag("PreviewStartRefused", (refused) =>
             Effect.logWarning("preview: a request-triggered start was refused").pipe(

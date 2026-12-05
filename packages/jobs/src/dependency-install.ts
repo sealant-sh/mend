@@ -5,8 +5,9 @@ import {
   INSTALL_SESSION_LABEL,
   mayRunIn,
   promoteBulkToCache,
-  SessionEngine,
   startFromBase,
+  SessionCreateActions,
+  LaunchActions,
 } from "@mend/sessions";
 import { BlobStore, decodeManifest } from "@mend/store";
 import { Duration, Effect, Layer, Schedule, Schema } from "effect";
@@ -157,11 +158,12 @@ export { INSTALL_SESSION_LABEL };
 export const InstallRunnerEngineLive: Layer.Layer<
   InstallRunner,
   never,
-  SessionEngine | SessionsRepo
+  SessionCreateActions | LaunchActions | SessionsRepo
 > = Layer.effect(
   InstallRunner,
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
     const sessions = yield* SessionsRepo;
     const settled = (sessionId: SessionId) =>
       sessions
@@ -173,7 +175,7 @@ export const InstallRunnerEngineLive: Layer.Layer<
       ownerUserId: string,
     ) {
       const failure = (message: string) => new InstallRunError({ projectId, message });
-      const session = yield* engine
+      const session = yield* sessionCreateActions
         .provision({
           projectId,
           harness: "shell",
@@ -183,7 +185,7 @@ export const InstallRunnerEngineLive: Layer.Layer<
           ownerUserId,
         })
         .pipe(Effect.mapError((error) => failure(`provision: ${error._tag}`)));
-      yield* engine
+      yield* launchActions
         .launch(session.id, INSTALL_SESSION_ARGV)
         .pipe(Effect.mapError((error) => failure(`launch: ${error._tag}`)));
       const done = yield* settled(session.id).pipe(

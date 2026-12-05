@@ -89,12 +89,15 @@ import { RelaunchPlan, readRelaunchPlan, planIdOf } from "../capture.ts";
 import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { SessionGates } from "../capture/session-gates.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
+import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
-import { SessionLaunches } from "../launches.ts";
+import { FreshLaunches } from "../launches/fresh-launch.ts";
+import { LaunchGating } from "../launches/gate.ts";
 import { agentLaunch } from "../launches/launch-plan.ts";
+import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
@@ -104,7 +107,7 @@ import {
   withoutPickup,
 } from "../recovery.ts";
 import { isLaunchUnderWay } from "../refusals.ts";
-import { ServicesAndPreviews } from "../services-and-previews.ts";
+import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What PlannedRelaunches offers the rest of the engine. */
@@ -131,7 +134,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
-    | ConversationState
+    | TurnBoundaries
+    | SessionLiveness
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
@@ -139,8 +143,10 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
-    | SessionLaunches
-    | ServicesAndPreviews
+    | LaunchGating
+    | ProtocolLaunches
+    | FreshLaunches
+    | PreviewPreparations
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -155,9 +161,12 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
-    const { forkSelectionFor, agentIsLive } = yield* ConversationState;
-    const { oneLaunch, resumeSession, launchInternalBody } = yield* SessionLaunches;
-    const { restartReplacedServices } = yield* ServicesAndPreviews;
+    const { forkSelectionFor } = yield* TurnBoundaries;
+    const { agentIsLive } = yield* SessionLiveness;
+    const { oneLaunch } = yield* LaunchGating;
+    const { resumeSession } = yield* ProtocolLaunches;
+    const { launchInternalBody } = yield* FreshLaunches;
+    const { restartReplacedServices } = yield* PreviewPreparations;
     const { stoppedDuringReplacement, updatePlan, replacing, relaunching, endPlannedLaunch } =
       yield* LaunchRegistry;
     const { stopUnderWay } = yield* SessionGates;
@@ -502,7 +511,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
-    | ConversationState
+    | TurnBoundaries
+    | SessionLiveness
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
@@ -510,8 +520,10 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
-    | SessionLaunches
-    | ServicesAndPreviews
+    | LaunchGating
+    | ProtocolLaunches
+    | FreshLaunches
+    | PreviewPreparations
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
@@ -598,12 +610,15 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
           ExecutorEndWrites.layer,
           LaunchRegistry.layer,
           SessionGates.layer,
-          ConversationState.layer,
+          TurnBoundaries.layer,
+          SessionLiveness.layer,
           WorkspaceTermination.layer,
           SessionReconciles.layer,
           CaptureHarvests.layer,
-          SessionLaunches.layer,
-          ServicesAndPreviews.layer,
+          LaunchGating.layer,
+          ProtocolLaunches.layer,
+          FreshLaunches.layer,
+          PreviewPreparations.layer,
         ),
       ),
     ),

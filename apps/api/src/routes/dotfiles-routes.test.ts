@@ -14,7 +14,18 @@ import {
   UserGitAccessRepo,
 } from "@mend/db";
 import type { DotfilesRepository } from "@mend/domain";
-import { DotfilesCloner, DotfilesClonerLive, SessionEngine } from "@mend/sessions";
+import {
+  DotfilesCloner,
+  DotfilesClonerLive,
+  type SessionEngineServices,
+  LaunchActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  ServiceActions,
+  MaintenanceActions,
+} from "@mend/sessions";
 import {
   AgentBridge,
   DotfilesStore,
@@ -152,7 +163,7 @@ type DotfilesRouteServices =
   | SourcePolicy
   | ProjectAccess
   | ProjectsRepo
-  | SessionEngine;
+  | SessionEngineServices;
 
 /** Whose git access the probe's clone uses: an operator of a single-tenant install by default. */
 interface ClonerWorld {
@@ -232,7 +243,15 @@ const putRepository = async (
     ),
     Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
     Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
-    Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(SessionCreateActions, {}),
+    Layer.mock(ConversationActions, {}),
+    Layer.mock(ChangeActions, {}),
+    Layer.mock(TerminalActions, {}),
+    Layer.mock(ServiceActions, {}),
+    Layer.mock(MaintenanceActions, {}),
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
     Layer.provide(DotfilesGroupLive),
@@ -383,7 +402,15 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
       ),
       Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
       Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
-      Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(SessionCreateActions, {}),
+      Layer.mock(ConversationActions, {}),
+      Layer.mock(ChangeActions, {}),
+      Layer.mock(TerminalActions, {}),
+      Layer.mock(ServiceActions, {}),
+      Layer.mock(MaintenanceActions, {}),
     );
     const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
       Layer.provide(DotfilesGroupLive),

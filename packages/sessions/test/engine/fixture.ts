@@ -5,8 +5,8 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { DopplerRepo } from "@mend/db";
 import {
+  DopplerRepo,
   AgentConversationRepo,
   CheckpointOrdinalTakenError,
   BoatKeysRepo,
@@ -84,8 +84,9 @@ import {
   makeEventPublisherMemory,
   EngineLease,
 } from "@mend/db";
-import { defaultWorkspaceImage, type WorkspaceImage } from "@mend/domain";
 import {
+  defaultWorkspaceImage,
+  type WorkspaceImage,
   AgentTurnId,
   ChangeId,
   CheckpointId,
@@ -117,8 +118,6 @@ import {
   CheckpointRestore,
   DEFAULT_MESSAGE_SETTINGS,
   type MessageSettings,
-} from "@mend/domain/workbench";
-import {
   AgentTurn,
   Change,
   Checkpoint,
@@ -159,12 +158,10 @@ import {
   withUnsavedAnswer,
   type CapturePosition,
   withoutAgentStarting,
-} from "@mend/domain/workbench";
-import type {
-  AgentWait,
-  BoatLaunchKey,
-  HarnessLayout,
-  ServiceLaunch,
+  type AgentWait,
+  type BoatLaunchKey,
+  type HarnessLayout,
+  type ServiceLaunch,
 } from "@mend/domain/workbench";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
@@ -212,8 +209,7 @@ import {
   ProtocolHost,
   ForwardAdapter,
   ServiceHost,
-  SessionEngine,
-  SessionEngineLive,
+  SessionEngineLayer,
   ResourceRuntimeNone,
   type ResourceRuntime,
   SealantClientByWorkspaceCreator,
@@ -229,6 +225,7 @@ import {
   WorkspaceHostUserNamespaces,
   WorkspaceHostUserNamespacesUnobserved,
   secretFilesDeliveredExec,
+  type SessionEngineServices,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -286,7 +283,7 @@ import { type ExecutorSockets, LaunchExecutorSockets } from "../../src/executor-
 import { HarnessLayoutConfig } from "../../src/harness-layout-steps.ts";
 import { ResourceStatusReads, ResourceStatusReadsNone } from "../../src/resources/status-reads.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../../src/worktree-reads.ts";
-import { type MemoryCaptureStore } from ".././capture-store-memory.ts";
+import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
 import { memoryStoreRefs } from ".././capture-world.ts";
 import { adapterLayer, echo, fakeForward, scriptedSealant } from "../forward-fixture.ts";
 import { makeImportedConversationsMemory } from "../imported-conversations-memory.ts";
@@ -4310,7 +4307,7 @@ export const withEngine = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions & { readonly signal?: AbortSignal } = {},
 ): Promise<A> =>
   Effect.runPromise(
@@ -4323,7 +4320,7 @@ export const withEngineEffect = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   withPreparedEngineEffect(
@@ -4348,7 +4345,7 @@ export const withPreparedEngineEffect = <B, A, E>(
     world: World,
     tmp: string,
     prepared: B,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   Effect.gen(function* () {
@@ -4461,7 +4458,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           });
     const preferences = options.messageSettings ?? new Map<string, MessageSettings>();
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLive.pipe(Layer.provide(EngineLease.unshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
       Layer.provide(
         Layer.mock(RemovalFencesRepo, {
           admit: (sessionId) =>

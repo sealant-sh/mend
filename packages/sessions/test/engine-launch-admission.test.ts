@@ -3,7 +3,13 @@ import * as path from "node:path";
 
 import type { SessionId } from "@mend/domain";
 import { Session, SessionProcess } from "@mend/domain/workbench";
-import { Expected, NoLiveAgent, SessionEngine } from "@mend/sessions";
+import {
+  Expected,
+  NoLiveAgent,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+} from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber } from "effect";
@@ -45,7 +51,7 @@ const platform = () => {
 const provisioned = (tmp: string, world: World) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const session = yield* (yield* SessionEngine).provision({
+    const session = yield* (yield* SessionCreateActions).provision({
       projectId: project.id,
       harness: "codex",
       label: null,
@@ -114,10 +120,10 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           seen.knobs.openFails = false;
           const failed = world.sessions.get(session.id);
           expect(failed?.status).toBe("failed");
@@ -125,7 +131,7 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           expect(settledAt).not.toBeNull();
 
           const admitted: Array<string> = [];
-          yield* engine.launch(session.id, ["codex"], {
+          yield* launchActions.launch(session.id, ["codex"], {
             over: Expected(settledAt),
             onAdmitted: Effect.sync(() => {
               admitted.push(`${seen.created.length} created`);
@@ -145,18 +151,18 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           seen.knobs.openFails = false;
           const stale = world.sessions.get(session.id)?.settledAt ?? null;
           harvested();
-          yield* engine.resumeSession(session.id, null);
+          yield* launchActions.resumeSession(session.id, null);
           expect(liveAgents(world, session.id)).toHaveLength(1);
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(stale), onAdmitted: neverAdmitted })
             .pipe(Effect.flip);
 
@@ -175,18 +181,20 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           const seenAt = world.sessions.get(session.id)?.settledAt ?? null;
           yield* Effect.sleep("5 millis");
-          yield* engine.launch(session.id, ["codex"], { over: Expected(seenAt) }).pipe(Effect.exit);
+          yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(seenAt) })
+            .pipe(Effect.exit);
           // As Postgres keeps it: the first settle wins, and no agent ran in between.
           expect(world.sessions.get(session.id)?.settledAt?.getTime()).toBe(seenAt?.getTime());
           seen.knobs.openFails = false;
 
-          yield* engine.launch(session.id, ["codex"], { over: Expected(seenAt) });
+          yield* launchActions.launch(session.id, ["codex"], { over: Expected(seenAt) });
 
           expect(world.sessions.get(session.id)?.status).toBe("running");
           expect(liveAgents(world, session.id)).toHaveLength(1);
@@ -200,23 +208,23 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           seen.knobs.openFails = false;
           const stale = world.sessions.get(session.id)?.settledAt ?? null;
           harvested();
           yield* Effect.sleep("5 millis");
-          yield* engine.resumeSession(session.id, null);
-          yield* engine.stop(session.id);
+          yield* launchActions.resumeSession(session.id, null);
+          yield* launchActions.stop(session.id);
           const settledAgain = world.sessions.get(session.id)?.settledAt ?? null;
           expect(settledAgain).not.toBeNull();
           expect(settledAgain?.getTime()).not.toBe(stale?.getTime());
           // The stop's tail still runs: what this launch would have done is create and open.
           const before = { creates: seen.created.length, opens: seen.spawned.length };
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(stale) })
             .pipe(Effect.flip);
 
@@ -236,14 +244,14 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.resumeSession(session.id, "shell");
+          yield* launchActions.resumeSession(session.id, "shell");
           const [shell] = liveAgents(world, session.id);
           expect(shell?.harness).toBe("shell");
           harvested();
 
-          yield* engine.launch(session.id, ["codex"], { over: NoLiveAgent });
+          yield* launchActions.launch(session.id, ["codex"], { over: NoLiveAgent });
 
           const [agent] = liveAgents(world, session.id);
           expect(liveAgents(world, session.id)).toHaveLength(1);
@@ -251,7 +259,7 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           expect(world.processes.get(shell?.id ?? "")?.exitedAt).not.toBeNull();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: NoLiveAgent })
             .pipe(Effect.flip);
 
@@ -267,14 +275,14 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.launch(session.id, ["codex"], { over: Expected(null) });
+          yield* launchActions.launch(session.id, ["codex"], { over: Expected(null) });
           expect(world.sessions.get(session.id)?.settledAt).toBeNull();
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(null) })
             .pipe(Effect.flip);
 
@@ -290,10 +298,11 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.launch(session.id, ["codex"], { over: NoLiveAgent });
-          yield* engine.openShell(session.id);
+          yield* launchActions.launch(session.id, ["codex"], { over: NoLiveAgent });
+          yield* terminalActions.openShell(session.id);
           for (const [id, process] of world.processes) {
             if (process.kind !== "agent-pty") continue;
             world.processes.set(
@@ -312,7 +321,7 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
             .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => "admitted" }));
 
@@ -335,14 +344,14 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.launch(session.id, ["codex"], { over: NoLiveAgent });
-          yield* engine.stop(session.id);
+          yield* launchActions.launch(session.id, ["codex"], { over: NoLiveAgent });
+          yield* launchActions.stop(session.id);
           expect(world.sessions.get(session.id)?.settledAt).not.toBeNull();
           harvested();
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
             .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => "admitted" }));
 
@@ -357,12 +366,12 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.resumeSession(session.id, "shell");
+          yield* launchActions.resumeSession(session.id, "shell");
           harvested();
 
-          yield* engine.launch(session.id, ["codex"], { over: Expected(null) });
+          yield* launchActions.launch(session.id, ["codex"], { over: Expected(null) });
 
           const [agent] = liveAgents(world, session.id);
           expect(agent?.harness).toBe("codex");
@@ -376,20 +385,22 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           seen.knobs.openFails = false;
           const stale = world.sessions.get(session.id)?.settledAt ?? null;
           harvested();
           const { asked, release } = yield* holdOpens(seen);
-          const resuming = yield* engine.resumeSession(session.id, null).pipe(Effect.forkChild);
+          const resuming = yield* launchActions
+            .resumeSession(session.id, null)
+            .pipe(Effect.forkChild);
           yield* Deferred.await(asked);
-          expect(engine.launchUnderWay(session.id)).toBe(true);
+          expect(launchActions.launchUnderWay(session.id)).toBe(true);
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: Expected(stale) })
             .pipe(Effect.flip);
 
@@ -408,14 +419,14 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           expect(liveAgents(world, session.id)).toHaveLength(1);
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* engine
+          const refused = yield* launchActions
             .launch(session.id, ["codex"], { over: NoLiveAgent, onAdmitted: neverAdmitted })
             .pipe(Effect.flip);
 
@@ -434,16 +445,16 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session, harvested } = yield* provisioned(tmp, world);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const [first] = liveAgents(world, session.id);
           const workspace = world.sessions.get(session.id)?.sealantWorkspaceId ?? null;
           expect(first).toBeDefined();
           expect(seen.stopped).toEqual([]);
           harvested();
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(seen.stopped).toEqual([workspace]);
           const agents = liveAgents(world, session.id);
@@ -464,16 +475,16 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session } = yield* provisioned(tmp, world);
           if (failed) {
             seen.knobs.openFails = true;
-            yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+            yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
             seen.knobs.openFails = false;
             expect(world.sessions.get(session.id)?.status).toBe("failed");
           }
 
-          yield* engine.launch(session.id, ["codex"], {
+          yield* launchActions.launch(session.id, ["codex"], {
             over: expected ? Expected(null) : NoLiveAgent,
           });
 
@@ -489,10 +500,10 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const launchActions = yield* LaunchActions;
           const { session } = yield* provisioned(tmp, world);
           seen.knobs.openFails = true;
-          yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+          yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           seen.knobs.openFails = false;
           const settledAt = world.sessions.get(session.id)?.settledAt ?? null;
           const createsBefore = seen.created.length;
@@ -500,8 +511,12 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
 
           const [first, second] = yield* Effect.all(
             [
-              engine.launch(session.id, ["codex"], { over: Expected(settledAt) }).pipe(Effect.exit),
-              engine.launch(session.id, ["codex"], { over: Expected(settledAt) }).pipe(Effect.exit),
+              launchActions
+                .launch(session.id, ["codex"], { over: Expected(settledAt) })
+                .pipe(Effect.exit),
+              launchActions
+                .launch(session.id, ["codex"], { over: Expected(settledAt) })
+                .pipe(Effect.exit),
               Deferred.await(asked).pipe(Effect.andThen(Deferred.succeed(release, undefined))),
             ],
             { concurrency: "unbounded" },

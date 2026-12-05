@@ -113,9 +113,9 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
-import { platformShape } from "../provisioning/workspace-create.ts";
-import { ServicesAndPreviews } from "../services-and-previews.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { platformShape } from "../provisioning/workspace-inputs.ts";
+import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { PlannedRelaunches } from "./planned-relaunches.ts";
@@ -123,7 +123,7 @@ import { RetirementChecks } from "./retirement-checks.ts";
 
 /** What Retirements offers the rest of the engine. */
 export interface RetirementsShape {
-  readonly sweepRetirements: (throttled?: any, atBoot?: any) => Effect.Effect<void>;
+  readonly sweepRetirements: (throttled?: boolean, atBoot?: boolean) => Effect.Effect<void>;
   readonly replaceWorkspaceNow: (
     sessionId: SessionId,
     actor: string,
@@ -151,14 +151,14 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionWords
     | ServicesRepo
     | ProjectsRepo
-    | WorkspaceProvisioning
+    | PersonDotfiles
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | PreReleaseMigration
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
     | RetirementChecks
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -176,8 +176,8 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
     const { ACTIVE_STATUSES } = yield* SessionWords;
-    const { dotfilesNotPerPerson } = yield* WorkspaceProvisioning;
-    const { restartReplacedServices } = yield* ServicesAndPreviews;
+    const { dotfilesNotPerPerson } = yield* PersonDotfiles;
+    const { restartReplacedServices } = yield* PreviewPreparations;
     const { drainThenTerminate } = yield* SessionReconciles;
     const { stoppedReplacing, pickUpReplaced } = yield* PlannedRelaunches;
     const { replacing, stoppedDuringReplacement } = yield* LaunchRegistry;
@@ -585,14 +585,14 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionWords
     | ServicesRepo
     | ProjectsRepo
-    | WorkspaceProvisioning
+    | PersonDotfiles
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | PreReleaseMigration
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
     | RetirementChecks
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -681,12 +681,12 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           DrainRegistry.layer,
           LaunchRegistry.layer,
           SessionWords.layer,
-          WorkspaceProvisioning.layer,
+          PersonDotfiles.layer,
           PreReleaseMigration.layer,
           ExecutorLayouts.layer,
           SessionReconciles.layer,
           PlannedRelaunches.layer,
-          ServicesAndPreviews.layer,
+          PreviewPreparations.layer,
           RetirementChecks.layer,
         ),
       ),

@@ -4,7 +4,7 @@ import type { Screen } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { SessionEngine } from "../engine/service.ts";
+import { TerminalActions } from "../engine/actions/terminal-actions.ts";
 import type { ScreenPasswords } from "./passwords.ts";
 
 export class ScreenStartError extends Schema.TaggedError<ScreenStartError>()("ScreenStartError", {
@@ -34,11 +34,11 @@ export class ScreenHost extends Context.Service<
 export const ScreenHostLive: Layer.Layer<
   ScreenHost,
   never,
-  SessionEngine | SessionsRepo | SessionProcessesRepo | AgentConversationRepo
+  TerminalActions | SessionsRepo | SessionProcessesRepo | AgentConversationRepo
 > = Layer.effect(
   ScreenHost,
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const terminalActions = yield* TerminalActions;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const conversation = yield* AgentConversationRepo;
@@ -49,15 +49,15 @@ export const ScreenHostLive: Layer.Layer<
           Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)),
         ),
       start: (sessionId) =>
-        engine
+        terminalActions
           .startScreen(sessionId)
           .pipe(
             Effect.mapError(
               (error) => new ScreenStartError({ message: error.message || error._tag }),
             ),
           ),
-      passwords: engine.screenPasswords,
-      rekey: engine.rekeyScreen,
+      passwords: terminalActions.screenPasswords,
+      rekey: terminalActions.rekeyScreen,
       ptyOf: (processId) =>
         Effect.map(processes.byId(processId), (row) =>
           row?.exitedAt === null ? row.sealantSessionId : null,

@@ -11,7 +11,6 @@ import {
   PreviewUrls,
   ServiceHost,
   type ServiceStartInput,
-  SessionEngine,
   serviceProcessEnv,
 } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
@@ -21,6 +20,7 @@ import { describe, expect } from "vitest";
 
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   makeWorld,
   sealantLaunchLayer,
@@ -130,11 +130,11 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(tmp, session.worktree, WEB_AND_DB);
           const before = opened.length;
 
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
           expect(web.service.name).toBe("web");
           expect(spawned.slice(-2)).toEqual([
@@ -187,13 +187,13 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\ndepends = [{ shared = "db", env = { TEST_DATABASE_URL = "url" } }]',
           );
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           expect(opened.at(-1)?.env).toMatchObject({
             MEND_DB_URL: "postgres://postgres@db:5432/app",
             TEST_DATABASE_URL: "postgres://postgres@db:5432/app",
@@ -206,7 +206,9 @@ describe("a recipe's launch", () => {
             reason: { kind: "person", by: "Maria" },
           };
           const before = opened.length;
-          const refused = yield* Effect.result(engine.restartService(web.service.id, ownerStart));
+          const refused = yield* Effect.result(
+            engine.services.restartService(web.service.id, ownerStart),
+          );
           expect(refused._tag).toBe("Failure");
           if (refused._tag === "Failure")
             expect(refused.failure).toMatchObject({
@@ -239,10 +241,10 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(tmp, session.worktree, WEB_AND_DB);
           const before = opened.length;
-          yield* engine.runServiceRecipe(session.id, "db", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "db", ownerStart);
           const env = opened.slice(before)[0]?.env ?? {};
           expect(env).toEqual({ POSTGRES_PASSWORD: "local", PORT: "5432" });
           expect("MEND_PREVIEW_URL" in env).toBe(false);
@@ -271,13 +273,13 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             '[service.api]\ncommand = "node api.js"\nport = 4000\ncwd = "apps/api"\nenv = { MODE = "first" }\n',
           );
-          const api = yield* engine.runServiceRecipe(session.id, "api", ownerStart);
+          const api = yield* engine.services.runServiceRecipe(session.id, "api", ownerStart);
           writeMendToml(
             tmp,
             session.worktree,
@@ -285,7 +287,7 @@ describe("a recipe's launch", () => {
           );
           const before = opened.length;
 
-          yield* engine.restartService(api.service.id, ownerStart);
+          yield* engine.services.restartService(api.service.id, ownerStart);
 
           expect(spawned.at(-1)).toEqual(["sh", "-c", "node api.js"]);
           expect(opened.slice(before)).toEqual([
@@ -314,21 +316,21 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             '[service.web]\ncommand = "pnpm dev"\nport = 3000\nenv = { MEND_TOKEN = "x" }\n[service.api]\ncommand = "x"\nport = 4000\n',
           );
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
           expect(error.message).toBe(
             "mend.toml refuses web: web · env.MEND_TOKEN · MEND_* names are Mend's",
           );
-          const declared = yield* engine.serviceDeclarations(session.id);
+          const declared = yield* engine.services.serviceDeclarations(session.id);
           expect(declared.recipes.map((recipe) => recipe.name)).toEqual(["api"]);
-          expect(yield* engine.listServiceRecipes(session.id)).toHaveLength(1);
+          expect(yield* engine.services.listServiceRecipes(session.id)).toHaveLength(1);
         }),
       { sealantLayer: sealantLaunchLayer(created) },
     );
@@ -341,7 +343,7 @@ describe("a recipe's launch", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           const served = servedSocketApis.get(session.id);
           if (served === undefined) throw new Error("the session serves no channel");
           // The channel answers a failed route with its message; the helper prints "mend: " + it.
@@ -395,12 +397,12 @@ describe("depends", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(tmp, session.worktree, WEB_AND_DB);
-          const db = yield* engine.runServiceRecipe(session.id, "db", ownerStart);
+          const db = yield* engine.services.runServiceRecipe(session.id, "db", ownerStart);
           const before = spawned.length;
 
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
           expect(spawned.slice(before)).toEqual([["sh", "-c", "pnpm dev"]]);
           const services = [...world.services.values()].filter(
@@ -423,7 +425,7 @@ describe("depends", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
@@ -445,7 +447,7 @@ ready = { timeout = "1s" }
           );
           const before = spawned.length;
 
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
 
@@ -504,18 +506,18 @@ describe("a dependency already running", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432\nready = { timeout = "1s" }'),
           );
-          const first = yield* engine
+          const first = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
           expect(first.message).toMatch(/^db did not start, so web was not started · /);
 
-          const again = yield* engine
+          const again = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
 
@@ -539,16 +541,16 @@ describe("a dependency already running", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432\nready = { timeout = "1s" }'),
           );
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart).pipe(Effect.flip);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart).pipe(Effect.flip);
           refuses.delete(5432);
 
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
           expect(web.service.name).toBe("web");
           expect(spawned.filter((argv) => argv.includes("postgres"))).toHaveLength(1);
@@ -569,15 +571,15 @@ describe("a dependency already running", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\nport = 5432\naddress = "docker"\nready = { timeout = "1s" }'),
           );
-          yield* engine.runServiceRecipe(session.id, "db", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "db", ownerStart);
 
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
 
@@ -599,16 +601,16 @@ describe("a dependency already running", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
           );
-          yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          yield* engine.services.runService(session.id, ["pnpm", "dev"], 3000, "web");
           const before = spawned.length;
 
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
 
@@ -630,20 +632,20 @@ describe("a dependency already running", () => {
         (_world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             writeMendToml(
               tmp,
               session.worktree,
               DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
             );
-            const web = yield* engine
+            const web = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.forkChild);
             yield* clock.untilChanged(
               () => spawned.some((argv) => argv.includes("postgres")),
               "db's process",
             );
-            const api = yield* engine
+            const api = yield* engine.services
               .runServiceRecipe(session.id, "api", ownerStart)
               .pipe(Effect.forkChild);
             yield* TestClock.adjust(5_000);
@@ -721,18 +723,18 @@ describe("a dependency being launched", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
           );
           held.knobs.armed = true;
-          const web = yield* engine
+          const web = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.forkChild);
           yield* Deferred.await(held.opening);
-          const api = yield* engine
+          const api = yield* engine.services
             .runServiceRecipe(session.id, "api", ownerStart)
             .pipe(Effect.forkChild);
           yield* Effect.sleep("300 millis");
@@ -759,18 +761,18 @@ describe("a dependency being launched", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
           );
           held.knobs.armed = true;
-          const db = yield* engine
+          const db = yield* engine.services
             .runServiceRecipe(session.id, "db", ownerStart)
             .pipe(Effect.forkChild);
           yield* Deferred.await(held.opening);
-          const web = yield* engine
+          const web = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.forkChild);
           yield* Effect.sleep("300 millis");
@@ -797,17 +799,17 @@ describe("a dependency being launched", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
           );
           held.knobs.armed = true;
-          const web = yield* engine
+          const web = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.forkChild);
-          const api = yield* engine
+          const api = yield* engine.services
             .runServiceRecipe(session.id, "api", ownerStart)
             .pipe(Effect.forkChild);
           yield* Deferred.await(held.opening);
@@ -834,18 +836,18 @@ describe("a dependency being launched", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             DB_FIRST('[service.db]\ncommand = "postgres"\nport = 5432'),
           );
           held.knobs.armed = true;
-          const web = yield* engine
+          const web = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip, Effect.forkChild);
           yield* Deferred.await(held.opening);
-          const api = yield* engine
+          const api = yield* engine.services
             .runServiceRecipe(session.id, "api", ownerStart)
             .pipe(Effect.flip, Effect.forkChild);
           yield* Effect.sleep("300 millis");
@@ -881,7 +883,7 @@ describe("an adopt-only dependency", () => {
         (_world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             writeMendToml(
               tmp,
               session.worktree,
@@ -889,7 +891,7 @@ describe("an adopt-only dependency", () => {
                 '[service.db]\nport = 5432\naddress = "docker"\nready = { timeout = "30s" }',
               ),
             );
-            const web = yield* engine
+            const web = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.forkChild);
             yield* TestClock.adjust(10_000);
@@ -922,7 +924,7 @@ describe("a recipe start's plan", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             writeMendToml(
               tmp,
               session.worktree,
@@ -930,7 +932,7 @@ describe("a recipe start's plan", () => {
                 '[service.db]\ncommand = "postgres"\nport = 5432\nready = { timeout = "5m" }',
               ),
             );
-            const request = yield* engine
+            const request = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.forkChild);
             yield* clock.untilChanged(
@@ -981,7 +983,7 @@ describe("a recipe start's plan", () => {
           (_world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               writeMendToml(
                 tmp,
                 session.worktree,
@@ -989,7 +991,7 @@ describe("a recipe start's plan", () => {
                   '[service.db]\ncommand = "postgres"\nport = 5432\nready = { timeout = "10m" }',
                 ),
               );
-              const request = yield* engine
+              const request = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart, startId)
                 .pipe(Effect.flip, Effect.forkChild);
               yield* clock.untilChanged(
@@ -1002,7 +1004,7 @@ describe("a recipe start's plan", () => {
               expect(held.message).toBe(
                 "web waits on db, which has not answered yet · the start goes on · mend service list",
               );
-              const waiting = yield* engine.serviceStartProgress(session.id, startId);
+              const waiting = yield* engine.services.serviceStartProgress(session.id, startId);
               expect(waiting).toMatchObject({
                 service: "web",
                 state: "running",
@@ -1020,7 +1022,7 @@ describe("a recipe start's plan", () => {
                 "web's process",
               );
               yield* TestClock.adjust(1_000);
-              const progress = yield* engine.serviceStartProgress(session.id, startId);
+              const progress = yield* engine.services.serviceStartProgress(session.id, startId);
               expect(progress).toMatchObject({
                 state: "started",
                 steps: [
@@ -1049,7 +1051,7 @@ describe("a recipe start's plan", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             writeMendToml(
               tmp,
               session.worktree,
@@ -1057,7 +1059,7 @@ describe("a recipe start's plan", () => {
                 '[service.db]\ncommand = "postgres"\nport = 5432\nready = { timeout = "5m" }',
               ),
             );
-            const request = yield* engine
+            const request = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart, startId)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(
@@ -1070,13 +1072,13 @@ describe("a recipe start's plan", () => {
             );
             if (db === undefined) throw new Error("db has no Service row");
 
-            yield* engine.stopService(db.id, ownerStart);
+            yield* engine.services.stopService(db.id, ownerStart);
             yield* TestClock.adjust(1_000);
             const error = yield* Fiber.join(request);
 
             expect(error.message).toBe("a Stop came before web started");
             expect(spawned.filter((argv) => argv.includes("pnpm dev"))).toEqual([]);
-            expect(yield* engine.serviceStartProgress(session.id, startId)).toMatchObject({
+            expect(yield* engine.services.serviceStartProgress(session.id, startId)).toMatchObject({
               state: "stopped",
               message: "a Stop came before web started",
             });
@@ -1104,13 +1106,13 @@ describe("an HTTP ready rule", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               writeMendToml(
                 tmp,
                 session.worktree,
                 '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/health", timeout = "5s" }\n',
               );
-              const start = yield* engine
+              const start = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.forkChild);
               yield* clock.untilChanged(() => requests.length >= 1, "the first HTTP request");
@@ -1148,13 +1150,13 @@ describe("an HTTP ready rule", () => {
         (_world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             writeMendToml(
               tmp,
               session.worktree,
               '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/", timeout = "2m" }\n',
             );
-            const start = yield* engine
+            const start = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.forkChild);
             yield* clock.untilChanged(() => requests.length >= 1, "the first HTTP request");
@@ -1184,10 +1186,10 @@ describe("an HTTP ready rule", () => {
           (world, tmp) => setup(tmp, world),
           (_world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const engine = yield* engineServices;
               const other = yield* provisionIn(project);
-              yield* engine.launch(other.session.id, ["codex"]);
-              const running = yield* engine.runService(
+              yield* engine.launches.launch(other.session.id, ["codex"]);
+              const running = yield* engine.services.runService(
                 other.session.id,
                 ["pnpm", "api"],
                 4000,
@@ -1195,18 +1197,18 @@ describe("an HTTP ready rule", () => {
               );
 
               const { session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               writeMendToml(
                 tmp,
                 session.worktree,
                 '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/", timeout = "2m" }\n',
               );
-              const start = yield* engine
+              const start = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.forkChild);
               yield* clock.untilChanged(() => requests.length >= 1, "the first HTTP request");
 
-              const stopped = yield* engine
+              const stopped = yield* engine.services
                 .stopService(running.service.id, ownerStart)
                 .pipe(Effect.timeoutOption("1 second"), TestClock.withLive);
               expect(stopped._tag, "the Stop did not wait on the 2 min ready").toBe("Some");
@@ -1232,13 +1234,13 @@ describe("the host listener of an HTTP-ready Service", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
             '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/health", timeout = "1s" }\n',
           );
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           expect(started.map((input) => input.ready)).toEqual([
             { _tag: "Http", path: "/health", host: "localhost:3000", tls: false },
           ]);
@@ -1276,13 +1278,13 @@ describe("an HTTP-ready attempt after a restart", () => {
           (_world, dir, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               writeMendToml(
                 dir,
                 session.worktree,
                 '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/health", timeout = "1s" }\n',
               );
-              const view = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+              const view = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
               expect(view.latestObservation?.state).toBe("unreachable");
               return view.service.currentAttemptId;
             }),
@@ -1344,8 +1346,8 @@ describe("an attempt that ends while its start waits", () => {
         (world, _tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
-            const start = yield* engine
+            yield* engine.launches.launch(session.id, ["codex"]);
+            const start = yield* engine.services
               .runService(session.id, ["pnpm", "dev"], 3000, "web")
               .pipe(Effect.forkChild);
             yield* clock.untilChanged(() => probes.length >= 1, "the wait's first probe");
@@ -1470,11 +1472,11 @@ describe("a dependency's address in a Service's env", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(tmp, session.worktree, WEB_DB_CACHE);
           const before = opened.length;
 
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
           expect(opened.slice(before).map((options) => options.env)).toEqual([
             { PORT: "5432" },
@@ -1492,7 +1494,7 @@ describe("a dependency's address in a Service's env", () => {
 
           // Docker now publishes cache on its sidecar only.
           docker.add(6379);
-          yield* engine.restartService(web.service.id, ownerStart);
+          yield* engine.services.restartService(web.service.id, ownerStart);
           expect(opened.at(-1)?.env).toEqual({
             PORT: "3000",
             MEND_SERVICE_DB_HOST: "127.0.0.1",
@@ -1525,9 +1527,9 @@ describe("a dependency's address in a Service's env", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(tmp, session.worktree, WEB_DB_CACHE);
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           const attempt = web.service.currentAttemptId;
           expect(attempt === null ? undefined : world.launches.get(attempt)?.depends).toEqual([
             "db",
@@ -1539,9 +1541,9 @@ describe("a dependency's address in a Service's env", () => {
             session.worktree,
             WEB_DB_CACHE.replace('depends = ["db", "cache"]', 'depends = ["cache"]'),
           );
-          yield* engine.restartService(web.service.id, ownerStart);
+          yield* engine.services.restartService(web.service.id, ownerStart);
           writeMendToml(tmp, session.worktree, "[service.web\n");
-          yield* engine.restartService(web.service.id, ownerStart);
+          yield* engine.services.restartService(web.service.id, ownerStart);
 
           const bound = {
             PORT: "3000",
@@ -1576,7 +1578,7 @@ describe("a dependency's address in a Service's env", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           writeMendToml(
             tmp,
             session.worktree,
@@ -1595,7 +1597,7 @@ describe("a dependency's address in a Service's env", () => {
           );
           const before = spawned.length;
 
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
 

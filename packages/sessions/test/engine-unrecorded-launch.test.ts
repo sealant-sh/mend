@@ -51,7 +51,7 @@ describe("an agent PTY opened but not yet recorded", () => {
         (_world, _tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            const exit = yield* Effect.exit(engine.launch(session.id, ["codex"]));
+            const exit = yield* Effect.exit(engine.launches.launch(session.id, ["codex"]));
 
             expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
             expect(sealant.opened).toHaveLength(1);
@@ -81,7 +81,7 @@ describe("an agent PTY opened but not yet recorded", () => {
         (world, _tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             // A live shell keeps the executor once the agent is stopped: the next launch is a
             // retained one, into the same workspace.
             const shell = new SessionProcess({
@@ -109,7 +109,7 @@ describe("an agent PTY opened but not yet recorded", () => {
               updatedAt: now(),
             });
             world.processes.set(shell.id, shell);
-            yield* engine.stop(session.id);
+            yield* engine.launches.stop(session.id);
             yield* clock.untilChanged(
               () =>
                 [...world.processes.values()].some(
@@ -122,7 +122,12 @@ describe("an agent PTY opened but not yet recorded", () => {
             sealant.closed.length = 0;
             recordDies = true;
             const exit = yield* Effect.exit(
-              engine.launchFollowUp(session.id, "Go on.", "follow-up:delivery-1", "user-fixture"),
+              engine.launches.launchFollowUp(
+                session.id,
+                "Go on.",
+                "follow-up:delivery-1",
+                "user-fixture",
+              ),
             );
 
             expect(Exit.isFailure(exit)).toBe(true);

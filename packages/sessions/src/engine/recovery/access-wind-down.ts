@@ -82,7 +82,7 @@ import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
-import { SessionLaunches } from "../launches.ts";
+import { StopRuns } from "../launches/stop-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
@@ -93,7 +93,7 @@ import {
   EXECUTOR_RETIRED,
   accessStopReason,
 } from "../recovery.ts";
-import { ServiceStarts } from "../service-starts.ts";
+import { ServiceStops } from "../service-starts/service-stops.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What AccessWindDown offers the rest of the engine. */
@@ -126,8 +126,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
-    | ServiceStarts
-    | SessionLaunches
+    | ServiceStops
+    | StopRuns
   > = Effect.gen(function* () {
     // Mend's own stops for lost access are on the organization's record (`reconcileAccess`).
     const audit = yield* AuditEventsRepo;
@@ -136,8 +136,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     const projects = yield* ProjectsRepo;
     const organizations = yield* OrganizationsRepo;
     const { owned } = yield* SessionPrincipals;
-    const { stopServices } = yield* ServiceStarts;
-    const { stop } = yield* SessionLaunches;
+    const { stopServices } = yield* ServiceStops;
+    const { stop } = yield* StopRuns;
     const { stopShell } = yield* ProcessWatch;
 
     /**
@@ -406,8 +406,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
-    | ServiceStarts
-    | SessionLaunches
+    | ServiceStops
+    | StopRuns
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AccessWindDown,
@@ -492,8 +492,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
         Layer.mergeAll(
           SessionPrincipals.layer,
           ProcessWatch.layer,
-          ServiceStarts.layer,
-          SessionLaunches.layer,
+          ServiceStops.layer,
+          StopRuns.layer,
         ),
       ),
     ),

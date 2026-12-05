@@ -19,7 +19,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import {
   Cause,
   Deferred,
@@ -111,25 +111,31 @@ const externalLayer = Layer.mergeAll(
   Layer.unwrap(
     Effect.gen(function* () {
       const conversations = yield* AgentConversationRepo;
-      return Layer.mock(SessionEngine, {
-        launchUnderWay: () => false,
-        cancelQueuedTurnsBy: (userId, sessionIds) =>
-          Effect.forEach(sessionIds, (sessionId) =>
-            Effect.gen(function* () {
-              const turns = yield* conversations.openTurns(sessionId);
-              const queued = turns.filter(
-                (turn) => turn.author === userId && turn.status === "queued",
-              );
-              yield* Effect.forEach(queued, (turn) => conversations.cancelOpenForTurn(turn.id));
-              return queued.length;
-            }),
-          ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),
-        windDownPerson: (userId) =>
-          recordDispatch(`windDown:${userId}`).pipe(
-            Effect.as({ stopped: 0, retired: [], remaining: 0 }),
-          ),
-        reconcileHotSessions: () => Effect.void,
-      });
+      return Layer.mergeAll(
+        Layer.mock(LaunchActions, {
+          launchUnderWay: () => false,
+        }),
+        Layer.mock(ConversationActions, {
+          cancelQueuedTurnsBy: (userId, sessionIds) =>
+            Effect.forEach(sessionIds, (sessionId) =>
+              Effect.gen(function* () {
+                const turns = yield* conversations.openTurns(sessionId);
+                const queued = turns.filter(
+                  (turn) => turn.author === userId && turn.status === "queued",
+                );
+                yield* Effect.forEach(queued, (turn) => conversations.cancelOpenForTurn(turn.id));
+                return queued.length;
+              }),
+            ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),
+        }),
+        Layer.mock(MaintenanceActions, {
+          windDownPerson: (userId) =>
+            recordDispatch(`windDown:${userId}`).pipe(
+              Effect.as({ stopped: 0, retired: [], remaining: 0 }),
+            ),
+          reconcileHotSessions: () => Effect.void,
+        }),
+      );
     }),
   ),
 );

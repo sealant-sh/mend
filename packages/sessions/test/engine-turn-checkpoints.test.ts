@@ -1,6 +1,11 @@
 import { AgentTurnId } from "@mend/domain";
 import { AgentTurn, type SessionProcess } from "@mend/domain/workbench";
-import { ProtocolHost, type ProtocolHostHooks, SessionEngine } from "@mend/sessions";
+import {
+  ProtocolHost,
+  type ProtocolHostHooks,
+  SessionCreateActions,
+  LaunchActions,
+} from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -47,8 +52,9 @@ describe("a conversation turn's checkpoint", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -56,7 +62,7 @@ describe("a conversation turn's checkpoint", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-fixture",

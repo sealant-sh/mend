@@ -34,7 +34,7 @@ import {
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { Invitation, Organization, OrganizationMember, Project } from "@mend/domain/workbench";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
@@ -322,10 +322,14 @@ const dependencies = Layer.mergeAll(
         return project;
       }),
   }),
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    reconcileHotSessions: (projectId) => Effect.sync(() => void reconciled.push(projectId)),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(MaintenanceActions, {
+      reconcileHotSessions: (projectId) => Effect.sync(() => void reconciled.push(projectId)),
+    }),
+  ),
   Layer.mock(SettingsRepo, { get: () => Effect.succeed(instanceSettings) }),
   Layer.mock(ProjectMountsRepo, {}),
   Layer.mock(ProjectServiceRecipesRepo, {}),
