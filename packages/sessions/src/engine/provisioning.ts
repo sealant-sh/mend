@@ -1051,9 +1051,7 @@ export interface WorkspaceProvisioningShape {
     purpose?: PickupPurpose | undefined,
     as?: PersonExec | undefined,
   ) => Effect.Effect<undefined, WorkspaceFileError, never>;
-  readonly unusedHistoryReplacement: (
-    session: Session,
-  ) => Effect.Effect<
+  readonly unusedHistoryReplacement: (session: Session) => Effect.Effect<
     {
       binding: {
         readonly provider: "claude" | "codex";

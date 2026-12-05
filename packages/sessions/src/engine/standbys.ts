@@ -500,9 +500,7 @@ export interface StandbysShape {
     entry: HotWorkspace,
     options?: { readonly keepWorktree?: boolean } | undefined,
   ) => Effect.Effect<boolean, never, never>;
-  readonly adoptClaimedWorkspace: (
-    entry: HotWorkspace,
-  ) => Effect.Effect<
+  readonly adoptClaimedWorkspace: (entry: HotWorkspace) => Effect.Effect<
     {
       workspace: WorkspaceRef;
       workspaceImage:

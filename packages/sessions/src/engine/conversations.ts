@@ -951,9 +951,7 @@ export interface ConversationsShape {
     HistoryAdmissionRefusedError | ProtocolHostNotLiveError | SessionTurnRefusedError,
     never
   >;
-  readonly sendMessage: (
-    input: SendMessageInput,
-  ) => Effect.Effect<
+  readonly sendMessage: (input: SendMessageInput) => Effect.Effect<
     | {
         readonly _tag: "Steer";
         readonly messageId: SessionMessageId;

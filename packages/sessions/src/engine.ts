@@ -75,7 +75,10 @@ import { LaunchRegistry } from "./engine/capture/launch-registry.ts";
 import { SessionGates } from "./engine/capture/session-gates.ts";
 import { ConversationState } from "./engine/conversation-state.ts";
 import { Conversations } from "./engine/conversations.ts";
-import { SYSTEM_START, Deliveries } from "./engine/deliveries.ts";
+import { SYSTEM_START } from "./engine/deliveries.ts";
+import { ChangeCheckpoints } from "./engine/deliveries/change-checkpoints.ts";
+import { SessionRollbacks } from "./engine/deliveries/session-rollbacks.ts";
+import { WorktreeGitActions } from "./engine/deliveries/worktree-git-actions.ts";
 import { ProcessWatch } from "./engine/drains/process-watch.ts";
 import { SessionReconciles } from "./engine/drains/session-reconciles.ts";
 import { HoldUnsupportedError, SessionResumeRefusedError } from "./engine/errors.ts";
@@ -235,7 +238,9 @@ const make: Effect.Effect<
   | HotPool
   | SessionProvisioning
   | Conversations
-  | Deliveries
+  | SessionRollbacks
+  | ChangeCheckpoints
+  | WorktreeGitActions
   | ServicesAndPreviews
   | ExternalAgentObserver
   | CaptureReaper
@@ -312,18 +317,15 @@ const make: Effect.Effect<
     storePastedImage,
     holdWorkspace,
   } = yield* Conversations;
+  const { rollbackSession, recoverRollback } = yield* SessionRollbacks;
+  const { checkpointNow, landingCheckpoint, flushCaptures } = yield* ChangeCheckpoints;
   const {
-    rollbackSession,
-    recoverRollback,
-    checkpointNow,
-    landingCheckpoint,
-    flushCaptures,
-    editWorktreeBranch,
-    commitWorktreeAsOwner,
-    restoreCheckpointAsOwner,
-    pullWorktreeAsOwner,
+    changeWorktreeBranch: editWorktreeBranch,
+    commitWorktree: commitWorktreeAsOwner,
+    restoreCheckpoint: restoreCheckpointAsOwner,
+    pullWorktree: pullWorktreeAsOwner,
     writeWorktreeFile,
-  } = yield* Deliveries;
+  } = yield* WorktreeGitActions;
   const {
     openShell,
     wakeScreen,
@@ -638,7 +640,9 @@ export const SessionEngineNoDeps: Layer.Layer<
   | HotPool
   | SessionProvisioning
   | Conversations
-  | Deliveries
+  | SessionRollbacks
+  | ChangeCheckpoints
+  | WorktreeGitActions
   | ServicesAndPreviews
   | ExternalAgentObserver
   | CaptureReaper
@@ -681,7 +685,9 @@ export const SessionEngineLive: Layer.Layer<
           HotPool.layer,
           SessionProvisioning.layer,
           Conversations.layer,
-          Deliveries.layer,
+          SessionRollbacks.layer,
+          ChangeCheckpoints.layer,
+          WorktreeGitActions.layer,
           ServicesAndPreviews.layer,
           ExternalAgentObserver.layer,
           CaptureReaper.layer,
