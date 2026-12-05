@@ -3,8 +3,14 @@
 import { text as readAll } from "node:stream/consumers";
 
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
-import { DEFAULT_FIND_PARSER_POOL, FindParser, findParserLayer } from "../../src/find-parser.ts";
+import {
+  DEFAULT_FIND_PARSER_POOL,
+  FindParser,
+  FindParserLive,
+  FindParserPoolSettings,
+} from "../../src/find-parser.ts";
 
 const text = await readAll(process.stdin);
 // The pool unrefs its workers, and nothing else here keeps the process up until the parse answers.
@@ -22,10 +28,14 @@ const segments = await Effect.runPromise(
     });
   }).pipe(
     Effect.provide(
-      findParserLayer({
-        ...DEFAULT_FIND_PARSER_POOL,
-        heapMiB: DEFAULT_FIND_PARSER_POOL.heapMiB / 2,
-      }),
+      FindParserLive.pipe(
+        Layer.provide(
+          Layer.succeed(FindParserPoolSettings, {
+            ...DEFAULT_FIND_PARSER_POOL,
+            heapMiB: DEFAULT_FIND_PARSER_POOL.heapMiB / 2,
+          }),
+        ),
+      ),
     ),
   ),
 );

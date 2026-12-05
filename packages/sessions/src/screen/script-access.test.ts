@@ -13,7 +13,7 @@ import {
 import { connectInside, dockerReady } from "../../test/xvnc.ts";
 import { planActions } from "./hand-steps.ts";
 import { openHand } from "./hand.ts";
-import { SCREEN_WORKER, screenWorkersLayer } from "./screen-workers.ts";
+import { ScreenWorkersLive } from "./screen-workers.ts";
 import { screenPort } from "./script.ts";
 
 const fails = (run: () => unknown) => {
@@ -195,7 +195,7 @@ describe.skipIf(!dockerReady)("screen script access and input", () => {
 
         const refused = yield* signIn("guessed!").pipe(Effect.flip);
         expect(refused.reason).toBe("auth-failed");
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+      }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
     { timeout: 60_000 },
   );
 
@@ -250,7 +250,7 @@ describe.skipIf(!dockerReady)("screen script access and input", () => {
         yield* Effect.sleep("200 millis");
         expect(asPerson(10, `cat ${RUNTIME}/mend-screen-10/typed`)).toBe("é€あ\n");
         asPerson(10, "pkill -x xterm");
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+      }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
     { timeout: 60_000 },
   );
 });

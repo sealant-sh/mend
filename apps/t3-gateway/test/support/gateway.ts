@@ -11,20 +11,15 @@ import * as Logger from "effect/Logger";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
-import { AssetUrlsLive } from "../../src/assets.ts";
-import { AttachmentUploadsLive } from "../../src/attachment-uploads.ts";
-import { GatewayAuthLive } from "../../src/auth.ts";
 import { GatewayConfig } from "../../src/config.ts";
 import { GatewayEnvironmentLive } from "../../src/environment.ts";
-import { FindParser, findParserLayer } from "../../src/find-parser.ts";
-import { GatewayRoutesLive } from "../../src/http.ts";
-import { ProjectionsLive } from "../../src/hub.ts";
+import { FindParser, FindParserLive } from "../../src/find-parser.ts";
 import { MendClient, type MendCommand } from "../../src/mend-client.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
 import type { QueueTimings } from "../../src/queue.ts";
 import {
-  GatewayAppLive,
   GatewayPlatformLayer,
+  GatewayRoutesNoDeps,
   MendClientFetchLive,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
@@ -95,18 +90,20 @@ const gatewayWithClientObservers = (observers: ClientObservers) => {
             ),
     })),
   ).pipe(Layer.provide(MendClientFetchLive));
-  return GatewayRoutesLive.pipe(
-    Layer.provideMerge(AttachmentUploadsLive),
-    Layer.provideMerge(AssetUrlsLive),
-    Layer.provide(GatewayAuthLive),
-    Layer.provide(ProjectionsLive),
-    Layer.provideMerge(WebSocketTicketsLive),
-    Layer.provideMerge(GatewayEnvironmentLive),
+  return gatewayAssembly(client);
+};
+
+/**
+ * The gateway's routes over its shared services, as `GatewayAppLive` builds them, with those
+ * services merged in: tests yield the tickets, the environment, the Mend client and the state.
+ */
+const gatewayAssembly = (client: Layer.Layer<MendClient, never, GatewayConfig>) =>
+  GatewayRoutesNoDeps.pipe(
+    Layer.provideMerge(Layer.mergeAll(WebSocketTicketsLive, GatewayEnvironmentLive)),
     Layer.provideMerge(client),
     Layer.provideMerge(GatewayStateLive),
     Layer.provide(GatewayPlatformLayer),
   );
-};
 
 /**
  * The gateway on an ephemeral loopback port, in front of `mendUrl`, with its state in memory
@@ -134,12 +131,12 @@ export const gatewayTestLayer = (
     options.launchObserver === undefined &&
       options.eventConsumed === undefined &&
       options.deviceCheckObserver === undefined
-      ? GatewayAppLive
+      ? gatewayAssembly(MendClientFetchLive)
       : gatewayWithClientObservers(options),
     { disableListenLog: true },
   ).pipe(
     Layer.provide(
-      options.parser === undefined ? findParserLayer() : Layer.succeed(FindParser, options.parser),
+      options.parser === undefined ? FindParserLive : Layer.succeed(FindParser, options.parser),
     ),
     Layer.provideMerge(
       HttpServer.layerTestClient.pipe(

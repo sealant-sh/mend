@@ -1,7 +1,7 @@
 import { NotFound } from "@mend/api-contracts";
 import { UpgradeTicketsRepo, EventBus } from "@mend/db";
 import type { SessionId, ViewerConnectionId } from "@mend/domain";
-import { Data, Effect, Layer, type Scope } from "effect";
+import { Config, Data, Effect, Layer, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import {
@@ -9,6 +9,7 @@ import {
   type Admission,
   makeAccessRecheck,
   type RecheckTiming,
+  recheckTimingConfig,
 } from "./access-recheck.ts";
 import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 
@@ -64,81 +65,78 @@ export const SCREEN_RECHECK_TIMING: RecheckTiming = {
 
 const STANDING_CONCURRENCY = 8;
 
-export const makeScreenWatchLayer = (
-  timing: RecheckTiming,
-): Layer.Layer<ScreenWatch, never, UpgradeTicketsRepo | ProjectAccess | EventBus> =>
-  Layer.effect(
-    ScreenWatch,
-    Effect.gen(function* () {
-      const tickets = yield* UpgradeTicketsRepo;
-      const access = yield* ProjectAccess;
-      const opened = new Map<
-        ViewerConnectionId,
-        { readonly userId: string; readonly sessionId: SessionId }
-      >();
-
-      const admit = Effect.fnUntraced(function* (subject: AccessSubject, sessionId: SessionId) {
-        if (!(yield* tickets.credentialStands(subject.credential))) {
-          return yield* new NotFound({ id: sessionId });
-        }
-        const session = yield* access.sessionAs(subject, sessionId);
-        const viewer = yield* access.viewerOf(subject);
-        if (viewer === null) return yield* new NotFound({ id: sessionId });
-        return {
-          subject,
-          sessionId,
-          projectId: session.projectId,
-          organizationId: viewer.organizationId,
-          ownerUserId: session.ownerUserId,
-        } satisfies ScreenViewer;
-      });
-
-      const recheck = yield* makeAccessRecheck<ScreenViewer, "access-ended">({
-        name: "screen",
-        timing,
-        groupOf: ({ subject, sessionId }) =>
-          JSON.stringify([subject.userId, subject.credential, sessionId]),
-        standing: (batch) =>
-          Effect.forEach(
-            batch,
-            ({ subject, sessionId }) =>
-              admit(subject, sessionId).pipe(
-                Effect.match({
-                  onFailure: (): "access-ended" => "access-ended",
-                  onSuccess: () => null,
-                }),
-              ),
-            { concurrency: STANDING_CONCURRENCY },
-          ),
-      });
-
-      return {
-        admit,
-        hold: (subject, sessionId, use) =>
-          recheck.hold({
-            admit: admit(subject, sessionId),
-            use,
-            stopped: (stop) =>
-              new ScreenAccessEnded({
-                reason: stop._tag === "Refused" ? "access-ended" : "admission-unavailable",
-              }),
-          }),
-        open: (connection, userId, sessionId) =>
-          Effect.acquireRelease(
-            Effect.sync(() => void opened.set(connection, { userId, sessionId })),
-            () => Effect.sync(() => void opened.delete(connection)),
-          ),
-        isOpen: (connection, userId, sessionId) =>
-          Effect.sync(() => {
-            const held = opened.get(connection);
-            return held?.userId === userId && held.sessionId === sessionId;
-          }),
-      };
-    }),
-  );
-
+/** The recheck's timing, `MEND_SCREEN_RECHECK_*`: {@link SCREEN_RECHECK_TIMING} unless set. */
 export const ScreenWatchLive: Layer.Layer<
   ScreenWatch,
-  never,
+  Config.ConfigError,
   UpgradeTicketsRepo | ProjectAccess | EventBus
-> = makeScreenWatchLayer(SCREEN_RECHECK_TIMING);
+> = Layer.effect(
+  ScreenWatch,
+  Effect.gen(function* () {
+    const timing = yield* recheckTimingConfig("MEND_SCREEN_RECHECK", SCREEN_RECHECK_TIMING);
+    const tickets = yield* UpgradeTicketsRepo;
+    const access = yield* ProjectAccess;
+    const opened = new Map<
+      ViewerConnectionId,
+      { readonly userId: string; readonly sessionId: SessionId }
+    >();
+
+    const admit = Effect.fnUntraced(function* (subject: AccessSubject, sessionId: SessionId) {
+      if (!(yield* tickets.credentialStands(subject.credential))) {
+        return yield* new NotFound({ id: sessionId });
+      }
+      const session = yield* access.sessionAs(subject, sessionId);
+      const viewer = yield* access.viewerOf(subject);
+      if (viewer === null) return yield* new NotFound({ id: sessionId });
+      return {
+        subject,
+        sessionId,
+        projectId: session.projectId,
+        organizationId: viewer.organizationId,
+        ownerUserId: session.ownerUserId,
+      } satisfies ScreenViewer;
+    });
+
+    const recheck = yield* makeAccessRecheck<ScreenViewer, "access-ended">({
+      name: "screen",
+      timing,
+      groupOf: ({ subject, sessionId }) =>
+        JSON.stringify([subject.userId, subject.credential, sessionId]),
+      standing: (batch) =>
+        Effect.forEach(
+          batch,
+          ({ subject, sessionId }) =>
+            admit(subject, sessionId).pipe(
+              Effect.match({
+                onFailure: (): "access-ended" => "access-ended",
+                onSuccess: () => null,
+              }),
+            ),
+          { concurrency: STANDING_CONCURRENCY },
+        ),
+    });
+
+    return {
+      admit,
+      hold: (subject, sessionId, use) =>
+        recheck.hold({
+          admit: admit(subject, sessionId),
+          use,
+          stopped: (stop) =>
+            new ScreenAccessEnded({
+              reason: stop._tag === "Refused" ? "access-ended" : "admission-unavailable",
+            }),
+        }),
+      open: (connection, userId, sessionId) =>
+        Effect.acquireRelease(
+          Effect.sync(() => void opened.set(connection, { userId, sessionId })),
+          () => Effect.sync(() => void opened.delete(connection)),
+        ),
+      isOpen: (connection, userId, sessionId) =>
+        Effect.sync(() => {
+          const held = opened.get(connection);
+          return held?.userId === userId && held.sessionId === sessionId;
+        }),
+    };
+  }),
+);

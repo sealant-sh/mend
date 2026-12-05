@@ -12,7 +12,8 @@ import * as Scope from "effect/Scope";
 import {
   DEFAULT_FIND_PARSER_POOL,
   FindParser,
-  findParserLayer,
+  FindParserLive,
+  FindParserPoolSettings,
   type FindParserPool,
   NESTING_LIMIT,
 } from "../src/find-parser.ts";
@@ -168,7 +169,12 @@ const parseTerminatedAt = (at: TerminateAt, k: number) =>
       .segments(findRequest("**again**"))
       .pipe(Effect.timeout("5 seconds"));
     return { first, second, terminated: gate.terminated() };
-  }).pipe(Effect.provide(findParserLayer(sweptPool)), Effect.scoped);
+  }).pipe(
+    Effect.provide(
+      FindParserLive.pipe(Layer.provide(Layer.succeed(FindParserPoolSettings, sweptPool))),
+    ),
+    Effect.scoped,
+  );
 
 /**
  * Terminates the first parse's worker at each scheduler task from `at` in turn, until the parse
@@ -280,14 +286,14 @@ describe("gateway worker capacity", () => {
           }),
           ["reused"],
         );
-      }).pipe(Effect.provide(findParserLayer()), Effect.scoped),
+      }).pipe(Effect.provide(FindParserLive), Effect.scoped),
   );
 
   it.live("returns the permit of a pooled find worker that exits while idle", () =>
     Effect.gen(function* () {
       yield* crashPooledFindWorker;
       yield* assertCapacityFree;
-    }).pipe(Effect.provide(findParserLayer()), Effect.scoped),
+    }).pipe(Effect.provide(FindParserLive), Effect.scoped),
   );
 
   it.live("parses on a fresh worker after the pooled find worker exits while idle", () =>
@@ -297,7 +303,7 @@ describe("gateway worker capacity", () => {
         yield* parser.segments(findRequest("**again**")).pipe(Effect.timeout("5 seconds")),
         ["again"],
       );
-    }).pipe(Effect.provide(findParserLayer()), Effect.scoped, Effect.andThen(assertCapacityFree)),
+    }).pipe(Effect.provide(FindParserLive), Effect.scoped, Effect.andThen(assertCapacityFree)),
   );
 
   it.live(
@@ -314,7 +320,7 @@ describe("gateway worker capacity", () => {
           ["**needle**"],
         );
         yield* assertCapacityFree;
-      }).pipe(Effect.provide(findParserLayer()), Effect.scoped),
+      }).pipe(Effect.provide(FindParserLive), Effect.scoped),
   );
 
   it.live(
@@ -338,7 +344,12 @@ describe("gateway worker capacity", () => {
         assert.deepStrictEqual(yield* Effect.promise(() => crashed), ["error", "exit"]);
         assert.lengthOf(started, 1);
         yield* assertCapacityFree;
-      }).pipe(Effect.provide(findParserLayer(crashingPool)), Effect.scoped),
+      }).pipe(
+        Effect.provide(
+          FindParserLive.pipe(Layer.provide(Layer.succeed(FindParserPoolSettings, crashingPool))),
+        ),
+        Effect.scoped,
+      ),
   );
 
   it.live("reads a message nested deeper than its limit as written, and starts no worker", () =>
@@ -354,7 +365,12 @@ describe("gateway worker capacity", () => {
         within.replaceAll("*", ""),
       ]);
       assert.lengthOf(started, 1);
-    }).pipe(Effect.provide(findParserLayer(sweptPool)), Effect.scoped),
+    }).pipe(
+      Effect.provide(
+        FindParserLive.pipe(Layer.provide(Layer.succeed(FindParserPoolSettings, sweptPool))),
+      ),
+      Effect.scoped,
+    ),
   );
 
   it.live(
@@ -381,7 +397,10 @@ describe("gateway worker capacity", () => {
     Effect.gen(function* () {
       const scope = yield* Scope.make();
       const parser = Context.get(
-        yield* Layer.buildWithScope(findParserLayer(holdingPool), scope),
+        yield* Layer.buildWithScope(
+          FindParserLive.pipe(Layer.provide(Layer.succeed(FindParserPoolSettings, holdingPool))),
+          scope,
+        ),
         FindParser,
       );
       assert.deepStrictEqual(yield* parser.segments(findRequest("**warm**")), ["warm"]);

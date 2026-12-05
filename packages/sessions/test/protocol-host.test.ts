@@ -66,7 +66,6 @@ import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
 import {
   ProtocolHost,
   type ProtocolPipe,
-  ProtocolHostLive,
   REPLAY_QUIET,
   REPLAY_READY_WAIT,
   STREAMED_ITEM_WRITE_DELAY,
@@ -760,7 +759,8 @@ const hostLayer = (
   conversation: Layer.Layer<AgentConversationRepo>,
   rows?: ReadonlyArray<SessionProcess>,
 ) =>
-  ProtocolHostLive.pipe(
+  // The open host, so a test that reads the session scope registry holds the host's own.
+  ProtocolHost.layerNoDeps.pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {
         contextForSession: () => Effect.succeed([]),
@@ -768,6 +768,7 @@ const hostLayer = (
       }),
     ),
     Layer.provideMerge(conversation),
+    Layer.provideMerge(SessionScopeRegistry.layer),
     Layer.provide(processesLayer(rows)),
     Layer.provide(sessionsLayer),
   );
@@ -3083,10 +3084,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         );
         expect(first?.delta).toBe("live");
         yield* host.detach(processId);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(hostLayer(world.layer).pipe(Layer.provideMerge(SessionScopeRegistry.layer))),
-      );
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
     },
   );
 
@@ -4613,10 +4611,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           parts.join(""),
         );
         yield* host.detach(processId);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(hostLayer(world.layer).pipe(Layer.provideMerge(SessionScopeRegistry.layer))),
-      );
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
     },
   );
 

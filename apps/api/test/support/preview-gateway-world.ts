@@ -49,14 +49,11 @@ import {
 import { ConnectionRegistry, makeConnectionRegistry } from "../../src/connections.ts";
 import {
   PREVIEW_GATEWAY_DEFAULTS,
+  PreviewGatewayOptions,
   type PreviewGatewaySettings,
 } from "../../src/preview-gateway-settings.ts";
-import { makePreviewGatewayLayer } from "../../src/preview-gateway.ts";
-import {
-  makePreviewIdentityLayer,
-  PREVIEW_TIMING,
-  PreviewConfig,
-} from "../../src/preview-identity.ts";
+import { PreviewGatewayLive } from "../../src/preview-gateway.ts";
+import { PreviewIdentityLive, PreviewConfig } from "../../src/preview-identity.ts";
 import {
   grantCookieOf,
   previewOriginOf,
@@ -455,7 +452,7 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
     const pubsub = yield* PubSub.unbounded<BusSignal>();
     const bus = Layer.succeed(EventBus, { subscribe: PubSub.subscribe(pubsub) });
     const config = Layer.succeed(PreviewConfig, { appUrl: "https://mend.test", routing });
-    const identity = makePreviewIdentityLayer(PREVIEW_TIMING).pipe(
+    const identity = PreviewIdentityLive.pipe(
       Layer.provide(
         Layer.mergeAll(
           config,
@@ -480,9 +477,10 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
       ...options.settings,
     };
     yield* Layer.build(
-      makePreviewGatewayLayer(settings).pipe(
+      PreviewGatewayLive.pipe(
         Layer.provide(
           Layer.mergeAll(
+            Layer.succeed(PreviewGatewayOptions, settings),
             identity,
             config,
             options.targets ?? targetsLayer,

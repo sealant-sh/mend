@@ -205,7 +205,7 @@ import {
   CaptureRuntimeOff,
   CaptureUploadPolicyDefault,
   DotfilesCloner,
-  makeDotfilesClonerLayer,
+  DotfilesClonerLive,
   HARNESS_HOME_MOUNT_PATH,
   HARNESS_STATE,
   harvestHarnessStateScript,
@@ -261,7 +261,18 @@ import type {
   ApplyNetworkPolicyOptions,
   RevokeAccessOptions,
 } from "@sealant/sdk";
-import { Clock, Duration, Effect, Fiber, Layer, Logger, Stream, type Scope } from "effect";
+import {
+  Clock,
+  type Config,
+  ConfigProvider,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Stream,
+  type Scope,
+} from "effect";
 
 import {
   AccessPolicies,
@@ -1573,8 +1584,17 @@ export const dotfilesClonerLayer = (
     /** Every account the cloner asked about, and what it asked. */
     readonly asked?: Array<string>;
   } = {},
-): Layer.Layer<DotfilesCloner> =>
-  makeDotfilesClonerLayer(options.tenancy ?? "single").pipe(
+): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
+  DotfilesClonerLive.pipe(
+    // The tenancy is `MEND_TENANCY`, as the server reads it.
+    Layer.provide(
+      ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ MEND_TENANCY: options.tenancy ?? "single" }),
+        {
+          asPrimary: true,
+        },
+      ),
+    ),
     Layer.provide(
       Layer.mergeAll(
         mendKeysStubLayer,
@@ -4155,7 +4175,7 @@ interface EngineOptions {
   readonly organizationRuntimes?: Map<string, SessionRuntime>;
   readonly deploymentMode?: "local" | "kubernetes";
   /** The worktree's resources (ADR 0019); none run unless a test provides a runtime. */
-  readonly resourceRuntime?: Layer.Layer<ResourceRuntime>;
+  readonly resourceRuntime?: Layer.Layer<ResourceRuntime, Config.ConfigError>;
   readonly resourceStatus?: Layer.Layer<ResourceStatusReads>;
   /** Observe real channel waits without replacing registration or timeout behavior. */
   readonly wrapCaptureChannel?: (inner: CaptureChannel["Service"]) => CaptureChannel["Service"];
@@ -4190,7 +4210,7 @@ interface EngineOptions {
   readonly gitHooksLayer?: Layer.Layer<WorkspaceGitHooks>;
   readonly dotfilesStoreLayer?: Layer.Layer<DotfilesStore>;
   /** Whose git access a dotfiles clone uses; the operator's host setup unless a test says. */
-  readonly dotfilesClonerLayer?: Layer.Layer<DotfilesCloner>;
+  readonly dotfilesClonerLayer?: Layer.Layer<DotfilesCloner, Config.ConfigError>;
   readonly workspaceImage?: typeof defaultSettings.workspaceImage;
   readonly environment?: () => {
     readonly revision: number;

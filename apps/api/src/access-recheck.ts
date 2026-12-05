@@ -7,6 +7,7 @@ import { quietWhenIdle } from "@mend/telemetry";
 import {
   Array as Arr,
   Cause,
+  Config,
   Deferred,
   Duration,
   Effect,
@@ -49,6 +50,26 @@ export interface RecheckTiming {
   /** How long a stopped connection's work may take to end before it is left behind. */
   readonly closeGrace: Duration.Input;
 }
+
+/**
+ * A recheck's timing from `<prefix>_SWEEP_EVERY`, `<prefix>_PASS_DEADLINE` and
+ * `<prefix>_CLOSE_GRACE`, each `defaults`' value when unset. Tests shorten them.
+ */
+export const recheckTimingConfig = (
+  prefix: string,
+  defaults: RecheckTiming,
+): Config.Config<RecheckTiming> =>
+  Config.all({
+    sweepEvery: Config.Duration(`${prefix}_SWEEP_EVERY`).pipe(
+      Config.withDefault(defaults.sweepEvery),
+    ),
+    passDeadline: Config.Duration(`${prefix}_PASS_DEADLINE`).pipe(
+      Config.withDefault(defaults.passDeadline),
+    ),
+    closeGrace: Config.Duration(`${prefix}_CLOSE_GRACE`).pipe(
+      Config.withDefault(defaults.closeGrace),
+    ),
+  });
 
 export interface RecheckOptions<A extends Admission, Refusal> {
   /** Names the policy in its logs. */

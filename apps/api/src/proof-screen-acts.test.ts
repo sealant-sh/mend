@@ -28,7 +28,8 @@ import {
   ScreenHost,
   Screens,
   ScreensLive,
-  screenWorkersLayer,
+  ScreenWorkerModule,
+  ScreenWorkersLive,
   SessionEngine,
 } from "@mend/sessions";
 import {
@@ -127,7 +128,13 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
         }),
       ),
       Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(screenWorld)))),
-      Layer.provide(screenWorkersLayer(new URL("./screen-worker.ts", import.meta.url))),
+      Layer.provide(
+        ScreenWorkersLive.pipe(
+          Layer.provide(
+            Layer.succeed(ScreenWorkerModule, new URL("./screen-worker.ts", import.meta.url)),
+          ),
+        ),
+      ),
       Layer.provide(blobs),
       Layer.provideMerge(storedScreens),
     );

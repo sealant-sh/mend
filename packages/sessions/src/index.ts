@@ -114,7 +114,7 @@ export {
   type WatchEnd,
   type Watcher,
 } from "./screen/viewer.ts";
-export { screenWorkersLayer } from "./screen/screen-workers.ts";
+export { ScreenWorkerModule, ScreenWorkersLive } from "./screen/screen-workers.ts";
 export * from "./forward-node.ts";
 export * from "./service-host.ts";
 export * from "./service-launch.ts";

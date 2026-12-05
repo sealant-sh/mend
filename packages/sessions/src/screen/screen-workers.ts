@@ -24,6 +24,14 @@ type Reply<Tag extends WorkerReply["_tag"]> = Extract<WorkerReply, { readonly _t
 
 /** `screen-worker.ts` beside this module, as tests and `node` running the source load it. */
 export const SCREEN_WORKER = new URL("./screen-worker.ts", import.meta.url);
+/**
+ * The module each screen thread runs: this package's own, unless the process ships its own build
+ * of it (the API's bundle does) and says so with `Layer.succeed`.
+ */
+export const ScreenWorkerModule: Context.Reference<URL> = Context.Reference<URL>(
+  "@mend/sessions/screen/ScreenWorkerModule",
+  { defaultValue: () => SCREEN_WORKER },
+);
 /** At most this many decodes, and as many encodes, run at once across every hand. */
 export const SCREEN_WORKERS_AT_ONCE = Math.max(1, Math.min(4, os.availableParallelism() - 1));
 export const DECODE_DEADLINE = Duration.seconds(2);
@@ -147,44 +155,44 @@ const threadOf = (url: URL): Thread => {
   };
 };
 
-export const screenWorkersLayer = (url: URL): Layer.Layer<ScreenWorkers> =>
-  Layer.effect(
-    ScreenWorkers,
-    Effect.gen(function* () {
-      const decodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
-      const encodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
-      const idle: Array<Thread> = [];
-      yield* Effect.addFinalizer(() => Effect.forEach(idle.splice(0), (thread) => thread.stop));
-      return {
-        decoder: Effect.acquireRelease(
-          Effect.sync(() => threadOf(url)),
-          (thread) => thread.stop,
-        ).pipe(
-          Effect.map((thread) => ({
-            decode: (bytes) =>
-              decodes.withPermit(
-                thread
-                  .ask({ _tag: "Decode", bytes: new Uint8Array(bytes) }, "Decoded", DECODE_DEADLINE)
-                  .pipe(Effect.map((reply) => reply.read)),
+export const ScreenWorkersLive: Layer.Layer<ScreenWorkers> = Layer.effect(
+  ScreenWorkers,
+  Effect.gen(function* () {
+    const url = yield* ScreenWorkerModule;
+    const decodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
+    const encodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
+    const idle: Array<Thread> = [];
+    yield* Effect.addFinalizer(() => Effect.forEach(idle.splice(0), (thread) => thread.stop));
+    return {
+      decoder: Effect.acquireRelease(
+        Effect.sync(() => threadOf(url)),
+        (thread) => thread.stop,
+      ).pipe(
+        Effect.map((thread) => ({
+          decode: (bytes) =>
+            decodes.withPermit(
+              thread
+                .ask({ _tag: "Decode", bytes: new Uint8Array(bytes) }, "Decoded", DECODE_DEADLINE)
+                .pipe(Effect.map((reply) => reply.read)),
+            ),
+          copy: thread
+            .ask({ _tag: "Copy" }, "Pixels", DECODE_DEADLINE)
+            .pipe(Effect.map((reply) => reply.pixels)),
+          stopped: thread.stopped,
+        })),
+      ),
+      encodePng: (pixels) =>
+        encodes.withPermit(
+          Effect.suspend(() => {
+            const thread = idle.pop() ?? threadOf(url);
+            return thread.ask({ _tag: "Encode", bytes: pixels }, "Png", ENCODE_DEADLINE).pipe(
+              Effect.onExit((exit) =>
+                Exit.isSuccess(exit) ? Effect.sync(() => idle.push(thread)) : thread.stop,
               ),
-            copy: thread
-              .ask({ _tag: "Copy" }, "Pixels", DECODE_DEADLINE)
-              .pipe(Effect.map((reply) => reply.pixels)),
-            stopped: thread.stopped,
-          })),
+              Effect.map((reply) => reply.png),
+            );
+          }),
         ),
-        encodePng: (pixels) =>
-          encodes.withPermit(
-            Effect.suspend(() => {
-              const thread = idle.pop() ?? threadOf(url);
-              return thread.ask({ _tag: "Encode", bytes: pixels }, "Png", ENCODE_DEADLINE).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isSuccess(exit) ? Effect.sync(() => idle.push(thread)) : thread.stop,
-                ),
-                Effect.map((reply) => reply.png),
-              );
-            }),
-          ),
-      };
-    }),
-  );
+    };
+  }),
+);

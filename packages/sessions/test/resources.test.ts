@@ -53,7 +53,7 @@ import {
   type ScopeInstance,
   type ScopeInstanceSpec,
 } from "@mend/sealant";
-import { Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
@@ -66,7 +66,7 @@ import {
 import { ResourceImageResolver } from "../src/resources/image-resolver.ts";
 import { ResourceRemoval, ResourceRemovalLive } from "../src/resources/removal.ts";
 import { Resources, ResourcesChannelLive, ResourcesLive } from "../src/resources/resources.ts";
-import { ResourceRuntime, resourceRuntimeLayer } from "../src/resources/runtime.ts";
+import { ResourceRuntime, ResourceRuntimeLive } from "../src/resources/runtime.ts";
 import {
   WorktreeServiceRestartsLive,
   WorktreeServiceRestarts,
@@ -268,7 +268,13 @@ const tableReads = ResourceTableReadsLive.pipe(
     ),
   ),
 );
-const runtimeLayer = resourceRuntimeLayer(Duration.millis(300)).pipe(
+const runtimeLayer = ResourceRuntimeLive.pipe(
+  Layer.provide(
+    ConfigProvider.layerAdd(
+      ConfigProvider.fromUnknown({ MEND_RESOURCE_PREPARE_BOUND: "300 millis" }),
+      { asPrimary: true },
+    ),
+  ),
   Layer.provideMerge(Layer.mergeAll(repos, reads, tableReads, images, scopes)),
 );
 /** The loads the repo answers as each target's latest. */

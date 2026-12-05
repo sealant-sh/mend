@@ -15,9 +15,9 @@ import {
   resourceSpecDigest,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ScopeInstance } from "@mend/sealant";
-import { Duration, Effect, Layer } from "effect";
+import { ConfigProvider, Effect, Layer } from "effect";
 
-import { resourceRuntimeLayer } from "../../src/resources/runtime.ts";
+import { ResourceRuntimeLive } from "../../src/resources/runtime.ts";
 import { ResourceTableReads } from "../../src/resources/worktree-tables.ts";
 
 /** Real resource preparation over a scope client that holds a person's stop against use. */
@@ -65,7 +65,13 @@ export const resourcePreviewFixture = () => {
     lastReachedAt: null,
     volumes: [],
   });
-  const layer = resourceRuntimeLayer(Duration.seconds(1)).pipe(
+  const layer = ResourceRuntimeLive.pipe(
+    Layer.provide(
+      ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ MEND_RESOURCE_PREPARE_BOUND: "1 second" }),
+        { asPrimary: true },
+      ),
+    ),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ResourceArchivesRepo, { rememberVolumes: () => Effect.void }),

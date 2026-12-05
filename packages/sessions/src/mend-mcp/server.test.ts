@@ -17,7 +17,7 @@ import { type SessionChannelRegistry, SessionChannelRegistryLive } from "../sess
 import { asCaller, MEND_MCP_PATH } from "./caller.ts";
 import { EXECUTOR_TOOLS_OFF_MESSAGE } from "./executor-tools.ts";
 import { ProofCaptures } from "./proof-captures.ts";
-import { MendMcp, mendMcpLayer } from "./server.ts";
+import { MendMcp, mendMcpServing } from "./server.ts";
 import { SessionPages } from "./session-pages.ts";
 import { MEND_TOOLKITS } from "./toolkits.ts";
 
@@ -45,7 +45,7 @@ const GreetToolkitLive = McpServer.toolkit(GreetToolkit).pipe(
   ),
 );
 
-const extended = mendMcpLayer(Layer.mergeAll(MEND_TOOLKITS, GreetToolkitLive));
+const extended = mendMcpServing(Layer.mergeAll(MEND_TOOLKITS, GreetToolkitLive));
 
 const post = (message: unknown, headers: Record<string, string> = {}) =>
   new Request(`http://mend.session${MEND_MCP_PATH}`, {
@@ -186,7 +186,7 @@ describe("Mend's MCP server", () => {
     const [refused, served] = await Effect.runPromise(
       Effect.all([call("s-restricted"), call("s-allowed")]).pipe(
         Effect.provide(
-          mendMcpLayer(MEND_TOOLKITS).pipe(
+          mendMcpServing(MEND_TOOLKITS).pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
             Layer.provide(
               Layer.mock(OrganizationExecutor)({

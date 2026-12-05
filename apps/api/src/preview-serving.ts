@@ -12,13 +12,14 @@ import type {
   SessionEngine,
   WorkspaceCaller,
 } from "@mend/sessions";
-import { Layer } from "effect";
+import { type Config, Layer } from "effect";
 
 import type { ProjectAccess } from "./access.ts";
 import type { Budgets } from "./budgets.ts";
 import type { ConnectionRegistry } from "./connections.ts";
 import type { PreviewSetup } from "./preview-config.ts";
-import { makePreviewGatewayLayer, type PreviewListenFailed } from "./preview-gateway.ts";
+import { PreviewGatewayOptions } from "./preview-gateway-settings.ts";
+import { PreviewGatewayLive, type PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewConfig, type PreviewIdentity } from "./preview-identity.ts";
 import { PreviewTargetsLive } from "./preview-targets.ts";
 
@@ -43,8 +44,15 @@ const gatewayOf = (
 ): Layer.Layer<never, PreviewListenFailed, GatewayNeeds> =>
   setup._tag === "Off"
     ? Layer.empty
-    : makePreviewGatewayLayer({ ...setup.gateway, trustedProxies, frameAncestors }).pipe(
+    : PreviewGatewayLive.pipe(
         Layer.provide(PreviewTargetsLive),
+        Layer.provide(
+          Layer.succeed(PreviewGatewayOptions, {
+            ...setup.gateway,
+            trustedProxies,
+            frameAncestors,
+          }),
+        ),
       );
 
 export const previewConfigOf = (appUrl: string, setup: PreviewSetup): PreviewConfig["Service"] => ({
@@ -68,7 +76,7 @@ export const servePreviews = <E, R>(
     readonly frameAncestors: string;
     readonly identity: Layer.Layer<
       PreviewIdentity,
-      never,
+      Config.ConfigError,
       | PreviewConfig
       | PreviewGrantsRepo
       | PreviewsRepo
@@ -82,11 +90,7 @@ export const servePreviews = <E, R>(
     router,
     gatewayOf(options.setup, options.trustedProxies, options.frameAncestors),
   ).pipe(
-    Layer.provide(
-      options.identity.pipe(
-        Layer.provideMerge(
-          Layer.succeed(PreviewConfig, previewConfigOf(options.appUrl, options.setup)),
-        ),
-      ),
-    ),
+    // The identity serves both halves, and the preview config serves the identity and both halves.
+    Layer.provide(options.identity),
+    Layer.provide(Layer.succeed(PreviewConfig, previewConfigOf(options.appUrl, options.setup))),
   );

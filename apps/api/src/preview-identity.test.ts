@@ -33,7 +33,7 @@ import {
 import { makeProject } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import {
-  makePreviewIdentityLayer,
+  PreviewIdentityLive,
   PREVIEW_TIMING,
   PreviewConfig,
   PreviewIdentity,
@@ -324,7 +324,7 @@ const identityIn = (world: World, routing: () => PreviewRouting = () => ROUTING)
   Effect.gen(function* () {
     const pubsub = yield* PubSub.unbounded<BusSignal>();
     const context = yield* Layer.build(
-      makePreviewIdentityLayer(PREVIEW_TIMING).pipe(
+      PreviewIdentityLive.pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(PreviewConfig, {

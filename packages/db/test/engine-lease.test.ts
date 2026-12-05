@@ -1,13 +1,23 @@
 import { PgClient } from "@effect/sql-pg";
-import { Deferred, Duration, Effect, Exit, Fiber, Layer, Redacted, Scope } from "effect";
+import {
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Redacted,
+  Scope,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ENGINE_LEASE_KEY,
   EngineLease,
+  EngineLeaseLost,
   type EngineLeaseLostError,
-  engineLeaseLayer,
 } from "../src/engine-lease.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -33,7 +43,18 @@ const buildLease = (
   heartbeat: Duration.Duration = Duration.millis(100),
 ) =>
   Layer.buildWithScope(
-    engineLeaseLayer({ heartbeat, onLost }).pipe(Layer.provide(serverPool())),
+    EngineLease.layer.pipe(
+      Layer.provide(serverPool()),
+      Layer.provide(Layer.succeed(EngineLeaseLost, { onLost })),
+      Layer.provide(
+        ConfigProvider.layerAdd(
+          ConfigProvider.fromUnknown({
+            MEND_ENGINE_LEASE_HEARTBEAT: `${Duration.toMillis(heartbeat)} millis`,
+          }),
+          { asPrimary: true },
+        ),
+      ),
+    ),
     scope,
   ).pipe(Effect.exit);
 

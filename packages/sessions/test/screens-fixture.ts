@@ -23,7 +23,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll } from "vitest";
 
 import { ForwardAdapterLive } from "../src/forward.ts";
-import { SCREEN_WORKER, screenWorkersLayer } from "../src/screen/screen-workers.ts";
+import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import {
   type ScreenCallAnswer,
   type ScreenCaller,
@@ -118,7 +118,7 @@ const screensLayer = ScreensLive.pipe(
   Layer.provide(screenHostLayer(world)),
   Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
   Layer.provide(BlobStoreFsLive(blobRoot)),
-  Layer.provide(screenWorkersLayer(SCREEN_WORKER)),
+  Layer.provide(ScreenWorkersLive),
   Layer.provideMerge(reposLayer),
 );
 

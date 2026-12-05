@@ -261,7 +261,8 @@ export default async ({ page, web, capture, note }) => {
           result: {
             data: superjson(
               {
-                url: `${web}/__fixture-page.html`,
+                // The page-view path, the one address the app's frame-src lets a page frame load.
+                url: `${web}/api/page-view?fixture=refund-retries`,
                 expiresAt: new Date(Date.now() + 600_000).toISOString(),
               },
               ["expiresAt"],
@@ -320,10 +321,10 @@ export default async ({ page, web, capture, note }) => {
   // Starting (image-build-state) and starting failed (Doop 6m1iuNFm9-).
   await fixture("starting", `/sessions/${ids["session-starting"]}`, async () => {
     await visible(
-      page.getByText("Getting the session ready · building the workspace image · step 3/12"),
+      page.getByText("Getting the session ready · building the workspace image, step 3 of 12"),
     ).waitFor();
   });
-  note("fixture starting: Getting the session ready · building the workspace image · step 3/12");
+  note("fixture starting: Getting the session ready · building the workspace image, step 3 of 12");
   await fixture("start-failed", `/sessions/${ids["session-start-failed"]}`, async () => {
     await visible(page.getByText("The session couldn't start.")).waitFor();
   });
@@ -331,8 +332,10 @@ export default async ({ page, web, capture, note }) => {
 
   // A page the agent published, and its Executor calls. The page is a fixture document that does what
   // t3code's bootstrap does: it takes the host's theme from its address and reports its height.
-  await page.route("**/__fixture-page.html", (route) =>
-    route.fulfill({ contentType: "text/html", body: FIXTURE_PAGE }),
+  await page.route(
+    (url) =>
+      url.pathname === "/api/page-view" && url.searchParams.get("fixture") === "refund-retries",
+    (route) => route.fulfill({ contentType: "text/html", body: FIXTURE_PAGE }),
   );
   await fixture("published", `/sessions/${ids["session-record"]}`, async () => {
     await visible(page.getByRole("region", { name: "Executor calls" })).waitFor();

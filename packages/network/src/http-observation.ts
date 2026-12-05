@@ -408,6 +408,8 @@ export const observedWebHandler = <
   appLayer: Layer.Layer<A, E, R>,
 ) =>
   HttpRouter.toWebHandler(
+    // Merged, not hidden: a web handler runs each request in its layer's own context, and the
+    // request's tracer setting and redacted names must be in it.
     Layer.provide(appLayer, reportsMatchedRoute).pipe(Layer.provideMerge(observationDefaults)),
     { disableLogger: true, middleware: observeRequests },
   );

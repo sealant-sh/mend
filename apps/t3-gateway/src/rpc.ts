@@ -91,6 +91,7 @@ import {
   type PersonLogins,
 } from "./server-config.ts";
 import type { WorkspaceSkills } from "./skills.ts";
+import { SocketBearer } from "./socket-bearer.ts";
 import type { BearerSession, GatewayStateError } from "./state.ts";
 import { makeVcsHandlers } from "./vcs.ts";
 import { createStandaloneWorktree } from "./worktree-launch.ts";
@@ -1560,25 +1561,25 @@ const gatewayRpcHandlers = (
 
 export type GatewayRpcHandlers = ReturnType<typeof gatewayRpcHandlers>;
 
-/** One socket's handlers, for the person its ticket was issued to. */
-export const gatewayRpcHandlersLayer = (
-  session: BearerSession,
-  hub: PersonHub,
-  clientAppVersion: string | undefined,
-): Layer.Layer<Rpc.ToHandler<WsRpc>, never, GatewayEnvironment | AssetUrls | AttachmentUploads> =>
-  WsRpcGroup.toLayer(
-    Effect.gen(function* () {
-      const environment = yield* GatewayEnvironment;
-      const assetUrls = yield* AssetUrls;
-      const attachmentUploads = yield* AttachmentUploads;
-      return yield* makeGatewayRpcHandlers({
-        environment,
-        assetUrls,
-        attachmentUploads,
-        session,
-        hub,
-        clientAppVersion,
-        vcsNudges: yield* PubSub.unbounded<string>(),
-      });
-    }),
-  );
+/** One socket's handlers, for the person its ticket was issued to (`SocketBearer`). */
+export const GatewayRpcHandlers: Layer.Layer<
+  Rpc.ToHandler<WsRpc>,
+  never,
+  GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
+> = WsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const { session, hub, clientAppVersion } = yield* SocketBearer;
+    const environment = yield* GatewayEnvironment;
+    const assetUrls = yield* AssetUrls;
+    const attachmentUploads = yield* AttachmentUploads;
+    return yield* makeGatewayRpcHandlers({
+      environment,
+      assetUrls,
+      attachmentUploads,
+      session,
+      hub,
+      clientAppVersion,
+      vcsNudges: yield* PubSub.unbounded<string>(),
+    });
+  }),
+);

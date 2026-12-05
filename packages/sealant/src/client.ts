@@ -2677,16 +2677,19 @@ export const toWorkspaceRuntimes = (report: SdkWorkspaceRuntimes): WorkspaceRunt
     runtimes: report.runtimes.map((support) => new RuntimeSupport(support)),
   });
 
-/** Both live layers over the process environment, for the application composition root. */
+/**
+ * Both live layers over the process environment, for the application composition root: callers
+ * yield either. The principal's client is given the same `SealantClientsLive` const, so both are
+ * one instance.
+ */
 export const SealantLiveFromEnv: Layer.Layer<
   PrincipalSealantClient | SealantClients,
   Config.ConfigError,
   SealantIdentityStore
-> = SealantClientLive.pipe(
-  Layer.provideMerge(SealantClientsLive),
-  Layer.provide(SealantSdkLayer),
-  Layer.provide(SealantEnv.layer),
-);
+> = Layer.mergeAll(
+  SealantClientsLive,
+  SealantClientLive.pipe(Layer.provide(SealantClientsLive)),
+).pipe(Layer.provide(SealantSdkLayer), Layer.provide(SealantEnv.layer));
 
 /**
  * The facade's `true` means the chosen default, which sealant resolves the name `default` to; the

@@ -36,7 +36,7 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { ProtocolHost, ProtocolHostLive } from "../src/protocol-host.ts";
+import { ProtocolHost } from "../src/protocol-host.ts";
 import type { RollbackFileAuthority } from "../src/rollback-files.ts";
 import {
   continueSessionRollback,
@@ -69,7 +69,7 @@ const repos = Layer.mergeAll(
   SessionsRepoLive,
   AgentConversationRepoLive,
 );
-const layer = Layer.mergeAll(repos, ProtocolHostLive.pipe(Layer.provide(repos))).pipe(
+const layer = Layer.mergeAll(repos, ProtocolHost.layer.pipe(Layer.provide(repos))).pipe(
   Layer.provideMerge(infrastructure),
 );
 const run = <A, E>(

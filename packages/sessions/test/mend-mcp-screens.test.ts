@@ -28,7 +28,7 @@ import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
 import { MendMcpLive } from "../src/mend-mcp/server.ts";
 import { SessionPages } from "../src/mend-mcp/session-pages.ts";
-import { SCREEN_WORKER, screenWorkersLayer } from "../src/screen/screen-workers.ts";
+import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import { Screens, ScreensLive } from "../src/screen/screens.ts";
 import {
   SessionChannelNetworkHost,
@@ -77,7 +77,7 @@ const screens = ScreensLive.pipe(
   Layer.provide(screenHostLayer(world)),
   Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
   Layer.provide(BlobStoreFsLive(path.join(scratch, "blobs"))),
-  Layer.provide(screenWorkersLayer(SCREEN_WORKER)),
+  Layer.provide(ScreenWorkersLive),
 );
 /** The process that serves HTTP: one `Screens`, and Mend's MCP server asking it. */
 const appLayer = Layer.mergeAll(

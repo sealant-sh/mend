@@ -265,14 +265,22 @@ type RuntimeNeeds =
   | SessionsRepo
   | ResourceScopes;
 
-/** The runtime, waiting `waitFor` for a launch's resources before it opens without them. */
-export const resourceRuntimeLayer = (
-  waitFor: Duration.Duration,
-  idleStopAfterSeconds = RESOURCE_IDLE_STOP_SECONDS,
-): Layer.Layer<ResourceRuntime, never, RuntimeNeeds> =>
+/**
+ * The runtime. A launch waits `MEND_RESOURCE_PREPARE_BOUND` (`PREPARE_BOUND` unset) for its
+ * resources before it opens without them, and the operator's idle bound,
+ * `MEND_RESOURCE_IDLE_STOP_SECONDS`, stops an instance that long unused; it keeps its data.
+ */
+export const ResourceRuntimeLive: Layer.Layer<ResourceRuntime, Config.ConfigError, RuntimeNeeds> =
   Layer.effect(
     ResourceRuntime,
     Effect.gen(function* () {
+      const waitFor = yield* Config.Duration("MEND_RESOURCE_PREPARE_BOUND").pipe(
+        Config.withDefault(PREPARE_BOUND),
+      );
+      const idleStopAfterSeconds = yield* Config.schema(
+        Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }))),
+        "MEND_RESOURCE_IDLE_STOP_SECONDS",
+      ).pipe(Config.withDefault(RESOURCE_IDLE_STOP_SECONDS));
       const repo = yield* ResourcesRepo;
       const archives = yield* ResourceArchivesRepo;
       const environment = yield* ProjectEnvironmentRepo;
@@ -809,17 +817,5 @@ export const resourceRuntimeLayer = (
         bindsAny,
         relink,
       };
-    }),
-  );
-
-/** The operator's idle bound, in seconds; instances keep their data when it elapses. */
-export const ResourceRuntimeLive: Layer.Layer<ResourceRuntime, Config.ConfigError, RuntimeNeeds> =
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const seconds = yield* Config.schema(
-        Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }))),
-        "MEND_RESOURCE_IDLE_STOP_SECONDS",
-      ).pipe(Config.withDefault(RESOURCE_IDLE_STOP_SECONDS));
-      return resourceRuntimeLayer(PREPARE_BOUND, seconds);
     }),
   );
