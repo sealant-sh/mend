@@ -8,9 +8,9 @@ import {
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
   type McpServersRepo,
-  type HarnessLayoutsRepo,
   type SessionsRepo,
   type OrganizationSettingsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -354,7 +354,6 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     | ResourceStatusReads
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | SecretCipher
     | McpServersRepo
     | (
@@ -365,6 +364,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
         | CaptureRuntime
         | NetworkConfig
       )
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

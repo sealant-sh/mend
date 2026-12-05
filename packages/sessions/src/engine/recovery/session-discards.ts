@@ -35,14 +35,16 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
-  type OrganizationsRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -414,7 +416,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -459,6 +460,10 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

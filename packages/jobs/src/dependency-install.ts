@@ -1,4 +1,4 @@
-import { OrganizationMembersRepo, OrganizationsRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
+import { OrganizationMembersRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
 import { ProjectId, type SessionId, type WorktreeId } from "@mend/domain";
 import {
   CaptureRuntime,

@@ -28,6 +28,21 @@ import {
 import { isUniqueViolation, uniqueViolationConstraint } from "../unique-violation.ts";
 import { toProject } from "./internal.ts";
 
+/** Null for a listed row: the queries below read removed rows only. */
+const retained = (row: typeof projects.$inferSelect): RetainedProject | null => {
+  if (row.removedAt === null) return null;
+  return {
+    project: toProject(row),
+    removedAt: row.removedAt,
+    removedByUserId: row.removedByUserId,
+    state: row.removalLegacy
+      ? "recovery-required"
+      : row.removalPhase === "deleting"
+        ? "purging"
+        : "removed",
+  };
+};
+
 /** The projects adopted into the instance: created, found, listed, renamed, shared or handed over, and the removed ones still retained. */
 export interface ProjectsRepoShape {
   readonly create: (project: NewProject) => Effect.Effect<Project, ProjectNameTakenError>;
@@ -82,20 +97,6 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
     Effect.gen(function* () {
       const db = yield* MendDB;
       const sql = yield* PgClient.PgClient;
-      /** Null for a listed row: the queries below read removed rows only. */
-      const retained = (row: typeof projects.$inferSelect): RetainedProject | null => {
-        if (row.removedAt === null) return null;
-        return {
-          project: toProject(row),
-          removedAt: row.removedAt,
-          removedByUserId: row.removedByUserId,
-          state: row.removalLegacy
-            ? "recovery-required"
-            : row.removalPhase === "deleting"
-              ? "purging"
-              : "removed",
-        };
-      };
       const removedById = Effect.fnUntraced(function* (id: ProjectId) {
         const [row] = yield* db
           .select()

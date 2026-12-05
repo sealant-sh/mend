@@ -46,6 +46,9 @@ import {
   type EventPublisher,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import { type SessionProcessId, type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -303,7 +306,6 @@ export class ServiceDependencies extends Context.Service<
     | ServiceHost
     | ServiceObservationsRepo
     | SealantClient
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -368,6 +370,10 @@ export class ServiceDependencies extends Context.Service<
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

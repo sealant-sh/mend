@@ -16,7 +16,6 @@ import type {
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -36,6 +35,9 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -47,7 +49,7 @@ import {
   SetupRunsRepo,
   SessionChannelTokensRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -637,7 +639,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -678,6 +679,10 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

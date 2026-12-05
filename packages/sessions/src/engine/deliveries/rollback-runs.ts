@@ -6,7 +6,7 @@ import {
   SessionProcessesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   ServicesRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -50,6 +50,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -362,7 +365,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProjectsRepo
     | CheckpointsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -379,6 +381,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | WorkspaceWakes
     | ChangeCheckpoints
     | RollbackNatives
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -392,7 +395,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -848,7 +851,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProjectsRepo
     | CheckpointsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -865,6 +867,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | WorkspaceWakes
     | ChangeCheckpoints
     | RollbackNatives
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackRuns,
@@ -877,7 +880,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProjectsRepo
     | CheckpointsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
     | DeploymentConfig
@@ -946,6 +948,10 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

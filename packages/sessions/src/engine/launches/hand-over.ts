@@ -4,7 +4,7 @@ import {
   SessionRunsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   AgentConversationRepo,
   OrganizationMembersRepo,
   type SessionNotFoundError,
@@ -47,6 +47,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationsRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -149,7 +152,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionRunsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -166,6 +168,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | LaunchHooksLink
     | ConversationHandOvers
     | OrganizationMembersRepo
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const conversations = yield* AgentConversationRepo;
@@ -178,7 +181,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -451,7 +454,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionRunsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -468,6 +470,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | LaunchHooksLink
     | ConversationHandOvers
     | OrganizationMembersRepo
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HandOvers,
@@ -476,7 +479,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionRunsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SealantClient
     | SessionChannelTokensRepo
@@ -547,6 +549,10 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

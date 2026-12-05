@@ -35,14 +35,16 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
   type SessionProcessesRepo,
   type ProjectsRepo,
-  type OrganizationsRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -381,7 +383,6 @@ export class CaptureStatusReads extends Context.Service<
     | SessionGitOpsRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -419,6 +420,10 @@ export class CaptureStatusReads extends Context.Service<
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -8,7 +8,6 @@ import {
   type UserGitAuthorRepo,
   type AgentMemoryRepo,
   type WorktreesRepo,
-  type OrganizationsRepo,
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
@@ -24,6 +23,9 @@ import {
   type DopplerRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import { type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -364,7 +366,6 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | ProjectsRepo
@@ -388,6 +389,10 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | DopplerRepo
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

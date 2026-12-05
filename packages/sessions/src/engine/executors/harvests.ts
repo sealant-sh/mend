@@ -5,6 +5,9 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -13,8 +16,7 @@ import {
   UserGitAuthorRepo,
   SessionProcessObservationsRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
-  type OrganizationsRepo,
+  type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -590,9 +592,12 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -30,7 +30,8 @@ import {
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
 import { CaptureStoreRepo, CaptureStoreRepoLive } from "../src/repos/capture-store.ts";
-import { HarnessLayoutsRepo, HarnessLayoutsRepoLive } from "../src/repos/harness-layouts.ts";
+import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
+import { SharedConversationsRepo } from "../src/repos/harness-layouts/shared-conversations.ts";
 import { HistoryWorkerContext } from "../src/repos/history-fence.ts";
 import { RemovalFencesRepo, RemovalFencesRepoLive } from "../src/repos/removal-fences.ts";
 import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
@@ -48,7 +49,7 @@ const layer = Layer.mergeAll(
   CaptureStoreRepoLive.pipe(Layer.provide(MendDBLive)),
   SessionHistoryRepoLive,
   RemovalFencesRepoLive,
-  HarnessLayoutsRepoLive,
+  HarnessLayoutReposLayer,
   AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
   SessionProcessReposLayer.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
@@ -58,7 +59,7 @@ const run = <A, E>(
     E,
     | SessionHistoryRepo
     | CaptureStoreRepo
-    | HarnessLayoutsRepo
+    | SharedConversationsRepo
     | RemovalFencesRepo
     | AgentConversationRepo
     | SessionProcessesRepo
@@ -779,7 +780,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     if (claimed === null) throw new Error("Missing worker");
     const take = (token: string) =>
       run(
-        Effect.flatMap(HarnessLayoutsRepo, (repo) =>
+        Effect.flatMap(SharedConversationsRepo, (repo) =>
           repo.takeConversation(session, "candidate-launch"),
         ).pipe(
           Effect.provideService(HistoryWorkerContext, {
@@ -796,7 +797,9 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   it("refuses a new native launch while rollback holds the worktree", async () => {
     await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
     const answer = await run(
-      Effect.flatMap(HarnessLayoutsRepo, (repo) => repo.takeConversation(session, "late-launch")),
+      Effect.flatMap(SharedConversationsRepo, (repo) =>
+        repo.takeConversation(session, "late-launch"),
+      ),
     );
     expect(answer.taken).toBe(false);
     const rows = await run(

@@ -2,7 +2,9 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   SessionProcessObservationsRepo,
-  OrganizationsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -80,9 +82,9 @@ export class PreReleaseMigration extends Context.Service<
     | WorktreesRepo
     | ProjectsRepo
     | CapturedHomes
-    | HarnessLayoutsRepo
     | AgentMemoryReads
     | OrganizationMembersRepo
+    | HarnessLayoutsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
@@ -390,9 +392,9 @@ export class PreReleaseMigration extends Context.Service<
     | WorktreesRepo
     | ProjectsRepo
     | CapturedHomes
-    | HarnessLayoutsRepo
     | AgentMemoryReads
     | OrganizationMembersRepo
+    | HarnessLayoutsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
@@ -417,10 +419,13 @@ export class PreReleaseMigration extends Context.Service<
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

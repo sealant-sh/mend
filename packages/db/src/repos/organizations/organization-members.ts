@@ -32,6 +32,16 @@ import {
   toOrganization,
 } from "./internal.ts";
 
+const toMembership = (row: {
+  readonly organization: typeof organizations.$inferSelect;
+  readonly role: OrganizationRole;
+  readonly joinedAt: Date;
+}): OrganizationMembership => ({
+  organization: toOrganization(row.organization),
+  role: row.role,
+  joinedAt: row.joinedAt,
+});
+
 /** Who belongs to which organization, with what role, and which organization each account has active. */
 export interface OrganizationMembersRepoShape {
   readonly memberships: (userId: string) => Effect.Effect<ReadonlyArray<OrganizationMembership>>;
@@ -121,15 +131,6 @@ export class OrganizationMembersRepo extends Context.Service<
       role: organizationMembers.role,
       joinedAt: organizationMembers.createdAt,
     };
-    const toMembership = (row: {
-      readonly organization: typeof organizations.$inferSelect;
-      readonly role: OrganizationRole;
-      readonly joinedAt: Date;
-    }): OrganizationMembership => ({
-      organization: toOrganization(row.organization),
-      role: row.role,
-      joinedAt: row.joinedAt,
-    });
     const memberships = Effect.fnUntraced(function* (userId: string) {
       const rows = yield* db
         .select(membershipColumns)

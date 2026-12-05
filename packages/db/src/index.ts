@@ -91,6 +91,7 @@ export * from "./repos/preview-preparations.ts";
 export * from "./repos/preview-grants.ts";
 export * from "./repos/unique-violation.ts";
 export * from "./repos/harness-layouts.ts";
+export * from "./repos/harness-layouts/index.ts";
 export * from "./repos/session-git-ops.ts";
 export * from "./repos/session-processes.ts";
 export * from "./repos/session-processes/index.ts";

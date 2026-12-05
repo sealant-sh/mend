@@ -8,7 +8,7 @@ import {
   ReferencesRepo,
   SkillsRepo,
   BoatKeysRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   HotWorkspacesRepo,
   type SessionsRepo,
   type ProjectsRepo,
@@ -49,6 +49,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
@@ -218,7 +221,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
@@ -227,6 +229,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceFiles
     | PersonDotfiles
     | SocketApis
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const boatKeys = yield* BoatKeysRepo;
@@ -244,7 +247,7 @@ export class HotWorkspaceInputs extends Context.Service<
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
     const { newWorktreeRuntime, capture } = yield* SessionPrincipals;
     const { standbyLogins } = yield* LaunchRegistry;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -565,7 +568,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
@@ -574,6 +576,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceFiles
     | PersonDotfiles
     | SocketApis
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotWorkspaceInputs,
@@ -618,7 +621,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | EventPublisher
@@ -654,6 +656,10 @@ export class HotWorkspaceInputs extends Context.Service<
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -51,6 +51,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -575,7 +578,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | ServiceForwardsRepo
     | ServiceHost
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | SessionHistoryRepo
@@ -648,6 +650,10 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

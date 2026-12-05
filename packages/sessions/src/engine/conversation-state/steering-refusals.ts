@@ -42,11 +42,12 @@ import {
   type SessionRunsRepo,
   type SessionPagesRepo,
   type ServiceObservationsRepo,
-  type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type SessionProcessObservationsRepo,
-  type OrganizationsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -377,7 +378,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -398,6 +398,10 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | AgentBridge
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

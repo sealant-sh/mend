@@ -11,7 +11,7 @@ import {
   ProjectsRepo,
   HotWorkspacesRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   AgentConversationRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
@@ -53,6 +53,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -422,7 +425,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | RemovalFencesRepo
     | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | SessionWords
@@ -460,6 +462,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProcessWatch
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
@@ -496,7 +499,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { owned, capture } = yield* SessionPrincipals;
     const {
@@ -2519,7 +2522,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | RemovalFencesRepo
     | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | SessionWords
@@ -2557,6 +2559,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProcessWatch
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     FreshLaunches,
@@ -2577,7 +2580,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | RemovalFencesRepo
     | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
     | DeploymentConfig
@@ -2635,6 +2637,10 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

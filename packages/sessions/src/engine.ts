@@ -50,6 +50,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -218,6 +221,19 @@ export const SessionEngineLayer: Layer.Layer<
   | SessionProcessesRepo
   | OrganizationsRepo
   | PreviewControlsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | HarnessLayoutsRepo
+  | LinuxIdentitiesRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | SharedConversationsRepo
+  | ExecutorRetirementsRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
   | PreviewsRepo
   | ProjectsRepo
   | SessionProcessesRepo

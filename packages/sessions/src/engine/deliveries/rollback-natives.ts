@@ -4,7 +4,7 @@ import { type AgentStartOptions, nativeBootstrapArgv } from "@mend/agent-protoco
 import {
   SessionProcessesRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   type SessionsRepo,
   type SessionRunsRepo,
   type WorktreesRepo,
@@ -47,6 +47,9 @@ import {
   type ProjectServiceRecipesRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
@@ -132,7 +135,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ProtocolHost
     | SessionProcessesRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -140,6 +142,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | NativeHistories
     | ConversationStarts
     | PersonalMcpDelivery
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -149,7 +152,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
     const personPlatform = yield* PersonLayoutPlatform;
 
     const { layoutSteps, requireSharedLoginHolder, bindConversationProcess } =
@@ -432,7 +435,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ProtocolHost
     | SessionProcessesRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -440,6 +442,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | NativeHistories
     | ConversationStarts
     | PersonalMcpDelivery
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackNatives,
@@ -473,7 +476,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         | SecretCipher
         | MendKeys
         | AgentBridge
-        | HarnessLayoutsRepo
+        | LinuxIdentitiesRepo
         | PersonLayoutPlatform
         | SessionChannelTokensRepo
         | UserAgentLoginsRepo
@@ -512,6 +515,9 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
       )
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -35,6 +35,9 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationsRepo,
   PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   type ExecutorAccess,
@@ -44,7 +47,7 @@ import {
   OrganizationMembersRepo,
   AuditEventsRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -438,7 +441,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
@@ -492,6 +494,10 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

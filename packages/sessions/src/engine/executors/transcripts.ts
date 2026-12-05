@@ -5,7 +5,7 @@ import {
   type SessionNotFoundError,
   SessionsRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   ProjectsRepo,
   SessionPagesRepo,
 } from "@mend/db";
@@ -57,8 +57,8 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     | SealantClient
     | SessionProcessesRepo
     | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPagesRepo
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -68,7 +68,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
 
     const transcript = Effect.fnUntraced(function* (sessionId: SessionId) {
       const session = yield* sessions.byId(sessionId);
@@ -179,7 +179,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     | SealantClient
     | SessionProcessesRepo
     | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPagesRepo
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
 }

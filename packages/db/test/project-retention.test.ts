@@ -9,7 +9,8 @@ import { migrations } from "../src/migrations.ts";
 import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
 import { AuditEventsRepo, AuditEventsRepoLive } from "../src/repos/audit-events.ts";
 import { CaptureStoreRepo, CaptureStoreRepoLive } from "../src/repos/capture-store.ts";
-import { HarnessLayoutsRepo, HarnessLayoutsRepoLive } from "../src/repos/harness-layouts.ts";
+import { HarnessLayoutsRepo } from "../src/repos/harness-layouts/harness-layouts.ts";
+import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
 import { HotWorkspacesRepo, HotWorkspacesRepoLive } from "../src/repos/hot-workspaces.ts";
 import { ProjectLinksRepo, ProjectLinksRepoLive } from "../src/repos/project-links.ts";
 import {
@@ -54,7 +55,7 @@ const repos = Layer.mergeAll(
   UpgradeTicketsRepoLive,
   HotWorkspacesRepoLive,
   SessionsRepoLive,
-  HarnessLayoutsRepoLive,
+  HarnessLayoutReposLayer,
   ScreensRepoLive,
   ServicesRepoLive,
   SessionProcessReposLayer,

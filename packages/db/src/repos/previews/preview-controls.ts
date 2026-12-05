@@ -3,7 +3,6 @@ import {
   changePreviewControl,
   PreviewControl,
   type PreviewControlIntent,
-  type Service,
 } from "@mend/domain/workbench";
 import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { Context, DateTime, Effect, Layer } from "effect";

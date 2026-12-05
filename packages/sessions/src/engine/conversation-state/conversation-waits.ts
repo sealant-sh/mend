@@ -45,7 +45,9 @@ import {
   type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
-  type OrganizationsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -363,6 +365,9 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         | MendKeys
         | AgentBridge
       )
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, ConversationStarts.layer)),

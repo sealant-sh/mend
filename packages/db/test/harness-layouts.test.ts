@@ -5,11 +5,12 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { migrations } from "../src/migrations.ts";
-import {
-  HarnessLayoutsRepo,
-  HarnessLayoutsRepoLive,
-  linuxLoginNameOf,
-} from "../src/repos/harness-layouts.ts";
+import { linuxLoginNameOf } from "../src/repos/harness-layouts.ts";
+import { ExecutorRetirementsRepo } from "../src/repos/harness-layouts/executor-retirements.ts";
+import { HarnessLayoutsRepo } from "../src/repos/harness-layouts/harness-layouts.ts";
+import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
+import { LinuxIdentitiesRepo } from "../src/repos/harness-layouts/linux-identities.ts";
+import { SharedConversationsRepo } from "../src/repos/harness-layouts/shared-conversations.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -23,12 +24,21 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = HarnessLayoutsRepoLive.pipe(Layer.provideMerge(scratchLayer));
+const repoLayer = HarnessLayoutReposLayer.pipe(Layer.provideMerge(scratchLayer));
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, HarnessLayoutsRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(repoLayer), Effect.scoped));
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | SqlClient.SqlClient
+  >,
+) => Effect.runPromise(effect.pipe(Effect.provide(repoLayer), Effect.scoped));
 
 const worktree = WorktreeId.make("wt-1");
 
@@ -106,7 +116,7 @@ describe.skipIf(postgres.skip)("per-person harness homes, in Postgres", () => {
   it("gives each account one stable identity, uids from 40001, even when they ask at once", async () => {
     await run(
       Effect.gen(function* () {
-        const repo = yield* HarnessLayoutsRepo;
+        const repo = yield* LinuxIdentitiesRepo;
         const accounts = Array.from({ length: 12 }, (_, index) => `account-${index}`);
         const first = yield* Effect.forEach(accounts, (id) => repo.ensureIdentity(id), {
           concurrency: "unbounded",
@@ -137,7 +147,7 @@ describe.skipIf(postgres.skip)("per-person harness homes, in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* HarnessLayoutsRepo;
+        const repo = yield* LinuxIdentitiesRepo;
         yield* sql`
           INSERT INTO linux_identities (user_id, name, uid)
           VALUES ('squatter', ${linuxLoginNameOf("late")}, 49000)`;
@@ -372,11 +382,20 @@ describe.skipIf(postgres.skip)(
       parsed.pathname = `/${db}`;
       return parsed.toString();
     })();
-    const layer = HarnessLayoutsRepoLive.pipe(
+    const layer = HarnessLayoutReposLayer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(url) })),
     );
-    const inDb = <A, E>(effect: Effect.Effect<A, E, HarnessLayoutsRepo | SqlClient.SqlClient>) =>
-      Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
+    const inDb = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        | HarnessLayoutsRepo
+        | LinuxIdentitiesRepo
+        | SharedConversationsRepo
+        | ExecutorRetirementsRepo
+        | SqlClient.SqlClient
+      >,
+    ) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
 
     beforeAll(async () => {
       await withAdmin(
@@ -417,7 +436,7 @@ describe.skipIf(postgres.skip)(
       await inDb(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          const repo = yield* HarnessLayoutsRepo;
+          const repo = yield* SharedConversationsRepo;
           const first = yield* repo.takeConversation("s-1", "launch-a");
           expect(first).toEqual({ taken: true, fence: 1 });
           // A second start, anywhere: held, even before the first bound its process.
@@ -453,7 +472,7 @@ describe.skipIf(postgres.skip)(
     it("releases by process and by an unbound start's fence, never a newer take; a hand-over takes from the process it replaces", async () => {
       await inDb(
         Effect.gen(function* () {
-          const repo = yield* HarnessLayoutsRepo;
+          const repo = yield* SharedConversationsRepo;
           const take = yield* repo.takeConversation("s-2", "launch-a");
           if (!take.taken) throw new Error("not taken");
           // A start that failed before its process existed releases by its fence.
@@ -490,7 +509,7 @@ describe.skipIf(postgres.skip)(
     it("records a conversation's move into C once: the first move's owner and time stay", async () => {
       await inDb(
         Effect.gen(function* () {
-          const repo = yield* HarnessLayoutsRepo;
+          const repo = yield* SharedConversationsRepo;
           expect(yield* repo.sharedConversationOf("s-1")).toBeNull();
           yield* repo.markConversationShared("s-1", "alice");
           const first = yield* repo.sharedConversationOf("s-1");
@@ -512,11 +531,20 @@ describe.skipIf(postgres.skip)(
       parsed.pathname = `/${db}`;
       return parsed.toString();
     })();
-    const layer = HarnessLayoutsRepoLive.pipe(
+    const layer = HarnessLayoutReposLayer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(url) })),
     );
-    const inDb = <A, E>(effect: Effect.Effect<A, E, HarnessLayoutsRepo | SqlClient.SqlClient>) =>
-      Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
+    const inDb = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        | HarnessLayoutsRepo
+        | LinuxIdentitiesRepo
+        | SharedConversationsRepo
+        | ExecutorRetirementsRepo
+        | SqlClient.SqlClient
+      >,
+    ) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
     const other = WorktreeId.make("wt-2");
 
     beforeAll(async () => {
@@ -591,7 +619,7 @@ describe.skipIf(postgres.skip)(
     it("marks an executor to retire, takes it to retiring once, and keeps what a retiring one found", async () => {
       await inDb(
         Effect.gen(function* () {
-          const repo = yield* HarnessLayoutsRepo;
+          const repo = yield* ExecutorRetirementsRepo;
           const marked = yield* repo.markRetirement({
             workspaceId: "ws-old",
             worktreeId: worktree,

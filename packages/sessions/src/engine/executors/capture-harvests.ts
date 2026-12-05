@@ -7,6 +7,9 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -14,8 +17,7 @@ import {
   UserGitAuthorRepo,
   SessionProcessObservationsRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
-  type OrganizationsRepo,
+  type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -539,8 +541,11 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),

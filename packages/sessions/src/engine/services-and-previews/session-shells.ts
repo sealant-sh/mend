@@ -52,6 +52,9 @@ import {
   type MessageSettingsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -415,7 +418,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionProcessObservationsRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -483,6 +485,10 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

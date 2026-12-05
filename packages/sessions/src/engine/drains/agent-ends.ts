@@ -10,13 +10,11 @@ import type {
   SessionPagesRepo,
   ServicesRepo,
   ServiceObservationsRepo,
-  PreviewsRepo,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -35,6 +33,9 @@ import type {
   ProjectServiceRecipesRepo,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -47,7 +48,7 @@ import {
   SetupRunsRepo,
   SessionChannelTokensRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
 import {
@@ -495,7 +496,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
@@ -536,6 +536,10 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ProtocolHost
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

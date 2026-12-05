@@ -150,7 +150,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").InstanceRolesRepo
     | import("@mend/store").MendKeys
     | import("@mend/store").AgentBridge
-    | import("@mend/db").HarnessLayoutsRepo
     | import("../../harness-layout-steps.ts").HarnessLayoutConfig
     | import("@mend/sealant").PersonLayoutPlatform
     | import("@mend/db").EventPublisher
@@ -188,6 +187,10 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").OrganizationMembersRepo
     | import("@mend/db").PreviewsRepo
     | import("@mend/db").PreviewControlsRepo
+    | import("@mend/db").HarnessLayoutsRepo
+    | import("@mend/db").ExecutorRetirementsRepo
+    | import("@mend/db").LinuxIdentitiesRepo
+    | import("@mend/db").SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

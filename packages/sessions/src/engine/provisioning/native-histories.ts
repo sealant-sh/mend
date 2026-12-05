@@ -5,18 +5,20 @@ import {
   NativeHistoryError,
 } from "@mend/agent-protocol";
 import {
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
   SessionsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import type {
   SessionId,
@@ -212,11 +214,11 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | SealantClient
     | AgentConversationRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
     | ExecutorPickups
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
@@ -226,7 +228,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture } = yield* SessionPrincipals;
     const { executorLayoutOf } = yield* ExecutorLayouts;
@@ -559,18 +561,17 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | SealantClient
     | AgentConversationRepo
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
     | ExecutorPickups
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     NativeHistories,
     never,
     | SealantClient
     | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -589,6 +590,10 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | ProjectServiceRecipesRepo
     | AgentConversationRepo
     | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,11 +1,11 @@
 import {
   SessionsRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
   type AgentConversationRepo,
@@ -39,11 +39,12 @@ import {
   type SessionRunsRepo,
   type SessionPagesRepo,
   type ServiceObservationsRepo,
-  type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import { type SessionProcess, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
@@ -157,7 +158,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -165,6 +165,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | PersonDeliveries
     | PersonHomeDeliveries
     | TerminalTurns
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
@@ -178,7 +180,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const linuxIdentities = yield* LinuxIdentitiesRepo;
+    const sharedConversations = yield* SharedConversationsRepo;
     const { capture, owned } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { stopTailsSettled } = yield* SessionGates;
@@ -323,7 +326,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
             if (session === null || session.ownerUserId === null) return;
             const launchId = yield* executorLaunchIdOf(session, process.sealantWorkspaceId);
             if ((yield* layoutSteps.layoutOfLaunch(launchId)) !== "person") return;
-            const [identity] = yield* harnessLayouts.identitiesOf([session.ownerUserId]);
+            const [identity] = yield* linuxIdentities.identitiesOf([session.ownerUserId]);
             if (identity === undefined) return;
             const workspace = yield* owned(process.sessionId)(
               sealant
@@ -367,7 +370,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
         ) {
           return;
         }
-        yield* harnessLayouts.releaseConversation(process.sessionId, { processId });
+        yield* sharedConversations.releaseConversation(process.sessionId, { processId });
         yield* conversationSteps
           .release({
             workspace: owned(process.sessionId)(
@@ -434,7 +437,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -442,6 +444,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | PersonDeliveries
     | PersonHomeDeliveries
     | TerminalTurns
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessExits,
@@ -450,7 +454,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -510,6 +513,10 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | AgentBridge
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

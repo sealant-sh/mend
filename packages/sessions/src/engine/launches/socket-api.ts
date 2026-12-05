@@ -47,6 +47,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationsRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -268,7 +271,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceGitHooks
     | SessionProcessesRepo
     | ServicesRepo
@@ -338,6 +340,10 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

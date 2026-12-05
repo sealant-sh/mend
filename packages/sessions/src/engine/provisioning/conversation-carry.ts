@@ -12,11 +12,13 @@ import {
   type HotWorkspacesRepo,
   type ProjectsRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type HarnessLayoutsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -572,9 +574,12 @@ export class ConversationCarries extends Context.Service<
     | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

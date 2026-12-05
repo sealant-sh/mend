@@ -6,7 +6,7 @@ import {
   SessionRunsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   AgentConversationRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
@@ -18,7 +18,6 @@ import {
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
   type ProjectServiceRecipesRepo,
   type EventPublisher,
@@ -50,6 +49,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -219,7 +221,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | SessionGates
@@ -244,6 +245,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessExits
     | ProcessWatch
     | AgentEnds
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
@@ -266,7 +268,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { capture, helperStagedIn } = yield* SessionPrincipals;
     const { noteLaunchWords, resourceEnvOf, clearStaleStartSummary, launchLoginOfWorkspace } =
       yield* SessionWords;
@@ -1113,7 +1115,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | SessionGates
@@ -1138,6 +1139,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessExits
     | ProcessWatch
     | AgentEnds
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
@@ -1156,7 +1158,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -1214,6 +1215,10 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

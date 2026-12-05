@@ -7,8 +7,7 @@ import {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   SessionsRepo,
-  HarnessLayoutsRepo,
-  type OrganizationsRepo,
+  LinuxIdentitiesRepo,
   type ProjectsRepo,
   type WorktreesRepo,
   type ProjectMountsRepo,
@@ -224,7 +223,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
     WorkspaceLaunchInputsShape,
     never,
     | SessionsRepo
-    | HarnessLayoutsRepo
     | PersonDotfiles
     | SkillsRepo
     | ReferencesRepo
@@ -238,9 +236,10 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | CaptureLaunchSetup
     | ExecutorWiring
     | LinkedProjects
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
     const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
     const skillsRepo = yield* SkillsRepo;
     const references = yield* ReferencesRepo;
@@ -622,7 +621,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
     WorkspaceLaunchInputs,
     never,
     | SessionsRepo
-    | HarnessLayoutsRepo
     | PersonDotfiles
     | SkillsRepo
     | ReferencesRepo
@@ -636,11 +634,11 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | CaptureLaunchSetup
     | ExecutorWiring
     | LinkedProjects
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceLaunchInputs,
     never,
-    | HarnessLayoutsRepo
     | SkillsRepo
     | ReferencesRepo
     | AccessPolicyStore
@@ -680,6 +678,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         | NetworkConfig
       )
     | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

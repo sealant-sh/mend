@@ -49,6 +49,9 @@ import {
   type SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -422,7 +425,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceStatusReads
     | AgentConversationRepo
     | BoatKeysRepo
@@ -477,6 +479,10 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -36,6 +36,9 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  HarnessLayoutsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -43,7 +46,7 @@ import {
   type ProjectsRepo,
   type OrganizationsRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  ExecutorRetirementsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -142,7 +145,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
@@ -150,6 +152,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProtocolLaunches
     | FreshLaunches
     | PreviewPreparations
+    | ExecutorRetirementsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -161,7 +164,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* ExecutorRetirementsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
     const { forkSelectionFor } = yield* TurnBoundaries;
@@ -519,7 +522,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
@@ -527,6 +529,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProtocolLaunches
     | FreshLaunches
     | PreviewPreparations
+    | ExecutorRetirementsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
@@ -550,7 +553,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | WorktreesRepo
     | SessionHistoryRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | CaptureDrainPolicy
     | HotWorkspacesRepo
@@ -608,6 +610,10 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

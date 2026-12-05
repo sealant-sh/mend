@@ -6,7 +6,6 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
-  type OrganizationsRepo,
   type ProjectsRepo,
   type WorktreesRepo,
   type ProjectMountsRepo,
@@ -28,6 +27,9 @@ import {
   type SessionProcessesRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import { workspaceImagePackages } from "@mend/domain";
 import {
@@ -651,7 +653,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SealantClient
     | BoatKeysRepo
     | PersonLayoutPlatform
-    | HarnessLayoutsRepo
     | SkillsRepo
     | ReferencesRepo
     | AccessPolicyStore
@@ -691,6 +692,10 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

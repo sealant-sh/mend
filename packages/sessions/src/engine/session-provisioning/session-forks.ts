@@ -49,6 +49,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationsRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -163,13 +166,13 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | CheckpointsRepo
     | SessionHistoryRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
     | OrganizationMembersRepo
+    | HarnessLayoutsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -533,13 +536,13 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | CheckpointsRepo
     | SessionHistoryRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
     | OrganizationMembersRepo
+    | HarnessLayoutsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
@@ -550,7 +553,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionScopeRegistry
@@ -620,6 +622,10 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

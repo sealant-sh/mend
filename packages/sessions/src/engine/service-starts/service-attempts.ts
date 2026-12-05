@@ -48,6 +48,9 @@ import {
   type EventPublisher,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -723,7 +726,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ForwardAdapter
     | RemovalFencesRepo
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -786,6 +788,10 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

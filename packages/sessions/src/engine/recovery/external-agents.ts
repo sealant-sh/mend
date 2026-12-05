@@ -37,15 +37,17 @@ import type {
   ProjectServiceRecipesRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   ProjectsRepo,
-  type OrganizationsRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -556,7 +558,6 @@ export class ExternalAgentObserver extends Context.Service<
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -608,6 +609,10 @@ export class ExternalAgentObserver extends Context.Service<
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

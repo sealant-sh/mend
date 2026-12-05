@@ -138,14 +138,6 @@ export class OrganizationsRepo extends Context.Service<OrganizationsRepo, Organi
         yield* announce(id);
         return toOrganization(row);
       });
-      const memberCount = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-        const [row] = yield* db
-          .select({ total: count() })
-          .from(organizationMembers)
-          .where(eq(organizationMembers.organizationId, organizationId))
-          .pipe(Effect.orDie);
-        return row?.total ?? 0;
-      });
       const listWithCounts = Effect.fnUntraced(function* () {
         const rows = yield* db
           .select()

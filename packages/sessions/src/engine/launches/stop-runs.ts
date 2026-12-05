@@ -8,7 +8,6 @@ import {
   type OrganizationSettingsRepo,
   type SetupRunsRepo,
   type ProjectsRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
   type AgentMemoryRepo,
   type ServicesRepo,
@@ -47,6 +46,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -617,7 +619,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
@@ -662,6 +663,10 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

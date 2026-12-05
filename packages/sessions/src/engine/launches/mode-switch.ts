@@ -3,7 +3,7 @@ import {
   SessionProcessObservationsRepo,
   SessionsRepo,
   ProjectsRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
   type OrganizationSettingsRepo,
@@ -48,6 +48,9 @@ import {
   type ProjectClusterBindingsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -243,7 +246,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -256,6 +258,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionReconciles
     | AgentEnds
     | SwitchEndings
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
 
@@ -270,7 +273,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { owned, detach } = yield* SessionPrincipals;
     const { refuseIfStoppedDuringLaunch } = yield* SessionGates;
     const { endOwnership } = yield* ExecutorEnds;
@@ -666,7 +669,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -679,6 +681,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionReconciles
     | AgentEnds
     | SwitchEndings
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ModeSwitches,
@@ -686,7 +689,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
-    | HarnessLayoutsRepo
     | SealantClient
     | CaptureDrainPolicy
     | HotWorkspacesRepo
@@ -759,6 +761,10 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

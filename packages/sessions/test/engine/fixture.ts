@@ -74,8 +74,11 @@ import {
   SessionChannelTokensRepo,
   SessionChannelTokensRepoMemory,
   HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
   type HarnessLayoutsMemoryState,
-  harnessLayoutsRepoMemory,
+  harnessLayoutReposMemory,
   WorktreeNotFoundError,
   type ExecutorCaptureEvidence,
   type AgentMemoryHomes,
@@ -4100,6 +4103,23 @@ const recordingTokens = (events: Array<string>): Layer.Layer<SessionChannelToken
   ).pipe(Layer.provide(SessionChannelTokensRepoMemory));
 
 /**
+ * The in-memory layout repos over `state`, with the layouts repo seen through `wrap`; the
+ * identities, shared conversations and retirements answer from the same rows, unwrapped.
+ */
+const wrappedLayoutRepos = (
+  wrap: (inner: HarnessLayoutsRepo["Service"]) => HarnessLayoutsRepo["Service"],
+  state?: HarnessLayoutsMemoryState,
+): Layer.Layer<
+  HarnessLayoutsRepo | LinuxIdentitiesRepo | SharedConversationsRepo | ExecutorRetirementsRepo
+> =>
+  Layer.mergeAll(
+    Layer.effect(HarnessLayoutsRepo, Effect.map(HarnessLayoutsRepo, wrap)),
+    Layer.effect(LinuxIdentitiesRepo, LinuxIdentitiesRepo),
+    Layer.effect(SharedConversationsRepo, SharedConversationsRepo),
+    Layer.effect(ExecutorRetirementsRepo, ExecutorRetirementsRepo),
+  ).pipe(Layer.provide(harnessLayoutReposMemory(state)));
+
+/**
  * The in-memory layouts repo, recording every launch and worktree layout it is asked for, and
  * every "is anything recorded" query (`anyRecorded`) in `queries`. `afterRequest` runs once the
  * operator's layout request is written, before the write returns.
@@ -4109,10 +4129,11 @@ const countingLaunchLayoutReads = (
   state?: HarnessLayoutsMemoryState,
   queries: Array<string> = [],
   afterRequest: Effect.Effect<void> = Effect.void,
-): Layer.Layer<HarnessLayoutsRepo> =>
-  Layer.effect(
-    HarnessLayoutsRepo,
-    Effect.map(HarnessLayoutsRepo, (inner) => ({
+): Layer.Layer<
+  HarnessLayoutsRepo | LinuxIdentitiesRepo | SharedConversationsRepo | ExecutorRetirementsRepo
+> =>
+  wrappedLayoutRepos(
+    (inner) => ({
       ...inner,
       requestLayout: (worktreeId: WorktreeId, layout: HarnessLayout) =>
         inner.requestLayout(worktreeId, layout).pipe(Effect.andThen(afterRequest)),
@@ -4124,8 +4145,9 @@ const countingLaunchLayoutReads = (
         Effect.sync(() => reads.push(`worktree:${worktreeId}`)).pipe(
           Effect.andThen(inner.worktreeLayout(worktreeId)),
         ),
-    })),
-  ).pipe(Layer.provide(harnessLayoutsRepoMemory(state)));
+    }),
+    state,
+  );
 
 /** The session whose own launch made the executor in `workspaceId` (`executorSessionOf`). */
 const executorSessionIn = (world: World, workspaceId: string): Session | null => {
@@ -4652,14 +4674,11 @@ export const withPreparedEngineEffect = <B, A, E>(
       Layer.provide(
         Layer.mergeAll(
           options.harnessLayout?.wrapRepo !== undefined
-            ? Layer.effect(
-                HarnessLayoutsRepo,
-                Effect.map(HarnessLayoutsRepo, options.harnessLayout.wrapRepo),
-              ).pipe(Layer.provide(harnessLayoutsRepoMemory(options.harnessLayout.state)))
+            ? wrappedLayoutRepos(options.harnessLayout.wrapRepo, options.harnessLayout.state)
             : options.harnessLayout?.launchLayoutReads === undefined &&
                 options.harnessLayout?.anyRecordedQueries === undefined &&
                 options.harnessLayout?.afterRequest === undefined
-              ? harnessLayoutsRepoMemory(options.harnessLayout?.state)
+              ? harnessLayoutReposMemory(options.harnessLayout?.state)
               : countingLaunchLayoutReads(
                   options.harnessLayout?.launchLayoutReads ?? [],
                   options.harnessLayout?.state,

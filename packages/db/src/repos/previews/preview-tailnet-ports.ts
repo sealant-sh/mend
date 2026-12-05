@@ -1,5 +1,4 @@
 import { PreviewId } from "@mend/domain";
-import { type Service } from "@mend/domain/workbench";
 import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer } from "effect";
 

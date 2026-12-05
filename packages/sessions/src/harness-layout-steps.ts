@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
  * each person's home (decision 5). With `MEND_HARNESS_LAYOUT=shared` (the operator's opt-out) and
  * nothing recorded, nothing here reads the store, execs or calls sealant.
  */
-import { HarnessLayoutsRepo, type OrganizationMembersRepo } from "@mend/db";
+import type { HarnessLayoutsRepo, LinuxIdentitiesRepo, OrganizationMembersRepo } from "@mend/db";
 import { imageHasScreen, type OrganizationId, type WorkspaceImage, WorktreeId } from "@mend/domain";
 import {
   DEFAULT_HARNESS_LAYOUT,
@@ -1004,6 +1004,7 @@ const RELOGIN_SPACING_MS = 60_000;
 export const makeHarnessLayoutSteps = (deps: {
   readonly flag: HarnessLayout;
   readonly repo: HarnessLayoutsRepo["Service"];
+  readonly identities: LinuxIdentitiesRepo["Service"];
   readonly platform: PersonLayoutPlatform["Service"];
   readonly organizations: OrganizationMembersRepo["Service"];
   readonly sealant: Pick<SealantClientShape, "exec">;
@@ -1065,7 +1066,7 @@ export const makeHarnessLayoutSteps = (deps: {
    */
   readonly anyRecorded: boolean;
 }): HarnessLayoutSteps => {
-  const { flag, repo, platform, sealant } = deps;
+  const { flag, repo, identities, platform, sealant } = deps;
   const layoutByLaunch = bounded<string, HarnessLayout>();
   /**
    * Person launches decided here whose prepare has not settled yet (SLNT-1038), by launch: told
@@ -1228,7 +1229,7 @@ export const makeHarnessLayoutSteps = (deps: {
 
   const membersOf = Effect.fnUntraced(function* (organizationId: OrganizationId, launcher: string) {
     const members = yield* deps.organizations.members(organizationId);
-    return yield* repo.identitiesOf(
+    return yield* identities.identitiesOf(
       members.map((member) => member.userId).filter((id) => id !== launcher),
     );
   });
@@ -1314,7 +1315,7 @@ export const makeHarnessLayoutSteps = (deps: {
         recorded: true,
       };
     }
-    const launcher = yield* repo
+    const launcher = yield* identities
       .ensureIdentity(input.ownerUserId)
       .pipe(Effect.mapError((error) => layoutRefused(error.message)));
     const members = yield* membersOf(input.organizationId, input.ownerUserId);
@@ -1955,7 +1956,7 @@ export const makeHarnessLayoutSteps = (deps: {
     const unsettled = yield* awaitPrepare(launchId);
     if (unsettled !== null) return yield* layoutRefused(unsettled);
     if ((yield* layoutOfLaunch(launchId)) !== "person") return null;
-    const identity = yield* repo
+    const identity = yield* identities
       .ensureIdentity(input.accountId)
       .pipe(Effect.mapError((error) => layoutRefused(error.message)));
     const user = processUserOf(identity);
@@ -2029,7 +2030,7 @@ export const makeHarnessLayoutSteps = (deps: {
         }
         return null;
       }
-      const identity = yield* repo
+      const identity = yield* identities
         .ensureIdentity(input.accountId)
         .pipe(Effect.mapError((error) => layoutRefused(error.message)));
       const workspaceId = input.workspace.id;
@@ -2316,7 +2317,7 @@ export const makeHarnessLayoutSteps = (deps: {
   const relogin: HarnessLayoutSteps["relogin"] = (input) =>
     Effect.gen(function* () {
       if ((yield* layoutOfLaunch(input.launchId)) !== "person") return;
-      const identity = yield* repo.ensureIdentity(input.accountId);
+      const identity = yield* identities.ensureIdentity(input.accountId);
       const home = linuxHomeOf(identity);
       const key = homeKey(input.workspace.id, home);
       const now = yield* Clock.currentTimeMillis;
@@ -2394,10 +2395,10 @@ export const makeHarnessLayoutSteps = (deps: {
       if (homes.length === 0) return;
       const live = yield* input.live;
       // Whose each home is, by its name, whether or not they run anything now.
-      const identities = yield* repo.identitiesNamed(
+      const named = yield* identities.identitiesNamed(
         homes.map((held) => held.home.slice("/home/".length)),
       );
-      const byHome = new Map(identities.map((identity) => [linuxHomeOf(identity), identity]));
+      const byHome = new Map(named.map((identity) => [linuxHomeOf(identity), identity]));
       let recheck = false;
       for (const held of homes) {
         const key = homeKey(workspaceId, held.home);

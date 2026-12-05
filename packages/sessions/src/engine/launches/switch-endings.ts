@@ -1,6 +1,6 @@
 import {
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   type SessionNotFoundError,
   type ProjectsRepo,
   type HotWorkspacesRepo,
@@ -47,6 +47,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { type SessionProcess, isLiveAgentProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -140,7 +143,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SealantClient
     | ProtocolHost
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionWords
     | SessionGates
     | ExecutorEnds
@@ -149,6 +151,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const { launchConversation } = yield* ConversationHandOvers;
     const { rehydrateInputOf } = yield* HandOvers;
@@ -159,7 +162,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { noteLaunchWords } = yield* SessionWords;
     const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
     const { endOwnership } = yield* ExecutorEnds;
@@ -314,7 +317,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SealantClient
     | ProtocolHost
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionWords
     | SessionGates
     | ExecutorEnds
@@ -323,13 +325,13 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SwitchEndings,
     never,
     | ProtocolHost
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | AgentConversationRepo
     | SessionRunsRepo
     | ProjectsRepo
@@ -402,6 +404,10 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | OrganizationsRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

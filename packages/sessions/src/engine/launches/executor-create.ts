@@ -12,7 +12,6 @@ import {
   type PreviewsRepo,
   type ProjectsRepo,
   type CheckpointsRepo,
-  type OrganizationsRepo,
   type ProjectServiceRecipesRepo,
   type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
@@ -46,6 +45,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -427,7 +429,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
@@ -473,6 +474,10 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

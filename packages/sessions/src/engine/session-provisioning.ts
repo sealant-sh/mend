@@ -36,6 +36,9 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -213,7 +216,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionRunWrites
     | WorktreeCreation
@@ -224,6 +226,7 @@ export class SessionProvisioning extends Context.Service<
     | HotSessionClaims
     | HotPoolReconciles
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -553,7 +556,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionRunWrites
     | WorktreeCreation
@@ -564,6 +566,7 @@ export class SessionProvisioning extends Context.Service<
     | HotSessionClaims
     | HotPoolReconciles
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,
@@ -574,7 +577,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionScopeRegistry
@@ -644,6 +646,10 @@ export class SessionProvisioning extends Context.Service<
     | OrganizationMembersRepo
     | PreviewsRepo
     | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

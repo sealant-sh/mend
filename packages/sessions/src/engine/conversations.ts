@@ -19,7 +19,6 @@ import type {
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   HarnessLayoutsRepo,
   BoatKeysRepo,
@@ -43,6 +42,9 @@ import type {
   AgentRequestAlreadyResolvedError,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -610,7 +612,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | ResourceRuntime
     | SessionChannelTokensRepo
@@ -632,6 +633,10 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

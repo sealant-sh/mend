@@ -12,7 +12,6 @@ import {
   PreviewView,
   resolvePreviewBinding,
   selectPreviewTarget,
-  type Service,
 } from "@mend/domain/workbench";
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { Context, Crypto, Effect, Layer, Schema } from "effect";
@@ -43,6 +42,13 @@ import {
   readPreviews,
   targetsOf,
 } from "./internal.ts";
+
+const decodeProjectPreview = (row: typeof previews.$inferSelect) =>
+  Effect.flatMap(decodePreview(row), (preview) =>
+    Schema.decodeUnknownEffect(ProjectPreview)({ preview, targetMode: row.targetMode }).pipe(
+      Effect.orDie,
+    ),
+  );
 
 /** Previews and what they select: a worktree's kept previews and a project's fixed one, allocated and resolved, and the snapshot the gateway reads. */
 export interface PreviewsRepoShape {
@@ -226,12 +232,6 @@ export class PreviewsRepo extends Context.Service<PreviewsRepo, PreviewsRepoShap
       const byLabel = Effect.fnUntraced(function* (label: PreviewLabel) {
         return yield* rowWhere(eq(previews.label, label));
       });
-      const decodeProjectPreview = (row: typeof previews.$inferSelect) =>
-        Effect.flatMap(decodePreview(row), (preview) =>
-          Schema.decodeUnknownEffect(ProjectPreview)({ preview, targetMode: row.targetMode }).pipe(
-            Effect.orDie,
-          ),
-        );
       const projectPreview = Effect.fnUntraced(function* (id: ProjectId) {
         const [row] = yield* db
           .select()

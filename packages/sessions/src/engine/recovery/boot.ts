@@ -36,6 +36,9 @@ import type {
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -126,7 +129,6 @@ const boot: Effect.Effect<
   | ExecutorWiring
   | ExecutorPickups
   | HarnessLayoutConfig
-  | HarnessLayoutsRepo
   | PreReleaseMigration
   | ExecutorLayouts
   | ProcessWatch
@@ -140,6 +142,7 @@ const boot: Effect.Effect<
   | Retirements
   | CaptureReaper
   | ExternalAgentObserver
+  | HarnessLayoutsRepo
 > = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -454,7 +457,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | DopplerRepo
   | UserGitAuthorRepo
   | HarnessLayoutConfig
-  | HarnessLayoutsRepo
   | AgentMemoryRepo
   | WorktreesRepo
   | ProjectsRepo
@@ -515,6 +517,10 @@ export const RecoveryBootLayer: Layer.Layer<
   | OrganizationsRepo
   | PreviewsRepo
   | PreviewControlsRepo
+  | HarnessLayoutsRepo
+  | ExecutorRetirementsRepo
+  | LinuxIdentitiesRepo
+  | SharedConversationsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

@@ -15,7 +15,6 @@ import {
   type PreviewsRepo,
   type ProjectsRepo,
   type CheckpointsRepo,
-  type OrganizationsRepo,
   type ProjectServiceRecipesRepo,
   type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
@@ -49,6 +48,9 @@ import {
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
 import type { Session, SessionRun } from "@mend/domain/workbench";
@@ -496,7 +498,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
@@ -547,6 +548,10 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

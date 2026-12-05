@@ -16,7 +16,6 @@ import type {
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -35,6 +34,8 @@ import type {
   ProjectServiceRecipesRepo,
   OrganizationMembersRepo,
   PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  HarnessLayoutsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -48,7 +49,8 @@ import {
   SetupRunsRepo,
   SessionChannelTokensRepo,
   AgentConversationRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
   type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
@@ -154,13 +156,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
-    | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
     | SessionProcessObservationsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
@@ -173,7 +176,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const linuxIdentities = yield* LinuxIdentitiesRepo;
+    const sharedConversations = yield* SharedConversationsRepo;
     const { owned } = yield* SessionPrincipals;
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { startAsPerson } = yield* PersonDeliveries;
@@ -465,7 +469,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       exec: (row, argv) =>
         Effect.gen(function* () {
           const [person] =
-            row.runsAs === null ? [] : yield* harnessLayouts.identitiesOf([row.runsAs]);
+            row.runsAs === null ? [] : yield* linuxIdentities.identitiesOf([row.runsAs]);
           if (person === undefined) {
             return yield* new LaunchRefusedError({
               reason: "no-one-to-run-as",
@@ -499,7 +503,9 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
           (process.kind === "agent-protocol" || process.kind === "agent-pty") &&
           process.runsAs !== null
         ) {
-          yield* harnessLayouts.releaseConversation(process.sessionId, { processId: process.id });
+          yield* sharedConversations.releaseConversation(process.sessionId, {
+            processId: process.id,
+          });
         }
       }
       for (const process of live) yield* stoppedAfterAll(process);
@@ -530,13 +536,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
-    | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
     | SessionProcessObservationsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
@@ -564,7 +571,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
@@ -612,6 +618,10 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -6,9 +6,9 @@ import {
   SessionsRepo,
   SessionProcessesRepo,
   AgentConversationRepo,
-  type HarnessLayoutsRepo,
   type ProjectsRepo,
   type SessionPagesRepo,
+  type LinuxIdentitiesRepo,
 } from "@mend/db";
 import { type SessionId, type SessionProcessId } from "@mend/domain";
 import {
@@ -260,11 +260,11 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | SealantClient
     | SessionsRepo
     | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | AgentConversationRepo
     | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
+    | LinuxIdentitiesRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(Transcripts.layer))));
 }
