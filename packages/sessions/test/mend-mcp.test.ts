@@ -9,7 +9,7 @@ import {
   SessionChannelTokensRepoMemory,
   SessionPagesRepoLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepo,
   SessionsRepoLive,
   UsersRepo,
@@ -84,7 +84,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       Layer.provide(SessionChannelTokensRepoMemory),
     ),
     SessionChannelTokensRepoMemory,
-    SessionProcessesRepoLive,
+    SessionProcessReposLayer,
     MendMcpLive.pipe(
       Layer.provide(SessionPagesLive),
       Layer.provide(SessionPagesRepoLive),

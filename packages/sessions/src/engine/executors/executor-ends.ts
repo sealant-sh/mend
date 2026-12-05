@@ -4,7 +4,7 @@ import {
   type SessionNotFoundError,
   SessionsRepo,
   SessionRunsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   AgentConversationRepo,
   ServiceForwardsRepo,
   AgentMemoryRepo,

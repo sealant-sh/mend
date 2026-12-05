@@ -5,6 +5,7 @@ import type {
   ScreenLifeChange,
   ScreensRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type ScreenId, SealantRunId, SealantWorkspaceId, type SessionId } from "@mend/domain";
 import type { KeyedLocks } from "@mend/domain/keyed-locks";
@@ -44,6 +45,7 @@ import {
 export interface ScreenProcessDeps<E> {
   readonly screens: ScreensRepo["Service"];
   readonly processes: SessionProcessesRepo["Service"];
+  readonly processObservations: SessionProcessObservationsRepo["Service"];
   readonly passwords: ScreenPasswordsHeld;
   /** One start or stop at a time per session. */
   readonly locks: KeyedLocks<SessionId>;
@@ -170,7 +172,7 @@ const lifeAfter = (life: Screen["life"], report: ScreenReport): Live | null => {
  * idempotent and serialized per session.
  */
 export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<E> => {
-  const { screens, processes, passwords, locks } = deps;
+  const { screens, processes, processObservations, passwords, locks } = deps;
   const locked = <A, X>(sessionId: SessionId, effect: Effect.Effect<A, X>) =>
     locks.withLock(sessionId)(effect);
   const live = (processId: Screen["processId"]) =>
@@ -290,7 +292,7 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
           }),
         ),
       );
-      yield* processes.setSealantSessionId(row.id, pty.id, SealantRunId.make(pty.runId));
+      yield* processObservations.setSealantSessionId(row.id, pty.id, SealantRunId.make(pty.runId));
       yield* processes.setStatus(row.id, "running");
       yield* deps.watch({ ...row, sealantSessionId: pty.id, status: "running" });
       // The screen's output lives as long as the screen: built inside the fork and untraced, so

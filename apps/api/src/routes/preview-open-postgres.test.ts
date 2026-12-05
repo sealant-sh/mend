@@ -6,7 +6,7 @@ import {
   PreviewsRepo,
   ServiceObservationsRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { SlackPreviewReads } from "@mend/jobs";
@@ -41,7 +41,7 @@ const previewReads = Layer.mergeAll(
   PreviewPreparationsRepoLive,
   ServiceObservationsRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
 );
 /** What a Slack thread reads of the shared worktree's previews. */
 const slackRead = () =>

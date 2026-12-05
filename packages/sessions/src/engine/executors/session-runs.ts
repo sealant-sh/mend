@@ -5,6 +5,7 @@ import {
   SessionsRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   AgentConversationRepo,
 } from "@mend/db";
 import { SessionId, type SealantRunId } from "@mend/domain";
@@ -74,6 +75,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | SessionsRepo
     | Scope.Scope
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
@@ -86,7 +88,8 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { clearAgentStartingWords } = yield* SessionWords;
     const { launchGate } = yield* SessionGates;
 
@@ -158,7 +161,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       const activeRun = yield* sessionRuns.activeForSession(sessionId);
       if (activeRun === null) return null;
       if (activeRun.createdAt.getTime() > session.settledAt.getTime()) return null;
-      const rows = yield* processes.listForSession(sessionId);
+      const rows = yield* sessionProcesses.listForSession(sessionId);
       if (
         rows.some(
           (process) => isLiveProcess(process) && process.sealantRunId === activeRun.sealantRunId,
@@ -225,7 +228,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         Effect.catchTag("SessionRunActiveError", (error) =>
           Effect.gen(function* () {
             const stale = error.activeRun;
-            const rows = yield* processes.listForSession(input.sessionId);
+            const rows = yield* sessionProcesses.listForSession(input.sessionId);
             const carriers = rows.filter((process) => process.sealantRunId === stale.sealantRunId);
             if (carriers.some(isLiveProcess)) return yield* runActiveRefusal(stale);
             const settledWithSession = yield* settleRunsOfSettled(input.sessionId);
@@ -278,7 +281,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         const at = Number.isNaN(observed.getTime())
           ? new Date(clock.currentTimeMillisUnsafe())
           : observed;
-        const stamped = yield* processes.markFirstOutput(agentProcess.id, at);
+        const stamped = yield* sessionProcessObservations.markFirstOutput(agentProcess.id, at);
         if (stamped) yield* clearAgentStartingWords(sessionId);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -293,7 +296,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       sessionId: SessionId,
       sealantRunId: SealantRunId,
     ) {
-      const rows = yield* processes.listForSession(sessionId);
+      const rows = yield* sessionProcesses.listForSession(sessionId);
       return (
         rows.find(
           (process) => isAgentProcessKind(process.kind) && process.sealantRunId === sealantRunId,
@@ -316,6 +319,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     never,
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
@@ -326,6 +330,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     never,
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | SealantClient
     | ResourceRuntime
     | CaptureDrainPolicy

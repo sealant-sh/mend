@@ -46,6 +46,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -471,6 +472,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

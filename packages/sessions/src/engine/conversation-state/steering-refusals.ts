@@ -45,6 +45,7 @@ import {
   type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -396,6 +397,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

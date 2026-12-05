@@ -6,7 +6,8 @@ import { SqlClient } from "effect/sql";
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 export const PROJECT = ProjectId.make("p-web");
@@ -41,7 +42,7 @@ export const createLivePeopleFixture = () => {
   })();
   const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
   const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-  const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pipe(
+  const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessReposLayer).pipe(
     Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
   );
 

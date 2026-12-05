@@ -24,6 +24,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -509,6 +510,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

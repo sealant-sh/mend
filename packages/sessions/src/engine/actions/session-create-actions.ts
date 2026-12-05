@@ -48,6 +48,7 @@ import {
   type SessionsRepo,
   type OrganizationSettingsRepo,
   type PreReleaseMigrationRecord,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import type {
   ProjectId,
@@ -396,6 +397,7 @@ export class SessionCreateActions extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

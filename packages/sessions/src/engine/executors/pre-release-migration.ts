@@ -1,4 +1,8 @@
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  SessionProcessObservationsRepo,
+} from "@mend/db";
 import {
   agentMemoryDigest,
   type PreReleaseMigrationRecord,
@@ -415,6 +419,7 @@ export class PreReleaseMigration extends Context.Service<
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | ResourceRuntime
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -3,6 +3,7 @@ import {
   McpAppsRepo,
   AgentTurnNotFoundError,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
 } from "@mend/db";
 import {
@@ -395,11 +396,15 @@ const steeredWorld = (harness: "claude" | "codex") => {
    */
   const nextStart: { after: Effect.Effect<void> } = { after: Effect.void };
   const atStop: Array<boolean> = [];
-  const processes = Layer.mock(SessionProcessesRepo, {
-    listForSession: () =>
-      Effect.sync(() => [processA, processB].filter((process) => live.has(process.id))),
-    setProviderSessionId: () => Effect.void,
-  });
+  const processes = Layer.mergeAll(
+    Layer.mock(SessionProcessesRepo, {
+      listForSession: () =>
+        Effect.sync(() => [processA, processB].filter((process) => live.has(process.id))),
+    }),
+    Layer.mock(SessionProcessObservationsRepo, {
+      setProviderSessionId: () => Effect.void,
+    }),
+  );
   const sessions = Layer.mock(SessionsRepo, { setProviderSessionId: () => Effect.void });
   const host = ProtocolHost.layer.pipe(
     Layer.provide(

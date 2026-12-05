@@ -24,7 +24,8 @@ import {
 } from "../src/repos/removal-fences.ts";
 import { ScreensRepo, ScreensRepoLive } from "../src/repos/screens.ts";
 import { ServicesRepo, ServicesRepoLive } from "../src/repos/services.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { SessionRunsRepo, SessionRunsRepoLive } from "../src/repos/session-runs.ts";
 import {
   UpgradeTicketsRepo,
@@ -55,7 +56,7 @@ const repos = Layer.mergeAll(
   HarnessLayoutsRepoLive,
   ScreensRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionRunsRepoLive,
   ProjectLinksRepoLive,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pool))));

@@ -195,7 +195,9 @@ const makeWorld = (events: Events, options: Options) => {
           ? Effect.sync(() => session)
           : Effect.fail(new SessionNotFoundError({ sessionId: id })),
     }),
-    Layer.mock(SessionProcessesRepo, { listForSession: () => Effect.sync(() => processes) }),
+    Layer.mock(SessionProcessesRepo, {
+      listForSession: () => Effect.sync(() => processes),
+    }),
     Layer.mock(WorktreeChangesRepo, {
       byWorktree: (id) => Effect.succeed(options.missingChange || id !== WORKTREE ? null : change),
     }),

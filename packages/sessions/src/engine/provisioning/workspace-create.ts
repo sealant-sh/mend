@@ -26,6 +26,7 @@ import {
   type SessionHistoryRepo,
   type AgentMemoryRepo,
   type SessionProcessesRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { workspaceImagePackages } from "@mend/domain";
 import {
@@ -688,6 +689,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SessionHistoryRepo
     | AgentMemoryRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

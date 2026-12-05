@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessObservationsRepo } from "../src/repos/session-processes/session-process-observations.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -21,14 +23,18 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pipe(
+const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessReposLayer).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const run = <A, E>(
-  effect: Effect.Effect<A, E, SessionsRepo | SessionProcessesRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    SessionsRepo | SessionProcessesRepo | SessionProcessObservationsRepo | SqlClient.SqlClient
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const PROJECT = ProjectId.make("p-web");
@@ -88,8 +94,9 @@ describe.skipIf(postgres.skip)("an agent process's first output, in Postgres", (
     const later = new Date("2026-09-30T17:16:10.000Z");
     const result = await run(
       Effect.gen(function* () {
-        const processes = yield* SessionProcessesRepo;
-        const agent = yield* processes.create({
+        const sessionProcesses = yield* SessionProcessesRepo;
+        const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+        const agent = yield* sessionProcesses.create({
           sessionId: SESSION,
           sealantWorkspaceId: SealantWorkspaceId.make("ws-1"),
           sealantSessionId: "pty-1",
@@ -98,10 +105,10 @@ describe.skipIf(postgres.skip)("an agent process's first output, in Postgres", (
           label: "claude",
           argv: ["claude"],
         });
-        const stampedFirst = yield* processes.markFirstOutput(agent.id, first);
-        const stampedAgain = yield* processes.markFirstOutput(agent.id, later);
-        const after = yield* processes.byId(agent.id);
-        const listed = yield* processes.listForSession(SESSION);
+        const stampedFirst = yield* sessionProcessObservations.markFirstOutput(agent.id, first);
+        const stampedAgain = yield* sessionProcessObservations.markFirstOutput(agent.id, later);
+        const after = yield* sessionProcesses.byId(agent.id);
+        const listed = yield* sessionProcesses.listForSession(SESSION);
         return { agent, stampedFirst, stampedAgain, after, listed };
       }),
     );

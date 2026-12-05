@@ -46,6 +46,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Session, workspaceWakeLaunchId } from "@mend/domain/workbench";
@@ -320,6 +321,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

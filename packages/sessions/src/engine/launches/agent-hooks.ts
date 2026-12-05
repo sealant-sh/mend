@@ -1,5 +1,6 @@
 import {
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   type HarnessLayoutsRepo,
   type AgentConversationRepo,
   type ProjectsRepo,
@@ -107,12 +108,18 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly make: Effect.Effect<
     AgentHooksShape,
     never,
-    SessionProcessesRepo | SessionPrincipals | TerminalTurns | SessionReconciles | ModeSwitches
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | SessionPrincipals
+    | TerminalTurns
+    | SessionReconciles
+    | ModeSwitches
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { detach } = yield* SessionPrincipals;
     const { returnsPending, ingestTerminalTurns, deliverTerminalTurns, noOp, agentWaitChanges } =
       yield* TerminalTurns;
@@ -144,7 +151,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
       if (report.providerSessionId === null) return noOp(sessionId, "unidentified");
       for (let attempt = 0; attempt < AGENT_WAIT_MOVE_ATTEMPTS; attempt++) {
         const live = liveTerminalAgentsOf(
-          yield* processes.listForSession(sessionId),
+          yield* sessionProcesses.listForSession(sessionId),
           report.harness,
         );
         if (live.length === 0) return noOp(sessionId, "no-live-agent");
@@ -154,7 +161,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
         }
         if (
           target._tag === "claim" &&
-          !(yield* processes.claimProviderSessionId(
+          !(yield* sessionProcessObservations.claimProviderSessionId(
             target.process.id,
             sessionId,
             target.providerSessionId,
@@ -196,7 +203,9 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
           now,
         );
         if (retryAfterSeconds !== null) return { _tag: "too-many", retryAfterSeconds };
-        if (yield* processes.setWaiting(agent.id, sessionId, agent.waiting, next)) {
+        if (
+          yield* sessionProcessObservations.setWaiting(agent.id, sessionId, agent.waiting, next)
+        ) {
           yield* reconcileSession(sessionId, { sweep: false }).pipe(Effect.orDie);
           return "applied";
         }
@@ -210,12 +219,18 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentHooks,
     never,
-    SessionProcessesRepo | SessionPrincipals | TerminalTurns | SessionReconciles | ModeSwitches
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | SessionPrincipals
+    | TerminalTurns
+    | SessionReconciles
+    | ModeSwitches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentHooks,
     never,
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | SealantClient
     | HarnessLayoutsRepo
     | AgentConversationRepo

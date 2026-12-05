@@ -12,7 +12,7 @@ import {
   PreviewsRepoLive,
   ProjectsRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepo,
   SessionsRepoLive,
   type TicketCredential,
@@ -61,7 +61,7 @@ export const previewReposLayer = (url: string) =>
     PreviewGrantsRepoLive,
     UpgradeTicketsRepoLive,
     SessionsRepoLive,
-    SessionProcessesRepoLive,
+    SessionProcessReposLayer,
     OrganizationsRepoLive,
     ProjectAccessLive.pipe(
       Layer.provide(
@@ -70,7 +70,7 @@ export const previewReposLayer = (url: string) =>
           OrganizationsRepoLive,
           ProjectsRepoLive,
           ServicesRepoLive,
-          SessionProcessesRepoLive,
+          SessionProcessReposLayer,
           SessionsRepoLive,
           WorktreeChangesRepoLive,
           WorktreesRepoLive,

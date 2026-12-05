@@ -34,7 +34,8 @@ import { HarnessLayoutsRepo, HarnessLayoutsRepoLive } from "../src/repos/harness
 import { HistoryWorkerContext } from "../src/repos/history-fence.ts";
 import { RemovalFencesRepo, RemovalFencesRepoLive } from "../src/repos/removal-fences.ts";
 import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -49,7 +50,7 @@ const layer = Layer.mergeAll(
   RemovalFencesRepoLive,
   HarnessLayoutsRepoLive,
   AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
-  SessionProcessesRepoLive.pipe(Layer.provide(MendDBLive)),
+  SessionProcessReposLayer.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<

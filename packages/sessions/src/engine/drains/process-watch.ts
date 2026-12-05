@@ -40,6 +40,7 @@ import {
   SessionRunsRepo,
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ScreensRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
@@ -157,6 +158,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
+    | SessionProcessObservationsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
@@ -164,6 +166,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const processObservations = yield* SessionProcessObservationsRepo;
     const screens = yield* ScreensRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
@@ -437,6 +440,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     > = makeScreenProcess({
       screens,
       processes,
+      processObservations,
       passwords: screenPasswords,
       locks: yield* makeKeyedLocks<SessionId>(),
       workspaceOf: (sessionId) =>
@@ -530,6 +534,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
+    | SessionProcessObservationsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
@@ -603,6 +608,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

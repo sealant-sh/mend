@@ -2,7 +2,7 @@ import { PgClient } from "@effect/sql-pg";
 import {
   MendDBLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepo,
   SessionsRepoLive,
   migrations,
@@ -21,7 +21,7 @@ const SCRATCH_DB = `mend_launch_admission_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pipe(
+const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessReposLayer).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),

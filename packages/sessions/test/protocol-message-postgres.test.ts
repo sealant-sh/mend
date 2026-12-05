@@ -6,7 +6,7 @@ import {
   MendDB,
   MendDBLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
   migrations,
   type MendDatabase,
@@ -62,7 +62,7 @@ const repos = Layer.mergeAll(
   McpAppsRepoLive,
   AgentConversationRepoLive.pipe(Layer.provide(lostAcknowledgement)),
   SessionsRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
 );
 const testLayer = Layer.mergeAll(ProtocolHost.layer.pipe(Layer.provide(repos)), repos).pipe(
   Layer.provideMerge(

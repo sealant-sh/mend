@@ -33,6 +33,7 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   SessionNotFoundError,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -638,6 +639,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

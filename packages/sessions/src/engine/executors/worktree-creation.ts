@@ -1,7 +1,7 @@
 import type { SetupRunsRepo, OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
 import {
   SessionsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ServiceForwardsRepo,
   CheckpointsRepo,
   RemovalFencesRepo,

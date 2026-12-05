@@ -33,12 +33,13 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
@@ -673,6 +674,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

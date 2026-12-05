@@ -48,6 +48,7 @@ import {
   type SessionGitOpsRepo,
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
@@ -542,6 +543,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

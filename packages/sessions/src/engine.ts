@@ -47,6 +47,7 @@ import {
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
   type AuditEventsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -203,7 +204,7 @@ const SessionEngineServicesLayer = Layer.mergeAll(
 export const SessionEngineLayer: Layer.Layer<
   SessionEngineServices,
   never,
-  SessionEngineRequirements | EngineLease
+  SessionEngineRequirements | EngineLease | SessionProcessObservationsRepo | SessionProcessesRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

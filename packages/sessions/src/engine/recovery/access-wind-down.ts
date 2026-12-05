@@ -32,6 +32,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type ExecutorAccess,
@@ -486,6 +487,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

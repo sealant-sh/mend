@@ -185,6 +185,7 @@ export class MaintenanceActions extends Context.Service<
     | import("../../forward.ts").ForwardAdapter
     | import("@mend/db").MessageSettingsRepo
     | import("@mend/db").AuditEventsRepo
+    | import("@mend/db").SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

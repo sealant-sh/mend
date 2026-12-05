@@ -45,6 +45,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -576,6 +577,7 @@ export class ConversationHandOvers extends Context.Service<
         | CaptureDrainPolicy
         | ResourceRuntime
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

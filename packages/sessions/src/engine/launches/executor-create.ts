@@ -43,6 +43,7 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -468,6 +469,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

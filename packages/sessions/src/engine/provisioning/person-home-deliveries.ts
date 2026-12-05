@@ -21,6 +21,7 @@ import {
   type McpServersRepo,
   type SecretFilesRepo,
   type DopplerRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, type SessionDotfiles, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
@@ -564,6 +565,7 @@ export class PersonHomeDeliveries extends Context.Service<
     | McpServersRepo
     | SecretFilesRepo
     | DopplerRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -41,6 +41,7 @@ import {
   SessionNotFoundError,
   SessionPagesRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   type ImportedConversationsRepo,
   type SessionHistoryRepo,
   SessionRunActiveError,
@@ -1901,192 +1902,202 @@ export const sessionProcessesLayer = (world: World) => {
     );
   };
   const { launches } = world;
-  return Layer.succeed(SessionProcessesRepo, {
-    create: ({ launch, ...input }: NewSessionProcess) =>
-      Effect.sync(() => {
-        const process = new SessionProcess({
-          ...input,
-          id: input.id ?? SessionProcessId.make(crypto.randomUUID()),
-          status: input.status ?? "running",
-          exitCode: null,
-          harness: input.harness ?? null,
-          providerSessionId: input.providerSessionId ?? null,
-          sealantRunId: input.sealantRunId ?? null,
-          launchCorrelationId: input.launchCorrelationId ?? null,
-          serviceId: input.serviceId ?? null,
-          attemptOrdinal: input.attemptOrdinal ?? null,
-          protocolOptions: input.protocolOptions ?? null,
-          workspacePort: input.workspacePort ?? null,
-          protocol: input.protocol ?? "tcp",
-          hostPort: input.hostPort ?? null,
-          createdAt: world.clock.now(),
-          exitedAt: null,
-          updatedAt: world.clock.now(),
-        });
-        world.processes.set(process.id, process);
-        if (launch !== undefined && launch !== null) launches.set(process.id, launch);
-        return process;
-      }),
-    byId: (id) => Effect.succeed(world.processes.get(id) ?? null),
-    launchOf: (id) => Effect.succeed(launches.get(id) ?? null),
-    byLaunchCorrelation: (correlationId) =>
-      Effect.succeed(
-        [...world.processes.values()].find(
-          (process) => process.launchCorrelationId === correlationId,
-        ) ?? null,
-      ),
-    listForSession: (sessionId) =>
-      Effect.succeed(
-        [...world.processes.values()].filter((process) => process.sessionId === sessionId),
-      ),
-    listForSessions: (sessionIds) =>
-      Effect.succeed(
-        [...world.processes.values()].filter((process) => sessionIds.includes(process.sessionId)),
-      ),
-    listForService: (serviceId) =>
-      Effect.succeed(
-        [...world.processes.values()]
-          .filter((process) => process.serviceId === serviceId)
-          .toSorted((left, right) => (left.attemptOrdinal ?? 0) - (right.attemptOrdinal ?? 0)),
-      ),
-    listLiveForWorkspace: (workspaceId) =>
-      Effect.succeed(
-        [...world.processes.values()].filter(
-          (process) => process.sealantWorkspaceId === workspaceId && process.exitedAt === null,
+  return Layer.mergeAll(
+    Layer.succeed(SessionProcessesRepo, {
+      create: ({ launch, ...input }: NewSessionProcess) =>
+        Effect.sync(() => {
+          const process = new SessionProcess({
+            ...input,
+            id: input.id ?? SessionProcessId.make(crypto.randomUUID()),
+            status: input.status ?? "running",
+            exitCode: null,
+            harness: input.harness ?? null,
+            providerSessionId: input.providerSessionId ?? null,
+            sealantRunId: input.sealantRunId ?? null,
+            launchCorrelationId: input.launchCorrelationId ?? null,
+            serviceId: input.serviceId ?? null,
+            attemptOrdinal: input.attemptOrdinal ?? null,
+            protocolOptions: input.protocolOptions ?? null,
+            workspacePort: input.workspacePort ?? null,
+            protocol: input.protocol ?? "tcp",
+            hostPort: input.hostPort ?? null,
+            createdAt: world.clock.now(),
+            exitedAt: null,
+            updatedAt: world.clock.now(),
+          });
+          world.processes.set(process.id, process);
+          if (launch !== undefined && launch !== null) launches.set(process.id, launch);
+          return process;
+        }),
+      byId: (id) => Effect.succeed(world.processes.get(id) ?? null),
+      launchOf: (id) => Effect.succeed(launches.get(id) ?? null),
+      byLaunchCorrelation: (correlationId) =>
+        Effect.succeed(
+          [...world.processes.values()].find(
+            (process) => process.launchCorrelationId === correlationId,
+          ) ?? null,
         ),
-      ),
-    existsForWorkspace: (workspaceId) =>
-      Effect.succeed(
-        [...world.processes.values()].some((process) => process.sealantWorkspaceId === workspaceId),
-      ),
-    listLive: () =>
-      Effect.succeed([...world.processes.values()].filter((process) => process.exitedAt === null)),
-    setStatus: (id, status) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined && process.exitedAt === null) {
+      listForSession: (sessionId) =>
+        Effect.succeed(
+          [...world.processes.values()].filter((process) => process.sessionId === sessionId),
+        ),
+      listForSessions: (sessionIds) =>
+        Effect.succeed(
+          [...world.processes.values()].filter((process) => sessionIds.includes(process.sessionId)),
+        ),
+      listForService: (serviceId) =>
+        Effect.succeed(
+          [...world.processes.values()]
+            .filter((process) => process.serviceId === serviceId)
+            .toSorted((left, right) => (left.attemptOrdinal ?? 0) - (right.attemptOrdinal ?? 0)),
+        ),
+      listLiveForWorkspace: (workspaceId) =>
+        Effect.succeed(
+          [...world.processes.values()].filter(
+            (process) => process.sealantWorkspaceId === workspaceId && process.exitedAt === null,
+          ),
+        ),
+      existsForWorkspace: (workspaceId) =>
+        Effect.succeed(
+          [...world.processes.values()].some(
+            (process) => process.sealantWorkspaceId === workspaceId,
+          ),
+        ),
+      listLive: () =>
+        Effect.succeed(
+          [...world.processes.values()].filter((process) => process.exitedAt === null),
+        ),
+      setStatus: (id, status) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined && process.exitedAt === null) {
+            world.processes.set(
+              id,
+              new SessionProcess({ ...process, status, updatedAt: world.clock.now() }),
+            );
+          }
+        }),
+      setLabel: (id, label) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined && process.exitedAt === null) {
+            world.processes.set(
+              id,
+              new SessionProcess({ ...process, label, updatedAt: world.clock.now() }),
+            );
+          }
+        }),
+      listRecentServices: () =>
+        Effect.succeed(
+          [...world.processes.values()].filter((process) => process.kind === "service"),
+        ),
+      markExited: (id, outcome, exitCode) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined) endLive(process, outcome, exitCode);
+        }),
+      reapLiveForWorkspace: (workspaceId, kinds) =>
+        Effect.sync(() => {
+          for (const process of world.processes.values()) {
+            if (process.sealantWorkspaceId !== workspaceId) continue;
+            if (kinds !== undefined && !kinds.includes(process.kind)) continue;
+            endLive(process, "exited", null);
+          }
+        }),
+    }),
+    Layer.succeed(SessionProcessObservationsRepo, {
+      setProviderSessionId: (id, providerSessionId) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined) {
+            world.processes.set(
+              id,
+              new SessionProcess({ ...process, providerSessionId, updatedAt: world.clock.now() }),
+            );
+          }
+        }),
+      markReached: (id) =>
+        Effect.sync(() => {
+          world.reachedAttempts.add(id);
+        }),
+      reached: (id) => Effect.sync(() => world.reachedAttempts.has(id)),
+      markFirstOutput: (id, at) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process === undefined || process.firstOutputAt !== null) return false;
           world.processes.set(
             id,
-            new SessionProcess({ ...process, status, updatedAt: world.clock.now() }),
+            new SessionProcess({ ...process, firstOutputAt: at, updatedAt: world.clock.now() }),
           );
-        }
-      }),
-    setLabel: (id, label) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined && process.exitedAt === null) {
-          world.processes.set(
-            id,
-            new SessionProcess({ ...process, label, updatedAt: world.clock.now() }),
-          );
-        }
-      }),
-    setProviderSessionId: (id, providerSessionId) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined) {
+          return true;
+        }),
+      setHostPort: (id, hostPort) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined && process.exitedAt === null) {
+            world.processes.set(
+              id,
+              new SessionProcess({ ...process, hostPort, updatedAt: world.clock.now() }),
+            );
+          }
+        }),
+      setSealantSessionId: (id, sealantSessionId, sealantRunId) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (process !== undefined && process.exitedAt === null) {
+            world.processes.set(
+              id,
+              new SessionProcess({
+                ...process,
+                sealantSessionId,
+                sealantRunId,
+                updatedAt: world.clock.now(),
+              }),
+            );
+          }
+        }),
+      claimProviderSessionId: (id, sessionId, providerSessionId) =>
+        Effect.sync(() => {
+          const process = world.processes.get(id);
+          if (
+            process === undefined ||
+            process.sessionId !== sessionId ||
+            process.kind !== "agent-pty" ||
+            process.providerSessionId !== null ||
+            process.exitedAt !== null
+          ) {
+            return false;
+          }
           world.processes.set(
             id,
             new SessionProcess({ ...process, providerSessionId, updatedAt: world.clock.now() }),
           );
-        }
-      }),
-    markReached: (id) =>
-      Effect.sync(() => {
-        world.reachedAttempts.add(id);
-      }),
-    reached: (id) => Effect.sync(() => world.reachedAttempts.has(id)),
-    markFirstOutput: (id, at) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process === undefined || process.firstOutputAt !== null) return false;
-        world.processes.set(
-          id,
-          new SessionProcess({ ...process, firstOutputAt: at, updatedAt: world.clock.now() }),
-        );
-        return true;
-      }),
-    setHostPort: (id, hostPort) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined && process.exitedAt === null) {
-          world.processes.set(
-            id,
-            new SessionProcess({ ...process, hostPort, updatedAt: world.clock.now() }),
-          );
-        }
-      }),
-    setSealantSessionId: (id, sealantSessionId, sealantRunId) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined && process.exitedAt === null) {
-          world.processes.set(
-            id,
-            new SessionProcess({
-              ...process,
-              sealantSessionId,
-              sealantRunId,
-              updatedAt: world.clock.now(),
+          return true;
+        }),
+      setWaiting: (id, sessionId, from, to) =>
+        Effect.promise(() => world.beforeWaitingMove.current?.() ?? Promise.resolve()).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              const process = world.processes.get(id);
+              if (
+                process === undefined ||
+                process.sessionId !== sessionId ||
+                process.kind !== "agent-pty" ||
+                process.exitedAt !== null ||
+                !sameWait(process.waiting, from)
+              ) {
+                return false;
+              }
+              world.processes.set(
+                id,
+                new SessionProcess({ ...process, waiting: to, updatedAt: world.clock.now() }),
+              );
+              return true;
             }),
-          );
-        }
-      }),
-    listRecentServices: () =>
-      Effect.succeed([...world.processes.values()].filter((process) => process.kind === "service")),
-    claimProviderSessionId: (id, sessionId, providerSessionId) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (
-          process === undefined ||
-          process.sessionId !== sessionId ||
-          process.kind !== "agent-pty" ||
-          process.providerSessionId !== null ||
-          process.exitedAt !== null
-        ) {
-          return false;
-        }
-        world.processes.set(
-          id,
-          new SessionProcess({ ...process, providerSessionId, updatedAt: world.clock.now() }),
-        );
-        return true;
-      }),
-    setWaiting: (id, sessionId, from, to) =>
-      Effect.promise(() => world.beforeWaitingMove.current?.() ?? Promise.resolve()).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            const process = world.processes.get(id);
-            if (
-              process === undefined ||
-              process.sessionId !== sessionId ||
-              process.kind !== "agent-pty" ||
-              process.exitedAt !== null ||
-              !sameWait(process.waiting, from)
-            ) {
-              return false;
-            }
-            world.processes.set(
-              id,
-              new SessionProcess({ ...process, waiting: to, updatedAt: world.clock.now() }),
-            );
-            return true;
-          }),
+          ),
         ),
-      ),
-    markExited: (id, outcome, exitCode) =>
-      Effect.sync(() => {
-        const process = world.processes.get(id);
-        if (process !== undefined) endLive(process, outcome, exitCode);
-      }),
-    reapLiveForWorkspace: (workspaceId, kinds) =>
-      Effect.sync(() => {
-        for (const process of world.processes.values()) {
-          if (process.sealantWorkspaceId !== workspaceId) continue;
-          if (kinds !== undefined && !kinds.includes(process.kind)) continue;
-          endLive(process, "exited", null);
-        }
-      }),
-  });
+    }),
+  );
 };
 
 const servicesLayer = (world: World) =>
@@ -4522,9 +4533,15 @@ export const withPreparedEngineEffect = <B, A, E>(
       Layer.provide(
         options.wrapProcesses === undefined
           ? sessionProcessesLayer(world)
-          : Layer.effect(
-              SessionProcessesRepo,
-              Effect.map(SessionProcessesRepo, options.wrapProcesses),
+          : Layer.merge(
+              Layer.effect(
+                SessionProcessesRepo,
+                Effect.map(SessionProcessesRepo, options.wrapProcesses),
+              ),
+              Layer.effect(
+                SessionProcessObservationsRepo,
+                Effect.map(SessionProcessObservationsRepo, (observations) => observations),
+              ),
             ).pipe(Layer.provide(sessionProcessesLayer(world))),
       ),
       Layer.provide(

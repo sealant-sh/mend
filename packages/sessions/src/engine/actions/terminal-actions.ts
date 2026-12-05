@@ -49,6 +49,7 @@ import {
   type SessionsRepo,
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
@@ -343,6 +344,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

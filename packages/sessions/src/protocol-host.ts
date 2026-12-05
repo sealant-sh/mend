@@ -23,6 +23,7 @@ import {
   type AgentRequestNotFoundError,
   type DispatchClaim,
   type HarnessTurn,
+  SessionProcessObservationsRepo,
   SessionProcessesRepo,
   SessionsRepo,
   McpAppsRepo,
@@ -784,6 +785,7 @@ const untilItLands = (
 /** What the host reads and writes through: the conversation, its processes and sessions, MCP apps. */
 type ProtocolHostRequirements =
   | AgentConversationRepo
+  | SessionProcessObservationsRepo
   | SessionProcessesRepo
   | SessionsRepo
   | McpAppsRepo;
@@ -798,7 +800,8 @@ const layerNoDeps: Layer.Layer<
     const conversations = yield* AgentConversationRepo;
     // Each turn's trace, continued from the context it was accepted in (turn-trace.ts).
     const turnTraces = makeTurnTraces(conversations.traceOf);
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
     const apps = yield* McpAppsRepo;
     const sessionScopes = yield* SessionScopeRegistry;
@@ -1635,7 +1638,10 @@ const layerNoDeps: Layer.Layer<
       switch (event._tag) {
         case "session.ready":
           if (event.providerSessionId !== null) {
-            yield* processes.setProviderSessionId(entry.process.id, event.providerSessionId);
+            yield* sessionProcessObservations.setProviderSessionId(
+              entry.process.id,
+              event.providerSessionId,
+            );
             entry.nativeIdentity = event.providerSessionId;
             if (!entry.candidate) {
               yield* sessions.setProviderSessionId(
@@ -2509,7 +2515,7 @@ const layerNoDeps: Layer.Layer<
     });
 
     const placeTurn = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* processes.listForSession(sessionId);
+      const rows = yield* sessionProcesses.listForSession(sessionId);
       const process = rows.findLast(
         (candidate) =>
           candidate.kind === "agent-protocol" &&

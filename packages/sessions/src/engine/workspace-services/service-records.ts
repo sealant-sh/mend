@@ -3,6 +3,7 @@ import {
   SessionsRepo,
   ServicesRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ServiceForwardsRepo,
   ServiceObservationsRepo,
   type HarnessLayoutsRepo,
@@ -210,6 +211,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | PreviewUrls
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -225,7 +227,8 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     const clock = yield* Clock.Clock;
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const serviceObservations = yield* ServiceObservationsRepo;
@@ -256,7 +259,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
         const attempt =
           existing.currentAttemptId === null
             ? null
-            : yield* processes.byId(existing.currentAttemptId);
+            : yield* sessionProcesses.byId(existing.currentAttemptId);
         const forward =
           existing.currentForwardId === null
             ? null
@@ -378,7 +381,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       forwardId: ServiceForwardId | null,
       verdict: ReadyVerdict,
     ) {
-      if (verdict._tag === "Ready") yield* processes.markReached(attemptId);
+      if (verdict._tag === "Ready") yield* sessionProcessObservations.markReached(attemptId);
       if (forwardId !== null) yield* recordObservation(serviceId, forwardId, verdict);
     });
 
@@ -391,7 +394,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       attemptId: SessionProcessId | null,
     ) {
       const ready =
-        (attemptId === null ? null : yield* processes.launchOf(attemptId))?.ready ??
+        (attemptId === null ? null : yield* sessionProcesses.launchOf(attemptId))?.ready ??
         DEFAULT_SERVICE_LAUNCH.ready;
       const previewUrl =
         ready._tag === "Http" && service.hostPolicy === "preserve"
@@ -498,7 +501,9 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       const service = yield* services.byName(sessionId, name);
       if (service === null || !(yield* serviceIsLive(service))) return null;
       const attempt =
-        service.currentAttemptId === null ? null : yield* processes.byId(service.currentAttemptId);
+        service.currentAttemptId === null
+          ? null
+          : yield* sessionProcesses.byId(service.currentAttemptId);
       return { service, attempt: attempt !== null && attempt.exitedAt === null ? attempt : null };
     });
 
@@ -556,6 +561,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | PreviewUrls
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -572,6 +578,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | SealantClient
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig

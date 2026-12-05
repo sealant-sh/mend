@@ -33,6 +33,7 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -493,6 +494,7 @@ export class WorkspaceTermination extends Context.Service<
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,5 +1,5 @@
 import {
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   SessionsRepo,
   SessionRunsRepo,
   ProjectsRepo,
@@ -44,6 +44,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -541,6 +542,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | PreviewUrls
     | ForwardAdapter
     | SessionSocketHost
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

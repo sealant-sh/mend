@@ -32,10 +32,11 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ProjectsRepo,
   OrganizationsRepo,
   AgentConversationRepo,
@@ -414,6 +415,7 @@ export class CaptureStatusReads extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

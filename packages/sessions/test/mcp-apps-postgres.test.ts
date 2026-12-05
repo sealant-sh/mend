@@ -7,7 +7,7 @@ import {
   MendDBLive,
   migrations,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -29,7 +29,7 @@ const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const repos = Layer.mergeAll(
   McpAppsRepoLive,
   AgentConversationRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
 );
 const hostLayer = ProtocolHost.layer.pipe(Layer.provide(repos));

@@ -14,7 +14,7 @@ import {
   SessionHistoryRepo,
   SessionHistoryRepoLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -65,7 +65,7 @@ const repos = Layer.mergeAll(
   McpAppsRepoLive,
   SessionHistoryRepoLive,
   CheckpointsRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
   AgentConversationRepoLive,
 );

@@ -1,5 +1,10 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, SessionProcessesRepo, ServiceForwardsRepo, SetupRunsRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  type SessionProcessesRepo,
+  ServiceForwardsRepo,
+  SetupRunsRepo,
+} from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, leaseWaitWords } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";

@@ -44,6 +44,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -332,6 +333,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

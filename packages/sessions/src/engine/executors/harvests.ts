@@ -7,6 +7,7 @@ import {
   SessionsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
+  SessionProcessObservationsRepo,
   SessionProcessesRepo,
   HarnessLayoutsRepo,
   OrganizationsRepo,
@@ -99,6 +100,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
+    | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | CapturedHomes
@@ -110,7 +112,8 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const { inOneReadPass, opencodeConversationFor, commitConversationState } =
@@ -393,7 +396,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
           }),
       });
       if (providerSessionId !== null) {
-        yield* processes.setProviderSessionId(agentProcess.id, providerSessionId);
+        yield* sessionProcessObservations.setProviderSessionId(agentProcess.id, providerSessionId);
         // The session-level mirror: what "the session's provider id" means is the latest
         // agent process's.
         yield* sessions.setProviderSessionId(session.id, providerSessionId);
@@ -501,7 +504,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     const harvestLatestIfMissing = (sessionId: SessionId) =>
       Effect.gen(function* () {
         const session = yield* sessions.byId(sessionId);
-        const agent = currentAgentProcess(yield* processes.listForSession(sessionId));
+        const agent = currentAgentProcess(yield* sessionProcesses.listForSession(sessionId));
         if (agent === null || agent.sealantWorkspaceId !== session.sealantWorkspaceId) return;
         const project = yield* projects.byId(session.projectId);
         const manifestPath = path.join(
@@ -553,6 +556,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
+    | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | CapturedHomes
@@ -573,6 +577,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | SessionRepository
     | CaptureDrainPolicy
     | AgentMemoryRepo
+    | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionChannelTokensRepo

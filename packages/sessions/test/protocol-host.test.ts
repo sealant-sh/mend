@@ -7,6 +7,7 @@ import {
   AgentTurnNotFoundError,
   ConversationStorageError,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
   SessionStoppingError,
 } from "@mend/db";
@@ -509,31 +510,35 @@ const makeConversationWorld = () => {
 };
 
 const processesLayer = (rows: ReadonlyArray<SessionProcess> = [agentProcess]) =>
-  Layer.succeed(SessionProcessesRepo, {
-    create: () => Effect.die("not in test"),
-    byId: (id) => Effect.succeed(rows.find((row) => row.id === id) ?? null),
-    launchOf: () => Effect.succeed(null),
-    byLaunchCorrelation: () => Effect.succeed(null),
-    listForSession: () => Effect.succeed(rows),
-    listForSessions: () => Effect.succeed(rows),
-    listForService: () => Effect.succeed([]),
-    listLiveForWorkspace: () => Effect.succeed([]),
-    existsForWorkspace: () => Effect.succeed(false),
-    listLive: () => Effect.succeed([]),
-    listRecentServices: () => Effect.succeed([]),
-    setStatus: () => Effect.void,
-    setLabel: () => Effect.void,
-    setProviderSessionId: () => Effect.void,
-    markFirstOutput: () => Effect.succeed(false),
-    markReached: () => Effect.void,
-    reached: () => Effect.succeed(false),
-    setHostPort: () => Effect.void,
-    setSealantSessionId: () => Effect.void,
-    claimProviderSessionId: () => Effect.die("not in test"),
-    setWaiting: () => Effect.die("not in test"),
-    markExited: () => Effect.die("not in test"),
-    reapLiveForWorkspace: () => Effect.succeed([]),
-  });
+  Layer.mergeAll(
+    Layer.succeed(SessionProcessesRepo, {
+      create: () => Effect.die("not in test"),
+      byId: (id) => Effect.succeed(rows.find((row) => row.id === id) ?? null),
+      launchOf: () => Effect.succeed(null),
+      byLaunchCorrelation: () => Effect.succeed(null),
+      listForSession: () => Effect.succeed(rows),
+      listForSessions: () => Effect.succeed(rows),
+      listForService: () => Effect.succeed([]),
+      listLiveForWorkspace: () => Effect.succeed([]),
+      existsForWorkspace: () => Effect.succeed(false),
+      listLive: () => Effect.succeed([]),
+      listRecentServices: () => Effect.succeed([]),
+      setStatus: () => Effect.void,
+      setLabel: () => Effect.void,
+      markExited: () => Effect.die("not in test"),
+      reapLiveForWorkspace: () => Effect.succeed([]),
+    }),
+    Layer.succeed(SessionProcessObservationsRepo, {
+      setProviderSessionId: () => Effect.void,
+      markFirstOutput: () => Effect.succeed(false),
+      markReached: () => Effect.void,
+      reached: () => Effect.succeed(false),
+      setHostPort: () => Effect.void,
+      setSealantSessionId: () => Effect.void,
+      claimProviderSessionId: () => Effect.die("not in test"),
+      setWaiting: () => Effect.die("not in test"),
+    }),
+  );
 
 /** Only setProviderSessionId is reachable from the host; everything else dies loudly. */
 const sessionsLayer = Layer.succeed(SessionsRepo, {

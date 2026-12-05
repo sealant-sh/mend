@@ -46,6 +46,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
@@ -354,6 +355,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

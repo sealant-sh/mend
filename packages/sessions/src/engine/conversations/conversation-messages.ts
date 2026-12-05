@@ -47,6 +47,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
@@ -558,6 +559,7 @@ export class ConversationMessages extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

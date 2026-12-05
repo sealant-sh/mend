@@ -3,7 +3,7 @@ import {
   SessionsRepo,
   HotWorkspacesRepo,
   AgentMemoryRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
 } from "@mend/db";

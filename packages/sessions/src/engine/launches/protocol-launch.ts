@@ -48,6 +48,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -674,6 +675,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

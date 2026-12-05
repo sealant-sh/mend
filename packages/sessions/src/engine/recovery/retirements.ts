@@ -33,12 +33,13 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   type ExecutorRetirementRecord,
   SessionsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ProjectsRepo,
   OrganizationsRepo,
   AgentConversationRepo,
@@ -672,6 +673,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

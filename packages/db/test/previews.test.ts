@@ -30,7 +30,8 @@ import {
   TAILNET_PORT_QUIET_HOURS,
   TAILNET_PORT_RENEW_AFTER_HOURS,
 } from "../src/repos/previews.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessObservationsRepo } from "../src/repos/session-processes/session-process-observations.ts";
 import { WorktreeNotFoundError } from "../src/repos/worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -49,7 +50,7 @@ const cryptoWith = (bytes: (size: number) => Uint8Array) =>
     }),
   );
 const repoLayer = (crypto = cryptoWith(randomBytes)) =>
-  Layer.mergeAll(PreviewsRepoLive, SessionsRepoLive, SessionProcessesRepoLive).pipe(
+  Layer.mergeAll(PreviewsRepoLive, SessionsRepoLive, SessionProcessReposLayer).pipe(
     Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
     Layer.provide(crypto),
   );
@@ -59,7 +60,7 @@ const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    PreviewsRepo | SessionsRepo | SessionProcessesRepo | SqlClient.SqlClient
+    PreviewsRepo | SessionsRepo | SessionProcessObservationsRepo | SqlClient.SqlClient
   >,
   crypto?: Layer.Layer<Crypto.Crypto>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(repoLayer(crypto)), Effect.scoped));
@@ -833,7 +834,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       Effect.gen(function* () {
         const { preview } = yield* live("dormant");
         const previews = yield* PreviewsRepo;
-        const processes = yield* SessionProcessesRepo;
+        const processes = yield* SessionProcessObservationsRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE session_processes SET exited_at = now(), status = 'exited'
           WHERE session_id LIKE 's-dormant-%'`;

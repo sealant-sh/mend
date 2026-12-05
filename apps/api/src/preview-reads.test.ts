@@ -140,7 +140,9 @@ it("withholds Open from every worktree reader after an explicit stop, preserving
           ),
       }),
       Layer.mock(ServicesRepo, { byId: () => Effect.succeed(service) }),
-      Layer.mock(SessionProcessesRepo, { byId: () => Effect.succeed(null) }),
+      Layer.mock(SessionProcessesRepo, {
+        byId: () => Effect.succeed(null),
+      }),
       Layer.mock(ServiceObservationsRepo, {}),
       Layer.mock(PreviewPreparationsRepo, { latestForWorktree: () => Effect.succeed(null) }),
     );

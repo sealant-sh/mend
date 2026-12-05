@@ -4,7 +4,7 @@ import {
   dieOnAdmissionRefusal,
   type AdmissionRefusal,
   SessionsRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ServiceForwardsRepo,
   CheckpointsRepo,
   RemovalFencesRepo,

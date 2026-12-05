@@ -44,6 +44,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -430,6 +431,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
         | EventPublisher
         | ProtocolHost
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

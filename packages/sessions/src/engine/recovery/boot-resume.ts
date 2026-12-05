@@ -32,6 +32,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -678,6 +679,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

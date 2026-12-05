@@ -1,4 +1,8 @@
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  SessionProcessObservationsRepo,
+} from "@mend/db";
 import {
   agentMemoryDigest,
   SessionsRepo,
@@ -593,6 +597,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

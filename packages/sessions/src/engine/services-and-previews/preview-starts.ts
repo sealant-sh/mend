@@ -1,6 +1,7 @@
 import {
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ServicesRepo,
   PreviewsRepo,
   ServiceForwardsRepo,
@@ -129,6 +130,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | PreviewsRepo
@@ -156,7 +158,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const previews = yield* PreviewsRepo;
@@ -188,7 +191,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
       deadline: number,
     ) {
       for (;;) {
-        const attempt = yield* processes.byId(attemptId);
+        const attempt = yield* sessionProcesses.byId(attemptId);
         if (attempt === null || attempt.exitedAt !== null) {
           return yield* previewRefused("command-failed", "the attempt ended before it answered");
         }
@@ -212,12 +215,12 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
       if (resolution._tag === "Starting" && resolution.attemptId === null) {
         return { _tag: "Preparation" } satisfies PreviewStartStep;
       }
-      const source = yield* processes.byId(request.sourceAttemptId);
+      const source = yield* sessionProcesses.byId(request.sourceAttemptId);
       if (source === null || source.serviceId === null) {
         return yield* previewRefused("preview-gone", "the source attempt is not recorded");
       }
       const correlation = serviceStartCorrelation(source.serviceId, previewStartId(request));
-      const earlier = yield* processes.byLaunchCorrelation(correlation);
+      const earlier = yield* sessionProcesses.byLaunchCorrelation(correlation);
       if (earlier !== null) {
         if (earlier.exitedAt === null) {
           // No recorded handle: a crash between its row and its handle, not known to run or not.
@@ -226,7 +229,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
             : joinStep(earlier.id);
         }
         // One that answered and then ended is the newer source: this request's is stale.
-        return yield* (yield* processes.reached(earlier.id))
+        return yield* (yield* sessionProcessObservations.reached(earlier.id))
           ? previewRefused("control-changed")
           : previewRefused("command-failed", "an earlier start of this intent never answered");
       }
@@ -286,7 +289,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
         workspace,
         service,
         argv: step.source.argv,
-        launch: (yield* processes.launchOf(step.source.id)) ?? DEFAULT_SERVICE_LAUNCH,
+        launch: (yield* sessionProcesses.launchOf(step.source.id)) ?? DEFAULT_SERVICE_LAUNCH,
         filePreview: null,
         dependencies:
           lookedUp?.attemptId === step.source.id
@@ -341,7 +344,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
       return yield* withServiceLifecycle(
         Effect.gen(function* () {
           const control = yield* previews.controlOf(request.previewId);
-          const current = yield* processes.byId(attempt.id);
+          const current = yield* sessionProcesses.byId(attempt.id);
           const live = current !== null && current.exitedAt === null;
           if (control._tag === "Stopped" || control.revision !== request.revision) {
             if (live) yield* endPreviewAttempt(service, current);
@@ -355,7 +358,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
               readiness.exited ?? "the attempt ended before it answered",
             );
           }
-          yield* processes.setStatus(attempt.id, "running");
+          yield* sessionProcesses.setStatus(attempt.id, "running");
           const latest = (yield* services.byId(service.id)) ?? service;
           const currentForward =
             latest.currentForwardId === null
@@ -545,6 +548,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | PreviewsRepo
@@ -569,6 +573,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | WorkspaceCaller
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | PreviewsRepo

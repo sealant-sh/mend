@@ -21,7 +21,7 @@ import {
   ResourcesRepo,
   ServiceForwardsRepo,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionRepositoriesRepo,
   ImportedConversationsRepoLive,
   SessionsRepoLive,
@@ -142,7 +142,7 @@ const repos = Layer.mergeAll(
   WorktreesRepoLive,
   WorktreeChangesRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
 );
 const unused = Layer.mergeAll(
   Layer.mock(AuditEventsRepo, { record: () => Effect.void }),

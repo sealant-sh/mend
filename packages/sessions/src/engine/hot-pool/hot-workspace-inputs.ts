@@ -46,6 +46,7 @@ import {
   type ProjectLinksRepo,
   type FoldersRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
@@ -648,6 +649,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -15,7 +15,7 @@ import {
   SessionHistoryRepo,
   SessionHistoryRepoLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   ServicesRepoLive,
   SessionsRepoLive,
   makeHarnessLayoutsMemoryState,
@@ -110,7 +110,7 @@ const infrastructure = MendDBLive.pipe(
   Layer.orDie,
 );
 const repos = Layer.mergeAll(
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepoLive,
   AgentConversationRepoLive,
   McpAppsRepoLive,
@@ -126,7 +126,7 @@ const withDatabase = <A, E>(
 ) =>
   effect.pipe(
     Effect.provide(
-      Layer.mergeAll(SessionHistoryRepoLive, SessionProcessesRepoLive).pipe(
+      Layer.mergeAll(SessionHistoryRepoLive, SessionProcessReposLayer).pipe(
         Layer.provideMerge(infrastructure),
       ),
     ),

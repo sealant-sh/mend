@@ -33,6 +33,7 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -509,6 +510,7 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionGitOpsRepo
   | AuditEventsRepo
   | MessageSettingsRepo
+  | SessionProcessObservationsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

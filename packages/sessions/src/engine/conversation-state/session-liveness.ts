@@ -16,6 +16,7 @@ import {
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -516,6 +517,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
         | CaptureRuntime
         | NetworkConfig
       )
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

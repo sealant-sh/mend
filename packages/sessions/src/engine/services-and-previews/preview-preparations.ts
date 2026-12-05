@@ -47,6 +47,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
 } from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
@@ -713,6 +714,7 @@ export class PreviewPreparations extends Context.Service<
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

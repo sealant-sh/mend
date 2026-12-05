@@ -1,5 +1,6 @@
 import {
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
@@ -238,6 +239,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ProtocolLaunches
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | HarnessLayoutsRepo
     | SessionPrincipals
@@ -259,7 +261,8 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -312,7 +315,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
             to,
           });
         }
-        const rows = yield* processes.listForSession(sessionId);
+        const rows = yield* sessionProcesses.listForSession(sessionId);
         const liveAgents = rows.filter(isLiveAgentProcess);
         const wantedKind = to === "protocol" ? "agent-protocol" : "agent-pty";
         if (liveAgents.some((agent) => agent.kind === wantedKind)) {
@@ -529,7 +532,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
      * the person switches it back.
      */
     const awaitTerminalAt = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const agent = currentAgentProcess(yield* processes.listForSession(sessionId));
+      const agent = currentAgentProcess(yield* sessionProcesses.listForSession(sessionId));
       if (
         agent === null ||
         agent.kind !== "agent-pty" ||
@@ -541,7 +544,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
       const now = new Date(clock.currentTimeMillisUnsafe());
       if (agent.waiting === null) {
         const prompt = new AgentWait({ kind: "prompt", tool: null, since: now });
-        if (yield* processes.setWaiting(agent.id, sessionId, null, prompt))
+        if (yield* sessionProcessObservations.setWaiting(agent.id, sessionId, null, prompt))
           yield* reconcileSession(sessionId, { sweep: false }).pipe(
             Effect.ignore({
               log: "Warn",
@@ -572,7 +575,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         clock.currentTimeMillisUnsafe() - closedAt < Duration.toMillis(TERMINAL_RETURN_GRACE)
       )
         return;
-      const agent = yield* processes.byId(processId);
+      const agent = yield* sessionProcesses.byId(processId);
       if (
         agent === null ||
         agent.kind !== "agent-pty" ||
@@ -583,7 +586,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         returnsPending.delete(processId);
         return;
       }
-      const rows = yield* processes.listForSession(agent.sessionId);
+      const rows = yield* sessionProcesses.listForSession(agent.sessionId);
       if (!tookOverConversation(rows, agent)) {
         returnsPending.delete(processId);
         return;
@@ -659,6 +662,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ProtocolLaunches
     | SessionsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | HarnessLayoutsRepo
     | SessionPrincipals
@@ -678,6 +682,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitches,
     never,
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | HarnessLayoutsRepo
     | SealantClient

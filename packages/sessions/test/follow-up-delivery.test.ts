@@ -6,6 +6,7 @@ import {
   ReviewSlicesRepo,
   WorktreeChangesRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
 } from "@mend/db";
 import {
@@ -505,32 +506,36 @@ const testLayer = (world: TestWorld) => {
     traceOf: () => Effect.succeed(null),
   });
 
-  const processesLayer = Layer.succeed(SessionProcessesRepo, {
-    create: () => Effect.die("not in test"),
-    byId: (id) => Effect.succeed(world.process?.id === id ? world.process : null),
-    launchOf: () => Effect.succeed(null),
-    byLaunchCorrelation: (correlationId) =>
-      Effect.succeed(world.process?.launchCorrelationId === correlationId ? world.process : null),
-    listForSession: () => Effect.succeed(world.process === null ? [] : [world.process]),
-    listForSessions: () => Effect.succeed(world.process === null ? [] : [world.process]),
-    listForService: () => Effect.succeed([]),
-    listLiveForWorkspace: () => Effect.die("not in test"),
-    existsForWorkspace: () => Effect.die("not in test"),
-    listLive: () => Effect.die("not in test"),
-    listRecentServices: () => Effect.die("not in test"),
-    setStatus: () => Effect.die("not in test"),
-    setLabel: () => Effect.die("not in test"),
-    setProviderSessionId: () => Effect.die("not in test"),
-    markFirstOutput: () => Effect.die("not in test"),
-    markReached: () => Effect.die("not in test"),
-    reached: () => Effect.die("not in test"),
-    setHostPort: () => Effect.die("not in test"),
-    setSealantSessionId: () => Effect.die("not in test"),
-    claimProviderSessionId: () => Effect.die("not in test"),
-    setWaiting: () => Effect.die("not in test"),
-    markExited: () => Effect.die("not in test"),
-    reapLiveForWorkspace: () => Effect.die("not in test"),
-  });
+  const processesLayer = Layer.mergeAll(
+    Layer.succeed(SessionProcessesRepo, {
+      create: () => Effect.die("not in test"),
+      byId: (id) => Effect.succeed(world.process?.id === id ? world.process : null),
+      launchOf: () => Effect.succeed(null),
+      byLaunchCorrelation: (correlationId) =>
+        Effect.succeed(world.process?.launchCorrelationId === correlationId ? world.process : null),
+      listForSession: () => Effect.succeed(world.process === null ? [] : [world.process]),
+      listForSessions: () => Effect.succeed(world.process === null ? [] : [world.process]),
+      listForService: () => Effect.succeed([]),
+      listLiveForWorkspace: () => Effect.die("not in test"),
+      existsForWorkspace: () => Effect.die("not in test"),
+      listLive: () => Effect.die("not in test"),
+      listRecentServices: () => Effect.die("not in test"),
+      setStatus: () => Effect.die("not in test"),
+      setLabel: () => Effect.die("not in test"),
+      markExited: () => Effect.die("not in test"),
+      reapLiveForWorkspace: () => Effect.die("not in test"),
+    }),
+    Layer.succeed(SessionProcessObservationsRepo, {
+      setProviderSessionId: () => Effect.die("not in test"),
+      markFirstOutput: () => Effect.die("not in test"),
+      markReached: () => Effect.die("not in test"),
+      reached: () => Effect.die("not in test"),
+      setHostPort: () => Effect.die("not in test"),
+      setSealantSessionId: () => Effect.die("not in test"),
+      claimProviderSessionId: () => Effect.die("not in test"),
+      setWaiting: () => Effect.die("not in test"),
+    }),
+  );
 
   const sessionsLayer = Layer.succeed(SessionsRepo, {
     create: () => Effect.die("not in test"),

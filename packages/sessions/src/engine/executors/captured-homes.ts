@@ -7,6 +7,7 @@ import {
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   HarnessLayoutsRepo,
   OrganizationsRepo,
   UserAgentLoginsRepo,
@@ -154,6 +155,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionPrincipals
     | CaptureObservations
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | ExecutorLayouts
   > = Effect.gen(function* () {
@@ -161,7 +163,8 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
+    const sessionProcesses = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const { observeCaptureFlush } = yield* CaptureObservations;
@@ -176,7 +179,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
         (member) => member.id !== session.id && member.ownerUserId === session.ownerUserId,
       );
       if (others.length === 0) return new Set<string>();
-      const rows = yield* processes.listForSessions(others.map((member) => member.id));
+      const rows = yield* sessionProcesses.listForSessions(others.map((member) => member.id));
       return new Set(
         rows.flatMap((row) => (row.providerSessionId === null ? [] : [row.providerSessionId])),
       );
@@ -215,7 +218,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
           : (yield* sessions.listForWorktree(session.worktreeId)).filter(
               (member) => place.kind !== "person" || member.ownerUserId === place.person,
             );
-      const rows = yield* processes.listForSessions(sharing.map((row) => row.id));
+      const rows = yield* sessionProcesses.listForSessions(sharing.map((row) => row.id));
       const spanOf = (row: SessionProcess) =>
         readOpencodeLaunchSnapshot(
           processStatePathOf(project.storePath, row.sessionId, row.id),
@@ -323,7 +326,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
             cause,
           }),
       });
-      yield* processes.setProviderSessionId(agent.id, providerSessionId);
+      yield* sessionProcessObservations.setProviderSessionId(agent.id, providerSessionId);
       yield* sessions.setProviderSessionId(session.id, providerSessionId);
       return { stateDir, manifest } satisfies LocatedHarnessState;
     });
@@ -458,6 +461,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionPrincipals
     | CaptureObservations
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | ExecutorLayouts
   > = Layer.effect(this, this.make);
@@ -476,6 +480,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | CaptureDrainPolicy
     | AgentMemoryRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
     | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
