@@ -17,7 +17,6 @@ import {
   imageHasScreen,
 } from "@mend/domain";
 import { withPermissionDefaults } from "@mend/domain/workbench";
-import type { SessionProcess } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
 import { Effect, Option, Cause, Context, Layer } from "effect";
 
@@ -39,15 +38,10 @@ import { SessionRunWrites } from "../executors/session-runs.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ConversationCarries } from "../provisioning/conversation-carry.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
-import type { ConversationStartsShape } from "../provisioning/conversation-start.ts";
 import { DotfilesBootstraps } from "../provisioning/dotfiles-bootstraps.ts";
-import type { DotfilesBootstrapsShape } from "../provisioning/dotfiles-bootstraps.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
-import type { LaunchStepsShape } from "../provisioning/launch-steps.ts";
 import { NativeHistories } from "../provisioning/native-histories.ts";
-import type { NativeHistoriesShape } from "../provisioning/native-histories.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
-import type { PersonalMcpDeliveryShape } from "../provisioning/personal-mcp.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { LaunchRefusedError } from "../refusals.ts";
 import { SessionWords } from "../session-words.ts";
@@ -66,29 +60,8 @@ import {
   type RetainedLaunchError,
   retainedSettles,
 } from "./retained-executor-prep.ts";
-import type { LaunchRecords } from "./supervision.ts";
+import type { StartedAgent } from "./started-agent.ts";
 import { LaunchSupervision } from "./supervision.ts";
-
-/** A retained launch's agent, started and recorded: what the launch does with it next. */
-export interface StartedRetainedAgent {
-  /** opencode's conversations before it started; null when none were read. */
-  readonly opencodeAtLaunch: ReadonlyArray<string> | null;
-  readonly personal: Effect.Success<ReturnType<PersonalMcpDeliveryShape["personalMcpFor"]>>;
-  readonly bootstrapWaited: Effect.Success<ReturnType<DotfilesBootstrapsShape["awaitBootstrap"]>>;
-  /** The take on a once-shared conversation the process runs in; null outside one. */
-  readonly inConversation: Effect.Success<
-    ReturnType<ConversationStartsShape["startInConversation"]>
-  > | null;
-  readonly nativeBootstrap: Effect.Success<ReturnType<NativeHistoriesShape["prepareNativeFork"]>>;
-  readonly importedDelivery: Effect.Success<
-    ReturnType<ConversationStartsShape["prepareImportedConversation"]>
-  >;
-  readonly records: LaunchRecords;
-  readonly onScreen: Effect.Success<ReturnType<LaunchStepsShape["displayOfLaunch"]>>;
-  readonly pty: Effect.Success<ReturnType<SealantClient["Service"]["openSession"]>>;
-  readonly sealantRunId: SealantRunId;
-  readonly agentProcess: SessionProcess;
-}
 
 /** A retained launch's agent: its argv shaped, its conversation taken, its process opened and recorded. */
 export interface RetainedAgentStartsShape {
@@ -102,7 +75,7 @@ export interface RetainedAgentStartsShape {
     plan: LaunchPlan,
     retained: RetainedLaunch,
     prepared: PreparedRetainedExecutor,
-  ) => Effect.Effect<StartedRetainedAgent, RetainedLaunchError>;
+  ) => Effect.Effect<StartedAgent, RetainedLaunchError>;
 }
 
 export class RetainedAgentStarts extends Context.Service<
@@ -598,7 +571,7 @@ export class RetainedAgentStarts extends Context.Service<
         pty,
         sealantRunId,
         agentProcess,
-      } satisfies StartedRetainedAgent;
+      } satisfies StartedAgent;
     });
 
     return RetainedAgentStarts.of({ start });

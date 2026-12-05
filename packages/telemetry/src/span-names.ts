@@ -156,6 +156,24 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.agent.start_in_retained_executor",
     "start agent in kept executor",
   ],
+  "FreshLaunchAdmissions.admit": ["mend.session.admit_launch", "admit fresh launch"],
+  "FreshExecutorClaims.claim": ["mend.session.claim_launch_executor", "claim executor for launch"],
+  "ClaimedStandbyStarts.startClaimedStandby": [
+    "mend.session.start_claimed_standby",
+    "start claimed standby executor",
+  ],
+  "HarnessStateRestores.restoreHarnessState": [
+    "mend.harness.restore_saved_state",
+    "restore saved harness state",
+  ],
+  "FreshWorkspaceSetups.setUpWorkspace": [
+    "mend.session.set_up_workspace",
+    "set up launch workspace",
+  ],
+  "FreshAgentStarts.startAgent": [
+    "mend.agent.start_in_new_executor",
+    "start agent in new executor",
+  ],
   "SessionEngine.launchInRetainedWorkspace": [
     "mend.session.launch_retained",
     "launch in retained workspace",
