@@ -261,7 +261,8 @@ export default async ({ page, web, capture, note }) => {
           result: {
             data: superjson(
               {
-                url: `${web}/__fixture-page.html`,
+                // The page-view path, the one address the app's frame-src lets a page frame load.
+                url: `${web}/api/page-view?fixture=refund-retries`,
                 expiresAt: new Date(Date.now() + 600_000).toISOString(),
               },
               ["expiresAt"],
@@ -331,8 +332,10 @@ export default async ({ page, web, capture, note }) => {
 
   // A page the agent published, and its Executor calls. The page is a fixture document that does what
   // t3code's bootstrap does: it takes the host's theme from its address and reports its height.
-  await page.route("**/__fixture-page.html", (route) =>
-    route.fulfill({ contentType: "text/html", body: FIXTURE_PAGE }),
+  await page.route(
+    (url) =>
+      url.pathname === "/api/page-view" && url.searchParams.get("fixture") === "refund-retries",
+    (route) => route.fulfill({ contentType: "text/html", body: FIXTURE_PAGE }),
   );
   await fixture("published", `/sessions/${ids["session-record"]}`, async () => {
     await visible(page.getByRole("region", { name: "Executor calls" })).waitFor();
