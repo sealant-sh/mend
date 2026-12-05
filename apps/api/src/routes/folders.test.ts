@@ -1,9 +1,10 @@
-import { describe, expect, it } from "@effect/vitest";
 import { FolderNameTakenError, FoldersRepo } from "@mend/db";
 import { FolderId, OrganizationId } from "@mend/domain";
 import { Folder } from "@mend/domain/workbench";
 import { FolderStore, StoreConfig } from "@mend/store";
+import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, Fiber, Layer } from "effect";
+import { describe, expect } from "vitest";
 
 import { createFolderWithDirectory } from "./folders.ts";
 
