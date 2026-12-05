@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { migrations } from "../src/migrations.ts";
-import { UserGitAuthorRepo, UserGitAuthorRepoLive } from "../src/repos/user-git-author.ts";
+import { UserGitAuthorRepo } from "../src/repos/user-git-author.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -19,7 +19,7 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = UserGitAuthorRepoLive.pipe(Layer.provideMerge(scratchLayer));
+const repoLayer = UserGitAuthorRepo.layer.pipe(Layer.provideMerge(scratchLayer));
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));

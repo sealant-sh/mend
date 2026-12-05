@@ -65,10 +65,8 @@ export class OrganizationSettingsRepo extends Context.Service<
       runtime: SessionRuntime | null,
     ) => Effect.Effect<SessionRuntime | null>;
   }
->()("@mend/db/OrganizationSettingsRepo") {}
-
-export const OrganizationSettingsRepoLive: Layer.Layer<OrganizationSettingsRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/OrganizationSettingsRepo") {
+  static readonly layer: Layer.Layer<OrganizationSettingsRepo, never, MendDB> = Layer.effect(
     OrganizationSettingsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -206,3 +204,4 @@ export const OrganizationSettingsRepoLive: Layer.Layer<OrganizationSettingsRepo,
       return { get, set, modify, sessionRuntime, setSessionRuntime };
     }),
   );
+}

@@ -6,13 +6,9 @@ import { Effect, Exit, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  isPreviewGrantSecret,
-  PreviewGrantsRepo,
-  PreviewGrantsRepoLive,
-} from "../src/repos/preview-grants.ts";
+import { isPreviewGrantSecret, PreviewGrantsRepo } from "../src/repos/preview-grants.ts";
 import type { TicketCredential } from "../src/repos/upgrade-tickets.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -22,8 +18,8 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = PreviewGrantsRepoLive.pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = PreviewGrantsRepo.layer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));

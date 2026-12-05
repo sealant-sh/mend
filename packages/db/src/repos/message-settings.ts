@@ -6,14 +6,6 @@ import * as Context from "effect/Context";
 import { MendDB } from "../client.ts";
 import { userMessageSettings } from "../schema/workbench.ts";
 
-export class MessageSettingsRepo extends Context.Service<
-  MessageSettingsRepo,
-  {
-    readonly forUser: (userId: string) => Effect.Effect<MessageSettings>;
-    readonly set: (userId: string, settings: MessageSettings) => Effect.Effect<MessageSettings>;
-  }
->()("@mend/db/MessageSettingsRepo") {}
-
 const make: Effect.Effect<MessageSettingsRepo["Service"], never, MendDB> = Effect.gen(function* () {
   const db = yield* MendDB;
   const selected = { sendSteersRunningTurn: userMessageSettings.sendSteersRunningTurn };
@@ -43,5 +35,15 @@ const make: Effect.Effect<MessageSettingsRepo["Service"], never, MendDB> = Effec
   };
 });
 
-export const MessageSettingsRepoLive: Layer.Layer<MessageSettingsRepo, never, MendDB> =
-  Layer.effect(MessageSettingsRepo, make);
+export class MessageSettingsRepo extends Context.Service<
+  MessageSettingsRepo,
+  {
+    readonly forUser: (userId: string) => Effect.Effect<MessageSettings>;
+    readonly set: (userId: string, settings: MessageSettings) => Effect.Effect<MessageSettings>;
+  }
+>()("@mend/db/MessageSettingsRepo") {
+  static readonly layer: Layer.Layer<MessageSettingsRepo, never, MendDB> = Layer.effect(
+    MessageSettingsRepo,
+    make,
+  );
+}

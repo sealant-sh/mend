@@ -32,7 +32,63 @@ export class SecretCipher extends Context.Service<
     readonly encrypt: (plaintext: string) => Effect.Effect<string, SecretCipherError>;
     readonly decrypt: (sealed: string) => Effect.Effect<string, SecretCipherError>;
   }
->()("@mend/store/SecretCipher") {}
+>()("@mend/store/SecretCipher") {
+  static readonly layer: Layer.Layer<SecretCipher, never, MendKeysConfig> = Layer.effect(
+    SecretCipher,
+    Effect.gen(function* () {
+      const config = yield* MendKeysConfig;
+
+      const encrypt = Effect.fnUntraced(function* (plaintext: string) {
+        const key = yield* loadOrCreateKey(config.root);
+        return yield* Effect.try({
+          try: () => {
+            const iv = randomBytes(12);
+            const cipher = createCipheriv("aes-256-gcm", key, iv);
+            const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+            const tag = cipher.getAuthTag();
+            return `${SEALED_SECRET_VERSION}.${b64url(iv)}.${b64url(tag)}.${b64url(ciphertext)}`;
+          },
+          catch: (cause) =>
+            new SecretCipherError({
+              operation: "encrypt",
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        });
+      });
+
+      const decrypt = Effect.fnUntraced(function* (sealed: string) {
+        const key = yield* loadOrCreateKey(config.root);
+        return yield* Effect.try({
+          try: () => {
+            const [version, iv, tag, ciphertext, ...rest] = sealed.split(".");
+            if (
+              version !== SEALED_SECRET_VERSION ||
+              iv === undefined ||
+              tag === undefined ||
+              ciphertext === undefined ||
+              rest.length > 0
+            ) {
+              throw new Error("sealed secret has an unrecognized shape");
+            }
+            const decipher = createDecipheriv("aes-256-gcm", key, fromB64url(iv));
+            decipher.setAuthTag(fromB64url(tag));
+            return Buffer.concat([
+              decipher.update(fromB64url(ciphertext)),
+              decipher.final(),
+            ]).toString("utf8");
+          },
+          catch: (cause) =>
+            new SecretCipherError({
+              operation: "decrypt",
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        });
+      });
+
+      return { encrypt, decrypt };
+    }),
+  );
+}
 
 const b64url = (bytes: Buffer): string => bytes.toString("base64url");
 const fromB64url = (text: string): Buffer => Buffer.from(text, "base64url");
@@ -61,59 +117,3 @@ const loadOrCreateKey = (root: string): Effect.Effect<Buffer, SecretCipherError>
         message: cause instanceof Error ? cause.message : String(cause),
       }),
   });
-
-export const SecretCipherLive: Layer.Layer<SecretCipher, never, MendKeysConfig> = Layer.effect(
-  SecretCipher,
-  Effect.gen(function* () {
-    const config = yield* MendKeysConfig;
-
-    const encrypt = Effect.fnUntraced(function* (plaintext: string) {
-      const key = yield* loadOrCreateKey(config.root);
-      return yield* Effect.try({
-        try: () => {
-          const iv = randomBytes(12);
-          const cipher = createCipheriv("aes-256-gcm", key, iv);
-          const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-          const tag = cipher.getAuthTag();
-          return `${SEALED_SECRET_VERSION}.${b64url(iv)}.${b64url(tag)}.${b64url(ciphertext)}`;
-        },
-        catch: (cause) =>
-          new SecretCipherError({
-            operation: "encrypt",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
-      });
-    });
-
-    const decrypt = Effect.fnUntraced(function* (sealed: string) {
-      const key = yield* loadOrCreateKey(config.root);
-      return yield* Effect.try({
-        try: () => {
-          const [version, iv, tag, ciphertext, ...rest] = sealed.split(".");
-          if (
-            version !== SEALED_SECRET_VERSION ||
-            iv === undefined ||
-            tag === undefined ||
-            ciphertext === undefined ||
-            rest.length > 0
-          ) {
-            throw new Error("sealed secret has an unrecognized shape");
-          }
-          const decipher = createDecipheriv("aes-256-gcm", key, fromB64url(iv));
-          decipher.setAuthTag(fromB64url(tag));
-          return Buffer.concat([
-            decipher.update(fromB64url(ciphertext)),
-            decipher.final(),
-          ]).toString("utf8");
-        },
-        catch: (cause) =>
-          new SecretCipherError({
-            operation: "decrypt",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
-      });
-    });
-
-    return { encrypt, decrypt };
-  }),
-);

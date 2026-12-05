@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { SessionId } from "@mend/domain";
 import { SessionSocketHost, SessionSocketHostLive, makeFrameFeed, frame } from "@mend/sessions";
-import { DeploymentConfigColocated, StoreConfig } from "@mend/store";
+import { StoreConfig, DeploymentConfig } from "@mend/store";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -30,7 +30,7 @@ const socketHostLayer = () =>
   SessionSocketHostLive.pipe(
     Layer.provide(StoreConfig.layerFor(path.join(root, "store"))),
     // The socket is the co-located store's transport: capture mode binds none (docs/adr/0016).
-    Layer.provide(DeploymentConfigColocated),
+    Layer.provide(DeploymentConfig.layerColocated),
     Layer.provide(SessionChannelRegistryLive),
     Layer.provide(
       ConfigProvider.layer(

@@ -38,19 +38,8 @@ export class SessionInboxMarksRepo extends Context.Service<
       change: SessionInboxMarkChange,
     ) => Effect.Effect<SessionInboxMarkRow>;
   }
->()("@mend/db/SessionInboxMarksRepo") {}
-
-const selected = {
-  sessionId: sessionInboxMarks.sessionId,
-  state: sessionInboxMarks.state,
-  snoozedUntil: sessionInboxMarks.snoozedUntil,
-  markedAt: sessionInboxMarks.markedAt,
-};
-
-const STATE = { Snoozed: "snoozed", Settled: "settled", Inbox: "inbox" } as const;
-
-export const SessionInboxMarksRepoLive: Layer.Layer<SessionInboxMarksRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/SessionInboxMarksRepo") {
+  static readonly layer: Layer.Layer<SessionInboxMarksRepo, never, MendDB> = Layer.effect(
     SessionInboxMarksRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -95,3 +84,13 @@ export const SessionInboxMarksRepoLive: Layer.Layer<SessionInboxMarksRepo, never
       return { forUser, set };
     }),
   );
+}
+
+const selected = {
+  sessionId: sessionInboxMarks.sessionId,
+  state: sessionInboxMarks.state,
+  snoozedUntil: sessionInboxMarks.snoozedUntil,
+  markedAt: sessionInboxMarks.markedAt,
+};
+
+const STATE = { Snoozed: "snoozed", Settled: "settled", Inbox: "inbox" } as const;

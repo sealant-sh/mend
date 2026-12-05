@@ -3,9 +3,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { PiProfilesRepo, PiProfilesRepoLive, piProfileDigest } from "../src/repos/pi-profiles.ts";
+import { PiProfilesRepo, piProfileDigest } from "../src/repos/pi-profiles.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -19,8 +19,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = PiProfilesRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = PiProfilesRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

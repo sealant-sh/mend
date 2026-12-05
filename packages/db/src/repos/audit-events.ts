@@ -58,7 +58,102 @@ export class AuditEventsRepo extends Context.Service<
       readonly subjectId: string;
     }) => Effect.Effect<AuditEvent | null>;
   }
->()("@mend/db/AuditEventsRepo") {}
+>()("@mend/db/AuditEventsRepo") {
+  static readonly layer: Layer.Layer<AuditEventsRepo, never, MendDB> = Layer.effect(
+    AuditEventsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const record = Effect.fnUntraced(function* (event: NewAuditEvent) {
+        yield* db
+          .insert(auditEvents)
+          .values({
+            id: AuditEventId.make(crypto.randomUUID()),
+            organizationId: event.organizationId,
+            actorUserId: event.actorUserId,
+            action: event.action,
+            subjectType: event.subjectType,
+            subjectId: event.subjectId,
+            data: event.data ?? {},
+            accessKeyId: yield* CurrentAccessKey,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("audit: event not recorded").pipe(
+                Effect.annotateLogs({ action: event.action, cause: String(cause) }),
+              ),
+            ),
+          );
+      });
+
+      const listForOrganization = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        page: { readonly beforeId: string | null; readonly limit: number },
+      ) {
+        // Compared in the database against the cursor row's stored time, at full precision.
+        const afterCursor =
+          page.beforeId === null
+            ? undefined
+            : sql`(${auditEvents.createdAt}, ${auditEvents.id}) < (
+              SELECT cursor.created_at, cursor.id FROM audit_events cursor
+              WHERE cursor.id = ${page.beforeId} AND cursor.organization_id = ${organizationId}
+            )`;
+        const rows = yield* db
+          .select(selectedEvent)
+          .from(auditEvents)
+          .leftJoin(deviceTokens, eq(deviceTokens.id, auditEvents.accessKeyId))
+          .where(and(eq(auditEvents.organizationId, organizationId), afterCursor))
+          .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
+          .limit(Math.min(Math.max(1, page.limit), AUDIT_PAGE_MAX))
+          .pipe(Effect.orDie);
+        return rows.map(eventOf);
+      });
+
+      const recorded = Effect.fnUntraced(function* (query: AuditLookup) {
+        // The organization first, so the lookup walks that organization's index.
+        const rows = yield* db
+          .select({ id: auditEvents.id })
+          .from(auditEvents)
+          .where(
+            and(
+              eq(auditEvents.organizationId, query.organizationId),
+              eq(auditEvents.action, query.action),
+              eq(auditEvents.subjectId, query.subjectId),
+              eq(auditEvents.actorUserId, query.actorUserId),
+              sql`${auditEvents.data} ->> ${query.field} = ${query.value}`,
+            ),
+          )
+          .limit(1)
+          .pipe(Effect.orDie);
+        return rows.length > 0;
+      });
+
+      const latest = Effect.fnUntraced(function* (query: {
+        readonly organizationId: OrganizationId;
+        readonly action: AuditAction;
+        readonly subjectId: string;
+      }) {
+        const [row] = yield* db
+          .select(selectedEvent)
+          .from(auditEvents)
+          .leftJoin(deviceTokens, eq(deviceTokens.id, auditEvents.accessKeyId))
+          .where(
+            and(
+              eq(auditEvents.organizationId, query.organizationId),
+              eq(auditEvents.action, query.action),
+              eq(auditEvents.subjectId, query.subjectId),
+            ),
+          )
+          .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : eventOf(row);
+      });
+
+      return { record, listForOrganization, recorded, latest };
+    }),
+  );
+}
 
 export interface AuditLookup {
   readonly organizationId: OrganizationId;
@@ -99,98 +194,3 @@ const eventOf = ({
         ? null
         : { id: accessKeyId, name: accessKeyName },
   });
-
-export const AuditEventsRepoLive: Layer.Layer<AuditEventsRepo, never, MendDB> = Layer.effect(
-  AuditEventsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const record = Effect.fnUntraced(function* (event: NewAuditEvent) {
-      yield* db
-        .insert(auditEvents)
-        .values({
-          id: AuditEventId.make(crypto.randomUUID()),
-          organizationId: event.organizationId,
-          actorUserId: event.actorUserId,
-          action: event.action,
-          subjectType: event.subjectType,
-          subjectId: event.subjectId,
-          data: event.data ?? {},
-          accessKeyId: yield* CurrentAccessKey,
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("audit: event not recorded").pipe(
-              Effect.annotateLogs({ action: event.action, cause: String(cause) }),
-            ),
-          ),
-        );
-    });
-
-    const listForOrganization = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      page: { readonly beforeId: string | null; readonly limit: number },
-    ) {
-      // Compared in the database against the cursor row's stored time, at full precision.
-      const afterCursor =
-        page.beforeId === null
-          ? undefined
-          : sql`(${auditEvents.createdAt}, ${auditEvents.id}) < (
-              SELECT cursor.created_at, cursor.id FROM audit_events cursor
-              WHERE cursor.id = ${page.beforeId} AND cursor.organization_id = ${organizationId}
-            )`;
-      const rows = yield* db
-        .select(selectedEvent)
-        .from(auditEvents)
-        .leftJoin(deviceTokens, eq(deviceTokens.id, auditEvents.accessKeyId))
-        .where(and(eq(auditEvents.organizationId, organizationId), afterCursor))
-        .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
-        .limit(Math.min(Math.max(1, page.limit), AUDIT_PAGE_MAX))
-        .pipe(Effect.orDie);
-      return rows.map(eventOf);
-    });
-
-    const recorded = Effect.fnUntraced(function* (query: AuditLookup) {
-      // The organization first, so the lookup walks that organization's index.
-      const rows = yield* db
-        .select({ id: auditEvents.id })
-        .from(auditEvents)
-        .where(
-          and(
-            eq(auditEvents.organizationId, query.organizationId),
-            eq(auditEvents.action, query.action),
-            eq(auditEvents.subjectId, query.subjectId),
-            eq(auditEvents.actorUserId, query.actorUserId),
-            sql`${auditEvents.data} ->> ${query.field} = ${query.value}`,
-          ),
-        )
-        .limit(1)
-        .pipe(Effect.orDie);
-      return rows.length > 0;
-    });
-
-    const latest = Effect.fnUntraced(function* (query: {
-      readonly organizationId: OrganizationId;
-      readonly action: AuditAction;
-      readonly subjectId: string;
-    }) {
-      const [row] = yield* db
-        .select(selectedEvent)
-        .from(auditEvents)
-        .leftJoin(deviceTokens, eq(deviceTokens.id, auditEvents.accessKeyId))
-        .where(
-          and(
-            eq(auditEvents.organizationId, query.organizationId),
-            eq(auditEvents.action, query.action),
-            eq(auditEvents.subjectId, query.subjectId),
-          ),
-        )
-        .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : eventOf(row);
-    });
-
-    return { record, listForOrganization, recorded, latest };
-  }),
-);

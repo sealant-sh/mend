@@ -1,4 +1,5 @@
 import { AuditEventsRepo } from "@mend/db";
+import { capturedServices } from "@mend/domain/captured-services";
 import type { LandingTrigger, Project, Session } from "@mend/domain/workbench";
 import { Landing, type LandingNotStartedError, type LandingReport } from "@mend/landing";
 import { asSealantUser } from "@mend/sealant";
@@ -49,7 +50,7 @@ export const OwnerLandingLive: Layer.Layer<
   Effect.gen(function* () {
     const landing = yield* Landing;
     // What the push and the audit read, captured once so a landing needs nothing more.
-    const context = yield* Effect.context<
+    const context = yield* capturedServices<
       AgentBridge | AuditEventsRepo | MendKeys | ProjectAccess | SourcePolicy
     >();
 

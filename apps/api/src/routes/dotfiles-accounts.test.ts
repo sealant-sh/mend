@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as nodePath from "node:path";
 
 import type { DotfilesCloner } from "@mend/sessions";
-import { DotfilesStore, DotfilesStoreLive, StoreConfig } from "@mend/store";
+import { DotfilesStore, StoreConfig } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -90,7 +90,7 @@ const sync = (files: ReadonlyArray<ReturnType<typeof file>>, merge = false) => (
 const archivedSnapshot = async (api: TenancyApi, user: HarnessUser) => {
   const archive = await Effect.runPromise(
     Effect.flatMap(DotfilesStore, (store) => store.archive(user)).pipe(
-      Effect.provide(DotfilesStoreLive.pipe(Layer.provide(StoreConfig.layerFor(api.world.root)))),
+      Effect.provide(DotfilesStore.layer.pipe(Layer.provide(StoreConfig.layerFor(api.world.root)))),
     ),
   );
   if (archive === null) throw new Error("Missing route-created archive");

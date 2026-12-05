@@ -1,6 +1,6 @@
 import * as http from "node:http";
 
-import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
+import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { Session, withUnsavedAnswer } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
@@ -390,7 +390,7 @@ describe("SessionEngine launch-bound capture routes through the network channel 
       );
       const tokens = Effect.runSync(
         Effect.scoped(
-          Layer.build(SessionChannelTokensRepoMemory).pipe(
+          Layer.build(SessionChannelTokensRepo.layerMemory).pipe(
             Effect.map((context) => Context.get(context, SessionChannelTokensRepo)),
           ),
         ),

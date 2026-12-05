@@ -5,7 +5,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
@@ -23,7 +23,7 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const reposLayer = SessionReposLayer.pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
+    MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
   ),
 );
 

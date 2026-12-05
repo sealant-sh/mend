@@ -8,13 +8,7 @@ import {
   prepareNativeHistorySeed,
   readNativeHistorySeed,
 } from "@mend/agent-protocol";
-import {
-  BlobStore,
-  BlobStoreFsLive,
-  captureKeys,
-  listCaptureFiles,
-  readCaptureFileBytes,
-} from "@mend/store";
+import { BlobStore, captureKeys, listCaptureFiles, readCaptureFileBytes } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -126,7 +120,7 @@ describe.each(["captured", "colocated"])("%s selected native closure", (storage)
                 ),
               ),
           });
-        }).pipe(Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs")))),
+        }).pipe(Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs")))),
       );
       for (const at of [plan, task, output])
         fs.writeFileSync(path.join(source, at), "LATER SOURCE STATE");

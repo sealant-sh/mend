@@ -6,10 +6,7 @@ import { promisify } from "node:util";
 import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationReposLayer,
-  McpAppsRepoLive,
   CheckpointsRepo,
-  CheckpointsRepoLive,
-  MendDBLive,
   migrations,
   SessionHistoryRepo,
   SessionRollbacksRepo,
@@ -18,6 +15,8 @@ import {
   SessionProcessesRepo,
   SessionProcessReposLayer,
   SessionReposLayer,
+  McpAppsRepo,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -33,7 +32,7 @@ import {
   TurnBoundaryId,
   type RollbackOperation,
 } from "@mend/domain/workbench";
-import { BlobStore, BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -61,13 +60,13 @@ const database = `mend_rollback_continuation_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const infrastructure = MendDBLive.pipe(
+const infrastructure = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
 );
 const repos = Layer.mergeAll(
-  McpAppsRepoLive,
+  McpAppsRepo.layer,
   SessionHistoryReposLayer,
-  CheckpointsRepoLive,
+  CheckpointsRepo.layer,
   SessionProcessReposLayer,
   SessionReposLayer,
   AgentConversationReposLayer,
@@ -396,7 +395,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
               ) ?? Effect.die("Publication host missing"),
           });
         return yield* continueSessionRollback(claimed, token, historyRepos, makeRuntime);
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
     );
 
   it("releases a failed pre-save Undo without withdrawing history or blocking another command", async () => {
@@ -570,7 +569,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
               ? interrupted.progress.observedEvidence.key
               : "missing",
           ),
-        ).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+        ).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
       );
       expect(JSON.parse(Buffer.from(evidence).toString("utf8")).files).toContainEqual({
         path: "tracked",

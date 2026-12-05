@@ -6,7 +6,7 @@ import { Effect, Layer, Redacted, Result, String as Str } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { type InitializedProject } from "../src/repos/projects.ts";
 import { ProjectReposLayer } from "../src/repos/projects/index.ts";
@@ -25,7 +25,9 @@ const pool = PgClient.layer({
   transformQueryNames: Str.camelToSnake,
   maxConnections: 8,
 });
-const repos = ProjectReposLayer.pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pool))));
+const repos = ProjectReposLayer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pool))),
+);
 const run = <A, E>(effect: Effect.Effect<A, E, ProjectsRepo | SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

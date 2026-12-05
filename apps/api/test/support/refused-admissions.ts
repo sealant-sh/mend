@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationReposLayer,
-  MendDBLive,
   migrations,
   ConversationAdmissionsRepo,
   ConversationSteersRepo,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import type { AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
@@ -39,7 +39,9 @@ export const refusedAdmissions = (seed: {
   const runtime = ManagedRuntime.make(
     AgentConversationReposLayer.pipe(
       Layer.provideMerge(
-        MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
+        MendDB.layer.pipe(
+          Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
+        ),
       ),
     ),
   );

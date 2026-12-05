@@ -9,7 +9,6 @@ import { Effect, Layer } from "effect";
 import {
   MendKeys,
   MendKeysConfig,
-  MendKeysLive,
   describeGitRemoteFailure,
   sshUrlOfHttpsRemote,
   remoteGitEnv,
@@ -20,7 +19,7 @@ import {
 const withKeys = <A, E>(work: (root: string) => Effect.Effect<A, E, MendKeys>): Promise<A> => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-keys-test-"));
   const root = path.join(tmp, "keys");
-  const layer = MendKeysLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
+  const layer = MendKeys.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
   return Effect.runPromise(
     work(root).pipe(
       Effect.provide(layer),

@@ -23,7 +23,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
 import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
@@ -33,7 +33,7 @@ import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
 import { SharedConversationsRepo } from "../src/repos/harness-layouts/shared-conversations.ts";
 import { HistoryWorkerContext } from "../src/repos/history-fence.ts";
-import { RemovalFencesRepo, RemovalFencesRepoLive } from "../src/repos/removal-fences.ts";
+import { RemovalFencesRepo } from "../src/repos/removal-fences.ts";
 import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
 import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
 import { SessionRollbackWorkersRepo } from "../src/repos/session-history/session-rollback-workers.ts";
@@ -49,12 +49,12 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
-  CaptureStoreReposLayer.pipe(Layer.provide(MendDBLive)),
+  CaptureStoreReposLayer.pipe(Layer.provide(MendDB.layer)),
   SessionHistoryReposLayer,
-  RemovalFencesRepoLive,
+  RemovalFencesRepo.layer,
   HarnessLayoutReposLayer,
-  AgentConversationReposLayer.pipe(Layer.provide(MendDBLive)),
-  SessionProcessReposLayer.pipe(Layer.provide(MendDBLive)),
+  AgentConversationReposLayer.pipe(Layer.provide(MendDB.layer)),
+  SessionProcessReposLayer.pipe(Layer.provide(MendDB.layer)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<

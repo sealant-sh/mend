@@ -13,9 +13,7 @@ import type { WorktreeId } from "@mend/domain";
 import {
   BlobStore,
   BlobStoreError,
-  BlobStoreFsLive,
   type CaptureManifest,
-  BlobStoreS3Live,
   resolveBlobStoreConfig,
   INDEX_TREE_REF,
   WORKTREE_TREE_REF,
@@ -2639,7 +2637,7 @@ describeSeals(
           ...store,
           replaceableUntil: () => Effect.sync(() => bucketReplaceableUntil),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed }) => {
     it("is withheld while a URL of its epoch lives, stands once its objects read back, and is void for good once one reads back as other bytes", async () => {
@@ -2831,7 +2829,7 @@ describeSeals(
               return yield* store.get(key);
             }),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed }) => {
     /** Where the seal stands, as of the seals' clock (`now`), else as of now. */
@@ -3089,7 +3087,7 @@ describeSeals(
           replaceableUntil: () => Effect.sync(() => replaceableBucket),
           head: (key: string) => (headMisses.delete(key) ? Effect.succeed(null) : store.head(key)),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed }) => {
     it("a key stored and sealed after the call's first look is answered present or refused, never a URL", async () => {
@@ -3198,7 +3196,7 @@ describeSeals(
               }
             }).pipe(Effect.andThen(store.presign(key, method, ttl, length, sha256))),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed }) => {
     const plan = (at: Awaited<ReturnType<typeof claimed>>, answers: ReadonlyArray<string>) =>
@@ -3669,7 +3667,7 @@ describeSeals(
   {
     skip: garageConfig === null,
     blobs: (root) =>
-      garageConfig === null ? BlobStoreFsLive(root) : BlobStoreS3Live(garageConfig),
+      garageConfig === null ? BlobStore.layerFs(root) : BlobStore.layerS3(garageConfig),
   },
   ({ run, claimed }) => {
     it("the URL minted before the pack's upload replaces it after the register: no seal stands on it", async () => {
@@ -3814,7 +3812,7 @@ describeSeals(
               return found;
             }),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed }) => {
     /** Release `at`'s epoch and claim the next one for another launch, with its routes. */
@@ -4028,7 +4026,7 @@ describeSeals(
     skip: garageConfig === null,
     blobs: (root) =>
       garageConfig === null
-        ? BlobStoreFsLive(root)
+        ? BlobStore.layerFs(root)
         : Layer.effect(
             BlobStore,
             Effect.map(BlobStore, (store) => ({
@@ -4038,7 +4036,7 @@ describeSeals(
                   .replaceableUntil(key)
                   .pipe(Effect.map((until) => (until === 0 ? 0 : review10StartupHorizon))),
             })),
-          ).pipe(Layer.provide(BlobStoreS3Live(garageConfig))),
+          ).pipe(Layer.provide(BlobStore.layerS3(garageConfig))),
   },
   ({ world, run, claimed }) => {
     it("an old epoch's live URL replaces a pack a newer seal carries: the seal is withheld, then void", async () => {
@@ -4223,7 +4221,7 @@ describeSeals(
               return store.getRange(key, start, length);
             }),
         })),
-      ).pipe(Layer.provide(BlobStoreFsLive(root))),
+      ).pipe(Layer.provide(BlobStore.layerFs(root))),
   },
   ({ world, run, claimed, notices }) => {
     const MEMBERS = 12;

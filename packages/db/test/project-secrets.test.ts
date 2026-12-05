@@ -4,9 +4,9 @@ import { Effect, Layer, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { ProjectSecretsRepo, ProjectSecretsRepoLive } from "../src/repos/project-secrets.ts";
+import { ProjectSecretsRepo } from "../src/repos/project-secrets.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -19,8 +19,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = ProjectSecretsRepoLive.pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const repoLayer = ProjectSecretsRepo.layer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

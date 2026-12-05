@@ -7,27 +7,27 @@ import {
 } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import {
-  AuditEventsRepoLive,
-  DevicesRepoLive,
-  InstanceRolesRepoLive,
-  MemberRevocationsRepoLive,
-  MendDBLive,
   migrations,
   OrganizationSettingsRepo,
   OrganizationMembersRepo,
   OrganizationReposLayer,
   ProjectReposLayer,
   ResourceArchivesRepo,
-  ServicesRepoLive,
-  SessionControlEventsRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
   SettingsRepo,
-  SlackLinksRepoLive,
-  UserEventsLive,
-  UsersRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
+  AuditEventsRepo,
+  DevicesRepo,
+  InstanceRolesRepo,
+  MemberRevocationsRepo,
+  MendDB,
+  ServicesRepo,
+  SessionControlEventsRepo,
+  SlackLinksRepo,
+  UserEvents,
+  UsersRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
@@ -75,7 +75,7 @@ const admin = (statement: string) =>
     ),
   );
 
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(
     PgClient.layer({
       url: Redacted.make(databaseUrl.toString()),
@@ -169,19 +169,19 @@ const recorded = Layer.mergeAll(
 
 const repos = Layer.mergeAll(
   OrganizationReposLayer,
-  AuditEventsRepoLive,
-  UsersRepoLive,
-  InstanceRolesRepoLive,
+  AuditEventsRepo.layer,
+  UsersRepo.layer,
+  InstanceRolesRepo.layer,
   ProjectReposLayer,
   SessionReposLayer,
-  WorktreesRepoLive,
-  WorktreeChangesRepoLive,
+  WorktreesRepo.layer,
+  WorktreeChangesRepo.layer,
   SessionProcessReposLayer,
-  ServicesRepoLive,
-  SessionControlEventsRepoLive,
-  UserEventsLive,
-  MemberRevocationsRepoLive.pipe(
-    Layer.provideMerge(Layer.mergeAll(UsersRepoLive, DevicesRepoLive, SlackLinksRepoLive)),
+  ServicesRepo.layer,
+  SessionControlEventsRepo.layer,
+  UserEvents.layer,
+  MemberRevocationsRepo.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
   ),
 ).pipe(Layer.provideMerge(databaseLayer));
 

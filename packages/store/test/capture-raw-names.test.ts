@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import * as FastCheck from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   bytesOfKey,
   bytesOfPair,
@@ -82,7 +82,7 @@ const linkEntry = (targetKey: string, raw: string) => ({
 const joinBytes = (parent: Buffer, name: Buffer) => Buffer.concat([parent, Buffer.from("/"), name]);
 
 const runIn = <A, E>(blobRoot: string, effect: Effect.Effect<A, E, BlobStore>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(blobRoot))));
+  Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(blobRoot))));
 
 describe("keys (sealantd tree.rs key_of / bytes_of)", () => {
   it("round-trips chosen boundary examples and escapes only invalid UTF-8 or the escape range", () => {

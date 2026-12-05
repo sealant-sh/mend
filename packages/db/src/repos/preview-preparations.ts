@@ -83,7 +83,198 @@ export class PreviewPreparationsRepo extends Context.Service<
       worktreeId: WorktreeId,
     ) => Effect.Effect<PreviewPreparation | null>;
   }
->()("@mend/db/PreviewPreparationsRepo") {}
+>()("@mend/db/PreviewPreparationsRepo") {
+  static readonly layer: Layer.Layer<PreviewPreparationsRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      PreviewPreparationsRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        const notifyWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+          const [row] = yield* db
+            .select({ projectId: worktrees.projectId })
+            .from(worktrees)
+            .where(eq(worktrees.id, worktreeId))
+            .pipe(Effect.orDie);
+          if (row !== undefined) {
+            yield* notifyEvent(pg, { type: "worktree", worktreeId, projectId: row.projectId });
+          }
+        });
+
+        const undecided = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const rows = yield* db
+            .select({ id: agentTurns.id })
+            .from(agentTurns)
+            .leftJoin(previewPreparations, eq(previewPreparations.turnId, agentTurns.id))
+            .where(
+              and(
+                eq(agentTurns.sessionId, sessionId),
+                notInArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
+                or(isNull(previewPreparations.turnId), isNull(previewPreparations.decidedAt)),
+              ),
+            )
+            .orderBy(agentTurns.ordinal);
+          return rows.map((row) => row.id);
+        }, Effect.orDie);
+
+        const claim = Effect.fnUntraced(function* (turnId: AgentTurnId, leaseMs: number) {
+          const [turn] = yield* db
+            .select({ sessionId: agentTurns.sessionId, worktreeId: agentSessions.worktreeId })
+            .from(agentTurns)
+            .innerJoin(agentSessions, eq(agentSessions.id, agentTurns.sessionId))
+            .where(
+              and(
+                eq(agentTurns.id, turnId),
+                notInArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
+              ),
+            );
+          if (turn === undefined) return null;
+          const claimId = crypto.randomUUID();
+          const [row] = yield* db
+            .insert(previewPreparations)
+            .values({
+              turnId,
+              sessionId: turn.sessionId,
+              worktreeId: turn.worktreeId,
+              state: "claimed",
+              claimId,
+              claimedAt: sql`now()`,
+              leaseUntil: leaseEnd(leaseMs),
+            })
+            .onConflictDoUpdate({
+              target: previewPreparations.turnId,
+              set: {
+                state: "claimed",
+                note: null,
+                serviceName: null,
+                previewId: null,
+                startId: null,
+                phase: null,
+                claimId,
+                claimedAt: sql`now()`,
+                leaseUntil: leaseEnd(leaseMs),
+              },
+              setWhere: sql`${previewPreparations.decidedAt} IS NULL AND ${previewPreparations.leaseUntil} <= now()`,
+            })
+            .returning();
+          return row === undefined ? null : claimOf(row);
+        }, Effect.orDie);
+
+        const renew = Effect.fnUntraced(function* (
+          held_: PreviewPreparationClaim,
+          leaseMs: number,
+        ) {
+          const rows = yield* db
+            .update(previewPreparations)
+            .set({ leaseUntil: leaseEnd(leaseMs) })
+            .where(held(held_))
+            .returning({ turnId: previewPreparations.turnId });
+          return rows.length === 1;
+        }, Effect.orDie);
+
+        const left = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const rows = yield* db
+            .select({ turnId: previewPreparations.turnId, state: previewPreparations.state })
+            .from(previewPreparations)
+            .where(
+              and(
+                eq(previewPreparations.sessionId, sessionId),
+                isNotNull(previewPreparations.decidedAt),
+              ),
+            );
+          return new Map(
+            rows.map((row): [AgentTurnId, PreviewPreparationLeft] => [
+              row.turnId,
+              row.state === "superseded" ? "superseded" : "decided",
+            ]),
+          );
+        }, Effect.orDie);
+
+        const progress = Effect.fnUntraced(function* (
+          held_: PreviewPreparationClaim,
+          update: PreviewPreparationProgress,
+        ) {
+          const freed = yield* db
+            .update(previewPreparations)
+            .set({
+              state: "claimed",
+              serviceName: null,
+              previewId: null,
+              startId: null,
+              phase: null,
+              note: null,
+            })
+            .where(
+              and(
+                eq(previewPreparations.worktreeId, held_.worktreeId),
+                eq(previewPreparations.serviceName, update.service),
+                eq(previewPreparations.state, "starting"),
+                lte(previewPreparations.leaseUntil, sql`now()`),
+              ),
+            )
+            .returning({ turnId: previewPreparations.turnId })
+            .pipe(Effect.orDie);
+          const outcome = yield* db
+            .update(previewPreparations)
+            .set({
+              state: "starting",
+              serviceName: update.service,
+              previewId: update.previewId,
+              startId: update.startId,
+              phase: update.phase,
+              note: update.note,
+            })
+            .where(held(held_))
+            .returning({ turnId: previewPreparations.turnId })
+            .pipe(
+              Effect.map((rows): PreviewPreparationHeld => (rows.length === 1 ? "Held" : "Lost")),
+              Effect.catchTag("EffectDrizzleQueryError", (error) =>
+                isUniqueViolation(error)
+                  ? Effect.succeed<PreviewPreparationHeld>("Taken")
+                  : Effect.die(error),
+              ),
+            );
+          if (outcome === "Held" || freed.length > 0) yield* notifyWorktree(held_.worktreeId);
+          return outcome;
+        });
+
+        const decide = Effect.fnUntraced(function* (
+          held_: PreviewPreparationClaim,
+          decision: PreviewPreparationDecision,
+        ) {
+          const rows = yield* db
+            .update(previewPreparations)
+            .set({ ...columnsOf(decision), phase: null, decidedAt: sql`now()` })
+            .where(held(held_))
+            .returning({ turnId: previewPreparations.turnId });
+          if (rows.length === 1) yield* notifyWorktree(held_.worktreeId);
+          return rows.length === 1;
+        }, Effect.orDie);
+
+        const latestForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+          const [row] = yield* db
+            .select()
+            .from(previewPreparations)
+            .where(
+              and(
+                eq(previewPreparations.worktreeId, worktreeId),
+                notInArray(previewPreparations.state, [...UNSPOKEN]),
+              ),
+            )
+            .orderBy(
+              desc(sql`${previewPreparations.state} = 'starting'`),
+              desc(previewPreparations.decidedAt),
+            )
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : yield* toPreparation(row);
+        });
+
+        return { undecided, claim, left, renew, progress, decide, latestForWorktree };
+      }),
+    );
+}
 
 const leaseEnd = (leaseMs: number) => sql`now() + ${leaseMs} * interval '1 millisecond'`;
 
@@ -230,194 +421,3 @@ const claimOf = (row: Row): PreviewPreparationClaim => ({
 });
 
 const UNSPOKEN: ReadonlyArray<PreviewPreparationStateColumn> = ["claimed", "skipped", "superseded"];
-
-export const PreviewPreparationsRepoLive: Layer.Layer<
-  PreviewPreparationsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  PreviewPreparationsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    const notifyWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select({ projectId: worktrees.projectId })
-        .from(worktrees)
-        .where(eq(worktrees.id, worktreeId))
-        .pipe(Effect.orDie);
-      if (row !== undefined) {
-        yield* notifyEvent(pg, { type: "worktree", worktreeId, projectId: row.projectId });
-      }
-    });
-
-    const undecided = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select({ id: agentTurns.id })
-        .from(agentTurns)
-        .leftJoin(previewPreparations, eq(previewPreparations.turnId, agentTurns.id))
-        .where(
-          and(
-            eq(agentTurns.sessionId, sessionId),
-            notInArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
-            or(isNull(previewPreparations.turnId), isNull(previewPreparations.decidedAt)),
-          ),
-        )
-        .orderBy(agentTurns.ordinal);
-      return rows.map((row) => row.id);
-    }, Effect.orDie);
-
-    const claim = Effect.fnUntraced(function* (turnId: AgentTurnId, leaseMs: number) {
-      const [turn] = yield* db
-        .select({ sessionId: agentTurns.sessionId, worktreeId: agentSessions.worktreeId })
-        .from(agentTurns)
-        .innerJoin(agentSessions, eq(agentSessions.id, agentTurns.sessionId))
-        .where(
-          and(
-            eq(agentTurns.id, turnId),
-            notInArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
-          ),
-        );
-      if (turn === undefined) return null;
-      const claimId = crypto.randomUUID();
-      const [row] = yield* db
-        .insert(previewPreparations)
-        .values({
-          turnId,
-          sessionId: turn.sessionId,
-          worktreeId: turn.worktreeId,
-          state: "claimed",
-          claimId,
-          claimedAt: sql`now()`,
-          leaseUntil: leaseEnd(leaseMs),
-        })
-        .onConflictDoUpdate({
-          target: previewPreparations.turnId,
-          set: {
-            state: "claimed",
-            note: null,
-            serviceName: null,
-            previewId: null,
-            startId: null,
-            phase: null,
-            claimId,
-            claimedAt: sql`now()`,
-            leaseUntil: leaseEnd(leaseMs),
-          },
-          setWhere: sql`${previewPreparations.decidedAt} IS NULL AND ${previewPreparations.leaseUntil} <= now()`,
-        })
-        .returning();
-      return row === undefined ? null : claimOf(row);
-    }, Effect.orDie);
-
-    const renew = Effect.fnUntraced(function* (held_: PreviewPreparationClaim, leaseMs: number) {
-      const rows = yield* db
-        .update(previewPreparations)
-        .set({ leaseUntil: leaseEnd(leaseMs) })
-        .where(held(held_))
-        .returning({ turnId: previewPreparations.turnId });
-      return rows.length === 1;
-    }, Effect.orDie);
-
-    const left = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select({ turnId: previewPreparations.turnId, state: previewPreparations.state })
-        .from(previewPreparations)
-        .where(
-          and(
-            eq(previewPreparations.sessionId, sessionId),
-            isNotNull(previewPreparations.decidedAt),
-          ),
-        );
-      return new Map(
-        rows.map((row): [AgentTurnId, PreviewPreparationLeft] => [
-          row.turnId,
-          row.state === "superseded" ? "superseded" : "decided",
-        ]),
-      );
-    }, Effect.orDie);
-
-    const progress = Effect.fnUntraced(function* (
-      held_: PreviewPreparationClaim,
-      update: PreviewPreparationProgress,
-    ) {
-      const freed = yield* db
-        .update(previewPreparations)
-        .set({
-          state: "claimed",
-          serviceName: null,
-          previewId: null,
-          startId: null,
-          phase: null,
-          note: null,
-        })
-        .where(
-          and(
-            eq(previewPreparations.worktreeId, held_.worktreeId),
-            eq(previewPreparations.serviceName, update.service),
-            eq(previewPreparations.state, "starting"),
-            lte(previewPreparations.leaseUntil, sql`now()`),
-          ),
-        )
-        .returning({ turnId: previewPreparations.turnId })
-        .pipe(Effect.orDie);
-      const outcome = yield* db
-        .update(previewPreparations)
-        .set({
-          state: "starting",
-          serviceName: update.service,
-          previewId: update.previewId,
-          startId: update.startId,
-          phase: update.phase,
-          note: update.note,
-        })
-        .where(held(held_))
-        .returning({ turnId: previewPreparations.turnId })
-        .pipe(
-          Effect.map((rows): PreviewPreparationHeld => (rows.length === 1 ? "Held" : "Lost")),
-          Effect.catchTag("EffectDrizzleQueryError", (error) =>
-            isUniqueViolation(error)
-              ? Effect.succeed<PreviewPreparationHeld>("Taken")
-              : Effect.die(error),
-          ),
-        );
-      if (outcome === "Held" || freed.length > 0) yield* notifyWorktree(held_.worktreeId);
-      return outcome;
-    });
-
-    const decide = Effect.fnUntraced(function* (
-      held_: PreviewPreparationClaim,
-      decision: PreviewPreparationDecision,
-    ) {
-      const rows = yield* db
-        .update(previewPreparations)
-        .set({ ...columnsOf(decision), phase: null, decidedAt: sql`now()` })
-        .where(held(held_))
-        .returning({ turnId: previewPreparations.turnId });
-      if (rows.length === 1) yield* notifyWorktree(held_.worktreeId);
-      return rows.length === 1;
-    }, Effect.orDie);
-
-    const latestForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select()
-        .from(previewPreparations)
-        .where(
-          and(
-            eq(previewPreparations.worktreeId, worktreeId),
-            notInArray(previewPreparations.state, [...UNSPOKEN]),
-          ),
-        )
-        .orderBy(
-          desc(sql`${previewPreparations.state} = 'starting'`),
-          desc(previewPreparations.decidedAt),
-        )
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : yield* toPreparation(row);
-    });
-
-    return { undecided, claim, left, renew, progress, decide, latestForWorktree };
-  }),
-);

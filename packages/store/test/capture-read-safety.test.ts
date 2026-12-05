@@ -6,7 +6,7 @@ import { it as effectIt } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type CaptureManifest,
   type DirEntry,
@@ -42,7 +42,7 @@ const freshDir = (label: string) => {
   return at;
 };
 const runWith = <A, E>(blobRoot: string, effect: Effect.Effect<A, E, BlobStore>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(blobRoot))));
+  Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(blobRoot))));
 const outcome = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.map(() => "ok"),
@@ -106,7 +106,7 @@ describe("readPackIndexRemote", () => {
             return calls.length === truncateCall ? bytes.subarray(0, bytes.length - 1) : bytes;
           }),
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(blobs)));
+    ).pipe(Layer.provide(BlobStore.layerFs(blobs)));
     const prepare = Effect.gen(function* () {
       const store = yield* BlobStore;
       yield* store.put(key, pack.bytes);

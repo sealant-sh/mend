@@ -152,7 +152,366 @@ export class ProjectSecretsRepo extends Context.Service<
       readonly binding: BrokeredSecretBinding | null;
     } | null>;
   }
->()("@mend/db/ProjectSecretsRepo") {}
+>()("@mend/db/ProjectSecretsRepo") {
+  static readonly layer: Layer.Layer<ProjectSecretsRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ProjectSecretsRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sqlClient = yield* PgClient.PgClient;
+
+        const readJoined = (projectId: ProjectId) =>
+          db
+            .select({ secretRevision: projects.secretRevision, secret: projectSecrets })
+            .from(projects)
+            .leftJoin(projectSecrets, eq(projectSecrets.projectId, projects.id))
+            .where(and(projectListed, eq(projects.id, projectId)))
+            .orderBy(asc(projectSecrets.name))
+            .pipe(Effect.orDie);
+
+        const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const rows = yield* readJoined(projectId);
+          const first = rows[0];
+          if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
+          return new ProjectSecretsSnapshot({
+            revision: first.secretRevision,
+            secrets: rows.flatMap((row) => (row.secret === null ? [] : [toSecret(row.secret)])),
+          });
+        });
+
+        const sealedForLaunch = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const rows = yield* readJoined(projectId);
+          const first = rows[0];
+          if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
+          return {
+            revision: first.secretRevision,
+            secrets: rows.flatMap((row): Array<SealedProjectSecret> => {
+              const secret = row.secret;
+              if (secret === null) return [];
+              return [
+                {
+                  id: secret.id,
+                  name: secret.name,
+                  sealedValue: secret.sealedValue,
+                  brokered:
+                    secret.delivery === "brokered" &&
+                    secret.brokeredBinding !== null &&
+                    secret.placeholder !== null
+                      ? { binding: secret.brokeredBinding, placeholder: secret.placeholder }
+                      : null,
+                },
+              ];
+            }),
+          };
+        });
+
+        const create = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          input: {
+            readonly name: string;
+            readonly sealedValue: string;
+            readonly delivery?: ProjectSecretDeliveryInput;
+          },
+        ) {
+          yield* validateName(input.name);
+          const delivery = input.delivery;
+          if (delivery?.mode === "brokered") {
+            const problems = brokeredSecretBindingProblems(delivery.binding);
+            if (problems.length > 0) {
+              return yield* new ProjectEnvironmentInvalidInputError({
+                issues: problems.map((message) => ({
+                  field: "value" as const,
+                  rule: "brokered-binding",
+                  message,
+                })),
+              });
+            }
+          }
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                if (existing.some((row) => row.name === input.name)) {
+                  return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
+                }
+                if (existing.length + 1 > PROJECT_ENV_MAX_ENTRIES) {
+                  return yield* new ProjectEnvironmentLimitError({
+                    kind: "entries",
+                    limit: PROJECT_ENV_MAX_ENTRIES,
+                  });
+                }
+                const [created] = yield* tx
+                  .insert(projectSecrets)
+                  .values({
+                    id: ProjectSecretId.make(crypto.randomUUID()),
+                    projectId,
+                    name: input.name,
+                    sealedValue: input.sealedValue,
+                    ...(delivery?.mode === "brokered"
+                      ? {
+                          delivery: "brokered" as const,
+                          brokeredBinding: delivery.binding,
+                          placeholder: newBrokeredPlaceholder(),
+                        }
+                      : {}),
+                  })
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (created === undefined)
+                  return yield* Effect.die(new Error("secret insert returned no row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { secret: toSecret(created), revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const update = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          secretId: ProjectSecretId,
+          input: {
+            readonly name: string;
+            readonly sealedValue: string | null;
+            readonly expectedRevision: number;
+          },
+        ) {
+          yield* validateName(input.name);
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                const current = existing.find((row) => row.id === secretId);
+                if (current === undefined)
+                  return yield* new ProjectSecretNotFoundError({ secretId });
+                if (current.revision !== input.expectedRevision) {
+                  return yield* new ProjectEnvironmentStaleWriteError({
+                    variableId: secretId,
+                    currentRevision: current.revision,
+                  });
+                }
+                if (existing.some((row) => row.id !== secretId && row.name === input.name)) {
+                  return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
+                }
+                const [updated] = yield* tx
+                  .update(projectSecrets)
+                  .set({
+                    name: input.name,
+                    ...(input.sealedValue === null ? {} : { sealedValue: input.sealedValue }),
+                    revision: current.revision + 1,
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(projectSecrets.id, secretId))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (updated === undefined)
+                  return yield* Effect.die(new Error("secret update lost the row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { secret: toSecret(updated), revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const remove = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          secretId: ProjectSecretId,
+          expectedRevision: number,
+        ) {
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const [current] = yield* tx
+                  .select()
+                  .from(projectSecrets)
+                  .where(eq(projectSecrets.id, secretId))
+                  .limit(1)
+                  .pipe(Effect.orDie);
+                if (current === undefined || current.projectId !== projectId) {
+                  return yield* new ProjectSecretNotFoundError({ secretId });
+                }
+                if (current.revision !== expectedRevision) {
+                  return yield* new ProjectEnvironmentStaleWriteError({
+                    variableId: secretId,
+                    currentRevision: current.revision,
+                  });
+                }
+                yield* tx
+                  .delete(projectSecrets)
+                  .where(eq(projectSecrets.id, secretId))
+                  .pipe(Effect.orDie);
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const upsertByName = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          input: { readonly name: string; readonly sealedValue: string },
+        ) {
+          yield* validateName(input.name);
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                const current = existing.find((row) => row.name === input.name);
+                if (current === undefined) {
+                  if (existing.length + 1 > PROJECT_ENV_MAX_ENTRIES) {
+                    return yield* new ProjectEnvironmentLimitError({
+                      kind: "entries",
+                      limit: PROJECT_ENV_MAX_ENTRIES,
+                    });
+                  }
+                  const [created] = yield* tx
+                    .insert(projectSecrets)
+                    .values({
+                      id: ProjectSecretId.make(crypto.randomUUID()),
+                      projectId,
+                      name: input.name,
+                      sealedValue: input.sealedValue,
+                    })
+                    .returning()
+                    .pipe(Effect.orDie);
+                  if (created === undefined)
+                    return yield* Effect.die(new Error("secret insert returned no row"));
+                  const revision = yield* bumpAggregate(tx, projectId);
+                  return { secret: toSecret(created), revision, action: "created" as const };
+                }
+                const [updated] = yield* tx
+                  .update(projectSecrets)
+                  .set({
+                    sealedValue: input.sealedValue,
+                    revision: current.revision + 1,
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(projectSecrets.id, current.id))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (updated === undefined)
+                  return yield* Effect.die(new Error("secret update lost the row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { secret: toSecret(updated), revision, action: "updated" as const };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const setDelivery = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          secretId: ProjectSecretId,
+          input: {
+            readonly delivery: ProjectSecretDeliveryInput;
+            readonly expectedRevision: number;
+          },
+        ) {
+          if (input.delivery.mode === "brokered") {
+            const problems = brokeredSecretBindingProblems(input.delivery.binding);
+            if (problems.length > 0) {
+              return yield* new ProjectEnvironmentInvalidInputError({
+                issues: problems.map((message) => ({
+                  field: "value" as const,
+                  rule: "brokered-binding",
+                  message,
+                })),
+              });
+            }
+          }
+          const delivery = input.delivery;
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const [current] = yield* tx
+                  .select()
+                  .from(projectSecrets)
+                  .where(eq(projectSecrets.id, secretId))
+                  .limit(1)
+                  .pipe(Effect.orDie);
+                if (current === undefined || current.projectId !== projectId) {
+                  return yield* new ProjectSecretNotFoundError({ secretId });
+                }
+                if (current.revision !== input.expectedRevision) {
+                  return yield* new ProjectEnvironmentStaleWriteError({
+                    variableId: secretId,
+                    currentRevision: current.revision,
+                  });
+                }
+                const [updated] = yield* tx
+                  .update(projectSecrets)
+                  .set(
+                    delivery.mode === "direct"
+                      ? { delivery: "direct", brokeredBinding: null, placeholder: null }
+                      : {
+                          delivery: "brokered",
+                          brokeredBinding: delivery.binding,
+                          placeholder: current.placeholder ?? newBrokeredPlaceholder(),
+                        },
+                  )
+                  .where(eq(projectSecrets.id, secretId))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (updated === undefined)
+                  return yield* Effect.die(new Error("secret update lost the row"));
+                const [bumped] = yield* tx
+                  .update(projectSecrets)
+                  .set({ revision: current.revision + 1, updatedAt: yield* DateTime.nowAsDate })
+                  .where(eq(projectSecrets.id, secretId))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (bumped === undefined)
+                  return yield* Effect.die(new Error("secret update lost the row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { secret: toSecret(bumped), revision, previous: current.delivery };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const deliveryOf = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          secretId: ProjectSecretId,
+        ) {
+          const [row] = yield* db
+            .select({
+              name: projectSecrets.name,
+              delivery: projectSecrets.delivery,
+              binding: projectSecrets.brokeredBinding,
+            })
+            .from(projectSecrets)
+            .where(and(eq(projectSecrets.id, secretId), eq(projectSecrets.projectId, projectId)))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row ?? null;
+        });
+
+        return {
+          snapshot,
+          sealedForLaunch,
+          create,
+          update,
+          remove,
+          upsertByName,
+          setDelivery,
+          deliveryOf,
+        };
+      }),
+    );
+}
 
 type Tx = Pick<MendDatabase, "select" | "insert" | "update" | "delete">;
 
@@ -233,361 +592,3 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
       return yield* Effect.die(new Error("secret aggregate bump lost the project row"));
     return row.secretRevision;
   });
-
-export const ProjectSecretsRepoLive: Layer.Layer<
-  ProjectSecretsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ProjectSecretsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sqlClient = yield* PgClient.PgClient;
-
-    const readJoined = (projectId: ProjectId) =>
-      db
-        .select({ secretRevision: projects.secretRevision, secret: projectSecrets })
-        .from(projects)
-        .leftJoin(projectSecrets, eq(projectSecrets.projectId, projects.id))
-        .where(and(projectListed, eq(projects.id, projectId)))
-        .orderBy(asc(projectSecrets.name))
-        .pipe(Effect.orDie);
-
-    const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* readJoined(projectId);
-      const first = rows[0];
-      if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
-      return new ProjectSecretsSnapshot({
-        revision: first.secretRevision,
-        secrets: rows.flatMap((row) => (row.secret === null ? [] : [toSecret(row.secret)])),
-      });
-    });
-
-    const sealedForLaunch = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* readJoined(projectId);
-      const first = rows[0];
-      if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
-      return {
-        revision: first.secretRevision,
-        secrets: rows.flatMap((row): Array<SealedProjectSecret> => {
-          const secret = row.secret;
-          if (secret === null) return [];
-          return [
-            {
-              id: secret.id,
-              name: secret.name,
-              sealedValue: secret.sealedValue,
-              brokered:
-                secret.delivery === "brokered" &&
-                secret.brokeredBinding !== null &&
-                secret.placeholder !== null
-                  ? { binding: secret.brokeredBinding, placeholder: secret.placeholder }
-                  : null,
-            },
-          ];
-        }),
-      };
-    });
-
-    const create = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      input: {
-        readonly name: string;
-        readonly sealedValue: string;
-        readonly delivery?: ProjectSecretDeliveryInput;
-      },
-    ) {
-      yield* validateName(input.name);
-      const delivery = input.delivery;
-      if (delivery?.mode === "brokered") {
-        const problems = brokeredSecretBindingProblems(delivery.binding);
-        if (problems.length > 0) {
-          return yield* new ProjectEnvironmentInvalidInputError({
-            issues: problems.map((message) => ({
-              field: "value" as const,
-              rule: "brokered-binding",
-              message,
-            })),
-          });
-        }
-      }
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            if (existing.some((row) => row.name === input.name)) {
-              return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
-            }
-            if (existing.length + 1 > PROJECT_ENV_MAX_ENTRIES) {
-              return yield* new ProjectEnvironmentLimitError({
-                kind: "entries",
-                limit: PROJECT_ENV_MAX_ENTRIES,
-              });
-            }
-            const [created] = yield* tx
-              .insert(projectSecrets)
-              .values({
-                id: ProjectSecretId.make(crypto.randomUUID()),
-                projectId,
-                name: input.name,
-                sealedValue: input.sealedValue,
-                ...(delivery?.mode === "brokered"
-                  ? {
-                      delivery: "brokered" as const,
-                      brokeredBinding: delivery.binding,
-                      placeholder: newBrokeredPlaceholder(),
-                    }
-                  : {}),
-              })
-              .returning()
-              .pipe(Effect.orDie);
-            if (created === undefined)
-              return yield* Effect.die(new Error("secret insert returned no row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { secret: toSecret(created), revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const update = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      secretId: ProjectSecretId,
-      input: {
-        readonly name: string;
-        readonly sealedValue: string | null;
-        readonly expectedRevision: number;
-      },
-    ) {
-      yield* validateName(input.name);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            const current = existing.find((row) => row.id === secretId);
-            if (current === undefined) return yield* new ProjectSecretNotFoundError({ secretId });
-            if (current.revision !== input.expectedRevision) {
-              return yield* new ProjectEnvironmentStaleWriteError({
-                variableId: secretId,
-                currentRevision: current.revision,
-              });
-            }
-            if (existing.some((row) => row.id !== secretId && row.name === input.name)) {
-              return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
-            }
-            const [updated] = yield* tx
-              .update(projectSecrets)
-              .set({
-                name: input.name,
-                ...(input.sealedValue === null ? {} : { sealedValue: input.sealedValue }),
-                revision: current.revision + 1,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(projectSecrets.id, secretId))
-              .returning()
-              .pipe(Effect.orDie);
-            if (updated === undefined)
-              return yield* Effect.die(new Error("secret update lost the row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { secret: toSecret(updated), revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      secretId: ProjectSecretId,
-      expectedRevision: number,
-    ) {
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const [current] = yield* tx
-              .select()
-              .from(projectSecrets)
-              .where(eq(projectSecrets.id, secretId))
-              .limit(1)
-              .pipe(Effect.orDie);
-            if (current === undefined || current.projectId !== projectId) {
-              return yield* new ProjectSecretNotFoundError({ secretId });
-            }
-            if (current.revision !== expectedRevision) {
-              return yield* new ProjectEnvironmentStaleWriteError({
-                variableId: secretId,
-                currentRevision: current.revision,
-              });
-            }
-            yield* tx
-              .delete(projectSecrets)
-              .where(eq(projectSecrets.id, secretId))
-              .pipe(Effect.orDie);
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const upsertByName = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      input: { readonly name: string; readonly sealedValue: string },
-    ) {
-      yield* validateName(input.name);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            const current = existing.find((row) => row.name === input.name);
-            if (current === undefined) {
-              if (existing.length + 1 > PROJECT_ENV_MAX_ENTRIES) {
-                return yield* new ProjectEnvironmentLimitError({
-                  kind: "entries",
-                  limit: PROJECT_ENV_MAX_ENTRIES,
-                });
-              }
-              const [created] = yield* tx
-                .insert(projectSecrets)
-                .values({
-                  id: ProjectSecretId.make(crypto.randomUUID()),
-                  projectId,
-                  name: input.name,
-                  sealedValue: input.sealedValue,
-                })
-                .returning()
-                .pipe(Effect.orDie);
-              if (created === undefined)
-                return yield* Effect.die(new Error("secret insert returned no row"));
-              const revision = yield* bumpAggregate(tx, projectId);
-              return { secret: toSecret(created), revision, action: "created" as const };
-            }
-            const [updated] = yield* tx
-              .update(projectSecrets)
-              .set({
-                sealedValue: input.sealedValue,
-                revision: current.revision + 1,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(projectSecrets.id, current.id))
-              .returning()
-              .pipe(Effect.orDie);
-            if (updated === undefined)
-              return yield* Effect.die(new Error("secret update lost the row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { secret: toSecret(updated), revision, action: "updated" as const };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const setDelivery = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      secretId: ProjectSecretId,
-      input: { readonly delivery: ProjectSecretDeliveryInput; readonly expectedRevision: number },
-    ) {
-      if (input.delivery.mode === "brokered") {
-        const problems = brokeredSecretBindingProblems(input.delivery.binding);
-        if (problems.length > 0) {
-          return yield* new ProjectEnvironmentInvalidInputError({
-            issues: problems.map((message) => ({
-              field: "value" as const,
-              rule: "brokered-binding",
-              message,
-            })),
-          });
-        }
-      }
-      const delivery = input.delivery;
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const [current] = yield* tx
-              .select()
-              .from(projectSecrets)
-              .where(eq(projectSecrets.id, secretId))
-              .limit(1)
-              .pipe(Effect.orDie);
-            if (current === undefined || current.projectId !== projectId) {
-              return yield* new ProjectSecretNotFoundError({ secretId });
-            }
-            if (current.revision !== input.expectedRevision) {
-              return yield* new ProjectEnvironmentStaleWriteError({
-                variableId: secretId,
-                currentRevision: current.revision,
-              });
-            }
-            const [updated] = yield* tx
-              .update(projectSecrets)
-              .set(
-                delivery.mode === "direct"
-                  ? { delivery: "direct", brokeredBinding: null, placeholder: null }
-                  : {
-                      delivery: "brokered",
-                      brokeredBinding: delivery.binding,
-                      placeholder: current.placeholder ?? newBrokeredPlaceholder(),
-                    },
-              )
-              .where(eq(projectSecrets.id, secretId))
-              .returning()
-              .pipe(Effect.orDie);
-            if (updated === undefined)
-              return yield* Effect.die(new Error("secret update lost the row"));
-            const [bumped] = yield* tx
-              .update(projectSecrets)
-              .set({ revision: current.revision + 1, updatedAt: yield* DateTime.nowAsDate })
-              .where(eq(projectSecrets.id, secretId))
-              .returning()
-              .pipe(Effect.orDie);
-            if (bumped === undefined)
-              return yield* Effect.die(new Error("secret update lost the row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { secret: toSecret(bumped), revision, previous: current.delivery };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const deliveryOf = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      secretId: ProjectSecretId,
-    ) {
-      const [row] = yield* db
-        .select({
-          name: projectSecrets.name,
-          delivery: projectSecrets.delivery,
-          binding: projectSecrets.brokeredBinding,
-        })
-        .from(projectSecrets)
-        .where(and(eq(projectSecrets.id, secretId), eq(projectSecrets.projectId, projectId)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
-
-    return {
-      snapshot,
-      sealedForLaunch,
-      create,
-      update,
-      remove,
-      upsertByName,
-      setDelivery,
-      deliveryOf,
-    };
-  }),
-);

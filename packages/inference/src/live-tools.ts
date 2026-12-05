@@ -32,58 +32,59 @@ const MAX_RECORDING_EVENTS = 500;
 /** The record's source-trail kinds (PLATFORM-FEEDBACK.md, typed taxonomy). */
 const SOURCE_KINDS: ReadonlySet<string> = new Set(["networkRequest", "networkSourceObserved"]);
 
-export const readRecordingLayer = Layer.effect(
-  ReadRecording,
-  Effect.gen(function* () {
-    const sealantRuns = yield* SealantRuns;
-    const runs = yield* RunsRepo;
+export const readRecordingLayer: Layer.Layer<ReadRecording, never, RunsRepo | SealantRuns> =
+  Layer.effect(
+    ReadRecording,
+    Effect.gen(function* () {
+      const sealantRuns = yield* SealantRuns;
+      const runs = yield* RunsRepo;
 
-    const read = Effect.fn("ReadRecording.read")(function* (
-      runId: RunId,
-      selector?: RecordingSelector,
-    ) {
-      const run = yield* runs
-        .byId(runId)
-        .pipe(
-          Effect.mapError(
-            () => new InferenceToolError({ tool: "read_recording", message: `no run ${runId}` }),
-          ),
+      const read = Effect.fn("ReadRecording.read")(function* (
+        runId: RunId,
+        selector?: RecordingSelector,
+      ) {
+        const run = yield* runs
+          .byId(runId)
+          .pipe(
+            Effect.mapError(
+              () => new InferenceToolError({ tool: "read_recording", message: `no run ${runId}` }),
+            ),
+          );
+        if (run.sealantRunId === null) {
+          return yield* new InferenceToolError({
+            tool: "read_recording",
+            message: `run ${runId} has no recording (the harness never started)`,
+          });
+        }
+
+        const sdkRun = yield* sealantRuns
+          .readRun(run.sealantRunId)
+          .pipe(toToolError("read_recording", "the record could not be opened"));
+
+        const from = selector?.fromSequence ?? 0n;
+        const to = selector?.toSequence ?? null;
+        const kinds = selector?.kinds ?? null;
+        const sourcesOnly = selector?.sourcesOnly ?? false;
+
+        // The timeline surface ends at the record's end — a read, not a live tail.
+        const events = yield* sealantRuns.recordTimeline(sdkRun.id, { from }).pipe(
+          Stream.takeWhile((entry) => to === null || entry.sequence <= to),
+          Stream.filter((entry) => (sourcesOnly ? SOURCE_KINDS.has(entry.kind) : true)),
+          Stream.filter((entry) => (kinds === null ? true : kinds.includes(entry.kind))),
+          Stream.take(MAX_RECORDING_EVENTS),
+          Stream.mapEffect(parseRecordingEvent),
+          Stream.runCollect,
+          toToolError("read_recording", "reading the record failed"),
         );
-      if (run.sealantRunId === null) {
-        return yield* new InferenceToolError({
-          tool: "read_recording",
-          message: `run ${runId} has no recording (the harness never started)`,
-        });
-      }
 
-      const sdkRun = yield* sealantRuns
-        .readRun(run.sealantRunId)
-        .pipe(toToolError("read_recording", "the record could not be opened"));
+        return events;
+      });
 
-      const from = selector?.fromSequence ?? 0n;
-      const to = selector?.toSequence ?? null;
-      const kinds = selector?.kinds ?? null;
-      const sourcesOnly = selector?.sourcesOnly ?? false;
+      return { read };
+    }),
+  );
 
-      // The timeline surface ends at the record's end — a read, not a live tail.
-      const events = yield* sealantRuns.recordTimeline(sdkRun.id, { from }).pipe(
-        Stream.takeWhile((entry) => to === null || entry.sequence <= to),
-        Stream.filter((entry) => (sourcesOnly ? SOURCE_KINDS.has(entry.kind) : true)),
-        Stream.filter((entry) => (kinds === null ? true : kinds.includes(entry.kind))),
-        Stream.take(MAX_RECORDING_EVENTS),
-        Stream.mapEffect(parseRecordingEvent),
-        Stream.runCollect,
-        toToolError("read_recording", "reading the record failed"),
-      );
-
-      return events;
-    });
-
-    return { read };
-  }),
-);
-
-export const readIssueLayer = Layer.effect(
+export const readIssueLayer: Layer.Layer<ReadIssue, never, IssuesRepo> = Layer.effect(
   ReadIssue,
   Effect.gen(function* () {
     const issues = yield* IssuesRepo;
@@ -104,7 +105,11 @@ export const readIssueLayer = Layer.effect(
   }),
 );
 
-export const readChangeLayer = Layer.effect(
+export const readChangeLayer: Layer.Layer<
+  ReadChange,
+  never,
+  ChangesRepo | RunsRepo | SealantProcesses | SealantRuns
+> = Layer.effect(
   ReadChange,
   Effect.gen(function* () {
     const sealantRuns = yield* SealantRuns;
@@ -197,7 +202,7 @@ export const readChangeLayer = Layer.effect(
   }),
 );
 
-export const readBriefLayer = Layer.effect(
+export const readBriefLayer: Layer.Layer<ReadBrief, never, BriefsRepo> = Layer.effect(
   ReadBrief,
   Effect.gen(function* () {
     const briefs = yield* BriefsRepo;
@@ -218,7 +223,7 @@ export const readBriefLayer = Layer.effect(
   }),
 );
 
-export const publishBriefLayer = Layer.effect(
+export const publishBriefLayer: Layer.Layer<PublishBrief, never, BriefsRepo> = Layer.effect(
   PublishBrief,
   Effect.gen(function* () {
     const briefs = yield* BriefsRepo;
@@ -227,45 +232,56 @@ export const publishBriefLayer = Layer.effect(
   }),
 );
 
-export const replyOnBriefLayer = Layer.effect(
-  ReplyOnBrief,
-  Effect.gen(function* () {
-    const briefs = yield* BriefsRepo;
-    const comments = yield* BriefCommentsRepo;
+export const replyOnBriefLayer: Layer.Layer<ReplyOnBrief, never, BriefCommentsRepo | BriefsRepo> =
+  Layer.effect(
+    ReplyOnBrief,
+    Effect.gen(function* () {
+      const briefs = yield* BriefsRepo;
+      const comments = yield* BriefCommentsRepo;
 
-    const reply = Effect.fn("ReplyOnBrief.reply")(function* (
-      changeId: ChangeId,
-      thread: string,
-      body: string,
-    ) {
-      const brief = yield* briefs.byChange(changeId).pipe(
-        Effect.mapError(
-          () =>
-            new InferenceToolError({
-              tool: "reply_on_brief",
-              message: `no brief exists for change ${changeId}`,
-            }),
-        ),
-      );
-      const comment = yield* comments.create({
-        briefId: brief.id,
-        thread,
-        authorKind: "mend",
-        authorName: "Mend",
-        body,
+      const reply = Effect.fn("ReplyOnBrief.reply")(function* (
+        changeId: ChangeId,
+        thread: string,
+        body: string,
+      ) {
+        const brief = yield* briefs.byChange(changeId).pipe(
+          Effect.mapError(
+            () =>
+              new InferenceToolError({
+                tool: "reply_on_brief",
+                message: `no brief exists for change ${changeId}`,
+              }),
+          ),
+        );
+        const comment = yield* comments.create({
+          briefId: brief.id,
+          thread,
+          authorKind: "mend",
+          authorName: "Mend",
+          body,
+        });
+        return new CommentRef({ id: comment.id, url: null });
       });
-      return new CommentRef({ id: comment.id, url: null });
-    });
 
-    return { reply };
-  }),
-);
+      return { reply };
+    }),
+  );
 
 /**
  * Every live tool layer, ready to sit behind the per-context tool sets.
  * `start_run`'s live layer lives in @mend/jobs beside the run machinery.
  */
-export const liveToolsLayer = Layer.mergeAll(
+export const liveToolsLayer: Layer.Layer<
+  ReadRecording | ReadIssue | ReadChange | ReadBrief | PublishBrief | ReplyOnBrief,
+  never,
+  | RunsRepo
+  | SealantRuns
+  | IssuesRepo
+  | ChangesRepo
+  | SealantProcesses
+  | BriefsRepo
+  | BriefCommentsRepo
+> = Layer.mergeAll(
   readRecordingLayer,
   readIssueLayer,
   readChangeLayer,

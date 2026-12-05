@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type BulkSectionReady,
   bulkSectionFor,
@@ -170,7 +170,7 @@ describe("other_bulk in a manifest", () => {
         Effect.gen(function* () {
           yield* uploadObjects(new Map([...own.objects, ...other.objects]));
           return yield* keysNeededBy(built.manifest);
-        }).pipe(Effect.provide(BlobStoreFsLive(path.join(scratch, "blobs")))),
+        }).pipe(Effect.provide(BlobStore.layerFs(path.join(scratch, "blobs")))),
       );
       expect(needed).toEqual(expect.arrayContaining([...own.packs, own.root]));
       for (const key of [...other.packs, other.root]) expect(needed).not.toContain(key);

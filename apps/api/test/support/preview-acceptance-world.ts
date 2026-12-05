@@ -1,7 +1,7 @@
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { PreviewsRepo, PreviewControlsRepo, EventBusLive } from "@mend/db";
+import { PreviewsRepo, PreviewControlsRepo, EventBus } from "@mend/db";
 import { PreviewId, SessionProcessId } from "@mend/domain";
 import {
   type PreviewStartRequest,
@@ -197,7 +197,7 @@ export const acceptanceGateway = (
         identity: PreviewIdentityLive,
       }).pipe(
         Layer.provide(ConnectionRegistryLive),
-        Layer.provide(EventBusLive),
+        Layer.provide(EventBus.layer),
         Layer.provide(
           Layer.mergeAll(
             ResourceRuntimeNone,
@@ -243,7 +243,7 @@ export const previewSignIn = (
   const runtime = ManagedRuntime.make(
     PreviewIdentityLive.pipe(
       Layer.provideMerge(Layer.succeed(PreviewConfig, { appUrl: APP_URL, routing })),
-      Layer.provide(EventBusLive),
+      Layer.provide(EventBus.layer),
       Layer.provideMerge(previewReposLayer(databaseUrl)),
     ),
   );

@@ -10,7 +10,7 @@ import {
   reservedSecretFileRoot,
   validateSecretFilePath,
 } from "@mend/domain/workbench";
-import { BlobStore, BlobStoreFsLive, captureKeys, listCaptureFiles } from "@mend/store";
+import { BlobStore, captureKeys, listCaptureFiles } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -724,7 +724,7 @@ describe("a secret file is never captured", () => {
       epoch: 1,
       workspace: sectionOf(snapshot),
     });
-    const blobs = BlobStoreFsLive(path.join(scratch, "blobs"));
+    const blobs = BlobStore.layerFs(path.join(scratch, "blobs"));
     const listed = await Effect.runPromise(
       Effect.gen(function* () {
         yield* uploadObjects(snapshot.objects);

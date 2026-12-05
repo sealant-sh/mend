@@ -18,21 +18,6 @@ export interface CallerService {
   readonly purge: (expectedInstanceId: string) => Effect.Effect<void, SealantPlatformError>;
 }
 
-/** An organization owns its retained service independently of projects and sessions. */
-export class CallerServices extends Context.Service<
-  CallerServices,
-  {
-    readonly organization: (
-      key: string,
-      budget: {
-        readonly cpuMillicores: number;
-        readonly memoryBytes: number;
-        readonly storageBytes: number;
-      },
-    ) => Effect.Effect<CallerService, SealantPlatformError>;
-  }
->()("@mend/sealant/CallerServices") {}
-
 const wrap = <A>(run: () => Promise<A>): Effect.Effect<A, SealantPlatformError> =>
   Effect.tryPromise({ try: run, catch: toPlatformError });
 
@@ -92,8 +77,23 @@ const make: Effect.Effect<CallerServices["Service"], never, SealantEnv | Scope.S
   },
 );
 
-/** One scoped SDK client; sealant owns containers, networks, secrets and retained volumes. */
-export const CallerServicesLive: Layer.Layer<CallerServices, never, SealantEnv> = Layer.effect(
+/** An organization owns its retained service independently of projects and sessions. */
+export class CallerServices extends Context.Service<
   CallerServices,
-  make,
-);
+  {
+    readonly organization: (
+      key: string,
+      budget: {
+        readonly cpuMillicores: number;
+        readonly memoryBytes: number;
+        readonly storageBytes: number;
+      },
+    ) => Effect.Effect<CallerService, SealantPlatformError>;
+  }
+>()("@mend/sealant/CallerServices") {
+  /** One scoped SDK client; sealant owns containers, networks, secrets and retained volumes. */
+  static readonly layer: Layer.Layer<CallerServices, never, SealantEnv> = Layer.effect(
+    CallerServices,
+    make,
+  );
+}

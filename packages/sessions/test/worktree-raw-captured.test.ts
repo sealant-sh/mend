@@ -14,7 +14,6 @@ import {
   GitOpsRunner,
   packIdxKeyOf,
   RawBlobCache,
-  RawBlobCacheLive,
   RawCacheLimits,
   RawPreparationWait,
   StoreConfig,
@@ -705,7 +704,7 @@ describe("raw reads of co-located checkpoints", () => {
       }
       const layer = WorktreeReadsColocatedLive.pipe(
         Layer.provide(
-          Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(
+          Layer.merge(StoreServicesLayer, RawBlobCache.layer).pipe(
             Layer.provide(StoreConfig.layerFor(root)),
           ),
         ),

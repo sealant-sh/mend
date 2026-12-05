@@ -28,10 +28,8 @@ export class UserGitAuthorRepo extends Context.Service<
     /** Drop the setting: the account's registration name and email apply again. */
     readonly clear: (userId: string) => Effect.Effect<void>;
   }
->()("@mend/db/UserGitAuthorRepo") {}
-
-export const UserGitAuthorRepoLive: Layer.Layer<UserGitAuthorRepo, never, PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/UserGitAuthorRepo") {
+  static readonly layer: Layer.Layer<UserGitAuthorRepo, never, PgClient.PgClient> = Layer.effect(
     UserGitAuthorRepo,
     Effect.gen(function* () {
       const sql = yield* PgClient.PgClient;
@@ -70,3 +68,4 @@ export const UserGitAuthorRepoLive: Layer.Layer<UserGitAuthorRepo, never, PgClie
       return { resolve, set, clear };
     }),
   );
+}

@@ -13,7 +13,8 @@
     "./endpoint-url": "./src/workbench/endpoint-url.ts",
     "./runtime-support-fixtures": "./src/runtime-support-fixtures.ts",
     "./boat-key-fixtures": "./src/workbench/boat-key-fixtures.ts",
-    "./keyed-locks": "./src/keyed-locks.ts"
+    "./keyed-locks": "./src/keyed-locks.ts",
+    "./captured-services": "./src/captured-services.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",

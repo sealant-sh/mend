@@ -23,12 +23,11 @@ import {
   CONTROL_PLANE_UNREADABLE,
   controlPlaneObstacleOf,
   runsSshAsUser,
-  PersonLayoutPlatformLive,
+  PersonLayoutPlatformLayer,
   imageLayoutReportOf,
 } from "./person-layout-live.ts";
 import {
   PersonLayoutPlatform,
-  PersonLayoutPlatformNone,
   personProcessRefusal,
   type PersonExecOptions,
   UNKNOWN_IMAGE_REPORT,
@@ -114,7 +113,7 @@ const handleClient = sealantPlatformLayer({
 
 /** The live platform over `clients`, reaching workspaces through `handleClient`. */
 const liveOver = (clients: Layer.Layer<SealantClients>): Layer.Layer<PersonLayoutPlatform> =>
-  PersonLayoutPlatformLive.pipe(Layer.provide(Layer.merge(clients, handleClient)));
+  PersonLayoutPlatformLayer.pipe(Layer.provide(Layer.merge(clients, handleClient)));
 
 /** A workspace whose credentials and dotfiles APIs record what they were asked. */
 const workspaceRecording = (
@@ -869,7 +868,7 @@ describe("a credentials call sealant never answers (review 2 of mend#564, P3-5)"
 
 describe("a platform with none of the person layout", () => {
   it("can run no part of it, and says so", async () => {
-    const platform = await platformWith(PersonLayoutPlatformNone);
+    const platform = await platformWith(PersonLayoutPlatform.layerNone);
     expect(await Effect.runPromise(platform.controlPlaneObstacle)).toBe(
       "this Mend's platform cannot start processes as a user",
     );

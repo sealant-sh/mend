@@ -4,37 +4,34 @@ import { request as httpRequest } from "node:http";
 import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
 import { previewsGroup } from "@mend/api-contracts";
-import { Auth, AuthLive, RegistrationPolicy } from "@mend/auth";
+import { Auth, RegistrationPolicy } from "@mend/auth";
 import {
-  DevicesRepoLive,
-  InstanceRolesRepoLive,
-  MemberRevocationsRepoLive,
-  MendDBLive,
   migrations,
   OrganizationReposLayer,
-  PreviewGrantsRepoLive,
   PreviewPreparationsRepo,
-  PreviewPreparationsRepoLive,
   type PreviewsRepo,
   type PreviewControlsRepo,
   type PreviewTailnetPortsRepo,
   PreviewReposLayer,
   previewTicketScope,
   ProjectReposLayer,
-  PushDevicesRepoLive,
   ServicesRepo,
-  ServicesRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
-  SlackLinksRepoLive,
   type TicketCredential,
   UpgradeTicketsRepo,
-  UpgradeTicketsRepoLive,
-  UserEventsLive,
-  UsersRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  EventBusLive,
+  DevicesRepo,
+  InstanceRolesRepo,
+  MemberRevocationsRepo,
+  MendDB,
+  PreviewGrantsRepo,
+  PushDevicesRepo,
+  SlackLinksRepo,
+  UserEvents,
+  UsersRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  EventBus,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, PreviewId, PreviewLabel } from "@mend/domain";
@@ -127,36 +124,41 @@ export const pg = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   maxConnections: 6,
 });
-export const databaseLayer = MendDBLive.pipe(Layer.provideMerge(pg));
+export const databaseLayer = MendDB.layer.pipe(Layer.provideMerge(pg));
 export const repos = Layer.mergeAll(
-  UpgradeTicketsRepoLive,
-  PreviewGrantsRepoLive,
+  UpgradeTicketsRepo.layer,
+  PreviewGrantsRepo.layer,
   PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
-  DevicesRepoLive,
+  DevicesRepo.layer,
   ProjectReposLayer,
-  ServicesRepoLive,
-  PreviewPreparationsRepoLive,
-  UserEventsLive,
-  MemberRevocationsRepoLive.pipe(
+  ServicesRepo.layer,
+  PreviewPreparationsRepo.layer,
+  UserEvents.layer,
+  MemberRevocationsRepo.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(UsersRepoLive, DevicesRepoLive, PushDevicesRepoLive, SlackLinksRepoLive),
+      Layer.mergeAll(
+        UsersRepo.layer,
+        DevicesRepo.layer,
+        PushDevicesRepo.layer,
+        SlackLinksRepo.layer,
+      ),
     ),
   ),
   ProjectAccessLive.pipe(
     Layer.provide(
       Layer.mergeAll(
-        InstanceRolesRepoLive,
+        InstanceRolesRepo.layer,
         OrganizationReposLayer,
         ProjectReposLayer,
-        ServicesRepoLive,
+        ServicesRepo.layer,
         SessionProcessReposLayer,
         SessionReposLayer,
-        WorktreeChangesRepoLive,
-        WorktreesRepoLive,
+        WorktreeChangesRepo.layer,
+        WorktreesRepo.layer,
       ),
     ),
   ),
-  EventBusLive,
+  EventBus.layer,
 ).pipe(Layer.provideMerge(databaseLayer));
 export const previewConfig = Layer.succeed(PreviewConfig, { appUrl: APP, routing: ROUTING });
 export const previewSetup = Layer.succeed(PreviewSetupConfig, {
@@ -197,7 +199,7 @@ export const runtime = ManagedRuntime.make(
     ),
     previewSetup,
     Layer.mock(ProjectPreviews, {}),
-    AuthLive.pipe(
+    Auth.layer.pipe(
       Layer.provide(
         Layer.succeed(RegistrationPolicy, {
           decide: () => Effect.succeed({ kind: "bootstrap" }),

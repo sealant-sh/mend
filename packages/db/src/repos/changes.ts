@@ -36,63 +36,63 @@ export class ChangesRepo extends Context.Service<
     readonly byId: (id: ChangeId) => Effect.Effect<Change, ChangeNotFoundError>;
     readonly byIssue: (issueId: IssueId) => Effect.Effect<Change, ChangeNotFoundError>;
   }
->()("@mend/db/ChangesRepo") {}
+>()("@mend/db/ChangesRepo") {
+  static readonly layer: Layer.Layer<ChangesRepo, never, MendDB> = Layer.effect(
+    ChangesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const ensureForIssue = Effect.fnUntraced(function* (
+        issueId: IssueId,
+        facts: {
+          readonly branch: string;
+          readonly baseSha: Sha | null;
+          readonly headSha: Sha | null;
+        },
+      ) {
+        const [row] = yield* db
+          .insert(changes)
+          .values({ id: ChangeId.make(crypto.randomUUID()), issueId, ...facts })
+          .onConflictDoUpdate({
+            target: changes.issueId,
+            set: {
+              branch: sql`CASE WHEN ${facts.branch} = '' THEN ${changes.branch} ELSE ${facts.branch} END`,
+              baseSha: sql`COALESCE(${changes.baseSha}, ${facts.baseSha})`,
+              headSha: sql`COALESCE(${facts.headSha}, ${changes.headSha})`,
+              updatedAt: yield* DateTime.nowAsDate,
+            },
+          })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* Effect.die(new Error("change upsert returned no row"));
+        return toChange(row);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: ChangeId) {
+        const [row] = yield* db
+          .select()
+          .from(changes)
+          .where(eq(changes.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ChangeNotFoundError({ id });
+        return toChange(row);
+      });
+
+      const byIssue = Effect.fnUntraced(function* (issueId: IssueId) {
+        const [row] = yield* db
+          .select()
+          .from(changes)
+          .where(eq(changes.issueId, issueId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ChangeNotFoundError({ id: issueId });
+        return toChange(row);
+      });
+
+      return { ensureForIssue, byId, byIssue };
+    }),
+  );
+}
 
 const toChange = (row: typeof changes.$inferSelect): Change => new Change(row);
-
-export const ChangesRepoLive: Layer.Layer<ChangesRepo, never, MendDB> = Layer.effect(
-  ChangesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const ensureForIssue = Effect.fnUntraced(function* (
-      issueId: IssueId,
-      facts: {
-        readonly branch: string;
-        readonly baseSha: Sha | null;
-        readonly headSha: Sha | null;
-      },
-    ) {
-      const [row] = yield* db
-        .insert(changes)
-        .values({ id: ChangeId.make(crypto.randomUUID()), issueId, ...facts })
-        .onConflictDoUpdate({
-          target: changes.issueId,
-          set: {
-            branch: sql`CASE WHEN ${facts.branch} = '' THEN ${changes.branch} ELSE ${facts.branch} END`,
-            baseSha: sql`COALESCE(${changes.baseSha}, ${facts.baseSha})`,
-            headSha: sql`COALESCE(${facts.headSha}, ${changes.headSha})`,
-            updatedAt: yield* DateTime.nowAsDate,
-          },
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("change upsert returned no row"));
-      return toChange(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ChangeId) {
-      const [row] = yield* db
-        .select()
-        .from(changes)
-        .where(eq(changes.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ChangeNotFoundError({ id });
-      return toChange(row);
-    });
-
-    const byIssue = Effect.fnUntraced(function* (issueId: IssueId) {
-      const [row] = yield* db
-        .select()
-        .from(changes)
-        .where(eq(changes.issueId, issueId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ChangeNotFoundError({ id: issueId });
-      return toChange(row);
-    });
-
-    return { ensureForIssue, byId, byIssue };
-  }),
-);

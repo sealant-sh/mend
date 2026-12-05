@@ -12,8 +12,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   BlobStore,
   BlobStoreConfigError,
-  BlobStoreFsLive,
-  BlobStoreS3Live,
   isValidBlobKey,
   makeS3BlobStore,
   PUT_URL_TTL_MAX_SECONDS,
@@ -373,7 +371,7 @@ describe("BlobStore (dir)", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  contract("contract", () => BlobStoreFsLive(root), "t", {
+  contract("contract", () => BlobStore.layerFs(root), "t", {
     partBytes: 16,
     multipartListing: "prefix",
   });
@@ -389,7 +387,7 @@ describe("BlobStore (dir)", () => {
           (writer) => store.put("race/obj", bytes(writer), { ifAbsent: true }),
           { concurrency: "unbounded" },
         );
-      }).pipe(Effect.provide(BlobStoreFsLive(root))),
+      }).pipe(Effect.provide(BlobStore.layerFs(root))),
     );
     expect(outcomes.filter((outcome) => outcome.written)).toHaveLength(1);
   });
@@ -399,7 +397,7 @@ describe("BlobStore (dir)", () => {
       Effect.gen(function* () {
         const store = yield* BlobStore;
         return yield* store.presign("captures/w/1/packs/abc", "GET", 60);
-      }).pipe(Effect.provide(BlobStoreFsLive(root))),
+      }).pipe(Effect.provide(BlobStore.layerFs(root))),
     );
     expect(url).toBe(`file://${path.join(root, "captures/w/1/packs/abc")}`);
   });
@@ -415,18 +413,18 @@ describe("BlobStore (dir)", () => {
           const store = yield* BlobStore;
           yield* store.put(key, bytes("good"), { ifAbsent: true });
           return yield* store.presign(key, "PUT", 60, 4);
-        }).pipe(Effect.provide(BlobStoreFsLive(root))),
+        }).pipe(Effect.provide(BlobStore.layerFs(root))),
       );
       expect(() => fs.writeFileSync(url.slice("file://".length), "evil")).toThrow(/EACCES/);
       const kept = await Effect.runPromise(
         Effect.flatMap(BlobStore, (store) => store.get(key)).pipe(
-          Effect.provide(BlobStoreFsLive(root)),
+          Effect.provide(BlobStore.layerFs(root)),
         ),
       );
       expect(text(kept)).toBe("good");
       const until = await Effect.runPromise(
         Effect.flatMap(BlobStore, (store) => store.replaceableUntil(key)).pipe(
-          Effect.provide(BlobStoreFsLive(root)),
+          Effect.provide(BlobStore.layerFs(root)),
         ),
       );
       expect(until).toBe(0);
@@ -448,7 +446,7 @@ describe("BlobStore (dir)", () => {
           ),
         );
         return yield* store.list("");
-      }).pipe(Effect.provide(BlobStoreFsLive(root))),
+      }).pipe(Effect.provide(BlobStore.layerFs(root))),
     );
     expect(listed.some((entry) => entry.key.startsWith(".tmp"))).toBe(false);
     expect(listed.some((entry) => entry.key.startsWith(".multipart"))).toBe(false);
@@ -484,7 +482,7 @@ if (listingProfile !== undefined && listingProfile !== "prefix" && listingProfil
 describe.skipIf(s3Config === null)("BlobStore (s3)", () => {
   const layerOf = () => {
     if (s3Config === null) throw new Error("unreachable: suite is skipped without config");
-    return BlobStoreS3Live({ ...s3Config.target, credentials: s3Config.credentials });
+    return BlobStore.layerS3({ ...s3Config.target, credentials: s3Config.credentials });
   };
   const prefix = `test/${process.pid}-${Date.now()}`;
 
@@ -572,7 +570,7 @@ describe.skipIf(s3Config === null)("BlobStore (s3)", () => {
         const store = yield* BlobStore;
         const pub = yield* BlobStore.pipe(
           Effect.provide(
-            BlobStoreS3Live({
+            BlobStore.layerS3({
               ...s3Config.target,
               credentials: s3Config.credentials,
               publicEndpoint: "http://bucket.internal:3900",

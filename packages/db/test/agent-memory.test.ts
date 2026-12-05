@@ -10,7 +10,7 @@ import { SqlClient } from "effect/sql";
 import * as FastCheck from "fast-check";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   agentMemoryDigest,
@@ -619,7 +619,7 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const repoLayer = AgentMemoryReposLayer.pipe(
-  Layer.provide(MendDBLive),
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

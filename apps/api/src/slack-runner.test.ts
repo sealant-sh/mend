@@ -67,8 +67,8 @@ import {
 import {
   InferenceError,
   InferenceProvider,
-  ThreadProjectReaderLive,
   type InferenceRequest,
+  ThreadProjectReader,
 } from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
@@ -857,7 +857,7 @@ const world = (options: WorldOptions = {}) => {
           ? Effect.succeed({ files: ["README.md", "ledger/", "invoices/"], truncated: false })
           : Effect.succeed({ files: ["app/", "package.json"], truncated: false }),
     }),
-    ThreadProjectReaderLive.pipe(
+    ThreadProjectReader.layer.pipe(
       Layer.provide(
         Layer.succeed(InferenceProvider, {
           respond: (request) =>

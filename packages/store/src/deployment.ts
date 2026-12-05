@@ -83,7 +83,49 @@ export class DeploymentConfig extends Context.Service<
      */
     readonly executorTransport?: ExecutorTransport;
   }
->()("@mend/store/DeploymentConfig") {}
+>()("@mend/store/DeploymentConfig") {
+  /**
+   * The deployment variables, read through the current `ConfigProvider`, and the CA bundles they
+   * name, read once at startup without blocking. Malformed values stop the server (they always have).
+   */
+  static readonly layer: Layer.Layer<DeploymentConfig, Config.ConfigError> = Layer.effect(
+    DeploymentConfig,
+    Effect.gen(function* () {
+      const env = yield* envRecordConfig(DEPLOYMENT_ENV_KEYS);
+      const caFiles = new Map(
+        yield* Effect.forEach(
+          [env.MEND_SESSION_ENDPOINT_CA_FILE, env.MEND_BLOB_STORE_CA_FILE].filter(
+            (file) => file !== undefined && file.trim() !== "",
+          ),
+          readCaFile,
+          { concurrency: "unbounded" },
+        ),
+      );
+      return {
+        ...resolveDeploymentConfig(env),
+        executorTransport: resolveExecutorTransport(env, (file) => {
+          const read = caFiles.get(file);
+          if (read === undefined) throw new Error(`${file} was not read`);
+          if ("error" in read) throw read.error;
+          return read.text;
+        }),
+      };
+    }),
+  );
+
+  static readonly layerLocal: Layer.Layer<DeploymentConfig> = Layer.succeed(DeploymentConfig, {
+    mode: "local",
+    sessionEndpoint: undefined,
+    sessionStore: DEFAULT_SESSION_STORE,
+  });
+
+  /** The deprecated co-located store on this machine — for the tests of that adapter only. */
+  static readonly layerColocated: Layer.Layer<DeploymentConfig> = Layer.succeed(DeploymentConfig, {
+    mode: "local",
+    sessionEndpoint: undefined,
+    sessionStore: "colocated",
+  });
+}
 
 export class DeploymentConfigError extends Error {
   override readonly name = "DeploymentConfigError";
@@ -306,51 +348,3 @@ const readCaFile = (
     ),
   );
 };
-
-/**
- * The deployment variables, read through the current `ConfigProvider`, and the CA bundles they
- * name, read once at startup without blocking. Malformed values stop the server (they always have).
- */
-export const DeploymentConfigLive: Layer.Layer<DeploymentConfig, Config.ConfigError> = Layer.effect(
-  DeploymentConfig,
-  Effect.gen(function* () {
-    const env = yield* envRecordConfig(DEPLOYMENT_ENV_KEYS);
-    const caFiles = new Map(
-      yield* Effect.forEach(
-        [env.MEND_SESSION_ENDPOINT_CA_FILE, env.MEND_BLOB_STORE_CA_FILE].filter(
-          (file) => file !== undefined && file.trim() !== "",
-        ),
-        readCaFile,
-        { concurrency: "unbounded" },
-      ),
-    );
-    return {
-      ...resolveDeploymentConfig(env),
-      executorTransport: resolveExecutorTransport(env, (file) => {
-        const read = caFiles.get(file);
-        if (read === undefined) throw new Error(`${file} was not read`);
-        if ("error" in read) throw read.error;
-        return read.text;
-      }),
-    };
-  }),
-);
-
-export const DeploymentConfigLocal: Layer.Layer<DeploymentConfig> = Layer.succeed(
-  DeploymentConfig,
-  {
-    mode: "local",
-    sessionEndpoint: undefined,
-    sessionStore: DEFAULT_SESSION_STORE,
-  },
-);
-
-/** The deprecated co-located store on this machine — for the tests of that adapter only. */
-export const DeploymentConfigColocated: Layer.Layer<DeploymentConfig> = Layer.succeed(
-  DeploymentConfig,
-  {
-    mode: "local",
-    sessionEndpoint: undefined,
-    sessionStore: "colocated",
-  },
-);

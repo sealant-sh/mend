@@ -32,10 +32,9 @@ import { Deferred, Effect, Exit, Fiber, Layer, Result } from "effect";
 import { afterEach, beforeEach } from "vitest";
 
 import { gh } from "../src/gh.ts";
-import { PullRequestWorkspacesLive, shortLivedMountRoot } from "../src/pull-request-workspaces.ts";
+import { PullRequestWorkspacesLayer, shortLivedMountRoot } from "../src/pull-request-workspaces.ts";
 import {
   PullRequests,
-  PullRequestsLive,
   type ExecOutput,
   PullRequestStepError,
   PullRequestWorkspaces,
@@ -157,7 +156,7 @@ const fakePlatform = (options: {
   return { created, stopped, execs, owners, lookups, clientFor };
 };
 
-describe("PullRequestWorkspacesLive", () => {
+describe("PullRequestWorkspacesLayer", () => {
   let storeRoot: string;
   beforeEach(() => {
     storeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mend-pr-workspaces-"));
@@ -170,7 +169,7 @@ describe("PullRequestWorkspacesLive", () => {
     platform: ReturnType<typeof fakePlatform>,
     processes: ReadonlyArray<SessionProcess>,
   ) =>
-    PullRequestWorkspacesLive.pipe(
+    PullRequestWorkspacesLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(SealantClients, {
@@ -288,7 +287,7 @@ describe("PullRequestWorkspacesLive", () => {
             observedTo: new Date(0),
             createdAt: new Date(0),
           });
-          const layer = PullRequestsLive.pipe(
+          const layer = PullRequests.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
                 layerFor(platform, scenario === "stopped" ? [] : [process({})]),

@@ -363,7 +363,7 @@ const expectedSummary = (head: string): JobSpec => ({
   idempotencyKey: `summary-observe:${head}`,
 });
 
-describe("ReviewPrepLive event worker", () => {
+describe("ReviewPrepLayer event worker", () => {
   it("records an already settled baseline silently and closes its owned listener", () =>
     withWorld({ baseline: "completed" }, (world) =>
       Effect.gen(function* () {

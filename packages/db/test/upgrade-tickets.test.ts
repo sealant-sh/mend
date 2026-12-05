@@ -6,7 +6,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   hashUpgradeTicket,
@@ -17,7 +17,6 @@ import {
   type TicketCredential,
   UPGRADE_TICKET_TTL_MS,
   UpgradeTicketsRepo,
-  UpgradeTicketsRepoLive,
   upgradeTicketScope,
 } from "../src/repos/upgrade-tickets.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -316,8 +315,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = UpgradeTicketsRepoLive.pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = UpgradeTicketsRepo.layer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

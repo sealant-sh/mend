@@ -28,41 +28,37 @@ export class PullRequestProofUploadsRepo extends Context.Service<
       readonly uploadedBy: string;
     }) => Effect.Effect<void, PullRequestProofStorageError>;
   }
->()("@mend/db/PullRequestProofUploadsRepo") {}
-
-export const PullRequestProofUploadsRepoLive: Layer.Layer<
-  PullRequestProofUploadsRepo,
-  never,
-  MendDB
-> = Layer.effect(
-  PullRequestProofUploadsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const listForChange = Effect.fnUntraced(
-      function* (changeId: ChangeId, repository: string) {
-        return yield* db
-          .select({ upload: pullRequestProofUploads })
-          .from(pullRequestProofUploads)
-          .innerJoin(proofArtifacts, eq(proofArtifacts.id, pullRequestProofUploads.artifactId))
-          .where(
-            and(
-              eq(proofArtifacts.changeId, changeId),
-              eq(pullRequestProofUploads.repository, repository.toLowerCase()),
-            ),
-          )
-          .pipe(Effect.map((rows) => rows.map((row) => row.upload)));
-      },
-      Effect.mapError((cause) => new PullRequestProofStorageError({ cause })),
-    );
-    const record = Effect.fnUntraced(
-      function* (input: Parameters<typeof PullRequestProofUploadsRepo.Service.record>[0]) {
-        yield* db
-          .insert(pullRequestProofUploads)
-          .values({ ...input, repository: input.repository.toLowerCase() })
-          .onConflictDoNothing();
-      },
-      Effect.mapError((cause) => new PullRequestProofStorageError({ cause })),
-    );
-    return { listForChange, record };
-  }),
-);
+>()("@mend/db/PullRequestProofUploadsRepo") {
+  static readonly layer: Layer.Layer<PullRequestProofUploadsRepo, never, MendDB> = Layer.effect(
+    PullRequestProofUploadsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+      const listForChange = Effect.fnUntraced(
+        function* (changeId: ChangeId, repository: string) {
+          return yield* db
+            .select({ upload: pullRequestProofUploads })
+            .from(pullRequestProofUploads)
+            .innerJoin(proofArtifacts, eq(proofArtifacts.id, pullRequestProofUploads.artifactId))
+            .where(
+              and(
+                eq(proofArtifacts.changeId, changeId),
+                eq(pullRequestProofUploads.repository, repository.toLowerCase()),
+              ),
+            )
+            .pipe(Effect.map((rows) => rows.map((row) => row.upload)));
+        },
+        Effect.mapError((cause) => new PullRequestProofStorageError({ cause })),
+      );
+      const record = Effect.fnUntraced(
+        function* (input: Parameters<typeof PullRequestProofUploadsRepo.Service.record>[0]) {
+          yield* db
+            .insert(pullRequestProofUploads)
+            .values({ ...input, repository: input.repository.toLowerCase() })
+            .onConflictDoNothing();
+        },
+        Effect.mapError((cause) => new PullRequestProofStorageError({ cause })),
+      );
+      return { listForChange, record };
+    }),
+  );
+}

@@ -30,7 +30,7 @@ import { TestClock } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { TerminalIdleStop, TerminalIdleStopLive } from "../src/terminal-idle-stop.ts";
+import { TerminalIdleStop } from "../src/terminal-idle-stop.ts";
 import { makeFakeTerminalPlatform } from "./fake-terminal-platform.ts";
 
 const SESSION = SessionId.make("session-1");
@@ -228,7 +228,7 @@ const world = (options: WorldOptions = {}) => {
   const idle = Effect.runSync(
     Effect.gen(function* () {
       return yield* TerminalIdleStop;
-    }).pipe(Effect.provide(TerminalIdleStopLive.pipe(Layer.provide(layer)))),
+    }).pipe(Effect.provide(TerminalIdleStop.layer.pipe(Layer.provide(layer)))),
   );
   /** One pass, this many minutes from now. */
   const sweepAt = (minutesFromNow: number) =>

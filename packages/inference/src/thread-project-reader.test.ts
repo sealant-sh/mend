@@ -5,7 +5,6 @@ import { InferenceError, InferenceProvider, type InferenceRequest } from "./prov
 import {
   checkThreadProjectAnswer,
   ThreadProjectReader,
-  ThreadProjectReaderLive,
   type ThreadProjectInput,
 } from "./thread-project-reader.ts";
 
@@ -56,7 +55,7 @@ const readWith = (
     return yield* reader.read(over);
   }).pipe(
     Effect.provide(
-      ThreadProjectReaderLive.pipe(
+      ThreadProjectReader.layer.pipe(
         Layer.provide(
           Layer.succeed(InferenceProvider, {
             respond: (request) => {

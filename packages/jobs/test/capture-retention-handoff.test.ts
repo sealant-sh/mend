@@ -19,11 +19,7 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import type * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import {
-  CaptureRetention,
-  CaptureRetentionLive,
-  RETENTION_GRACE_MS,
-} from "../src/capture-retention.ts";
+import { CaptureRetention, RETENTION_GRACE_MS } from "../src/capture-retention.ts";
 
 /**
  * A handoff whose worktree row landed and whose capture 0 did not (a crash, a failed attach, a
@@ -36,7 +32,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
     SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
     WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
     CaptureGitVerifierLive.pipe(Layer.provide(world.layer)),
-    CaptureRetentionLive.pipe(
+    CaptureRetention.layer.pipe(
       Layer.provide(CaptureRuntimeLive.pipe(Layer.provide(world.layer))),
       Layer.provide(world.layer),
     ),

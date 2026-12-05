@@ -25,6 +25,7 @@ import {
   SessionLifecycleRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   composeLaunchArgv,
   SETUP_SESSION_PROMPT,
@@ -274,7 +275,7 @@ const make: Effect.Effect<
   const conversationAdmissions = yield* ConversationAdmissionsRepo;
   const harnessModels = yield* HarnessModelsRepo;
   const fences = yield* RemovalFencesRepo;
-  const previewContext = yield* Effect.context<
+  const previewContext = yield* capturedServices<
     PreviewsRepo | PreviewTailnetPortsRepo | PreviewSetupConfig
   >();
 

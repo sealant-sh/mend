@@ -102,7 +102,123 @@ export class QueuedSessionsRepo extends Context.Service<
     /** Forget started rows last changed before `before`: their session carries on alone. */
     readonly forgetStarted: (before: Date) => Effect.Effect<number>;
   }
->()("@mend/db/QueuedSessionsRepo") {}
+>()("@mend/db/QueuedSessionsRepo") {
+  static readonly layer: Layer.Layer<QueuedSessionsRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      QueuedSessionsRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        /** The row moved on: its owner's queue is read again. Only the owner ever lists it. */
+        const announce = (row: QueuedSessionRow) =>
+          notifyEvent(pg, {
+            type: "queued-session",
+            queuedSessionId: row.id,
+            userId: row.ownerUserId,
+          });
+
+        const byId = Effect.fnUntraced(function* (id: QueuedSessionId) {
+          const [row] = yield* db
+            .select()
+            .from(queuedSessions)
+            .where(eq(queuedSessions.id, id))
+            .pipe(Effect.orDie);
+          return row ?? null;
+        });
+
+        const insert = Effect.fnUntraced(function* (session: NewQueuedSession) {
+          const [row] = yield* db
+            .insert(queuedSessions)
+            .values({ ...session, state: "waiting" })
+            .onConflictDoNothing({ target: queuedSessions.id })
+            .returning()
+            .pipe(Effect.orDie);
+          if (row !== undefined) {
+            yield* announce(row);
+            return { row, inserted: true };
+          }
+          const stored = yield* byId(session.id);
+          if (stored === null)
+            return yield* Effect.die(new Error("queued session vanished after its insert"));
+          return { row: stored, inserted: false };
+        });
+
+        const listUnstarted = Effect.fnUntraced(function* (
+          ownerUserId: string,
+          organizationId: OrganizationId,
+        ) {
+          return yield* db
+            .select()
+            .from(queuedSessions)
+            .where(
+              and(
+                eq(queuedSessions.ownerUserId, ownerUserId),
+                eq(queuedSessions.organizationId, organizationId),
+                ne(queuedSessions.state, "started"),
+              ),
+            )
+            .orderBy(queuedSessions.createdAt)
+            .pipe(Effect.orDie);
+        });
+
+        const listLeftBehind = Effect.fnUntraced(function* (
+          states: ReadonlyArray<QueuedSessionState>,
+          before: Date,
+        ) {
+          return yield* db
+            .select()
+            .from(queuedSessions)
+            .where(
+              and(inArray(queuedSessions.state, [...states]), lt(queuedSessions.updatedAt, before)),
+            )
+            .orderBy(queuedSessions.createdAt)
+            .pipe(Effect.orDie);
+        });
+
+        const change = Effect.fnUntraced(function* (
+          id: QueuedSessionId,
+          from: ReadonlyArray<QueuedSessionState>,
+          to: QueuedSessionChange,
+        ) {
+          const [row] = yield* db
+            .update(queuedSessions)
+            .set({ ...columnsOf(to), updatedAt: yield* DateTime.nowAsDate })
+            .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined) return null;
+          yield* announce(row);
+          return row;
+        });
+
+        const remove = Effect.fnUntraced(function* (
+          id: QueuedSessionId,
+          from: ReadonlyArray<QueuedSessionState>,
+        ) {
+          const [row] = yield* db
+            .delete(queuedSessions)
+            .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined) return null;
+          yield* announce(row);
+          return row;
+        });
+
+        const forgetStarted = Effect.fnUntraced(function* (before: Date) {
+          const rows = yield* db
+            .delete(queuedSessions)
+            .where(and(eq(queuedSessions.state, "started"), lt(queuedSessions.updatedAt, before)))
+            .returning({ id: queuedSessions.id })
+            .pipe(Effect.orDie);
+          return rows.length;
+        });
+
+        return { insert, byId, listUnstarted, listLeftBehind, change, remove, forgetStarted };
+      }),
+    );
+}
 
 const columnsOf = (change: QueuedSessionChange) => {
   switch (change._tag) {
@@ -128,118 +244,3 @@ const columnsOf = (change: QueuedSessionChange) => {
       return { state: "failed" as const, failureStep: change.step, failure: change.failure };
   }
 };
-
-export const QueuedSessionsRepoLive: Layer.Layer<
-  QueuedSessionsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  QueuedSessionsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    /** The row moved on: its owner's queue is read again. Only the owner ever lists it. */
-    const announce = (row: QueuedSessionRow) =>
-      notifyEvent(pg, { type: "queued-session", queuedSessionId: row.id, userId: row.ownerUserId });
-
-    const byId = Effect.fnUntraced(function* (id: QueuedSessionId) {
-      const [row] = yield* db
-        .select()
-        .from(queuedSessions)
-        .where(eq(queuedSessions.id, id))
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
-
-    const insert = Effect.fnUntraced(function* (session: NewQueuedSession) {
-      const [row] = yield* db
-        .insert(queuedSessions)
-        .values({ ...session, state: "waiting" })
-        .onConflictDoNothing({ target: queuedSessions.id })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row !== undefined) {
-        yield* announce(row);
-        return { row, inserted: true };
-      }
-      const stored = yield* byId(session.id);
-      if (stored === null)
-        return yield* Effect.die(new Error("queued session vanished after its insert"));
-      return { row: stored, inserted: false };
-    });
-
-    const listUnstarted = Effect.fnUntraced(function* (
-      ownerUserId: string,
-      organizationId: OrganizationId,
-    ) {
-      return yield* db
-        .select()
-        .from(queuedSessions)
-        .where(
-          and(
-            eq(queuedSessions.ownerUserId, ownerUserId),
-            eq(queuedSessions.organizationId, organizationId),
-            ne(queuedSessions.state, "started"),
-          ),
-        )
-        .orderBy(queuedSessions.createdAt)
-        .pipe(Effect.orDie);
-    });
-
-    const listLeftBehind = Effect.fnUntraced(function* (
-      states: ReadonlyArray<QueuedSessionState>,
-      before: Date,
-    ) {
-      return yield* db
-        .select()
-        .from(queuedSessions)
-        .where(
-          and(inArray(queuedSessions.state, [...states]), lt(queuedSessions.updatedAt, before)),
-        )
-        .orderBy(queuedSessions.createdAt)
-        .pipe(Effect.orDie);
-    });
-
-    const change = Effect.fnUntraced(function* (
-      id: QueuedSessionId,
-      from: ReadonlyArray<QueuedSessionState>,
-      to: QueuedSessionChange,
-    ) {
-      const [row] = yield* db
-        .update(queuedSessions)
-        .set({ ...columnsOf(to), updatedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return null;
-      yield* announce(row);
-      return row;
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      id: QueuedSessionId,
-      from: ReadonlyArray<QueuedSessionState>,
-    ) {
-      const [row] = yield* db
-        .delete(queuedSessions)
-        .where(and(eq(queuedSessions.id, id), inArray(queuedSessions.state, [...from])))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return null;
-      yield* announce(row);
-      return row;
-    });
-
-    const forgetStarted = Effect.fnUntraced(function* (before: Date) {
-      const rows = yield* db
-        .delete(queuedSessions)
-        .where(and(eq(queuedSessions.state, "started"), lt(queuedSessions.updatedAt, before)))
-        .returning({ id: queuedSessions.id })
-        .pipe(Effect.orDie);
-      return rows.length;
-    });
-
-    return { insert, byId, listUnstarted, listLeftBehind, change, remove, forgetStarted };
-  }),
-);

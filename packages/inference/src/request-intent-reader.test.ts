@@ -4,7 +4,6 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import { InferenceError, InferenceProvider, type InferenceRequest } from "./provider.ts";
 import {
   RequestIntentReader,
-  RequestIntentReaderLive,
   requestIntentPrompt,
   type RequestIntentInput,
 } from "./request-intent-reader.ts";
@@ -29,7 +28,7 @@ const readWith = (
     return yield* reader.read(over);
   }).pipe(
     Effect.provide(
-      RequestIntentReaderLive.pipe(
+      RequestIntentReader.layer.pipe(
         Layer.provide(
           Layer.succeed(InferenceProvider, {
             respond: (request) => {

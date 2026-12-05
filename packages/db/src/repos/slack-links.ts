@@ -97,7 +97,187 @@ export class SlackLinksRepo extends Context.Service<
       SlackLinkNotMemberError
     >;
   }
->()("@mend/db/SlackLinksRepo") {}
+>()("@mend/db/SlackLinksRepo") {
+  static readonly layer: Layer.Layer<SlackLinksRepo, never, MendDB> = Layer.effect(
+    SlackLinksRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const bySlackUser = Effect.fnUntraced(function* (teamId: string, slackUserId: string) {
+        const [row] = yield* db
+          .select()
+          .from(slackLinks)
+          .where(and(eq(slackLinks.teamId, teamId), eq(slackLinks.slackUserId, slackUserId)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toLink(row);
+      });
+
+      const listForUser = Effect.fnUntraced(function* (userId: string) {
+        const rows = yield* db
+          .select()
+          .from(slackLinks)
+          .where(eq(slackLinks.userId, userId))
+          .orderBy(asc(slackLinks.createdAt))
+          .pipe(Effect.orDie);
+        return rows.map(toLink);
+      });
+
+      const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select()
+          .from(slackLinks)
+          .where(eq(slackLinks.organizationId, organizationId))
+          .orderBy(asc(slackLinks.createdAt), asc(slackLinks.slackUserId))
+          .pipe(Effect.orDie);
+        return rows.map(toLink);
+      });
+
+      const unlink = Effect.fnUntraced(function* (teamId: string, slackUserId: string) {
+        const [row] = yield* db
+          .delete(slackLinks)
+          .where(and(eq(slackLinks.teamId, teamId), eq(slackLinks.slackUserId, slackUserId)))
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toLink(row);
+      });
+
+      const mintCode = Effect.fnUntraced(function* (input: {
+        readonly teamId: string;
+        readonly slackUserId: string;
+        readonly request: SlackPendingMention;
+        readonly now?: Date;
+      }) {
+        const now = input.now ?? (yield* DateTime.nowAsDate);
+        // Expired codes are dead weight, and minting is the only thing that grows the table.
+        yield* db
+          .delete(slackLinkCodes)
+          .where(lt(slackLinkCodes.expiresAt, now))
+          .pipe(Effect.orDie);
+        const code = mintSlackLinkCode();
+        const expiresAt = new Date(now.getTime() + SLACK_LINK_CODE_TTL_MS);
+        yield* db
+          .insert(slackLinkCodes)
+          .values({
+            codeHash: hashSlackLinkCode(code),
+            teamId: input.teamId,
+            slackUserId: input.slackUserId,
+            request: input.request,
+            expiresAt,
+            createdAt: now,
+          })
+          .pipe(Effect.orDie);
+        return { code, expiresAt };
+      });
+
+      const peekCode = Effect.fnUntraced(function* (code: string, now?: Date) {
+        const [row] = yield* db
+          .select({
+            organizationId: slackInstalls.organizationId,
+            teamId: slackLinkCodes.teamId,
+            teamName: slackInstalls.teamName,
+            slackUserId: slackLinkCodes.slackUserId,
+            request: slackLinkCodes.request,
+            expiresAt: slackLinkCodes.expiresAt,
+          })
+          .from(slackLinkCodes)
+          .innerJoin(slackInstalls, eq(slackInstalls.teamId, slackLinkCodes.teamId))
+          .where(open(code, now ?? (yield* DateTime.nowAsDate)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
+
+      const redeemCode = Effect.fnUntraced(function* (input: {
+        readonly code: string;
+        readonly userId: string;
+        readonly now?: Date;
+      }) {
+        const now = input.now ?? (yield* DateTime.nowAsDate);
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              // The spend is the claim: one statement, so two racing redeems cannot both win.
+              const [spent] = yield* tx
+                .update(slackLinkCodes)
+                .set({ usedAt: now })
+                .where(open(input.code, now))
+                .returning({
+                  teamId: slackLinkCodes.teamId,
+                  slackUserId: slackLinkCodes.slackUserId,
+                  request: slackLinkCodes.request,
+                })
+                .pipe(Effect.orDie);
+              if (spent === undefined) return null;
+              const [member] = yield* tx
+                .select({ organizationId: slackInstalls.organizationId })
+                .from(slackInstalls)
+                .innerJoin(
+                  organizationMembers,
+                  eq(organizationMembers.organizationId, slackInstalls.organizationId),
+                )
+                .where(
+                  and(
+                    eq(slackInstalls.teamId, spent.teamId),
+                    eq(organizationMembers.userId, input.userId),
+                  ),
+                )
+                .limit(1)
+                .pipe(Effect.orDie);
+              if (member === undefined) {
+                return yield* new SlackLinkNotMemberError({
+                  teamId: spent.teamId,
+                  userId: input.userId,
+                });
+              }
+              const replaced = yield* tx
+                .delete(slackLinks)
+                .where(
+                  and(
+                    eq(slackLinks.teamId, spent.teamId),
+                    or(
+                      eq(slackLinks.slackUserId, spent.slackUserId),
+                      eq(slackLinks.userId, input.userId),
+                    ),
+                  ),
+                )
+                .returning()
+                .pipe(Effect.orDie);
+              const [row] = yield* tx
+                .insert(slackLinks)
+                .values({
+                  organizationId: member.organizationId,
+                  teamId: spent.teamId,
+                  slackUserId: spent.slackUserId,
+                  userId: input.userId,
+                  createdAt: now,
+                })
+                .returning()
+                .pipe(Effect.orDie);
+              if (row === undefined)
+                return yield* Effect.die(new Error("slack link insert returned no row"));
+              return {
+                link: toLink(row),
+                request: spent.request,
+                replaced: replaced.map(toLink),
+              };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
+
+      return {
+        bySlackUser,
+        listForUser,
+        listForOrganization,
+        unlink,
+        mintCode,
+        peekCode,
+        redeemCode,
+      };
+    }),
+  );
+}
 
 const toLink = (row: typeof slackLinks.$inferSelect): SlackLink => ({
   organizationId: row.organizationId,
@@ -114,180 +294,3 @@ const open = (code: string, now: Date) =>
     isNull(slackLinkCodes.usedAt),
     gt(slackLinkCodes.expiresAt, now),
   );
-
-export const SlackLinksRepoLive: Layer.Layer<SlackLinksRepo, never, MendDB> = Layer.effect(
-  SlackLinksRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const bySlackUser = Effect.fnUntraced(function* (teamId: string, slackUserId: string) {
-      const [row] = yield* db
-        .select()
-        .from(slackLinks)
-        .where(and(eq(slackLinks.teamId, teamId), eq(slackLinks.slackUserId, slackUserId)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toLink(row);
-    });
-
-    const listForUser = Effect.fnUntraced(function* (userId: string) {
-      const rows = yield* db
-        .select()
-        .from(slackLinks)
-        .where(eq(slackLinks.userId, userId))
-        .orderBy(asc(slackLinks.createdAt))
-        .pipe(Effect.orDie);
-      return rows.map(toLink);
-    });
-
-    const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select()
-        .from(slackLinks)
-        .where(eq(slackLinks.organizationId, organizationId))
-        .orderBy(asc(slackLinks.createdAt), asc(slackLinks.slackUserId))
-        .pipe(Effect.orDie);
-      return rows.map(toLink);
-    });
-
-    const unlink = Effect.fnUntraced(function* (teamId: string, slackUserId: string) {
-      const [row] = yield* db
-        .delete(slackLinks)
-        .where(and(eq(slackLinks.teamId, teamId), eq(slackLinks.slackUserId, slackUserId)))
-        .returning()
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toLink(row);
-    });
-
-    const mintCode = Effect.fnUntraced(function* (input: {
-      readonly teamId: string;
-      readonly slackUserId: string;
-      readonly request: SlackPendingMention;
-      readonly now?: Date;
-    }) {
-      const now = input.now ?? (yield* DateTime.nowAsDate);
-      // Expired codes are dead weight, and minting is the only thing that grows the table.
-      yield* db.delete(slackLinkCodes).where(lt(slackLinkCodes.expiresAt, now)).pipe(Effect.orDie);
-      const code = mintSlackLinkCode();
-      const expiresAt = new Date(now.getTime() + SLACK_LINK_CODE_TTL_MS);
-      yield* db
-        .insert(slackLinkCodes)
-        .values({
-          codeHash: hashSlackLinkCode(code),
-          teamId: input.teamId,
-          slackUserId: input.slackUserId,
-          request: input.request,
-          expiresAt,
-          createdAt: now,
-        })
-        .pipe(Effect.orDie);
-      return { code, expiresAt };
-    });
-
-    const peekCode = Effect.fnUntraced(function* (code: string, now?: Date) {
-      const [row] = yield* db
-        .select({
-          organizationId: slackInstalls.organizationId,
-          teamId: slackLinkCodes.teamId,
-          teamName: slackInstalls.teamName,
-          slackUserId: slackLinkCodes.slackUserId,
-          request: slackLinkCodes.request,
-          expiresAt: slackLinkCodes.expiresAt,
-        })
-        .from(slackLinkCodes)
-        .innerJoin(slackInstalls, eq(slackInstalls.teamId, slackLinkCodes.teamId))
-        .where(open(code, now ?? (yield* DateTime.nowAsDate)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
-
-    const redeemCode = Effect.fnUntraced(function* (input: {
-      readonly code: string;
-      readonly userId: string;
-      readonly now?: Date;
-    }) {
-      const now = input.now ?? (yield* DateTime.nowAsDate);
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            // The spend is the claim: one statement, so two racing redeems cannot both win.
-            const [spent] = yield* tx
-              .update(slackLinkCodes)
-              .set({ usedAt: now })
-              .where(open(input.code, now))
-              .returning({
-                teamId: slackLinkCodes.teamId,
-                slackUserId: slackLinkCodes.slackUserId,
-                request: slackLinkCodes.request,
-              })
-              .pipe(Effect.orDie);
-            if (spent === undefined) return null;
-            const [member] = yield* tx
-              .select({ organizationId: slackInstalls.organizationId })
-              .from(slackInstalls)
-              .innerJoin(
-                organizationMembers,
-                eq(organizationMembers.organizationId, slackInstalls.organizationId),
-              )
-              .where(
-                and(
-                  eq(slackInstalls.teamId, spent.teamId),
-                  eq(organizationMembers.userId, input.userId),
-                ),
-              )
-              .limit(1)
-              .pipe(Effect.orDie);
-            if (member === undefined) {
-              return yield* new SlackLinkNotMemberError({
-                teamId: spent.teamId,
-                userId: input.userId,
-              });
-            }
-            const replaced = yield* tx
-              .delete(slackLinks)
-              .where(
-                and(
-                  eq(slackLinks.teamId, spent.teamId),
-                  or(
-                    eq(slackLinks.slackUserId, spent.slackUserId),
-                    eq(slackLinks.userId, input.userId),
-                  ),
-                ),
-              )
-              .returning()
-              .pipe(Effect.orDie);
-            const [row] = yield* tx
-              .insert(slackLinks)
-              .values({
-                organizationId: member.organizationId,
-                teamId: spent.teamId,
-                slackUserId: spent.slackUserId,
-                userId: input.userId,
-                createdAt: now,
-              })
-              .returning()
-              .pipe(Effect.orDie);
-            if (row === undefined)
-              return yield* Effect.die(new Error("slack link insert returned no row"));
-            return {
-              link: toLink(row),
-              request: spent.request,
-              replaced: replaced.map(toLink),
-            };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    return {
-      bySlackUser,
-      listForUser,
-      listForOrganization,
-      unlink,
-      mintCode,
-      peekCode,
-      redeemCode,
-    };
-  }),
-);

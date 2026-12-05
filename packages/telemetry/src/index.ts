@@ -15,7 +15,7 @@ export {
   type TelemetryService,
   type TelemetryTransports,
   telemetryLayer,
-} from "./layer.ts";
+} from "./telemetry-layer.ts";
 export {
   scrubAttributes,
   scrubLogs,

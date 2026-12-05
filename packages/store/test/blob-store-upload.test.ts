@@ -7,7 +7,7 @@ import { finished } from "node:stream/promises";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 
 /** A real pending producer that exposes its destination's filesystem lifecycle. */
 class PendingUpload extends Readable {
@@ -52,7 +52,7 @@ describe("filesystem upload cleanup", () => {
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const run = <A, E>(effect: Effect.Effect<A, E, BlobStore>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(root))));
+    Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(root))));
 
   for (const existing of [false, true]) {
     it(`cleans a failed streamed upload ${existing ? "without replacing the existing object" : "without publishing an object"}`, async () => {
@@ -102,7 +102,7 @@ describe("filesystem upload cleanup", () => {
     const source = new DelayedCloseUpload();
     const fiber = Effect.runFork(
       Effect.flatMap(BlobStore, (store) => store.put(key, { stream: source, length: 100 })).pipe(
-        Effect.provide(BlobStoreFsLive(root)),
+        Effect.provide(BlobStore.layerFs(root)),
       ),
     );
     try {
@@ -156,7 +156,7 @@ describe("filesystem upload cleanup", () => {
       });
       const fiber = Effect.runFork(
         Effect.flatMap(BlobStore, (store) => store.put(key, { stream: source, length: 100 })).pipe(
-          Effect.provide(BlobStoreFsLive(root)),
+          Effect.provide(BlobStore.layerFs(root)),
         ),
       );
       try {
@@ -207,7 +207,7 @@ describe("filesystem upload cleanup", () => {
       const source = new PendingUpload();
       const fiber = Effect.runFork(
         Effect.flatMap(BlobStore, (store) => store.put(key, { stream: source, length: 100 })).pipe(
-          Effect.provide(BlobStoreFsLive(root)),
+          Effect.provide(BlobStore.layerFs(root)),
         ),
       );
       try {

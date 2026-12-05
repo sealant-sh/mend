@@ -1,5 +1,6 @@
 import { ProjectsRepo, ReviewCommentsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { RecordLink } from "@mend/domain/workbench";
 import type { SealantPlatformServices } from "@mend/sealant";
 import type { WorktreeReads } from "@mend/sessions";
@@ -107,221 +108,221 @@ export class ChangeSuggester extends Context.Service<
     /** Resolves with how many suggestions the pass drafted — zero is the expected outcome. */
     readonly suggest: (job: SuggestChangeJob) => Effect.Effect<number, InferenceError>;
   }
->()("@mend/inference/ChangeSuggester") {}
+>()("@mend/inference/ChangeSuggester") {
+  static readonly layer: Layer.Layer<
+    ChangeSuggester,
+    never,
+    | InferenceProvider
+    | WorktreeChangesRepo
+    | ReviewCommentsRepo
+    | WorktreeReads
+    | SealantPlatformServices
+    | SessionsRepo
+    | ProjectsRepo
+  > = Layer.effect(
+    ChangeSuggester,
+    Effect.gen(function* () {
+      const provider = yield* InferenceProvider;
+      const changes = yield* WorktreeChangesRepo;
+      const sessions = yield* SessionsRepo;
+      const projects = yield* ProjectsRepo;
+      const comments = yield* ReviewCommentsRepo;
+      // The pass tools need Store + SealantPlatformServices; captured here, provided
+      // per job (the comment-router pattern — tool sets are built fresh).
+      const toolContext = yield* capturedServices<WorktreeReads | SealantPlatformServices>();
 
-export const ChangeSuggesterLive: Layer.Layer<
-  ChangeSuggester,
-  never,
-  | InferenceProvider
-  | WorktreeChangesRepo
-  | ReviewCommentsRepo
-  | WorktreeReads
-  | SealantPlatformServices
-  | SessionsRepo
-  | ProjectsRepo
-> = Layer.effect(
-  ChangeSuggester,
-  Effect.gen(function* () {
-    const provider = yield* InferenceProvider;
-    const changes = yield* WorktreeChangesRepo;
-    const sessions = yield* SessionsRepo;
-    const projects = yield* ProjectsRepo;
-    const comments = yield* ReviewCommentsRepo;
-    // The pass tools need Store + SealantPlatformServices; captured here, provided
-    // per job (the comment-router pattern — tool sets are built fresh).
-    const toolContext = yield* Effect.context<WorktreeReads | SealantPlatformServices>();
+      const suggest = Effect.fn("ChangeSuggester.suggest")(function* (job: SuggestChangeJob) {
+        const change = yield* changes
+          .byId(job.changeId)
+          .pipe(Effect.mapError(() => failed(`no change ${job.changeId}`)));
+        // Phase-A record evidence reads the LAST CONTRIBUTING conversation (the
+        // change's session mirror); multi-session union is named follow-up work.
+        if (change.sessionId === null) {
+          return yield* failed(
+            "the change has no contributing session — nothing to ground findings in",
+          );
+        }
+        const session = yield* sessions
+          .byId(change.sessionId)
+          .pipe(Effect.mapError(() => failed(`no session ${change.sessionId}`)));
+        const project = yield* projects
+          .byId(change.projectId)
+          .pipe(Effect.mapError(() => failed(`no project ${change.projectId}`)));
+        if (session.sealantRunId === null) {
+          return yield* failed(
+            "the session has no record (it never launched supervised) — the pass cannot check intent against what ran",
+          );
+        }
+        const sealantRunId = session.sealantRunId;
 
-    const suggest = Effect.fn("ChangeSuggester.suggest")(function* (job: SuggestChangeJob) {
-      const change = yield* changes
-        .byId(job.changeId)
-        .pipe(Effect.mapError(() => failed(`no change ${job.changeId}`)));
-      // Phase-A record evidence reads the LAST CONTRIBUTING conversation (the
-      // change's session mirror); multi-session union is named follow-up work.
-      if (change.sessionId === null) {
-        return yield* failed(
-          "the change has no contributing session — nothing to ground findings in",
-        );
-      }
-      const session = yield* sessions
-        .byId(change.sessionId)
-        .pipe(Effect.mapError(() => failed(`no session ${change.sessionId}`)));
-      const project = yield* projects
-        .byId(change.projectId)
-        .pipe(Effect.mapError(() => failed(`no project ${change.projectId}`)));
-      if (session.sealantRunId === null) {
-        return yield* failed(
-          "the session has no record (it never launched supervised) — the pass cannot check intent against what ran",
-        );
-      }
-      const sealantRunId = session.sealantRunId;
+        const pass = yield* makeSessionChangePass({
+          projectId: project.id,
+          worktreeId: change.worktreeId,
+          change,
+          sealantRunId,
+        }).pipe(Effect.provide(toolContext));
 
-      const pass = yield* makeSessionChangePass({
-        projectId: project.id,
-        worktreeId: change.worktreeId,
-        change,
-        sealantRunId,
-      }).pipe(Effect.provide(toolContext));
+        const existing = yield* comments.listForChange(job.changeId);
 
-      const existing = yield* comments.listForChange(job.changeId);
-
-      let suggestionsWritten = 0;
-      const draftSuggestionTool = makeTool({
-        name: "draft_suggestion",
-        description:
-          "Record one suggestion as a draft review comment carrying an exact replacement for the anchored lines. Only for defects this change introduces, with a concrete failure scenario. The pass caps at " +
-          `${MAX_SUGGESTIONS}.`,
-        inputSchema: {
-          type: "object",
-          properties: {
-            file: { type: "string", description: "a changed file's path" },
-            line: { type: "integer", description: "first anchored line, NEW-file coordinates" },
-            endLine: { type: ["integer", "null"] },
-            category: {
-              type: "string",
-              enum: [
-                "correctness",
-                "security",
-                "data-loss",
-                "resource-leak",
-                "concurrency",
-                "contract-break",
-              ],
-            },
-            failureScenario: {
-              type: "string",
-              description: '"when X, this does Y instead of Z" — with the specifics; ≤300 chars',
-            },
-            body: { type: "string", description: "≤500 chars" },
-            replacement: {
-              type: ["string", "null"],
-              description: "the corrected lines, verbatim; null = delete the anchored lines",
-            },
-            evidence: {
-              type: ["array", "null"],
-              items: {
-                type: "object",
-                properties: {
-                  sequence: { type: "string", description: "decimal string" },
-                  excerpt: { type: "string", description: "≤200 chars" },
+        let suggestionsWritten = 0;
+        const draftSuggestionTool = makeTool({
+          name: "draft_suggestion",
+          description:
+            "Record one suggestion as a draft review comment carrying an exact replacement for the anchored lines. Only for defects this change introduces, with a concrete failure scenario. The pass caps at " +
+            `${MAX_SUGGESTIONS}.`,
+          inputSchema: {
+            type: "object",
+            properties: {
+              file: { type: "string", description: "a changed file's path" },
+              line: { type: "integer", description: "first anchored line, NEW-file coordinates" },
+              endLine: { type: ["integer", "null"] },
+              category: {
+                type: "string",
+                enum: [
+                  "correctness",
+                  "security",
+                  "data-loss",
+                  "resource-leak",
+                  "concurrency",
+                  "contract-break",
+                ],
+              },
+              failureScenario: {
+                type: "string",
+                description: '"when X, this does Y instead of Z" — with the specifics; ≤300 chars',
+              },
+              body: { type: "string", description: "≤500 chars" },
+              replacement: {
+                type: ["string", "null"],
+                description: "the corrected lines, verbatim; null = delete the anchored lines",
+              },
+              evidence: {
+                type: ["array", "null"],
+                items: {
+                  type: "object",
+                  properties: {
+                    sequence: { type: "string", description: "decimal string" },
+                    excerpt: { type: "string", description: "≤200 chars" },
+                  },
+                  required: ["sequence", "excerpt"],
+                  additionalProperties: false,
                 },
-                required: ["sequence", "excerpt"],
-                additionalProperties: false,
               },
             },
+            required: ["file", "line", "category", "failureScenario", "body", "replacement"],
+            additionalProperties: false,
           },
-          required: ["file", "line", "category", "failureScenario", "body", "replacement"],
-          additionalProperties: false,
-        },
-        input: DraftSuggestionInput,
-        run: (input) =>
-          Effect.gen(function* () {
-            // The precision filter, enforced rather than requested: no anchor
-            // in the change, no vague scenario, no firehose.
-            if (suggestionsWritten >= MAX_SUGGESTIONS) {
-              return yield* reject(
-                `the pass caps at ${MAX_SUGGESTIONS} suggestions — stop; the reviewer can request another pass`,
+          input: DraftSuggestionInput,
+          run: (input) =>
+            Effect.gen(function* () {
+              // The precision filter, enforced rather than requested: no anchor
+              // in the change, no vague scenario, no firehose.
+              if (suggestionsWritten >= MAX_SUGGESTIONS) {
+                return yield* reject(
+                  `the pass caps at ${MAX_SUGGESTIONS} suggestions — stop; the reviewer can request another pass`,
+                );
+              }
+              if (!pass.changedPaths.has(input.file)) {
+                return yield* reject(
+                  `"${input.file}" is not in this change — suggestions anchor to changed files from read_change only`,
+                );
+              }
+              if (input.failureScenario.trim().length < 20) {
+                return yield* reject(
+                  "the failure scenario is too thin to be concrete — state when X, what it does, and what it should do, or drop the suggestion",
+                );
+              }
+              if (input.failureScenario.length > 300) {
+                return yield* reject("failureScenario caps at 300 chars — state it once");
+              }
+              if (input.body.length > 500) {
+                return yield* reject(
+                  `body is ${input.body.length} chars — the register caps it at 500`,
+                );
+              }
+              if (input.replacement !== null && input.replacement.trim() === "") {
+                return yield* reject(
+                  "an empty replacement is ambiguous — pass null to propose deleting the anchored lines",
+                );
+              }
+              const evidence = input.evidence ?? [];
+              const unseen = evidence.filter(
+                (pointer) => !pass.seenSequences.has(pointer.sequence.toString()),
               );
-            }
-            if (!pass.changedPaths.has(input.file)) {
-              return yield* reject(
-                `"${input.file}" is not in this change — suggestions anchor to changed files from read_change only`,
-              );
-            }
-            if (input.failureScenario.trim().length < 20) {
-              return yield* reject(
-                "the failure scenario is too thin to be concrete — state when X, what it does, and what it should do, or drop the suggestion",
-              );
-            }
-            if (input.failureScenario.length > 300) {
-              return yield* reject("failureScenario caps at 300 chars — state it once");
-            }
-            if (input.body.length > 500) {
-              return yield* reject(
-                `body is ${input.body.length} chars — the register caps it at 500`,
-              );
-            }
-            if (input.replacement !== null && input.replacement.trim() === "") {
-              return yield* reject(
-                "an empty replacement is ambiguous — pass null to propose deleting the anchored lines",
-              );
-            }
-            const evidence = input.evidence ?? [];
-            const unseen = evidence.filter(
-              (pointer) => !pass.seenSequences.has(pointer.sequence.toString()),
-            );
-            if (unseen.length > 0) {
-              return yield* reject(
-                `evidence cites sequences this pass never read: ${unseen.map((p) => p.sequence.toString()).join(", ")} — read them via read_recording first, or drop them`,
-              );
-            }
-            const overlong = evidence.filter((pointer) => pointer.excerpt.length > 200);
-            if (overlong.length > 0) {
-              return yield* reject("excerpts cap at 200 chars — quote the relevant fragment");
-            }
-            const created = yield* comments
-              .create({
-                changeId: job.changeId,
-                file: input.file,
-                line: input.line,
-                endLine: input.endLine ?? null,
-                authorKind: "mend",
-                authorName: "Mend",
-                body: `${input.body}\n\nFails when: ${input.failureScenario}`,
-                kind: "suggestion",
-                suggestion: input.replacement,
-                state: "draft",
-                evidence: evidence.map(
-                  (pointer) =>
-                    new RecordLink({
-                      sealantRunId,
-                      sequence: pointer.sequence,
-                      excerpt: pointer.excerpt,
-                    }),
-                ),
-              })
-              .pipe(Effect.orDie);
-            suggestionsWritten += 1;
-            return { recorded: true, commentId: created.id };
-          }),
-        encode: (value) => Schema.encodeEffect(SuggestionResult)(value).pipe(Effect.orDie),
+              if (unseen.length > 0) {
+                return yield* reject(
+                  `evidence cites sequences this pass never read: ${unseen.map((p) => p.sequence.toString()).join(", ")} — read them via read_recording first, or drop them`,
+                );
+              }
+              const overlong = evidence.filter((pointer) => pointer.excerpt.length > 200);
+              if (overlong.length > 0) {
+                return yield* reject("excerpts cap at 200 chars — quote the relevant fragment");
+              }
+              const created = yield* comments
+                .create({
+                  changeId: job.changeId,
+                  file: input.file,
+                  line: input.line,
+                  endLine: input.endLine ?? null,
+                  authorKind: "mend",
+                  authorName: "Mend",
+                  body: `${input.body}\n\nFails when: ${input.failureScenario}`,
+                  kind: "suggestion",
+                  suggestion: input.replacement,
+                  state: "draft",
+                  evidence: evidence.map(
+                    (pointer) =>
+                      new RecordLink({
+                        sealantRunId,
+                        sequence: pointer.sequence,
+                        excerpt: pointer.excerpt,
+                      }),
+                  ),
+                })
+                .pipe(Effect.orDie);
+              suggestionsWritten += 1;
+              return { recorded: true, commentId: created.id };
+            }),
+          encode: (value) => Schema.encodeEffect(SuggestionResult)(value).pipe(Effect.orDie),
+        });
+
+        const existingSummary =
+          existing.length === 0
+            ? "none"
+            : existing
+                .map(
+                  (comment) =>
+                    `- ${comment.authorKind} · ${comment.kind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
+                )
+                .join("\n");
+
+        yield* provider.respond({
+          context: "change-suggesting",
+          system: SYSTEM,
+          prompt:
+            `Review the change for session ${session.id} (${session.harness}, branch ${change.branch}) and suggest exact fixes for defects it introduces — or none. ` +
+            `The session settled "${session.status}"${session.summary === null ? "" : ` — its own summary: ${session.summary.slice(0, 300)}`}.\n\n` +
+            `The record spans sequences 1..${session.lastSeenSequence} — do not read beyond that.\n\n` +
+            `Existing comments on this change (do not restate or re-suggest):\n${existingSummary}\n\n` +
+            `Start with read_change, then read_terminal.`,
+          tools: [
+            pass.readChangeTool,
+            pass.readRecordingTool,
+            pass.readTerminalTool,
+            draftSuggestionTool,
+          ],
+          maxRounds: 30,
+        });
+
+        // Zero suggestions is the expected outcome; the pass completing is success.
+        yield* Effect.annotateLogs(Effect.logInfo("suggestion pass complete"), {
+          changeId: job.changeId,
+          suggestionsWritten,
+        });
+        return suggestionsWritten;
       });
 
-      const existingSummary =
-        existing.length === 0
-          ? "none"
-          : existing
-              .map(
-                (comment) =>
-                  `- ${comment.authorKind} · ${comment.kind} · ${comment.state} · ${comment.file ?? "change-level"}${comment.line === null ? "" : `:${comment.line}`} · ${comment.body.slice(0, 120)}`,
-              )
-              .join("\n");
-
-      yield* provider.respond({
-        context: "change-suggesting",
-        system: SYSTEM,
-        prompt:
-          `Review the change for session ${session.id} (${session.harness}, branch ${change.branch}) and suggest exact fixes for defects it introduces — or none. ` +
-          `The session settled "${session.status}"${session.summary === null ? "" : ` — its own summary: ${session.summary.slice(0, 300)}`}.\n\n` +
-          `The record spans sequences 1..${session.lastSeenSequence} — do not read beyond that.\n\n` +
-          `Existing comments on this change (do not restate or re-suggest):\n${existingSummary}\n\n` +
-          `Start with read_change, then read_terminal.`,
-        tools: [
-          pass.readChangeTool,
-          pass.readRecordingTool,
-          pass.readTerminalTool,
-          draftSuggestionTool,
-        ],
-        maxRounds: 30,
-      });
-
-      // Zero suggestions is the expected outcome; the pass completing is success.
-      yield* Effect.annotateLogs(Effect.logInfo("suggestion pass complete"), {
-        changeId: job.changeId,
-        suggestionsWritten,
-      });
-      return suggestionsWritten;
-    });
-
-    return { suggest };
-  }),
-);
+      return { suggest };
+    }),
+  );
+}

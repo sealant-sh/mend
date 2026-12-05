@@ -35,12 +35,8 @@ export class IssuesRepo extends Context.Service<
     readonly topOfQueued: () => Effect.Effect<Option.Option<Issue>>;
     readonly countByStage: (stage: IssueStage) => Effect.Effect<number>;
   }
->()("@mend/db/IssuesRepo") {}
-
-const toIssue = (row: typeof issues.$inferSelect): Issue => new Issue(row);
-
-export const IssuesRepoLive: Layer.Layer<IssuesRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/IssuesRepo") {
+  static readonly layer: Layer.Layer<IssuesRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     IssuesRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -193,3 +189,6 @@ export const IssuesRepoLive: Layer.Layer<IssuesRepo, never, MendDB | PgClient.Pg
       };
     }),
   );
+}
+
+const toIssue = (row: typeof issues.$inferSelect): Issue => new Issue(row);

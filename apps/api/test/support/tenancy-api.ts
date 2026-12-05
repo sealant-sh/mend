@@ -51,7 +51,6 @@ import {
   McpServersRepo,
   HarnessModelsRepo,
   ProjectClusterBindingsRepo,
-  ProjectLocalWorktreesRepoMemory,
   ProjectEnvironmentRepo,
   ProjectLinksRepo,
   ProjectMountsRepo,
@@ -114,6 +113,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
+  ProjectLocalWorktreesRepo,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -209,7 +209,6 @@ import {
   AgentBridge,
   DeploymentConfig,
   DotfilesStore,
-  DotfilesStoreLive,
   FolderStore,
   MendKeys,
   SecretCipher,
@@ -934,7 +933,7 @@ export const createTenancyApi = async (
     }),
     Layer.mock(SessionRollbackWorkersRepo, { ...options.implement?.rollbackWorkers }),
     Layer.mock(SessionMergeBacksRepo, { ...options.implement?.mergeBacks }),
-    ProjectLocalWorktreesRepoMemory,
+    ProjectLocalWorktreesRepo.layerMemory,
     Layer.mergeAll(
       recording(
         AuditEventsRepo,
@@ -1314,7 +1313,7 @@ export const createTenancyApi = async (
       recording(AgentBridge, "agentBridge", { socketPath: () => "/unused/agent.sock" }, calls),
       options.dotfiles === undefined
         ? recording(DotfilesStore, "dotfilesStore", {}, calls)
-        : DotfilesStoreLive.pipe(Layer.provide(Layer.succeed(StoreConfig, { root: world.root }))),
+        : DotfilesStore.layer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root: world.root }))),
       recording(DotfilesCloner, "dotfilesCloner", options.dotfiles?.cloner ?? {}, calls),
       recording(FolderStore, "folderStore", {}, calls),
       recording(MendKeys, "keys", {}, calls),

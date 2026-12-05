@@ -16,10 +16,8 @@ import {
   type LandInput,
   Landing,
   LandingGit,
-  LandingLive,
   LandingNotStartedError,
   LandingPullRequests,
-  LandingPullRequestsLive,
   LandingStepError,
   TourRequests,
 } from "../src/landing.ts";
@@ -274,7 +272,7 @@ const harness = (script: Script = {}, options: WorldOptions = {}) => {
         tourRequests.push(request);
       }),
   });
-  const layer = Layer.mergeAll(LandingLive, LandingPullRequestsLive).pipe(
+  const layer = Layer.mergeAll(Landing.layer, LandingPullRequests.layer).pipe(
     Layer.provide(Layer.mergeAll(world.repos, git, pullRequests, tours)),
   );
   return {

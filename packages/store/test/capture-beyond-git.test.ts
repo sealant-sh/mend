@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { type BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   captureKeys,
   type DirEntry,
@@ -29,7 +29,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mend-beyond-git-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 const runWith = <A, E>(effect: Effect.Effect<A, E, BlobStore>) =>
   Effect.runPromise(
-    effect.pipe(Effect.provide(BlobStoreFsLive(fs.mkdtempSync(path.join(scratch, "blobs-"))))),
+    effect.pipe(Effect.provide(BlobStore.layerFs(fs.mkdtempSync(path.join(scratch, "blobs-"))))),
   );
 
 const file = (name: string): DirEntry => ({

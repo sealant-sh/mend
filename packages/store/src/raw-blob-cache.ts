@@ -25,25 +25,6 @@ import {
 } from "./raw-file.ts";
 import { StoreConfig } from "./store.ts";
 
-/**
- * Immutable files unpacked for raw reads. Each process keeps its own directory and decides
- * everything about it in memory, so no two processes share a cache file, a lock or a clock.
- */
-export class RawBlobCache extends Context.Service<
-  RawBlobCache,
-  {
-    /** A file this process prepared, held by the caller's scope; null when it has not. Runs no Git. */
-    readonly open: (
-      target: RawBlobTarget,
-    ) => Effect.Effect<OpenRawFile | null, RawReadError, Scope.Scope>;
-    /** Find `target` in `source`'s tree and unpack it, once however many callers ask. */
-    readonly prepare: (
-      target: RawBlobTarget,
-      source: RawTreeSource,
-    ) => Effect.Effect<void, RawReadError>;
-  }
->()("@mend/store/RawBlobCache") {}
-
 interface Blob {
   readonly oid: BlobId;
   readonly size: number;
@@ -514,24 +495,43 @@ const off: RawBlobCache["Service"] = {
   prepare: () => Effect.fail(new RawReadError({ reason: "io" })),
 };
 
-/** A process that never opens raw files (the worker) keeps no cache and no directory. */
-export const RawBlobCacheOff: Layer.Layer<RawBlobCache> = Layer.succeed(RawBlobCache, off);
-
 /**
- * `<store root>/_cache/raw/<boot>-<host>-<id>/`, made empty at start and removed at shutdown,
- * beside the `<id>.sock` beacon that proves its process alive. A directory the store cannot hold
- * leaves this process without a cache: raw reads it would prepare fail, others are unaffected.
+ * Immutable files unpacked for raw reads. Each process keeps its own directory and decides
+ * everything about it in memory, so no two processes share a cache file, a lock or a clock.
  */
-export const RawBlobCacheLive: Layer.Layer<RawBlobCache, never, StoreConfig> = Layer.effect(
+export class RawBlobCache extends Context.Service<
   RawBlobCache,
-  Effect.gen(function* () {
-    const config = yield* StoreConfig;
-    return yield* makeRawBlobCache(join(config.root, "_cache", "raw")).pipe(
-      Effect.catch(() =>
-        Effect.logWarning("raw cache: unavailable · its directory could not be made").pipe(
-          Effect.as(off),
+  {
+    /** A file this process prepared, held by the caller's scope; null when it has not. Runs no Git. */
+    readonly open: (
+      target: RawBlobTarget,
+    ) => Effect.Effect<OpenRawFile | null, RawReadError, Scope.Scope>;
+    /** Find `target` in `source`'s tree and unpack it, once however many callers ask. */
+    readonly prepare: (
+      target: RawBlobTarget,
+      source: RawTreeSource,
+    ) => Effect.Effect<void, RawReadError>;
+  }
+>()("@mend/store/RawBlobCache") {
+  /** A process that never opens raw files (the worker) keeps no cache and no directory. */
+  static readonly layerOff: Layer.Layer<RawBlobCache> = Layer.succeed(RawBlobCache, off);
+
+  /**
+   * `<store root>/_cache/raw/<boot>-<host>-<id>/`, made empty at start and removed at shutdown,
+   * beside the `<id>.sock` beacon that proves its process alive. A directory the store cannot hold
+   * leaves this process without a cache: raw reads it would prepare fail, others are unaffected.
+   */
+  static readonly layer: Layer.Layer<RawBlobCache, never, StoreConfig> = Layer.effect(
+    RawBlobCache,
+    Effect.gen(function* () {
+      const config = yield* StoreConfig;
+      return yield* makeRawBlobCache(join(config.root, "_cache", "raw")).pipe(
+        Effect.catch(() =>
+          Effect.logWarning("raw cache: unavailable · its directory could not be made").pipe(
+            Effect.as(off),
+          ),
         ),
-      ),
-    );
-  }),
-);
+      );
+    }),
+  );
+}

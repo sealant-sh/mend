@@ -6,11 +6,11 @@ import * as path from "node:path";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 
-import { DotfilesStore, DotfilesStoreLive } from "../src/dotfiles-store.ts";
+import { DotfilesStore } from "../src/dotfiles-store.ts";
 import { StoreConfig } from "../src/store.ts";
 
 const layerFor = (root: string) =>
-  DotfilesStoreLive.pipe(Layer.provide(StoreConfig.layerFor(root)));
+  DotfilesStore.layer.pipe(Layer.provide(StoreConfig.layerFor(root)));
 
 const run = <A, E>(root: string, effect: Effect.Effect<A, E, DotfilesStore>) =>
   Effect.runPromise(effect.pipe(Effect.provide(layerFor(root))));

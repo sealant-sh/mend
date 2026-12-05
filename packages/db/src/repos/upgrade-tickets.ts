@@ -127,89 +127,99 @@ export class UpgradeTicketsRepo extends Context.Service<
     /** Whether the credential a ticket was minted by still stands. Null always does. */
     readonly credentialStands: (credential: TicketCredential | null) => Effect.Effect<boolean>;
   }
->()("@mend/db/UpgradeTicketsRepo") {}
+>()("@mend/db/UpgradeTicketsRepo") {
+  static readonly layer: Layer.Layer<UpgradeTicketsRepo, never, MendDB> = Layer.effect(
+    UpgradeTicketsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const UpgradeTicketsRepoLive: Layer.Layer<UpgradeTicketsRepo, never, MendDB> = Layer.effect(
-  UpgradeTicketsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const mint = Effect.fnUntraced(function* (input: UpgradeTicketMintInput) {
+        const now = input.now ?? (yield* DateTime.nowAsDate);
+        // Expired rows are dead weight, and minting is the only thing that grows the table.
+        yield* db
+          .delete(upgradeTickets)
+          .where(lt(upgradeTickets.expiresAt, now))
+          .pipe(Effect.orDie);
+        const ticket = mintUpgradeTicket();
+        const expiresAt =
+          input.expiresAt ?? new Date(now.getTime() + (input.ttlMs ?? UPGRADE_TICKET_TTL_MS));
+        yield* db
+          .insert(upgradeTickets)
+          .values({
+            tokenHash: hashUpgradeTicket(ticket),
+            userId: input.userId,
+            target: input.target,
+            scope: input.scope,
+            credential: input.credential,
+            expiresAt,
+            createdAt: now,
+          })
+          .pipe(Effect.orDie);
+        return { ticket, expiresAt };
+      });
 
-    const mint = Effect.fnUntraced(function* (input: UpgradeTicketMintInput) {
-      const now = input.now ?? (yield* DateTime.nowAsDate);
-      // Expired rows are dead weight, and minting is the only thing that grows the table.
-      yield* db.delete(upgradeTickets).where(lt(upgradeTickets.expiresAt, now)).pipe(Effect.orDie);
-      const ticket = mintUpgradeTicket();
-      const expiresAt =
-        input.expiresAt ?? new Date(now.getTime() + (input.ttlMs ?? UPGRADE_TICKET_TTL_MS));
-      yield* db
-        .insert(upgradeTickets)
-        .values({
-          tokenHash: hashUpgradeTicket(ticket),
-          userId: input.userId,
-          target: input.target,
-          scope: input.scope,
-          credential: input.credential,
-          expiresAt,
-          createdAt: now,
-        })
-        .pipe(Effect.orDie);
-      return { ticket, expiresAt };
-    });
+      const consume = Effect.fnUntraced(function* (input: {
+        readonly ticket: string;
+        readonly target: UpgradeTicketTarget;
+        readonly scope: string;
+        readonly keep?: boolean;
+        readonly now?: Date;
+      }) {
+        const now = input.now ?? (yield* DateTime.nowAsDate);
+        const live = and(
+          eq(upgradeTickets.tokenHash, hashUpgradeTicket(input.ticket)),
+          eq(upgradeTickets.target, input.target),
+          eq(upgradeTickets.scope, input.scope),
+          gt(upgradeTickets.expiresAt, now),
+          credentialStanding(upgradeTickets.credential, now),
+        );
+        const answer = {
+          userId: upgradeTickets.userId,
+          credential: upgradeTickets.credential,
+          expiresAt: upgradeTickets.expiresAt,
+        };
+        const rows =
+          input.keep === true
+            ? yield* db.select(answer).from(upgradeTickets).where(live).pipe(Effect.orDie)
+            : yield* db.delete(upgradeTickets).where(live).returning(answer).pipe(Effect.orDie);
+        const row = rows[0];
+        if (row === undefined) return null;
+        return {
+          userId: row.userId,
+          credential: isTicketCredential(row.credential) ? row.credential : null,
+          expiresAt: row.expiresAt,
+        };
+      });
 
-    const consume = Effect.fnUntraced(function* (input: {
-      readonly ticket: string;
-      readonly target: UpgradeTicketTarget;
-      readonly scope: string;
-      readonly keep?: boolean;
-      readonly now?: Date;
-    }) {
-      const now = input.now ?? (yield* DateTime.nowAsDate);
-      const live = and(
-        eq(upgradeTickets.tokenHash, hashUpgradeTicket(input.ticket)),
-        eq(upgradeTickets.target, input.target),
-        eq(upgradeTickets.scope, input.scope),
-        gt(upgradeTickets.expiresAt, now),
-        credentialStanding(upgradeTickets.credential, now),
-      );
-      const answer = {
-        userId: upgradeTickets.userId,
-        credential: upgradeTickets.credential,
-        expiresAt: upgradeTickets.expiresAt,
-      };
-      const rows =
-        input.keep === true
-          ? yield* db.select(answer).from(upgradeTickets).where(live).pipe(Effect.orDie)
-          : yield* db.delete(upgradeTickets).where(live).returning(answer).pipe(Effect.orDie);
-      const row = rows[0];
-      if (row === undefined) return null;
-      return {
-        userId: row.userId,
-        credential: isTicketCredential(row.credential) ? row.credential : null,
-        expiresAt: row.expiresAt,
-      };
-    });
+      const credentialStands = Effect.fnUntraced(function* (credential: TicketCredential | null) {
+        if (credential === null) return true;
+        // A typed select, not `db.execute`: on drizzle-orm 1.0.0-rc.4 `execute` over @effect/sql-pg
+        // resolves to pg's raw result object while its type still says an array of rows.
+        const rows = yield* db
+          .select({
+            stands: credentialStanding(sql`${credential}::text`, yield* DateTime.nowAsDate),
+          })
+          .from(sql`(SELECT 1) AS credential`)
+          .pipe(Effect.orDie);
+        return rows[0]?.stands === true;
+      });
 
-    const credentialStands = Effect.fnUntraced(function* (credential: TicketCredential | null) {
-      if (credential === null) return true;
-      // A typed select, not `db.execute`: on drizzle-orm 1.0.0-rc.4 `execute` over @effect/sql-pg
-      // resolves to pg's raw result object while its type still says an array of rows.
-      const rows = yield* db
-        .select({
-          stands: credentialStanding(sql`${credential}::text`, yield* DateTime.nowAsDate),
-        })
-        .from(sql`(SELECT 1) AS credential`)
-        .pipe(Effect.orDie);
-      return rows[0]?.stands === true;
-    });
+      return { mint, consume, credentialStands };
+    }),
+  );
 
-    return { mint, consume, credentialStands };
-  }),
-);
+  static readonly layerMemory: Layer.Layer<UpgradeTicketsRepo> = Layer.effect(
+    UpgradeTicketsRepo,
+    Clock.clockWith((clock) =>
+      Effect.succeed(makeUpgradeTicketsMemory(() => clock.currentTimeMillisUnsafe())),
+    ),
+  );
+}
 
 /**
  * Ticket expiry and use held in memory, for route tests. Explicit `now` takes precedence over
  * `clock` for mint and consume. `clock` supplies the time when omitted: standalone callers get host
- * time, and `UpgradeTicketsRepoMemory` injects the Effect Clock it was built under. Credential
+ * time, and `UpgradeTicketsRepo.layerMemory` injects the Effect Clock it was built under. Credential
  * validity is supplied by `revoked`: credentials stand unless that test registry marks them revoked.
  * `admit` runs before each mint, as migration 0167's trigger does: it dies for a removed project.
  */
@@ -272,10 +282,3 @@ export const makeUpgradeTicketsMemory = (
     credentialStands: (credential) => Effect.sync(() => standing(credential)),
   };
 };
-
-export const UpgradeTicketsRepoMemory: Layer.Layer<UpgradeTicketsRepo> = Layer.effect(
-  UpgradeTicketsRepo,
-  Clock.clockWith((clock) =>
-    Effect.succeed(makeUpgradeTicketsMemory(() => clock.currentTimeMillisUnsafe())),
-  ),
-);

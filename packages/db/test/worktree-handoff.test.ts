@@ -11,9 +11,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { WorktreesRepo, WorktreesRepoLive } from "../src/repos/worktrees.ts";
+import { WorktreesRepo } from "../src/repos/worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -26,8 +26,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = WorktreesRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = WorktreesRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

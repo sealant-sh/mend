@@ -222,7 +222,32 @@ export class BlobStore extends Context.Service<
       prefix: string,
     ) => Effect.Effect<ReadonlyArray<MultipartUploadEntry>, BlobStoreError>;
   }
->()("@mend/store/BlobStore") {}
+>()("@mend/store/BlobStore") {
+  /** A store on the local filesystem under `root`. */
+  static readonly layerFs = (root: string): Layer.Layer<BlobStore> =>
+    Layer.succeed(BlobStore, makeFsBlobStore(root));
+
+  /** A store in an S3-compatible bucket. */
+  static readonly layerS3 = (options: S3BlobStoreOptions): Layer.Layer<BlobStore> =>
+    Layer.effect(BlobStore, makeS3BlobStore(options));
+
+  /** The configured store: `dir://` → the directory implementation, `s3://` → the bucket. */
+  static readonly layer: Layer.Layer<BlobStore, never, BlobStoreConfig> = Layer.unwrap(
+    Effect.gen(function* () {
+      const config = yield* BlobStoreConfig;
+      const target = config.target;
+      return target.kind === "dir"
+        ? BlobStore.layerFs(target.root)
+        : BlobStore.layerS3({
+            bucket: target.bucket,
+            endpoint: target.endpoint,
+            region: target.region,
+            forcePathStyle: target.forcePathStyle,
+            publicEndpoint: config.publicUrl,
+          });
+    }),
+  );
+}
 
 // ─── Configuration ──────────────────────────────────────────────────────────
 
@@ -248,6 +273,16 @@ export class BlobStoreConfig extends Context.Service<
     target: BlobStoreTarget,
     publicUrl?: string,
   ): Layer.Layer<BlobStoreConfig> => Layer.succeed(BlobStoreConfig, { target, publicUrl });
+
+  /** `MEND_BLOB_STORE*` and the store root, read through the current `ConfigProvider`. */
+  static readonly layer: Layer.Layer<BlobStoreConfig, Config.ConfigError> = Layer.effect(
+    BlobStoreConfig,
+    Effect.gen(function* () {
+      const env = yield* envRecordConfig(["MEND_BLOB_STORE", "MEND_BLOB_STORE_PUBLIC_URL"]);
+      const storeRoot = yield* storeRootConfig;
+      return resolveBlobStoreConfig({ ...env, MEND_STORE_ROOT: storeRoot });
+    }),
+  );
 }
 
 /**
@@ -346,16 +381,6 @@ export const resolveBlobStoreConfig = (
   }
   throw new BlobStoreConfigError(`MEND_BLOB_STORE must be dir:// or s3://, got "${raw}".`);
 };
-
-/** `MEND_BLOB_STORE*` and the store root, read through the current `ConfigProvider`. */
-export const BlobStoreConfigLive: Layer.Layer<BlobStoreConfig, Config.ConfigError> = Layer.effect(
-  BlobStoreConfig,
-  Effect.gen(function* () {
-    const env = yield* envRecordConfig(["MEND_BLOB_STORE", "MEND_BLOB_STORE_PUBLIC_URL"]);
-    const storeRoot = yield* storeRootConfig;
-    return resolveBlobStoreConfig({ ...env, MEND_STORE_ROOT: storeRoot });
-  }),
-);
 
 // ─── Shared ─────────────────────────────────────────────────────────────────
 
@@ -858,9 +883,6 @@ const pathExists = (candidate: string): Promise<boolean> =>
 
 const isErrno = (error: unknown, code: string): boolean =>
   typeof error === "object" && error !== null && "code" in error && error.code === code;
-
-export const BlobStoreFsLive = (root: string): Layer.Layer<BlobStore> =>
-  Layer.succeed(BlobStore, makeFsBlobStore(root));
 
 // ─── S3 store ───────────────────────────────────────────────────────────────
 
@@ -1455,12 +1477,9 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
   } satisfies typeof BlobStore.Service;
 });
 
-export const BlobStoreS3Live = (options: S3BlobStoreOptions): Layer.Layer<BlobStore> =>
-  Layer.effect(BlobStore, makeS3BlobStore(options));
-
 /**
  * The host, port and scheme of the URLs this store presigns for executors, read off a URL the
- * SDK presigns with the very options `BlobStoreS3Live` mints them with (the public endpoint, else
+ * SDK presigns with the very options `BlobStore.layerS3` mints them with (the public endpoint, else
  * the endpoint; the same region and path style), so what an executor's request names is what the
  * capture relay expects: a dotted bucket on AWS comes back path-style, a custom endpoint without
  * path style comes back `<bucket>.<endpoint>`. Null for a directory store, or one with no URL.
@@ -1510,20 +1529,3 @@ export const presignedObjectOrigin = (
     Effect.ensuring(Effect.sync(() => client.destroy())),
   );
 };
-
-/** The configured store: `dir://` → the directory implementation, `s3://` → the bucket. */
-export const BlobStoreLive: Layer.Layer<BlobStore, never, BlobStoreConfig> = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* BlobStoreConfig;
-    const target = config.target;
-    return target.kind === "dir"
-      ? BlobStoreFsLive(target.root)
-      : BlobStoreS3Live({
-          bucket: target.bucket,
-          endpoint: target.endpoint,
-          region: target.region,
-          forcePathStyle: target.forcePathStyle,
-          publicEndpoint: config.publicUrl,
-        });
-  }),
-);

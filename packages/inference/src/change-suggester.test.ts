@@ -11,7 +11,7 @@ import {
   makeHarness,
   refuseTool,
 } from "./change-pass.test-fixtures.ts";
-import { ChangeSuggester, ChangeSuggesterLive } from "./change-suggester.ts";
+import { ChangeSuggester } from "./change-suggester.ts";
 import { InferenceError } from "./provider.ts";
 
 const suggestion = () => ({
@@ -92,7 +92,7 @@ describe("ChangeSuggester exact draft proposals", () => {
       );
       expect(h.recordCalls.length).toBeGreaterThan(0);
       expect(h.recordCalls.every((call) => call.runId === "run-one")).toBe(true);
-    }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+    }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
   });
 
   for (const evidence of [undefined, null, []]) {
@@ -110,7 +110,7 @@ describe("ChangeSuggester exact draft proposals", () => {
       return Effect.gen(function* () {
         expect(yield* (yield* ChangeSuggester).suggest({ changeId: f.change.id })).toBe(1);
         expect(h.comments[0]?.evidence).toEqual([]);
-      }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+      }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
     });
   }
 
@@ -160,7 +160,7 @@ describe("ChangeSuggester exact draft proposals", () => {
         expect(yield* (yield* ChangeSuggester).suggest({ changeId: f.change.id })).toBe(0);
         expect(h.commentWrites).toEqual([]);
         expect(h.comments).toEqual([]);
-      }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+      }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
     });
   }
 
@@ -194,7 +194,7 @@ describe("ChangeSuggester exact draft proposals", () => {
       expect(h.comments).toHaveLength(5);
       expect(h.comments[0]?.body).toBe(`${"b".repeat(500)}\n\nFails when: ${"s".repeat(20)}`);
       expect(h.comments[4]?.evidence[0]?.excerpt).toBe("e".repeat(200));
-    }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+    }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
   });
 
   it.effect(
@@ -217,7 +217,7 @@ describe("ChangeSuggester exact draft proposals", () => {
       return Effect.gen(function* () {
         expect(yield* (yield* ChangeSuggester).suggest({ changeId: f.change.id })).toBe(1);
         expect(h.comments).toHaveLength(1);
-      }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+      }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
     },
   );
 
@@ -257,7 +257,7 @@ describe("ChangeSuggester exact draft proposals", () => {
         expect(yield* (yield* ChangeSuggester).suggest({ changeId: f.change.id })).toBe(0);
         expect(h.commentWrites).toEqual([]);
         expect(h.comments).toHaveLength(1);
-      }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+      }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
     },
   );
 
@@ -279,7 +279,7 @@ describe("ChangeSuggester exact draft proposals", () => {
         ).toBe("InferenceError");
         expect(h.comments).toEqual([]);
         expect(h.requests).toHaveLength(absent === "provider" ? 1 : 0);
-      }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+      }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
     });
   }
 
@@ -335,7 +335,7 @@ describe("ChangeSuggester exact draft proposals", () => {
               row.evidence[0]?.sequence === 13n,
           ),
       ).toBe(true);
-    }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer))));
+    }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer))));
   });
 
   it("generated rejection interleavings consume only successful-write capacity", async () => {
@@ -371,7 +371,7 @@ describe("ChangeSuggester exact draft proposals", () => {
                 yield* service.suggest({ changeId: f.change.id }),
                 yield* service.suggest({ changeId: f.change.id }),
               ];
-            }).pipe(Effect.provide(ChangeSuggesterLive.pipe(Layer.provide(h.layer)))),
+            }).pipe(Effect.provide(ChangeSuggester.layer.pipe(Layer.provide(h.layer)))),
           );
           const expected = Math.min(flags.filter(Boolean).length, 5);
           expect(counts).toEqual([expected, expected]);

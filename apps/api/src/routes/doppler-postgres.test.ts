@@ -3,10 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
-import { DopplerRepo, DopplerRepoLive, MendDBLive, migrations } from "@mend/db";
+import { DopplerRepo, migrations, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId } from "@mend/domain";
-import { MendKeysConfig, SecretCipher, SecretCipherLive } from "@mend/store";
+import { MendKeysConfig, SecretCipher } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient, type SqlError } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -22,8 +22,8 @@ const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const pg = PgClient.layer({ url: Redacted.make(url.toString()) });
 const keys = fs.mkdtempSync(path.join(os.tmpdir(), "mend-doppler-keys-"));
 const dependencies = Layer.mergeAll(
-  DopplerRepoLive.pipe(Layer.provide(MendDBLive)),
-  SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(keys))),
+  DopplerRepo.layer.pipe(Layer.provide(MendDB.layer)),
+  SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(keys))),
 ).pipe(Layer.provideMerge(pg));
 const runAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(admin), Effect.scoped));

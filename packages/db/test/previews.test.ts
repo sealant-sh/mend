@@ -21,7 +21,7 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
@@ -51,7 +51,7 @@ const cryptoWith = (bytes: (size: number) => Uint8Array) =>
   );
 const repoLayer = (crypto = cryptoWith(randomBytes)) =>
   Layer.mergeAll(PreviewReposLayer, SessionReposLayer, SessionProcessReposLayer).pipe(
-    Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+    Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
     Layer.provide(crypto),
   );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

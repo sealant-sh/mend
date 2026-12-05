@@ -7,7 +7,7 @@ import { it as effectIt } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   captureKeys,
   type CaptureManifest,
@@ -227,7 +227,7 @@ describe("materialize", () => {
     fs.rmSync(scratch, { recursive: true, force: true });
   });
 
-  const layer = () => BlobStoreFsLive(blobs);
+  const layer = () => BlobStore.layerFs(blobs);
   const run = <A, E>(effect: Effect.Effect<A, E, BlobStore>) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer())));
 
@@ -352,10 +352,10 @@ describe("materialize", () => {
         yield* uploadObjects(tampered);
         return yield* failureTag(
           materialize(missingPack.manifest, "workspace", path.join(scratch, "t-c")).pipe(
-            Effect.provide(BlobStoreFsLive(path.join(scratch, "blobs-tampered"))),
+            Effect.provide(BlobStore.layerFs(path.join(scratch, "blobs-tampered"))),
           ),
         );
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(scratch, "blobs-tampered")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(scratch, "blobs-tampered")))),
     );
     expect(tamperedTag).toBe("CaptureIntegrityError");
   });

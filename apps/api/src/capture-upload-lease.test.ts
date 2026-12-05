@@ -9,8 +9,8 @@ import {
   CaptureChainsRepo,
   CaptureUploadAuthorityRepo,
   CaptureStoreReposLayer,
-  MendDBLive,
   migrations,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
@@ -27,7 +27,7 @@ import {
   UPLOAD_ANSWER_PRESENT,
   UPLOAD_ANSWER_SHA256,
 } from "@mend/sessions";
-import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys, sha256Hex } from "@mend/store";
+import { BlobStore, BlobStoreError, captureKeys, sha256Hex } from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
 import {
   Cause,
@@ -55,7 +55,7 @@ const pg = PgClient.layer({
   applicationName: database,
   transformResultNames: Str.snakeToCamel,
 });
-const databaseLayer = MendDBLive.pipe(Layer.provideMerge(pg));
+const databaseLayer = MendDB.layer.pipe(Layer.provideMerge(pg));
 let failCommit = false;
 let gateLeaseCommit = false;
 let gateRegisterCommit = false;
@@ -166,7 +166,7 @@ const blobs = Layer.effect(
               .pipe(Effect.tap(() => Effect.sync(() => void aborted.push(upload)))),
     });
   }),
-).pipe(Layer.provide(BlobStoreFsLive(root)));
+).pipe(Layer.provide(BlobStore.layerFs(root)));
 const policy = Layer.effect(
   CaptureUploadPolicy,
   Effect.map(CaptureUploadPolicy, (defaults) => ({

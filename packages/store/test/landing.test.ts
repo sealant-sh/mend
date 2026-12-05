@@ -9,7 +9,7 @@ import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import { captureKeys, packIdxKeyOf, sha256Hex } from "../src/captures.ts";
 import {
   deniedLines,
@@ -19,7 +19,7 @@ import {
   planLanding,
   remoteWords,
 } from "../src/landing.ts";
-import { GitOpsRunner, GitOpsRunnerLive } from "../src/runner.ts";
+import { GitOpsRunner } from "../src/runner.ts";
 import { StoreConfig } from "../src/store.ts";
 import { buildManifest } from "./capture-fixture.ts";
 
@@ -758,10 +758,10 @@ describe("landing from a runner cache", () => {
   });
 
   const layer = () =>
-    GitOpsRunnerLive.pipe(
+    GitOpsRunner.layer.pipe(
       Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(path.join(tmp, "store"))),
-      Layer.provideMerge(BlobStoreFsLive(path.join(tmp, "blobs"))),
+      Layer.provideMerge(BlobStore.layerFs(path.join(tmp, "blobs"))),
     );
 
   // Two cold Git capture/landing generations include real pushes and a bundle roundtrip.

@@ -20,20 +20,6 @@ export const personSettingsFromRow = (
         backgroundSessions: row.backgroundSessions,
       });
 
-/**
- * A person's own automation switches (`PersonSettings`): what their sessions get, switch by switch.
- * Only the person writes their own, and nothing else is read in their place.
- */
-export class PersonSettingsRepo extends Context.Service<
-  PersonSettingsRepo,
-  {
-    /** The person's own values; Mend's defaults when they never saved. */
-    readonly forUser: (userId: string) => Effect.Effect<PersonSettings>;
-    /** Replace the person's own values. */
-    readonly set: (userId: string, settings: PersonSettings) => Effect.Effect<PersonSettings>;
-  }
->()("@mend/db/PersonSettingsRepo") {}
-
 const make: Effect.Effect<PersonSettingsRepo["Service"], never, MendDB> = Effect.gen(function* () {
   const db = yield* MendDB;
   return {
@@ -70,7 +56,21 @@ const make: Effect.Effect<PersonSettingsRepo["Service"], never, MendDB> = Effect
   };
 });
 
-export const PersonSettingsRepoLive: Layer.Layer<PersonSettingsRepo, never, MendDB> = Layer.effect(
+/**
+ * A person's own automation switches (`PersonSettings`): what their sessions get, switch by switch.
+ * Only the person writes their own, and nothing else is read in their place.
+ */
+export class PersonSettingsRepo extends Context.Service<
   PersonSettingsRepo,
-  make,
-);
+  {
+    /** The person's own values; Mend's defaults when they never saved. */
+    readonly forUser: (userId: string) => Effect.Effect<PersonSettings>;
+    /** Replace the person's own values. */
+    readonly set: (userId: string, settings: PersonSettings) => Effect.Effect<PersonSettings>;
+  }
+>()("@mend/db/PersonSettingsRepo") {
+  static readonly layer: Layer.Layer<PersonSettingsRepo, never, MendDB> = Layer.effect(
+    PersonSettingsRepo,
+    make,
+  );
+}

@@ -27,13 +27,13 @@ import {
   type SessionEngineServices,
 } from "@mend/sessions";
 import {
-  BlobStoreFsLive,
   captureKeys,
   type ExecutorTransport,
   decodeManifest,
   harnessHomePathOf,
   listCaptureFiles,
   processStatePathOf,
+  BlobStore,
 } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
@@ -178,7 +178,7 @@ const replaceHeadWithRootlessWorkspace = (
       ...(oldManifest.checkpoint === undefined ? {} : { checkpoint: oldManifest.checkpoint }),
     });
     yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-      Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+      Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
     );
     memory.captures.delete(oldHead.id);
     memory.captures.set(built.id, {
@@ -584,7 +584,7 @@ describe("SessionEngine capture mode", () => {
                 new Uint8Array(fs.readFileSync(path.join(tmp, "blobs", head.manifestKey))),
               ).pipe(Effect.orDie);
               const files = yield* listCaptureFiles(manifest, "workspace", "harness").pipe(
-                Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+                Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
                 Effect.orDie,
               );
               expect(files.map((file) => file.path)).toContain(

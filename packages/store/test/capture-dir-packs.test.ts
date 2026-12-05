@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type CaptureClass,
   type CaptureManifest,
@@ -63,7 +63,7 @@ const countingStore = (root: string) => {
         },
       };
     }),
-  ).pipe(Layer.provide(BlobStoreFsLive(root)));
+  ).pipe(Layer.provide(BlobStore.layerFs(root)));
   return { gets, layer };
 };
 
@@ -142,7 +142,7 @@ describe.each(COMBINATIONS)("every reader over $name", ({ workspace, bulk }) => 
       Effect.gen(function* () {
         yield* uploadObjects(ws.objects);
         yield* uploadObjects(bk.objects);
-      }).pipe(Effect.provide(BlobStoreFsLive(blobRoot))),
+      }).pipe(Effect.provide(BlobStore.layerFs(blobRoot))),
     );
   });
   afterAll(() => {
@@ -260,7 +260,7 @@ describe("format-2 refusals", () => {
     fs.rmSync(scratch, { recursive: true, force: true });
   });
   const run = <A, E>(effect: Effect.Effect<A, E, BlobStore>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(blobRoot))));
+    Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(blobRoot))));
 
   it("refuses a section format above 2 (or below 1) before anything is read", async () => {
     const built = buildManifest({ worktreeId: "wt-r", n: 0, parent: null, epoch: 1 });
@@ -399,7 +399,7 @@ describe("a store written by sealant-capture (sealantd PR #99)", () => {
     fs.rmSync(scratch, { recursive: true, force: true });
   });
   const run = <A, E>(effect: Effect.Effect<A, E, BlobStore>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(blobRoot))));
+    Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(blobRoot))));
   const manifestOf = (head: ExpectedHead) =>
     run(
       Effect.gen(function* () {

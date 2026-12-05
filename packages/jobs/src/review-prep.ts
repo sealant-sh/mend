@@ -538,7 +538,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
   });
 
 /** On the process's events bus: it reconnects after the database drops, and says `resync`. */
-export const ReviewPrepLive: Layer.Layer<
+export const ReviewPrepLayer: Layer.Layer<
   never,
   never,
   | EventBus

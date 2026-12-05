@@ -3,14 +3,14 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { MigratorLive, PgLive } from "@mend/db";
+import { MigratorLayer, PgLayer } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
-import { MendKeysConfig, SecretCipherLive } from "@mend/store";
+import { MendKeysConfig, SecretCipher } from "@mend/store";
 import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { ExecutorIdentity, ExecutorIdentityLive } from "./executor-identity.ts";
+import { ExecutorIdentity } from "./executor-identity.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_executor_identity_${process.pid}_${Date.now()}`;
@@ -26,8 +26,8 @@ const config = ConfigProvider.layer(
   }),
 );
 const live = () =>
-  ExecutorIdentityLive.pipe(
-    Layer.provide(SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)))),
+  ExecutorIdentity.layer.pipe(
+    Layer.provide(SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root)))),
     Layer.provide(config),
   );
 // Independent service instances and pools share only the persisted state, as separate servers do.
@@ -78,7 +78,7 @@ describe.skipIf(postgres.skip)("private Executor provider through migrated Postg
     await admin.query(`CREATE DATABASE ${database}`);
     created = true;
     await Effect.runPromise(
-      Layer.build(MigratorLive.pipe(Layer.provide(PgLive), Layer.provide(config))).pipe(
+      Layer.build(MigratorLayer.pipe(Layer.provide(PgLayer), Layer.provide(config))).pipe(
         Effect.scoped,
       ),
     );

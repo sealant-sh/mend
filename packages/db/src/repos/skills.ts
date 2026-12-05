@@ -115,87 +115,8 @@ export class SkillsRepo extends Context.Service<
       readonly project: ReadonlyArray<SkillWithFiles>;
     }>;
   }
->()("@mend/db/SkillsRepo") {}
-
-type Tx = Pick<MendDatabase, "select" | "insert" | "update" | "delete">;
-
-const toSkill = (row: typeof skills.$inferSelect): Skill =>
-  new Skill({
-    id: row.id,
-    scope: row.scope,
-    ownerUserId: row.ownerUserId,
-    projectId: row.projectId,
-    name: row.name,
-    description: row.description,
-    fileCount: row.files.length,
-    bytes: skillBundleBytes(row.files),
-    revision: row.revision,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  });
-
-const toBundle = (row: typeof skills.$inferSelect): SkillWithFiles =>
-  new SkillWithFiles({ skill: toSkill(row), files: row.files });
-
-const validateBundle = (input: SkillBundleInput): Effect.Effect<void, SkillInvalidError> => {
-  const issue = validateSkillBundle(input);
-  return issue === null ? Effect.void : Effect.fail(new SkillInvalidError({ message: issue }));
-};
-
-const ownerFilter = (owner: SkillOwner) =>
-  owner.scope === "user"
-    ? eq(skills.ownerUserId, owner.userId)
-    : eq(skills.projectId, owner.projectId);
-
-const ownerColumns = (owner: SkillOwner) =>
-  owner.scope === "user"
-    ? { scope: "user" as const, ownerUserId: owner.userId, projectId: null }
-    : { scope: "project" as const, ownerUserId: null, projectId: owner.projectId };
-
-/** Bundles store canonically path-sorted, so equality is order-insensitive by construction. */
-const sortFiles = <F extends { readonly path: string }>(files: ReadonlyArray<F>): Array<F> =>
-  files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-const sameBundle = (row: typeof skills.$inferSelect, input: SkillBundleInput): boolean => {
-  const sorted = sortFiles(input.files);
-  return (
-    row.description === input.description &&
-    row.files.length === sorted.length &&
-    row.files.every(
-      (file, index) =>
-        sorted[index]?.path === file.path && sorted[index]?.contents === file.contents,
-    )
-  );
-};
-
-/** Project-scoped writes name a project that must exist; a bogus id is a 404, not a 500. */
-const checkOwner = (tx: Tx, owner: SkillOwner) =>
-  Effect.gen(function* () {
-    if (owner.scope !== "project") return;
-    const [row] = yield* tx
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(projectListed, eq(projects.id, owner.projectId)))
-      .limit(1)
-      .pipe(Effect.orDie);
-    if (row === undefined) {
-      return yield* new ProjectNotFoundError({ projectId: owner.projectId });
-    }
-  });
-
-const readLibrary = (tx: Tx, owner: SkillOwner) =>
-  tx.select().from(skills).where(ownerFilter(owner)).orderBy(asc(skills.name)).pipe(Effect.orDie);
-
-// The scope CHECK constraint guarantees exactly one owner column is set.
-const ownerOf = (row: typeof skills.$inferSelect): Effect.Effect<SkillOwner> =>
-  row.ownerUserId !== null
-    ? Effect.succeed({ scope: "user", userId: row.ownerUserId })
-    : row.projectId !== null
-      ? Effect.succeed({ scope: "project", projectId: row.projectId })
-      : Effect.die(new Error("skill row violates its scope check"));
-
-export const SkillsRepoLive: Layer.Layer<SkillsRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/SkillsRepo") {
+  static readonly layer: Layer.Layer<SkillsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     SkillsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -418,3 +339,81 @@ export const SkillsRepoLive: Layer.Layer<SkillsRepo, never, MendDB | PgClient.Pg
       return { listForUser, listForProject, byId, create, update, remove, sync, forLaunch };
     }),
   );
+}
+
+type Tx = Pick<MendDatabase, "select" | "insert" | "update" | "delete">;
+
+const toSkill = (row: typeof skills.$inferSelect): Skill =>
+  new Skill({
+    id: row.id,
+    scope: row.scope,
+    ownerUserId: row.ownerUserId,
+    projectId: row.projectId,
+    name: row.name,
+    description: row.description,
+    fileCount: row.files.length,
+    bytes: skillBundleBytes(row.files),
+    revision: row.revision,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+
+const toBundle = (row: typeof skills.$inferSelect): SkillWithFiles =>
+  new SkillWithFiles({ skill: toSkill(row), files: row.files });
+
+const validateBundle = (input: SkillBundleInput): Effect.Effect<void, SkillInvalidError> => {
+  const issue = validateSkillBundle(input);
+  return issue === null ? Effect.void : Effect.fail(new SkillInvalidError({ message: issue }));
+};
+
+const ownerFilter = (owner: SkillOwner) =>
+  owner.scope === "user"
+    ? eq(skills.ownerUserId, owner.userId)
+    : eq(skills.projectId, owner.projectId);
+
+const ownerColumns = (owner: SkillOwner) =>
+  owner.scope === "user"
+    ? { scope: "user" as const, ownerUserId: owner.userId, projectId: null }
+    : { scope: "project" as const, ownerUserId: null, projectId: owner.projectId };
+
+/** Bundles store canonically path-sorted, so equality is order-insensitive by construction. */
+const sortFiles = <F extends { readonly path: string }>(files: ReadonlyArray<F>): Array<F> =>
+  files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+const sameBundle = (row: typeof skills.$inferSelect, input: SkillBundleInput): boolean => {
+  const sorted = sortFiles(input.files);
+  return (
+    row.description === input.description &&
+    row.files.length === sorted.length &&
+    row.files.every(
+      (file, index) =>
+        sorted[index]?.path === file.path && sorted[index]?.contents === file.contents,
+    )
+  );
+};
+
+/** Project-scoped writes name a project that must exist; a bogus id is a 404, not a 500. */
+const checkOwner = (tx: Tx, owner: SkillOwner) =>
+  Effect.gen(function* () {
+    if (owner.scope !== "project") return;
+    const [row] = yield* tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(projectListed, eq(projects.id, owner.projectId)))
+      .limit(1)
+      .pipe(Effect.orDie);
+    if (row === undefined) {
+      return yield* new ProjectNotFoundError({ projectId: owner.projectId });
+    }
+  });
+
+const readLibrary = (tx: Tx, owner: SkillOwner) =>
+  tx.select().from(skills).where(ownerFilter(owner)).orderBy(asc(skills.name)).pipe(Effect.orDie);
+
+// The scope CHECK constraint guarantees exactly one owner column is set.
+const ownerOf = (row: typeof skills.$inferSelect): Effect.Effect<SkillOwner> =>
+  row.ownerUserId !== null
+    ? Effect.succeed({ scope: "user", userId: row.ownerUserId })
+    : row.projectId !== null
+      ? Effect.succeed({ scope: "project", projectId: row.projectId })
+      : Effect.die(new Error("skill row violates its scope check"));

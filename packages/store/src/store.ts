@@ -38,7 +38,8 @@ export class StoreConfig extends Context.Service<
     StoreConfig,
     Effect.map(storeRootConfig, (root) => ({ root })),
   );
-  static readonly layerFor = (root: string) => Layer.succeed(StoreConfig, { root });
+  static readonly layerFor = (root: string): Layer.Layer<StoreConfig> =>
+    Layer.succeed(StoreConfig, { root });
 }
 
 /** Where an organization's reference clone lives, relative to the store root. */

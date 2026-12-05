@@ -16,15 +16,12 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import { ProofArtifactsRepo, ProofArtifactsRepoLive } from "../src/repos/proof-artifacts.ts";
-import {
-  PullRequestProofUploadsRepo,
-  PullRequestProofUploadsRepoLive,
-} from "../src/repos/pull-request-proof-uploads.ts";
+import { ProofArtifactsRepo } from "../src/repos/proof-artifacts.ts";
+import { PullRequestProofUploadsRepo } from "../src/repos/pull-request-proof-uploads.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -33,12 +30,12 @@ const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const reposLayer = Layer.mergeAll(
-  ProofArtifactsRepoLive,
+  ProofArtifactsRepo.layer,
   SessionReposLayer,
-  PullRequestProofUploadsRepoLive,
+  PullRequestProofUploadsRepo.layer,
 ).pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(
+    MendDB.layer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
     ),
   ),

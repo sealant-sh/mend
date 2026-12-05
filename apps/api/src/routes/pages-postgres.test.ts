@@ -7,18 +7,17 @@ import {
   pagesGroup,
 } from "@mend/api-contracts";
 import {
-  InstanceRolesRepoLive,
-  MendDBLive,
   OrganizationReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
   SessionPagesRepo,
-  SessionPagesRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
   migrations,
+  InstanceRolesRepo,
+  MendDB,
+  ServicesRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { SessionId } from "@mend/domain";
@@ -39,19 +38,19 @@ const database = `mend_page_http_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const db = MendDBLive.pipe(
+const db = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
 );
 const repos = Layer.mergeAll(
-  InstanceRolesRepoLive,
+  InstanceRolesRepo.layer,
   OrganizationReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
-  SessionPagesRepoLive,
+  ServicesRepo.layer,
+  SessionPagesRepo.layer,
   SessionProcessReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
+  WorktreeChangesRepo.layer,
+  WorktreesRepo.layer,
 ).pipe(Layer.provideMerge(db));
 const services = Layer.mergeAll(
   Layer.succeed(PageViewTokens, pageViewTokensOf(pageViewKeyOf("pages-postgres-test-secret"))),

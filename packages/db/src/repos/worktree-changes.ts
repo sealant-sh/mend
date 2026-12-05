@@ -103,286 +103,286 @@ export class WorktreeChangesRepo extends Context.Service<
       sessionIds: ReadonlyArray<SessionId>,
     ) => Effect.Effect<ReadonlyArray<SessionAnnotationRow>>;
   }
->()("@mend/db/WorktreeChangesRepo") {}
+>()("@mend/db/WorktreeChangesRepo") {
+  static readonly layer: Layer.Layer<WorktreeChangesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      WorktreeChangesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sql = yield* PgClient.PgClient;
+
+        const ensureForWorktree = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          worktreeId: WorktreeId,
+          branch: string,
+          baseSha: Sha,
+        ) {
+          const [row] = yield* db
+            .insert(worktreeChanges)
+            .values({
+              id: ChangeId.make(crypto.randomUUID()),
+              projectId,
+              worktreeId,
+              branch,
+              baseSha,
+            })
+            .onConflictDoUpdate({
+              target: worktreeChanges.worktreeId,
+              set: { updatedAt: yield* DateTime.nowAsDate },
+            })
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined)
+            return yield* Effect.die(new Error("worktree change upsert returned no row"));
+          return toChange(row);
+        });
+
+        const byId = Effect.fnUntraced(function* (id: ChangeId) {
+          const [row] = yield* db
+            .select()
+            .from(worktreeChanges)
+            .where(eq(worktreeChanges.id, id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          if (row === undefined) return yield* new SessionChangeNotFoundError({ id });
+          return toChange(row);
+        });
+
+        const byWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+          const [row] = yield* db
+            .select()
+            .from(worktreeChanges)
+            .where(eq(worktreeChanges.worktreeId, worktreeId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toChange(row);
+        });
+
+        const bySession = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const [row] = yield* db
+            .select({ change: worktreeChanges })
+            .from(worktreeChanges)
+            .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
+            .where(eq(agentSessions.id, sessionId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toChange(row.change);
+        });
+
+        const refreshHead = Effect.fnUntraced(function* (
+          id: ChangeId,
+          headSha: Sha,
+          viaSessionId: SessionId | null,
+        ) {
+          const [row] = yield* db
+            .update(worktreeChanges)
+            .set({
+              headSha,
+              updatedAt: yield* DateTime.nowAsDate,
+              ...(viaSessionId === null ? {} : { sessionId: viaSessionId }),
+            })
+            .where(
+              and(
+                eq(worktreeChanges.id, id),
+                or(isNull(worktreeChanges.headSha), ne(worktreeChanges.headSha, headSha)),
+              ),
+            )
+            .returning({
+              sessionId: worktreeChanges.sessionId,
+              worktreeId: worktreeChanges.worktreeId,
+              projectId: worktreeChanges.projectId,
+            })
+            .pipe(Effect.orDie);
+          if (row !== undefined && row.sessionId !== null) {
+            yield* notifyEvent(sql, {
+              type: "session-change",
+              changeId: id,
+              worktreeId: row.worktreeId,
+              sessionId: row.sessionId,
+              projectId: row.projectId,
+            });
+          }
+        });
+
+        const recordFileCount = Effect.fnUntraced(function* (
+          id: ChangeId,
+          headSha: Sha,
+          fileCount: number,
+        ) {
+          const [row] = yield* db
+            .update(worktreeChanges)
+            .set({ fileCount })
+            .where(
+              and(
+                eq(worktreeChanges.id, id),
+                eq(worktreeChanges.headSha, headSha),
+                or(isNull(worktreeChanges.fileCount), ne(worktreeChanges.fileCount, fileCount)),
+              ),
+            )
+            .returning({
+              sessionId: worktreeChanges.sessionId,
+              worktreeId: worktreeChanges.worktreeId,
+              projectId: worktreeChanges.projectId,
+            })
+            .pipe(Effect.orDie);
+          if (row !== undefined && row.sessionId !== null) {
+            yield* notifyEvent(sql, {
+              type: "session-change",
+              changeId: id,
+              worktreeId: row.worktreeId,
+              sessionId: row.sessionId,
+              projectId: row.projectId,
+            });
+          }
+        });
+
+        /** Session annotations for the sessions `scope` picks (its project ids, or its session ids). */
+        const annotationsIn = Effect.fnUntraced(function* (
+          scope:
+            | { readonly projectIds: ReadonlyArray<ProjectId> }
+            | { readonly sessionIds: ReadonlyArray<SessionId> },
+        ) {
+          const sessionsIn =
+            "projectIds" in scope
+              ? inArray(agentSessions.projectId, [...scope.projectIds])
+              : inArray(agentSessions.id, [...scope.sessionIds]);
+          const landingsIn =
+            "projectIds" in scope
+              ? inArray(changeLandings.projectId, [...scope.projectIds])
+              : inArray(
+                  changeLandings.changeId,
+                  db
+                    .select({ id: worktreeChanges.id })
+                    .from(worktreeChanges)
+                    .innerJoin(
+                      agentSessions,
+                      eq(agentSessions.worktreeId, worktreeChanges.worktreeId),
+                    )
+                    .where(inArray(agentSessions.id, [...scope.sessionIds])),
+                );
+          // Only the comments and follow-ups of the sessions read, never a count over every change.
+          const scopedChanges = db
+            .select({ id: worktreeChanges.id })
+            .from(worktreeChanges)
+            .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
+            .where(sessionsIn);
+          const commentCounts = db
+            .select({
+              changeId: reviewComments.changeId,
+              open: query<number>`count(*) filter (where ${reviewComments.state} = 'open')`
+                .mapWith(Number)
+                .as("open_comments"),
+              total: count().as("total_comments"),
+            })
+            .from(reviewComments)
+            // Comments only: a reply is part of its comment's thread (0232), and clients that predate
+            // replies count what they list.
+            .where(
+              and(inArray(reviewComments.changeId, scopedChanges), isNull(reviewComments.parentId)),
+            )
+            .groupBy(reviewComments.changeId)
+            .as("comment_counts");
+          const sessionsWithPendingFollowUps = db
+            .select({ sessionId: followUps.sessionId })
+            .from(followUps)
+            .where(
+              and(
+                eq(followUps.status, "pending"),
+                inArray(
+                  followUps.sessionId,
+                  db.select({ id: agentSessions.id }).from(agentSessions).where(sessionsIn),
+                ),
+              ),
+            )
+            .groupBy(followUps.sessionId)
+            .as("sessions_with_pending_follow_ups");
+          // Each change's newest landing that recorded a pull request, by the partial index (0104).
+          const latestPullRequests = db
+            .selectDistinctOn([changeLandings.changeId], {
+              changeId: changeLandings.changeId,
+              number: changeLandings.pullRequestNumber,
+              url: changeLandings.pullRequestUrl,
+              state: changeLandings.pullRequestState,
+              title: changeLandings.pullRequestTitle,
+              observedAt: changeLandings.prObservedAt,
+              trigger: changeLandings.trigger,
+            })
+            .from(changeLandings)
+            .where(and(landingsIn, isNotNull(changeLandings.pullRequestNumber)))
+            .orderBy(asc(changeLandings.changeId), desc(changeLandings.createdAt))
+            .as("latest_pull_requests");
+
+          const rows = yield* db
+            .select({
+              sessionId: agentSessions.id,
+              changeId: worktreeChanges.id,
+              fileCount: worktreeChanges.fileCount,
+              openComments: commentCounts.open,
+              totalComments: commentCounts.total,
+              pendingSessionId: sessionsWithPendingFollowUps.sessionId,
+              pullRequestNumber: latestPullRequests.number,
+              pullRequestUrl: latestPullRequests.url,
+              pullRequestState: latestPullRequests.state,
+              pullRequestTitle: latestPullRequests.title,
+              pullRequestObservedAt: latestPullRequests.observedAt,
+              pullRequestTrigger: latestPullRequests.trigger,
+            })
+            .from(agentSessions)
+            .leftJoin(worktreeChanges, eq(worktreeChanges.worktreeId, agentSessions.worktreeId))
+            .leftJoin(commentCounts, eq(commentCounts.changeId, worktreeChanges.id))
+            .leftJoin(
+              sessionsWithPendingFollowUps,
+              eq(sessionsWithPendingFollowUps.sessionId, agentSessions.id),
+            )
+            .leftJoin(latestPullRequests, eq(latestPullRequests.changeId, worktreeChanges.id))
+            .where(sessionsIn)
+            .pipe(Effect.orDie);
+
+          return rows.map(
+            (row): SessionAnnotationRow => ({
+              sessionId: row.sessionId,
+              changeId: row.changeId,
+              openComments: row.openComments ?? 0,
+              totalComments: row.totalComments ?? 0,
+              pendingFollowUp: row.pendingSessionId !== null,
+              fileCount: row.fileCount,
+              pullRequest:
+                row.pullRequestNumber === null ||
+                row.pullRequestUrl === null ||
+                row.pullRequestState === null ||
+                row.pullRequestObservedAt === null
+                  ? null
+                  : {
+                      number: row.pullRequestNumber,
+                      url: row.pullRequestUrl,
+                      state: row.pullRequestState,
+                      title: row.pullRequestTitle,
+                      observedAt: row.pullRequestObservedAt,
+                      adopted: row.pullRequestTrigger === "adopted",
+                    },
+            }),
+          );
+        });
+
+        const annotationsForProjects = (projectIds: ReadonlyArray<ProjectId>) =>
+          projectIds.length === 0 ? Effect.succeed([]) : annotationsIn({ projectIds });
+        const annotationsForSessions = (sessionIds: ReadonlyArray<SessionId>) =>
+          sessionIds.length === 0 ? Effect.succeed([]) : annotationsIn({ sessionIds });
+        const annotationsForProject = (projectId: ProjectId) => annotationsForProjects([projectId]);
+
+        return {
+          ensureForWorktree,
+          byId,
+          byWorktree,
+          bySession,
+          refreshHead,
+          recordFileCount,
+          annotationsForProject,
+          annotationsForProjects,
+          annotationsForSessions,
+        };
+      }),
+    );
+}
 
 const toChange = (row: typeof worktreeChanges.$inferSelect): Change => new Change(row);
-
-export const WorktreeChangesRepoLive: Layer.Layer<
-  WorktreeChangesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  WorktreeChangesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sql = yield* PgClient.PgClient;
-
-    const ensureForWorktree = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      worktreeId: WorktreeId,
-      branch: string,
-      baseSha: Sha,
-    ) {
-      const [row] = yield* db
-        .insert(worktreeChanges)
-        .values({
-          id: ChangeId.make(crypto.randomUUID()),
-          projectId,
-          worktreeId,
-          branch,
-          baseSha,
-        })
-        .onConflictDoUpdate({
-          target: worktreeChanges.worktreeId,
-          set: { updatedAt: yield* DateTime.nowAsDate },
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("worktree change upsert returned no row"));
-      return toChange(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ChangeId) {
-      const [row] = yield* db
-        .select()
-        .from(worktreeChanges)
-        .where(eq(worktreeChanges.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new SessionChangeNotFoundError({ id });
-      return toChange(row);
-    });
-
-    const byWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select()
-        .from(worktreeChanges)
-        .where(eq(worktreeChanges.worktreeId, worktreeId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toChange(row);
-    });
-
-    const bySession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select({ change: worktreeChanges })
-        .from(worktreeChanges)
-        .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
-        .where(eq(agentSessions.id, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toChange(row.change);
-    });
-
-    const refreshHead = Effect.fnUntraced(function* (
-      id: ChangeId,
-      headSha: Sha,
-      viaSessionId: SessionId | null,
-    ) {
-      const [row] = yield* db
-        .update(worktreeChanges)
-        .set({
-          headSha,
-          updatedAt: yield* DateTime.nowAsDate,
-          ...(viaSessionId === null ? {} : { sessionId: viaSessionId }),
-        })
-        .where(
-          and(
-            eq(worktreeChanges.id, id),
-            or(isNull(worktreeChanges.headSha), ne(worktreeChanges.headSha, headSha)),
-          ),
-        )
-        .returning({
-          sessionId: worktreeChanges.sessionId,
-          worktreeId: worktreeChanges.worktreeId,
-          projectId: worktreeChanges.projectId,
-        })
-        .pipe(Effect.orDie);
-      if (row !== undefined && row.sessionId !== null) {
-        yield* notifyEvent(sql, {
-          type: "session-change",
-          changeId: id,
-          worktreeId: row.worktreeId,
-          sessionId: row.sessionId,
-          projectId: row.projectId,
-        });
-      }
-    });
-
-    const recordFileCount = Effect.fnUntraced(function* (
-      id: ChangeId,
-      headSha: Sha,
-      fileCount: number,
-    ) {
-      const [row] = yield* db
-        .update(worktreeChanges)
-        .set({ fileCount })
-        .where(
-          and(
-            eq(worktreeChanges.id, id),
-            eq(worktreeChanges.headSha, headSha),
-            or(isNull(worktreeChanges.fileCount), ne(worktreeChanges.fileCount, fileCount)),
-          ),
-        )
-        .returning({
-          sessionId: worktreeChanges.sessionId,
-          worktreeId: worktreeChanges.worktreeId,
-          projectId: worktreeChanges.projectId,
-        })
-        .pipe(Effect.orDie);
-      if (row !== undefined && row.sessionId !== null) {
-        yield* notifyEvent(sql, {
-          type: "session-change",
-          changeId: id,
-          worktreeId: row.worktreeId,
-          sessionId: row.sessionId,
-          projectId: row.projectId,
-        });
-      }
-    });
-
-    /** Session annotations for the sessions `scope` picks (its project ids, or its session ids). */
-    const annotationsIn = Effect.fnUntraced(function* (
-      scope:
-        | { readonly projectIds: ReadonlyArray<ProjectId> }
-        | { readonly sessionIds: ReadonlyArray<SessionId> },
-    ) {
-      const sessionsIn =
-        "projectIds" in scope
-          ? inArray(agentSessions.projectId, [...scope.projectIds])
-          : inArray(agentSessions.id, [...scope.sessionIds]);
-      const landingsIn =
-        "projectIds" in scope
-          ? inArray(changeLandings.projectId, [...scope.projectIds])
-          : inArray(
-              changeLandings.changeId,
-              db
-                .select({ id: worktreeChanges.id })
-                .from(worktreeChanges)
-                .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
-                .where(inArray(agentSessions.id, [...scope.sessionIds])),
-            );
-      // Only the comments and follow-ups of the sessions read, never a count over every change.
-      const scopedChanges = db
-        .select({ id: worktreeChanges.id })
-        .from(worktreeChanges)
-        .innerJoin(agentSessions, eq(agentSessions.worktreeId, worktreeChanges.worktreeId))
-        .where(sessionsIn);
-      const commentCounts = db
-        .select({
-          changeId: reviewComments.changeId,
-          open: query<number>`count(*) filter (where ${reviewComments.state} = 'open')`
-            .mapWith(Number)
-            .as("open_comments"),
-          total: count().as("total_comments"),
-        })
-        .from(reviewComments)
-        // Comments only: a reply is part of its comment's thread (0232), and clients that predate
-        // replies count what they list.
-        .where(
-          and(inArray(reviewComments.changeId, scopedChanges), isNull(reviewComments.parentId)),
-        )
-        .groupBy(reviewComments.changeId)
-        .as("comment_counts");
-      const sessionsWithPendingFollowUps = db
-        .select({ sessionId: followUps.sessionId })
-        .from(followUps)
-        .where(
-          and(
-            eq(followUps.status, "pending"),
-            inArray(
-              followUps.sessionId,
-              db.select({ id: agentSessions.id }).from(agentSessions).where(sessionsIn),
-            ),
-          ),
-        )
-        .groupBy(followUps.sessionId)
-        .as("sessions_with_pending_follow_ups");
-      // Each change's newest landing that recorded a pull request, by the partial index (0104).
-      const latestPullRequests = db
-        .selectDistinctOn([changeLandings.changeId], {
-          changeId: changeLandings.changeId,
-          number: changeLandings.pullRequestNumber,
-          url: changeLandings.pullRequestUrl,
-          state: changeLandings.pullRequestState,
-          title: changeLandings.pullRequestTitle,
-          observedAt: changeLandings.prObservedAt,
-          trigger: changeLandings.trigger,
-        })
-        .from(changeLandings)
-        .where(and(landingsIn, isNotNull(changeLandings.pullRequestNumber)))
-        .orderBy(asc(changeLandings.changeId), desc(changeLandings.createdAt))
-        .as("latest_pull_requests");
-
-      const rows = yield* db
-        .select({
-          sessionId: agentSessions.id,
-          changeId: worktreeChanges.id,
-          fileCount: worktreeChanges.fileCount,
-          openComments: commentCounts.open,
-          totalComments: commentCounts.total,
-          pendingSessionId: sessionsWithPendingFollowUps.sessionId,
-          pullRequestNumber: latestPullRequests.number,
-          pullRequestUrl: latestPullRequests.url,
-          pullRequestState: latestPullRequests.state,
-          pullRequestTitle: latestPullRequests.title,
-          pullRequestObservedAt: latestPullRequests.observedAt,
-          pullRequestTrigger: latestPullRequests.trigger,
-        })
-        .from(agentSessions)
-        .leftJoin(worktreeChanges, eq(worktreeChanges.worktreeId, agentSessions.worktreeId))
-        .leftJoin(commentCounts, eq(commentCounts.changeId, worktreeChanges.id))
-        .leftJoin(
-          sessionsWithPendingFollowUps,
-          eq(sessionsWithPendingFollowUps.sessionId, agentSessions.id),
-        )
-        .leftJoin(latestPullRequests, eq(latestPullRequests.changeId, worktreeChanges.id))
-        .where(sessionsIn)
-        .pipe(Effect.orDie);
-
-      return rows.map(
-        (row): SessionAnnotationRow => ({
-          sessionId: row.sessionId,
-          changeId: row.changeId,
-          openComments: row.openComments ?? 0,
-          totalComments: row.totalComments ?? 0,
-          pendingFollowUp: row.pendingSessionId !== null,
-          fileCount: row.fileCount,
-          pullRequest:
-            row.pullRequestNumber === null ||
-            row.pullRequestUrl === null ||
-            row.pullRequestState === null ||
-            row.pullRequestObservedAt === null
-              ? null
-              : {
-                  number: row.pullRequestNumber,
-                  url: row.pullRequestUrl,
-                  state: row.pullRequestState,
-                  title: row.pullRequestTitle,
-                  observedAt: row.pullRequestObservedAt,
-                  adopted: row.pullRequestTrigger === "adopted",
-                },
-        }),
-      );
-    });
-
-    const annotationsForProjects = (projectIds: ReadonlyArray<ProjectId>) =>
-      projectIds.length === 0 ? Effect.succeed([]) : annotationsIn({ projectIds });
-    const annotationsForSessions = (sessionIds: ReadonlyArray<SessionId>) =>
-      sessionIds.length === 0 ? Effect.succeed([]) : annotationsIn({ sessionIds });
-    const annotationsForProject = (projectId: ProjectId) => annotationsForProjects([projectId]);
-
-    return {
-      ensureForWorktree,
-      byId,
-      byWorktree,
-      bySession,
-      refreshHead,
-      recordFileCount,
-      annotationsForProject,
-      annotationsForProjects,
-      annotationsForSessions,
-    };
-  }),
-);

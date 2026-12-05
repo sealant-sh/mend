@@ -4,41 +4,30 @@ import { Cause, Effect, Exit, Layer, Redacted, String as Str } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import { AuditEventsRepo, AuditEventsRepoLive } from "../src/repos/audit-events.ts";
+import { AuditEventsRepo } from "../src/repos/audit-events.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
 import { CaptureRetentionRepo } from "../src/repos/capture-store/capture-retention.ts";
 import { CaptureUploadAuthorityRepo } from "../src/repos/capture-store/capture-upload-authority.ts";
 import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { HarnessLayoutsRepo } from "../src/repos/harness-layouts/harness-layouts.ts";
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
-import { HotWorkspacesRepo, HotWorkspacesRepoLive } from "../src/repos/hot-workspaces.ts";
-import { ProjectLinksRepo, ProjectLinksRepoLive } from "../src/repos/project-links.ts";
-import {
-  ProjectServiceRecipesRepo,
-  ProjectServiceRecipesRepoLive,
-} from "../src/repos/project-service-recipes.ts";
+import { HotWorkspacesRepo } from "../src/repos/hot-workspaces.ts";
+import { ProjectLinksRepo } from "../src/repos/project-links.ts";
+import { ProjectServiceRecipesRepo } from "../src/repos/project-service-recipes.ts";
 import { ProjectReposLayer } from "../src/repos/projects/index.ts";
 import { ProjectsRepo } from "../src/repos/projects/projects.ts";
-import {
-  RemovalFencesRepo,
-  RemovalFencesRepoLive,
-  isRemovedProject,
-} from "../src/repos/removal-fences.ts";
-import { ScreensRepo, ScreensRepoLive } from "../src/repos/screens.ts";
-import { ServicesRepo, ServicesRepoLive } from "../src/repos/services.ts";
+import { RemovalFencesRepo, isRemovedProject } from "../src/repos/removal-fences.ts";
+import { ScreensRepo } from "../src/repos/screens.ts";
+import { ServicesRepo } from "../src/repos/services.ts";
 import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
 import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
-import { SessionRunsRepo, SessionRunsRepoLive } from "../src/repos/session-runs.ts";
-import {
-  UpgradeTicketsRepo,
-  UpgradeTicketsRepoLive,
-  upgradeTicketScope,
-} from "../src/repos/upgrade-tickets.ts";
+import { SessionRunsRepo } from "../src/repos/session-runs.ts";
+import { UpgradeTicketsRepo, upgradeTicketScope } from "../src/repos/upgrade-tickets.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -52,21 +41,21 @@ const pool = PgClient.layer({
   transformQueryNames: Str.camelToSnake,
 });
 const repos = Layer.mergeAll(
-  AuditEventsRepoLive,
+  AuditEventsRepo.layer,
   ProjectReposLayer,
-  RemovalFencesRepoLive,
+  RemovalFencesRepo.layer,
   CaptureStoreReposLayer,
-  ProjectServiceRecipesRepoLive,
-  UpgradeTicketsRepoLive,
-  HotWorkspacesRepoLive,
+  ProjectServiceRecipesRepo.layer,
+  UpgradeTicketsRepo.layer,
+  HotWorkspacesRepo.layer,
   SessionReposLayer,
   HarnessLayoutReposLayer,
-  ScreensRepoLive,
-  ServicesRepoLive,
+  ScreensRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
-  SessionRunsRepoLive,
-  ProjectLinksRepoLive,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pool))));
+  SessionRunsRepo.layer,
+  ProjectLinksRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pool))));
 const run = <A, E>(
   effect: Effect.Effect<
     A,

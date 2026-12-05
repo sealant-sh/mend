@@ -40,7 +40,11 @@ export class SlackSocket extends Context.Service<
      */
     readonly connect: (appToken: string) => Stream.Stream<SlackEnvelope, SlackApiError>;
   }
->()("@mend/slack/SlackSocket") {}
+>()("@mend/slack/SlackSocket") {
+  static readonly layer: Layer.Layer<SlackSocket> = Layer.sync(SlackSocket, () =>
+    makeSlackSocket(),
+  );
+}
 
 /** What `@slack/socket-mode` emits as `slack_event` for every envelope. */
 interface SocketModeEvent {
@@ -115,10 +119,6 @@ export const makeSlackSocket = (
       ),
     ),
 });
-
-export const SlackSocketLive: Layer.Layer<SlackSocket> = Layer.sync(SlackSocket, () =>
-  makeSlackSocket(),
-);
 
 // ─── A fake socket for tests ────────────────────────────────────────────────
 

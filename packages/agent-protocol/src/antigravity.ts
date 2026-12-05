@@ -9,7 +9,7 @@ import type {
   AgentRequestKind,
   AgentTurnUsage,
 } from "@mend/domain/workbench";
-import { Data, Deferred, Effect, PubSub, Schema, Stream } from "effect";
+import { Deferred, Effect, PubSub, Schema, Stream } from "effect";
 
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { capItemText } from "./item-text.ts";
@@ -32,7 +32,7 @@ import {
   decodeEach,
   isJsonObject,
   isString,
-  type JsonObject,
+  JsonObject,
   type JsonRpcId,
   objectField,
   objectOf,
@@ -90,16 +90,18 @@ const turnUndelivered = (
   cause: unknown,
 ) => new AgentTurnDeliveryError({ adapter: "antigravity", certainty, message, cause });
 
-class AcpRejected extends Data.TaggedError("AcpRejected")<{
-  readonly message: string;
-  readonly error: JsonObject;
-}> {}
+class AcpRejected extends Schema.TaggedError<AcpRejected>()("AcpRejected", {
+  message: Schema.String,
+  error: JsonObject,
+}) {}
 
-class AcpNotSent extends Data.TaggedError("AcpNotSent")<{ readonly error: AgentProtocolError }> {}
+class AcpNotSent extends Schema.TaggedError<AcpNotSent>()("AcpNotSent", {
+  error: AgentProtocolError,
+}) {}
 
-class AcpMaybeSent extends Data.TaggedError("AcpMaybeSent")<{
-  readonly error: AgentProtocolError;
-}> {}
+class AcpMaybeSent extends Schema.TaggedError<AcpMaybeSent>()("AcpMaybeSent", {
+  error: AgentProtocolError,
+}) {}
 
 type AcpFailure = AcpRejected | AcpNotSent | AcpMaybeSent;
 

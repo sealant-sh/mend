@@ -14,16 +14,15 @@ export class EventPublisher extends Context.Service<
   {
     readonly publish: (pointer: MendPointer) => Effect.Effect<void>;
   }
->()("@mend/db/EventPublisher") {}
-
-export const EventPublisherLive: Layer.Layer<EventPublisher, never, PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/EventPublisher") {
+  static readonly layer: Layer.Layer<EventPublisher, never, PgClient.PgClient> = Layer.effect(
     EventPublisher,
     Effect.gen(function* () {
       const sql = yield* PgClient.PgClient;
       return EventPublisher.of({ publish: (pointer) => notifyEvent(sql, pointer) });
     }),
   );
+}
 
 /** An in-memory publisher for tests: `published` holds each pointer in the order it was sent. */
 export const makeEventPublisherMemory = () => {

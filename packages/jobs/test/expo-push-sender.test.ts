@@ -7,7 +7,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { ExpoPushSenderLive } from "../src/expo-push-sender.ts";
+import { ExpoPushSenderLayer } from "../src/expo-push-sender.ts";
 import { PushSender, type PushMessage } from "../src/push-sender.ts";
 
 const message = (token: string): PushMessage => ({
@@ -39,7 +39,7 @@ const withServer = async (
   }
 };
 const senderLayer = (endpoint: string, requested: Array<string>) =>
-  ExpoPushSenderLive.pipe(
+  ExpoPushSenderLayer.pipe(
     Layer.provide(
       Layer.effect(
         HttpClient.HttpClient,
@@ -68,7 +68,7 @@ const bodyOf = (request: IncomingMessage, done: (text: string) => void) => {
   request.once("end", () => done(Buffer.concat(chunks).toString("utf8")));
 };
 
-describe("ExpoPushSenderLive owned HTTP boundary", () => {
+describe("ExpoPushSenderLayer owned HTTP boundary", () => {
   it("posts exact wire messages and pairs mixed receipts with the request order", async () => {
     const requests: Array<{
       method: string | undefined;

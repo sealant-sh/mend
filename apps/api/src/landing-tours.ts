@@ -1,4 +1,5 @@
 import { ChangePassesRepo } from "@mend/db";
+import { capturedServices } from "@mend/domain/captured-services";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
 import { TourRequests } from "@mend/landing";
 import { Cause, Effect, Layer } from "effect";
@@ -14,7 +15,7 @@ export const TourRequestsLive: Layer.Layer<TourRequests, never, JobRunner | Chan
   Layer.effect(
     TourRequests,
     Effect.gen(function* () {
-      const context = yield* Effect.context<JobRunner | ChangePassesRepo>();
+      const context = yield* capturedServices<JobRunner | ChangePassesRepo>();
       return {
         request: ({ changeId, requestedBy }) =>
           queueReviewPass("tour", changeId, requestedBy).pipe(

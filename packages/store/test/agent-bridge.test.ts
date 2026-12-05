@@ -6,12 +6,12 @@ import * as path from "node:path";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Schema } from "effect";
 
-import { AgentBridge, AgentBridgeLive } from "../src/agent-bridge.ts";
+import { AgentBridge } from "../src/agent-bridge.ts";
 import { MendKeysConfig } from "../src/git-auth.ts";
 
 const withBridge = <A, E>(work: Effect.Effect<A, E, AgentBridge>): Promise<A> => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-bridge-"));
-  const layer = AgentBridgeLive.pipe(Layer.provide(MendKeysConfig.layerFor(tmp)));
+  const layer = AgentBridge.layer.pipe(Layer.provide(MendKeysConfig.layerFor(tmp)));
   return Effect.runPromise(
     work.pipe(
       Effect.provide(layer),
@@ -231,7 +231,7 @@ describe("AgentBridge", () => {
         first.detach();
         second.detach();
         expect((yield* bridge.status("u1")).since).toBeNull();
-      }).pipe(Effect.provide(AgentBridgeLive.pipe(Layer.provide(MendKeysConfig.layerFor(tmp)))));
+      }).pipe(Effect.provide(AgentBridge.layer.pipe(Layer.provide(MendKeysConfig.layerFor(tmp)))));
     }),
   );
 });

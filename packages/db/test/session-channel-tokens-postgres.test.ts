@@ -4,11 +4,10 @@ import { Clock, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoLive,
   WRITE_TOKEN_TTL_MS,
 } from "../src/repos/session-channel-tokens.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -24,8 +23,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = SessionChannelTokensRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = SessionChannelTokensRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

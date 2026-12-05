@@ -89,7 +89,122 @@ export class SlackInstallsRepo extends Context.Service<
      */
     readonly remove: (organizationId: OrganizationId) => Effect.Effect<SealedSlackInstall | null>;
   }
->()("@mend/db/SlackInstallsRepo") {}
+>()("@mend/db/SlackInstallsRepo") {
+  static readonly layer: Layer.Layer<SlackInstallsRepo, never, MendDB> = Layer.effect(
+    SlackInstallsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const list = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(slackInstalls)
+          .orderBy(asc(slackInstalls.createdAt), asc(slackInstalls.organizationId))
+          .pipe(Effect.orDie);
+        return rows.map(toInstall);
+      });
+
+      const byOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const [row] = yield* db
+          .select()
+          .from(slackInstalls)
+          .where(eq(slackInstalls.organizationId, organizationId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toInstall(row);
+      });
+
+      const byTeam = Effect.fnUntraced(function* (teamId: string) {
+        const [row] = yield* db
+          .select()
+          .from(slackInstalls)
+          .where(eq(slackInstalls.teamId, teamId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toInstall(row);
+      });
+
+      const save = Effect.fnUntraced(function* (install: NewSlackInstall) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [previous] = yield* tx
+                .select()
+                .from(slackInstalls)
+                .where(eq(slackInstalls.organizationId, install.organizationId))
+                .for("update")
+                .pipe(Effect.orDie);
+              // Links and channel defaults name users and channels of one workspace; a new
+              // workspace must not inherit them, so the old row and everything under it goes.
+              if (previous !== undefined && previous.teamId !== install.teamId) {
+                yield* tx
+                  .delete(slackInstalls)
+                  .where(eq(slackInstalls.organizationId, install.organizationId))
+                  .pipe(Effect.orDie);
+              }
+              const now = yield* DateTime.nowAsDate;
+              const [row] = yield* tx
+                .insert(slackInstalls)
+                .values({ ...install, createdAt: now, updatedAt: now })
+                .onConflictDoUpdate({
+                  target: slackInstalls.organizationId,
+                  set: {
+                    teamName: install.teamName,
+                    botUserId: install.botUserId,
+                    appId: install.appId,
+                    sealedAppToken: install.sealedAppToken,
+                    sealedBotToken: install.sealedBotToken,
+                    webOrigin: install.webOrigin,
+                    installedByUserId: install.installedByUserId,
+                    updatedAt: now,
+                  },
+                })
+                .returning()
+                .pipe(
+                  Effect.catchTag("EffectDrizzleQueryError", (error) =>
+                    isUniqueViolation(error)
+                      ? Effect.fail(new SlackTeamTakenError({ teamId: install.teamId }))
+                      : Effect.die(error),
+                  ),
+                );
+              if (row === undefined)
+                return yield* Effect.die(new Error("slack install upsert returned no row"));
+              return {
+                install: toInstall(row),
+                previous: previous === undefined ? null : toInstall(previous),
+              };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
+
+      const updateSettings = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        settings: SlackInstallSettings,
+      ) {
+        const [row] = yield* db
+          .update(slackInstalls)
+          .set({ ...settings, updatedAt: yield* DateTime.nowAsDate })
+          .where(eq(slackInstalls.organizationId, organizationId))
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new SlackInstallNotFoundError({ organizationId });
+        return toInstall(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const [row] = yield* db
+          .delete(slackInstalls)
+          .where(eq(slackInstalls.organizationId, organizationId))
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toInstall(row);
+      });
+
+      return { list, byOrganization, byTeam, save, updateSettings, remove };
+    }),
+  );
+}
 
 const toInstall = (row: typeof slackInstalls.$inferSelect): SealedSlackInstall => ({
   organizationId: row.organizationId,
@@ -111,118 +226,3 @@ const toInstall = (row: typeof slackInstalls.$inferSelect): SealedSlackInstall =
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
-
-export const SlackInstallsRepoLive: Layer.Layer<SlackInstallsRepo, never, MendDB> = Layer.effect(
-  SlackInstallsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const list = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(slackInstalls)
-        .orderBy(asc(slackInstalls.createdAt), asc(slackInstalls.organizationId))
-        .pipe(Effect.orDie);
-      return rows.map(toInstall);
-    });
-
-    const byOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const [row] = yield* db
-        .select()
-        .from(slackInstalls)
-        .where(eq(slackInstalls.organizationId, organizationId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toInstall(row);
-    });
-
-    const byTeam = Effect.fnUntraced(function* (teamId: string) {
-      const [row] = yield* db
-        .select()
-        .from(slackInstalls)
-        .where(eq(slackInstalls.teamId, teamId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toInstall(row);
-    });
-
-    const save = Effect.fnUntraced(function* (install: NewSlackInstall) {
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [previous] = yield* tx
-              .select()
-              .from(slackInstalls)
-              .where(eq(slackInstalls.organizationId, install.organizationId))
-              .for("update")
-              .pipe(Effect.orDie);
-            // Links and channel defaults name users and channels of one workspace; a new
-            // workspace must not inherit them, so the old row and everything under it goes.
-            if (previous !== undefined && previous.teamId !== install.teamId) {
-              yield* tx
-                .delete(slackInstalls)
-                .where(eq(slackInstalls.organizationId, install.organizationId))
-                .pipe(Effect.orDie);
-            }
-            const now = yield* DateTime.nowAsDate;
-            const [row] = yield* tx
-              .insert(slackInstalls)
-              .values({ ...install, createdAt: now, updatedAt: now })
-              .onConflictDoUpdate({
-                target: slackInstalls.organizationId,
-                set: {
-                  teamName: install.teamName,
-                  botUserId: install.botUserId,
-                  appId: install.appId,
-                  sealedAppToken: install.sealedAppToken,
-                  sealedBotToken: install.sealedBotToken,
-                  webOrigin: install.webOrigin,
-                  installedByUserId: install.installedByUserId,
-                  updatedAt: now,
-                },
-              })
-              .returning()
-              .pipe(
-                Effect.catchTag("EffectDrizzleQueryError", (error) =>
-                  isUniqueViolation(error)
-                    ? Effect.fail(new SlackTeamTakenError({ teamId: install.teamId }))
-                    : Effect.die(error),
-                ),
-              );
-            if (row === undefined)
-              return yield* Effect.die(new Error("slack install upsert returned no row"));
-            return {
-              install: toInstall(row),
-              previous: previous === undefined ? null : toInstall(previous),
-            };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    const updateSettings = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      settings: SlackInstallSettings,
-    ) {
-      const [row] = yield* db
-        .update(slackInstalls)
-        .set({ ...settings, updatedAt: yield* DateTime.nowAsDate })
-        .where(eq(slackInstalls.organizationId, organizationId))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new SlackInstallNotFoundError({ organizationId });
-      return toInstall(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const [row] = yield* db
-        .delete(slackInstalls)
-        .where(eq(slackInstalls.organizationId, organizationId))
-        .returning()
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toInstall(row);
-    });
-
-    return { list, byOrganization, byTeam, save, updateSettings, remove };
-  }),
-);

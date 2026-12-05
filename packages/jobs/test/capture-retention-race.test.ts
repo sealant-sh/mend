@@ -6,13 +6,13 @@ import { PgClient } from "@effect/sql-pg";
 import {
   CaptureChainsRepo,
   CaptureStoreReposLayer,
-  MendDBLive,
   migrations,
   WorktreesRepo,
   CaptureSealsRepo,
   CaptureSummariesRepo,
   CaptureUploadAuthorityRepo,
   CaptureRetentionRepo,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
@@ -26,14 +26,14 @@ import {
   CaptureUploadPolicyDefault,
 } from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
-import { BlobStore, BlobStoreFsLive, captureKeys, readCaptureFileBytes } from "@mend/store";
+import { BlobStore, captureKeys, readCaptureFileBytes } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { CaptureRetention, CaptureRetentionLive } from "../src/capture-retention.ts";
+import { CaptureRetention } from "../src/capture-retention.ts";
 
 /**
  * Retention against registers that land while it runs (review 2026-09-27 #4). A final capture
@@ -136,7 +136,7 @@ const worldOf = (
   ).pipe(Layer.provide(repoBase));
   const blobRoot = freshDir("blobs");
   const blobs = Layer.effect(BlobStore, Effect.map(BlobStore, blobHook)).pipe(
-    Layer.provide(BlobStoreFsLive(blobRoot)),
+    Layer.provide(BlobStore.layerFs(blobRoot)),
   );
   const channel = CaptureChannelLive.pipe(
     Layer.provide(repoLayer),
@@ -151,7 +151,7 @@ const worldOf = (
     Layer.provide(repoLayer),
     Layer.provide(blobs),
   );
-  const retention = CaptureRetentionLive.pipe(
+  const retention = CaptureRetention.layer.pipe(
     Layer.provide(runtime),
     Layer.provide(repoLayer),
     Layer.provide(Layer.mock(WorktreesRepo, { handoffPacks: () => Effect.succeed([]) })),
@@ -655,7 +655,7 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
 // The production client's name transforms (`@mend/db` `client.ts`).
 const pgLayer = Layer.provideMerge(
   CaptureStoreReposLayer,
-  MendDBLive.pipe(
+  MendDB.layer.pipe(
     Layer.provideMerge(
       PgClient.layer({
         url: Redacted.make(scratchUrl),

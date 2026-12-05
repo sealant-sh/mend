@@ -5,10 +5,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { migrations } from "../src/migrations.ts";
-import {
-  ProjectLocalWorktreesRepo,
-  ProjectLocalWorktreesRepoLive,
-} from "../src/repos/project-local-worktrees.ts";
+import { ProjectLocalWorktreesRepo } from "../src/repos/project-local-worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -20,7 +17,7 @@ const scratch = PgClient.layer({
   url: Redacted.make(url.toString()),
   transformResultNames: Str.snakeToCamel,
 });
-const repository = ProjectLocalWorktreesRepoLive.pipe(Layer.provideMerge(scratch));
+const repository = ProjectLocalWorktreesRepo.layer.pipe(Layer.provideMerge(scratch));
 const run = <A, E>(effect: Effect.Effect<A, E, ProjectLocalWorktreesRepo | SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(repository), Effect.scoped));
 

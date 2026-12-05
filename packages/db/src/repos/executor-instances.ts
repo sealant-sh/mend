@@ -21,56 +21,53 @@ export class ExecutorInstancesRepo extends Context.Service<
       body: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
   }
->()("@mend/db/ExecutorInstancesRepo") {}
-
-/** Database-backed lifecycle state and a cross-process, automatically released advisory lock. */
-export const ExecutorInstancesRepoLive: Layer.Layer<
-  ExecutorInstancesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ExecutorInstancesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-    return ExecutorInstancesRepo.of({
-      get: (organizationId) =>
-        db
-          .select()
-          .from(executorInstances)
-          .where(eq(executorInstances.organizationId, organizationId))
-          .pipe(
-            Effect.orDie,
-            Effect.map((rows) => rows[0] ?? null),
-          ),
-      save: (row) =>
-        db
-          .insert(executorInstances)
-          .values(row)
-          .onConflictDoUpdate({ target: executorInstances.organizationId, set: row })
-          .pipe(Effect.orDie, Effect.asVoid),
-      remove: (organizationId) =>
-        db
-          .delete(executorInstances)
-          .where(eq(executorInstances.organizationId, organizationId))
-          .pipe(Effect.orDie, Effect.asVoid),
-      withLock: (organizationId, body) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const connection = yield* pg.reserve.pipe(Effect.orDie);
-            const key = `mend:Executor:organization:${organizationId}`;
-            yield* Effect.acquireRelease(
-              connection
-                .executeRaw("select pg_advisory_lock(hashtextextended($1, 0))", [key])
-                .pipe(Effect.orDie),
-              () =>
-                connection
-                  .executeRaw("select pg_advisory_unlock(hashtextextended($1, 0))", [key])
-                  .pipe(Effect.orDie),
-            );
-            return yield* body;
-          }),
-        ),
-    });
-  }),
-);
+>()("@mend/db/ExecutorInstancesRepo") {
+  /** Database-backed lifecycle state and a cross-process, automatically released advisory lock. */
+  static readonly layer: Layer.Layer<ExecutorInstancesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ExecutorInstancesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+        return ExecutorInstancesRepo.of({
+          get: (organizationId) =>
+            db
+              .select()
+              .from(executorInstances)
+              .where(eq(executorInstances.organizationId, organizationId))
+              .pipe(
+                Effect.orDie,
+                Effect.map((rows) => rows[0] ?? null),
+              ),
+          save: (row) =>
+            db
+              .insert(executorInstances)
+              .values(row)
+              .onConflictDoUpdate({ target: executorInstances.organizationId, set: row })
+              .pipe(Effect.orDie, Effect.asVoid),
+          remove: (organizationId) =>
+            db
+              .delete(executorInstances)
+              .where(eq(executorInstances.organizationId, organizationId))
+              .pipe(Effect.orDie, Effect.asVoid),
+          withLock: (organizationId, body) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const connection = yield* pg.reserve.pipe(Effect.orDie);
+                const key = `mend:Executor:organization:${organizationId}`;
+                yield* Effect.acquireRelease(
+                  connection
+                    .executeRaw("select pg_advisory_lock(hashtextextended($1, 0))", [key])
+                    .pipe(Effect.orDie),
+                  () =>
+                    connection
+                      .executeRaw("select pg_advisory_unlock(hashtextextended($1, 0))", [key])
+                      .pipe(Effect.orDie),
+                );
+                return yield* body;
+              }),
+            ),
+        });
+      }),
+    );
+}

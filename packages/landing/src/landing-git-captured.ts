@@ -58,7 +58,7 @@ const agentHeadOf = (manifest: CaptureManifest): Effect.Effect<Sha, LandingStepE
 /** How many checkpoints a landing takes while captures keep registering under it. */
 const HEAD_MOVED_ATTEMPTS = 3;
 
-export const LandingGitCapturedLive: Layer.Layer<
+export const LandingGitCapturedLayer: Layer.Layer<
   LandingGit,
   never,
   | ChangeActions

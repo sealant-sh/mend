@@ -24,7 +24,7 @@ import {
   type CaptureCompletionSeal,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { BlobStoreFsLive, captureKeys, sha256Hex } from "@mend/store";
+import { captureKeys, sha256Hex, BlobStore } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type {
@@ -905,7 +905,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
             const id = sha256Hex(bytes);
             const key = keys.manifest(id);
             yield* uploadObjects(new Map([...snapshot.objects, [key, bytes]])).pipe(
-              Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+              Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
             );
             const register = api.register({
               worktree_id: session.worktreeId,

@@ -8,17 +8,18 @@ import type {
 } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import { type BlobStore, packIdxKeyOf } from "@mend/store";
-import { Clock, Data, Effect } from "effect";
+import { Clock, Effect, Schema } from "effect";
 
 /** An object of the project could not be listed, condemned or deleted: purge again to finish. */
-export class PurgeBlobFailure extends Data.TaggedError("PurgeBlobFailure")<{
-  readonly key: string;
-}> {}
+export class PurgeBlobFailure extends Schema.TaggedError<PurgeBlobFailure>()("PurgeBlobFailure", {
+  key: Schema.String,
+}) {}
 
 /** An upload URL issued before the removal can still land bytes until `until`. */
-export class UploadAuthorityOpen extends Data.TaggedError("UploadAuthorityOpen")<{
-  readonly until: Date;
-}> {}
+export class UploadAuthorityOpen extends Schema.TaggedError<UploadAuthorityOpen>()(
+  "UploadAuthorityOpen",
+  { until: Schema.Date },
+) {}
 
 interface PurgeStores {
   readonly chains: CaptureChainsRepo["Service"];

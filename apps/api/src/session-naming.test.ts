@@ -12,7 +12,6 @@ import {
   InferenceProvider,
   NameSessionJob,
   SessionNamer,
-  SessionNamerLive,
   type SessionNamingInput,
 } from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
@@ -96,7 +95,7 @@ const world = (options: {
 
 /** The live namer on a model that answers `label` whatever it is asked. */
 const modelAnswering = (label: string) =>
-  SessionNamerLive.pipe(
+  SessionNamer.layer.pipe(
     Layer.provide(Layer.succeed(InferenceProvider, { respond: () => Effect.succeed({ label }) })),
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
     Layer.orDie,

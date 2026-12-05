@@ -1,25 +1,28 @@
-import { Data } from "effect";
+import { Schema } from "effect";
 
 import {
   AgentSteerDeliveryError,
   AgentSteerRefusedError,
-  type AgentProtocolError,
+  AgentProtocolError,
   type AgentSteerInput,
 } from "./types.ts";
 
-export class CodexRpcRejected extends Data.TaggedError("CodexRpcRejected")<{
-  readonly code: number | null;
-  readonly message: string;
-  readonly error: Readonly<Record<string, unknown>>;
-}> {}
+export class CodexRpcRejected extends Schema.TaggedError<CodexRpcRejected>()("CodexRpcRejected", {
+  code: Schema.NullOr(Schema.Number),
+  message: Schema.String,
+  error: Schema.Record(Schema.String, Schema.Unknown),
+}) {}
 
-export class CodexRpcNotSent extends Data.TaggedError("CodexRpcNotSent")<{
-  readonly error: AgentProtocolError;
-}> {}
+export class CodexRpcNotSent extends Schema.TaggedError<CodexRpcNotSent>()("CodexRpcNotSent", {
+  error: AgentProtocolError,
+}) {}
 
-export class CodexRpcMaybeSent extends Data.TaggedError("CodexRpcMaybeSent")<{
-  readonly error: AgentProtocolError;
-}> {}
+export class CodexRpcMaybeSent extends Schema.TaggedError<CodexRpcMaybeSent>()(
+  "CodexRpcMaybeSent",
+  {
+    error: AgentProtocolError,
+  },
+) {}
 
 export type CodexRpcFailure = CodexRpcRejected | CodexRpcNotSent | CodexRpcMaybeSent;
 

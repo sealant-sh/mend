@@ -13,7 +13,51 @@ import type { SealantPlatformError } from "./errors.ts";
 export class WorkspaceRuntimesReport extends Context.Service<
   WorkspaceRuntimesReport,
   { readonly read: () => Effect.Effect<WorkspaceRuntimesReading> }
->()("@mend/sealant/WorkspaceRuntimesReport") {}
+>()("@mend/sealant/WorkspaceRuntimesReport") {
+  static readonly layer: Layer.Layer<WorkspaceRuntimesReport, never, SealantClients> = Layer.effect(
+    WorkspaceRuntimesReport,
+    Effect.gen(function* () {
+      const clients = yield* SealantClients;
+      const kept = yield* Ref.make<{
+        readonly until: number;
+        readonly reading: WorkspaceRuntimesReading;
+      } | null>(null);
+      const fetch = clients.workspaceRuntimes().pipe(
+        Effect.timeoutOrElse({
+          duration: RUNTIMES_READ_TIMEOUT,
+          orElse: () => Effect.fail(new TimedOut()),
+        }),
+        Effect.flatMap((runtimes) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map(
+              (now): WorkspaceRuntimesReading => ({
+                state: "observed",
+                observedAt: new Date(now),
+                runtimes,
+              }),
+            ),
+          ),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("workspace runtimes: Sealant's report could not be read").pipe(
+            Effect.annotateLogs({ cause: `${cause._tag}: ${cause.message}` }),
+            Effect.as<WorkspaceRuntimesReading>({ state: "unread", reason: unreadReason(cause) }),
+          ),
+        ),
+      );
+      const read = Effect.fnUntraced(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const known = yield* Ref.get(kept);
+        if (known !== null && known.until > now) return known.reading;
+        const reading = yield* fetch;
+        const keep = reading.state === "observed" ? RUNTIMES_KEPT : RUNTIMES_UNREAD_KEPT;
+        yield* Ref.set(kept, { until: now + Duration.toMillis(keep), reading });
+        return reading;
+      });
+      return { read };
+    }),
+  );
+}
 
 /** An answer is kept this long: what a runtime supports changes only when sealant's install does. */
 export const RUNTIMES_KEPT = Duration.minutes(1);
@@ -37,54 +81,6 @@ class TimedOut {
   readonly _tag = "TimedOut";
   readonly message = "Sealant did not answer within 5 seconds";
 }
-
-export const WorkspaceRuntimesReportLive: Layer.Layer<
-  WorkspaceRuntimesReport,
-  never,
-  SealantClients
-> = Layer.effect(
-  WorkspaceRuntimesReport,
-  Effect.gen(function* () {
-    const clients = yield* SealantClients;
-    const kept = yield* Ref.make<{
-      readonly until: number;
-      readonly reading: WorkspaceRuntimesReading;
-    } | null>(null);
-    const fetch = clients.workspaceRuntimes().pipe(
-      Effect.timeoutOrElse({
-        duration: RUNTIMES_READ_TIMEOUT,
-        orElse: () => Effect.fail(new TimedOut()),
-      }),
-      Effect.flatMap((runtimes) =>
-        Clock.currentTimeMillis.pipe(
-          Effect.map(
-            (now): WorkspaceRuntimesReading => ({
-              state: "observed",
-              observedAt: new Date(now),
-              runtimes,
-            }),
-          ),
-        ),
-      ),
-      Effect.catch((cause) =>
-        Effect.logWarning("workspace runtimes: Sealant's report could not be read").pipe(
-          Effect.annotateLogs({ cause: `${cause._tag}: ${cause.message}` }),
-          Effect.as<WorkspaceRuntimesReading>({ state: "unread", reason: unreadReason(cause) }),
-        ),
-      ),
-    );
-    const read = Effect.fnUntraced(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const known = yield* Ref.get(kept);
-      if (known !== null && known.until > now) return known.reading;
-      const reading = yield* fetch;
-      const keep = reading.state === "observed" ? RUNTIMES_KEPT : RUNTIMES_UNREAD_KEPT;
-      yield* Ref.set(kept, { until: now + Duration.toMillis(keep), reading });
-      return reading;
-    });
-    return { read };
-  }),
-);
 
 /** A report that always answers `reading`: for tests, and for a Mend that runs without sealant. */
 export const workspaceRuntimesReportOf = (

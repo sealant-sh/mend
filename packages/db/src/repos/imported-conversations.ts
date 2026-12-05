@@ -82,7 +82,203 @@ export class ImportedConversationsRepo extends Context.Service<
     /** The session's first agent started over the delivered files; true when this call said so. */
     readonly markDelivered: (sessionId: SessionId) => Effect.Effect<boolean>;
   }
->()("@mend/db/ImportedConversationsRepo") {}
+>()("@mend/db/ImportedConversationsRepo") {
+  static readonly layer: Layer.Layer<ImportedConversationsRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ImportedConversationsRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        const sessionOf = Effect.fnUntraced(function* (input: {
+          readonly ownerUserId: string;
+          readonly projectId: ProjectId;
+          readonly harness: ImportedHarness;
+          readonly nativeId: string;
+        }) {
+          const [row] = yield* db
+            .select({ sessionId: sessionImportedConversations.sessionId })
+            .from(sessionImportedConversations)
+            .where(
+              and(
+                eq(sessionImportedConversations.ownerUserId, input.ownerUserId),
+                eq(sessionImportedConversations.projectId, input.projectId),
+                eq(sessionImportedConversations.harness, input.harness),
+                eq(sessionImportedConversations.nativeId, input.nativeId),
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row?.sessionId ?? null;
+        });
+
+        const bySession = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const [row] = yield* db
+            .select()
+            .from(sessionImportedConversations)
+            .where(eq(sessionImportedConversations.sessionId, sessionId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toConversation(row);
+        });
+
+        const undeliveredAmong = Effect.fnUntraced(function* (
+          sessionIds: ReadonlyArray<SessionId>,
+        ) {
+          if (sessionIds.length === 0) return new Set<SessionId>();
+          // By the primary key: one row per session, whatever the list holds.
+          const rows = yield* db
+            .select({ sessionId: sessionImportedConversations.sessionId })
+            .from(sessionImportedConversations)
+            .where(
+              and(
+                inArray(sessionImportedConversations.sessionId, [...sessionIds]),
+                isNull(sessionImportedConversations.deliveredAt),
+              ),
+            )
+            .pipe(Effect.orDie);
+          return new Set(rows.map((row) => row.sessionId));
+        });
+
+        const files = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const conversation = yield* bySession(sessionId);
+          if (conversation === null) return [];
+          const rows = yield* db
+            .select({
+              relativePath: sessionImportedConversationFiles.relativePath,
+              content: sessionImportedConversationFiles.content,
+            })
+            .from(sessionImportedConversationFiles)
+            .where(eq(sessionImportedConversationFiles.sessionId, sessionId))
+            .orderBy(asc(sessionImportedConversationFiles.relativePath))
+            .pipe(Effect.orDie);
+          const byPath = new Map(rows.map((row) => [row.relativePath, row.content]));
+          return conversation.files.flatMap((file) => {
+            const content = byPath.get(file.relativePath);
+            return content === undefined
+              ? []
+              : [
+                  {
+                    relativePath: file.relativePath,
+                    bytes: new Uint8Array(content),
+                  },
+                ];
+          });
+        });
+
+        const save = Effect.fnUntraced(function* (
+          conversation: Omit<ImportedConversation, "deliveredAt">,
+          bytes: ReadonlyArray<ImportedConversationFile>,
+          turns: ReadonlyArray<BackfillTurnInput>,
+        ) {
+          const outcome = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                // One import per session and per native key at a time: the session's row is the lock.
+                yield* tx
+                  .select({ id: agentSessions.id })
+                  .from(agentSessions)
+                  .where(eq(agentSessions.id, conversation.sessionId))
+                  .for("update");
+                const [held] = yield* tx
+                  .select({ nativeId: sessionImportedConversations.nativeId })
+                  .from(sessionImportedConversations)
+                  .where(eq(sessionImportedConversations.sessionId, conversation.sessionId));
+                if (held !== undefined) return { _tag: "SessionTaken" } as const;
+                const [inserted] = yield* tx
+                  .insert(sessionImportedConversations)
+                  .values({
+                    sessionId: conversation.sessionId,
+                    projectId: conversation.projectId,
+                    ownerUserId: conversation.ownerUserId,
+                    harness: conversation.harness,
+                    nativeId: conversation.nativeId,
+                    sourceCheckout: conversation.source.checkout,
+                    sourceHome: conversation.source.home,
+                    files: conversation.files,
+                    byteLength: conversation.byteLength,
+                    permissionMode: conversation.permissionMode,
+                  })
+                  .onConflictDoNothing({
+                    target: [
+                      sessionImportedConversations.ownerUserId,
+                      sessionImportedConversations.projectId,
+                      sessionImportedConversations.harness,
+                      sessionImportedConversations.nativeId,
+                    ],
+                  })
+                  .returning({ sessionId: sessionImportedConversations.sessionId });
+                if (inserted === undefined) {
+                  const [earlier] = yield* tx
+                    .select({ sessionId: sessionImportedConversations.sessionId })
+                    .from(sessionImportedConversations)
+                    .where(
+                      and(
+                        eq(sessionImportedConversations.ownerUserId, conversation.ownerUserId),
+                        eq(sessionImportedConversations.projectId, conversation.projectId),
+                        eq(sessionImportedConversations.harness, conversation.harness),
+                        eq(sessionImportedConversations.nativeId, conversation.nativeId),
+                      ),
+                    );
+                  if (earlier === undefined)
+                    return yield* Effect.die(new Error("imported conversation vanished"));
+                  return {
+                    _tag: "AlreadyImported",
+                    sessionId: earlier.sessionId,
+                  } as const;
+                }
+                for (const file of bytes)
+                  yield* tx.insert(sessionImportedConversationFiles).values({
+                    sessionId: conversation.sessionId,
+                    relativePath: file.relativePath,
+                    content: Buffer.from(
+                      file.bytes.buffer,
+                      file.bytes.byteOffset,
+                      file.bytes.byteLength,
+                    ),
+                  });
+                const landed = yield* landHistoryTurns(
+                  tx,
+                  conversation.sessionId,
+                  { imported: true },
+                  turns,
+                );
+                return { _tag: "Saved", turns: landed } as const;
+              }),
+            )
+            .pipe(Effect.orDie);
+          if (outcome._tag === "Saved" && outcome.turns > 0)
+            yield* notifyAgentConversation(db, pg, conversation.sessionId);
+          return outcome;
+        });
+
+        const markDelivered = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const now = yield* DateTime.nowAsDate;
+          const rows = yield* db
+            .update(sessionImportedConversations)
+            .set({ deliveredAt: now })
+            .where(
+              and(
+                eq(sessionImportedConversations.sessionId, sessionId),
+                isNull(sessionImportedConversations.deliveredAt),
+              ),
+            )
+            .returning({ sessionId: sessionImportedConversations.sessionId })
+            .pipe(Effect.orDie);
+          return rows.length === 1;
+        });
+
+        return ImportedConversationsRepo.of({
+          sessionOf,
+          bySession,
+          undeliveredAmong,
+          files,
+          save,
+          markDelivered,
+        });
+      }),
+    );
+}
 
 type Row = typeof sessionImportedConversations.$inferSelect;
 
@@ -122,200 +318,3 @@ export const deleteImportedConversationsOf = Effect.fnUntraced(function* (
       ),
     );
 });
-
-export const ImportedConversationsRepoLive: Layer.Layer<
-  ImportedConversationsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ImportedConversationsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    const sessionOf = Effect.fnUntraced(function* (input: {
-      readonly ownerUserId: string;
-      readonly projectId: ProjectId;
-      readonly harness: ImportedHarness;
-      readonly nativeId: string;
-    }) {
-      const [row] = yield* db
-        .select({ sessionId: sessionImportedConversations.sessionId })
-        .from(sessionImportedConversations)
-        .where(
-          and(
-            eq(sessionImportedConversations.ownerUserId, input.ownerUserId),
-            eq(sessionImportedConversations.projectId, input.projectId),
-            eq(sessionImportedConversations.harness, input.harness),
-            eq(sessionImportedConversations.nativeId, input.nativeId),
-          ),
-        )
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.sessionId ?? null;
-    });
-
-    const bySession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(sessionImportedConversations)
-        .where(eq(sessionImportedConversations.sessionId, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toConversation(row);
-    });
-
-    const undeliveredAmong = Effect.fnUntraced(function* (sessionIds: ReadonlyArray<SessionId>) {
-      if (sessionIds.length === 0) return new Set<SessionId>();
-      // By the primary key: one row per session, whatever the list holds.
-      const rows = yield* db
-        .select({ sessionId: sessionImportedConversations.sessionId })
-        .from(sessionImportedConversations)
-        .where(
-          and(
-            inArray(sessionImportedConversations.sessionId, [...sessionIds]),
-            isNull(sessionImportedConversations.deliveredAt),
-          ),
-        )
-        .pipe(Effect.orDie);
-      return new Set(rows.map((row) => row.sessionId));
-    });
-
-    const files = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const conversation = yield* bySession(sessionId);
-      if (conversation === null) return [];
-      const rows = yield* db
-        .select({
-          relativePath: sessionImportedConversationFiles.relativePath,
-          content: sessionImportedConversationFiles.content,
-        })
-        .from(sessionImportedConversationFiles)
-        .where(eq(sessionImportedConversationFiles.sessionId, sessionId))
-        .orderBy(asc(sessionImportedConversationFiles.relativePath))
-        .pipe(Effect.orDie);
-      const byPath = new Map(rows.map((row) => [row.relativePath, row.content]));
-      return conversation.files.flatMap((file) => {
-        const content = byPath.get(file.relativePath);
-        return content === undefined
-          ? []
-          : [
-              {
-                relativePath: file.relativePath,
-                bytes: new Uint8Array(content),
-              },
-            ];
-      });
-    });
-
-    const save = Effect.fnUntraced(function* (
-      conversation: Omit<ImportedConversation, "deliveredAt">,
-      bytes: ReadonlyArray<ImportedConversationFile>,
-      turns: ReadonlyArray<BackfillTurnInput>,
-    ) {
-      const outcome = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            // One import per session and per native key at a time: the session's row is the lock.
-            yield* tx
-              .select({ id: agentSessions.id })
-              .from(agentSessions)
-              .where(eq(agentSessions.id, conversation.sessionId))
-              .for("update");
-            const [held] = yield* tx
-              .select({ nativeId: sessionImportedConversations.nativeId })
-              .from(sessionImportedConversations)
-              .where(eq(sessionImportedConversations.sessionId, conversation.sessionId));
-            if (held !== undefined) return { _tag: "SessionTaken" } as const;
-            const [inserted] = yield* tx
-              .insert(sessionImportedConversations)
-              .values({
-                sessionId: conversation.sessionId,
-                projectId: conversation.projectId,
-                ownerUserId: conversation.ownerUserId,
-                harness: conversation.harness,
-                nativeId: conversation.nativeId,
-                sourceCheckout: conversation.source.checkout,
-                sourceHome: conversation.source.home,
-                files: conversation.files,
-                byteLength: conversation.byteLength,
-                permissionMode: conversation.permissionMode,
-              })
-              .onConflictDoNothing({
-                target: [
-                  sessionImportedConversations.ownerUserId,
-                  sessionImportedConversations.projectId,
-                  sessionImportedConversations.harness,
-                  sessionImportedConversations.nativeId,
-                ],
-              })
-              .returning({ sessionId: sessionImportedConversations.sessionId });
-            if (inserted === undefined) {
-              const [earlier] = yield* tx
-                .select({ sessionId: sessionImportedConversations.sessionId })
-                .from(sessionImportedConversations)
-                .where(
-                  and(
-                    eq(sessionImportedConversations.ownerUserId, conversation.ownerUserId),
-                    eq(sessionImportedConversations.projectId, conversation.projectId),
-                    eq(sessionImportedConversations.harness, conversation.harness),
-                    eq(sessionImportedConversations.nativeId, conversation.nativeId),
-                  ),
-                );
-              if (earlier === undefined)
-                return yield* Effect.die(new Error("imported conversation vanished"));
-              return {
-                _tag: "AlreadyImported",
-                sessionId: earlier.sessionId,
-              } as const;
-            }
-            for (const file of bytes)
-              yield* tx.insert(sessionImportedConversationFiles).values({
-                sessionId: conversation.sessionId,
-                relativePath: file.relativePath,
-                content: Buffer.from(
-                  file.bytes.buffer,
-                  file.bytes.byteOffset,
-                  file.bytes.byteLength,
-                ),
-              });
-            const landed = yield* landHistoryTurns(
-              tx,
-              conversation.sessionId,
-              { imported: true },
-              turns,
-            );
-            return { _tag: "Saved", turns: landed } as const;
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (outcome._tag === "Saved" && outcome.turns > 0)
-        yield* notifyAgentConversation(db, pg, conversation.sessionId);
-      return outcome;
-    });
-
-    const markDelivered = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const now = yield* DateTime.nowAsDate;
-      const rows = yield* db
-        .update(sessionImportedConversations)
-        .set({ deliveredAt: now })
-        .where(
-          and(
-            eq(sessionImportedConversations.sessionId, sessionId),
-            isNull(sessionImportedConversations.deliveredAt),
-          ),
-        )
-        .returning({ sessionId: sessionImportedConversations.sessionId })
-        .pipe(Effect.orDie);
-      return rows.length === 1;
-    });
-
-    return ImportedConversationsRepo.of({
-      sessionOf,
-      bySession,
-      undeliveredAmong,
-      files,
-      save,
-      markDelivered,
-    });
-  }),
-);

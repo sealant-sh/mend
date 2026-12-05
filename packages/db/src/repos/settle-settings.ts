@@ -6,14 +6,6 @@ import * as Context from "effect/Context";
 import { MendDB } from "../client.ts";
 import { userSettleSettings } from "../schema/workbench.ts";
 
-export class SettleSettingsRepo extends Context.Service<
-  SettleSettingsRepo,
-  {
-    readonly forUser: (userId: string) => Effect.Effect<SettleSettings>;
-    readonly set: (userId: string, settings: SettleSettings) => Effect.Effect<SettleSettings>;
-  }
->()("@mend/db/SettleSettingsRepo") {}
-
 const make: Effect.Effect<SettleSettingsRepo["Service"], never, MendDB> = Effect.gen(function* () {
   const db = yield* MendDB;
   const selected = { stopSessionOnSettle: userSettleSettings.stopSessionOnSettle };
@@ -43,7 +35,15 @@ const make: Effect.Effect<SettleSettingsRepo["Service"], never, MendDB> = Effect
   };
 });
 
-export const SettleSettingsRepoLive: Layer.Layer<SettleSettingsRepo, never, MendDB> = Layer.effect(
+export class SettleSettingsRepo extends Context.Service<
   SettleSettingsRepo,
-  make,
-);
+  {
+    readonly forUser: (userId: string) => Effect.Effect<SettleSettings>;
+    readonly set: (userId: string, settings: SettleSettings) => Effect.Effect<SettleSettings>;
+  }
+>()("@mend/db/SettleSettingsRepo") {
+  static readonly layer: Layer.Layer<SettleSettingsRepo, never, MendDB> = Layer.effect(
+    SettleSettingsRepo,
+    make,
+  );
+}

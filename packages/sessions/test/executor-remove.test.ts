@@ -7,18 +7,17 @@ import { PgClient } from "@effect/sql-pg";
 import { ExecutorIdentity } from "@mend/auth";
 import {
   ExecutorInstancesRepo,
-  ExecutorInstancesRepoLive,
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   ExecutorReposLayer,
-  MendDBLive,
   migrations,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { CallerServices, SealantPlatformError, type ScopeInstance } from "@mend/sealant";
-import { MendKeysConfig, SecretCipher, SecretCipherLive, StoreConfig } from "@mend/store";
+import { MendKeysConfig, SecretCipher, StoreConfig } from "@mend/store";
 import { ConfigProvider, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -39,13 +38,13 @@ const backupDirectory = join(
   createHash("sha256").update(scopeKey).digest("hex"),
 );
 const admin = PgClient.layer({ url: Redacted.make(pg.adminUrl) });
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.href), maxConnections: 6 })),
 );
-const repos = Layer.mergeAll(ExecutorInstancesRepoLive, ExecutorReposLayer).pipe(
+const repos = Layer.mergeAll(ExecutorInstancesRepo.layer, ExecutorReposLayer).pipe(
   Layer.provideMerge(databaseLayer),
 );
-const cipher = SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(join(root, "keys"))));
+const cipher = SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(join(root, "keys"))));
 const observed = (id: string): ScopeInstance => ({
   id,
   key: "executor",

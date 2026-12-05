@@ -34,6 +34,7 @@ import {
   CaptureUploadAuthorityRepo,
 } from "@mend/db";
 import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   proofBlobPrefix,
   type ChangeStanding,
@@ -64,7 +65,7 @@ import {
 } from "@mend/domain/workbench";
 import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
 import { BlobStore, StoreRepositories, StoreWorktrees } from "@mend/store";
-import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
+import { Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { changeStandingOf } from "./landing-state.ts";
@@ -168,7 +169,7 @@ const sumOrNull = (values: ReadonlyArray<number | null>) =>
     : values.reduce<number>((total, value) => total + (value ?? 0), 0);
 
 /** This removal's mark went to another removal while it deleted: it stops where it is. */
-class MarkLost extends Data.TaggedError("MarkLost") {}
+class MarkLost extends Schema.TaggedError<MarkLost>()("MarkLost", {}) {}
 
 const activityOf = (
   session: Session,
@@ -284,7 +285,7 @@ export const RemovalLive: Layer.Layer<
     const blobs = yield* BlobStore;
     const removeProof = removeProofIn(changes, blobs);
     // What reading a change's standing asks for: landings, the worktree's files, origin.
-    const standingServices = yield* Effect.context<StandingServices>();
+    const standingServices = yield* capturedServices<StandingServices>();
 
     const personOf = Effect.fnUntraced(function* (userId: string | null) {
       if (userId === null) return null;

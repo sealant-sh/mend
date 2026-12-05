@@ -139,7 +139,221 @@ export class ProjectEnvironmentRepo extends Context.Service<
       ProjectEnvironmentWriteError
     >;
   }
->()("@mend/db/ProjectEnvironmentRepo") {}
+>()("@mend/db/ProjectEnvironmentRepo") {
+  static readonly layer: Layer.Layer<ProjectEnvironmentRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ProjectEnvironmentRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sqlClient = yield* PgClient.PgClient;
+
+        const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
+          // One statement — a LEFT JOIN sees the aggregate revision and its rows at the same MVCC
+          // instant, so a concurrent mutation lands wholly before or wholly after this read.
+          const rows = yield* db
+            .select({
+              environmentRevision: projects.environmentRevision,
+              variable: projectEnvironmentVariables,
+            })
+            .from(projects)
+            .leftJoin(
+              projectEnvironmentVariables,
+              eq(projectEnvironmentVariables.projectId, projects.id),
+            )
+            .where(and(projectListed, eq(projects.id, projectId)))
+            .orderBy(asc(projectEnvironmentVariables.name))
+            .pipe(Effect.orDie);
+          const first = rows[0];
+          if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
+          const variables = yield* Effect.forEach(
+            rows.flatMap((row) => (row.variable === null ? [] : [row.variable])),
+            toVariable,
+          );
+          return new ProjectEnvironmentSnapshot({ revision: first.environmentRevision, variables });
+        });
+
+        const create = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          input: ProjectEnvironmentVariableInput,
+        ) {
+          yield* validateInput(input);
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                if (existing.some((row) => row.name === input.name)) {
+                  return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
+                }
+                yield* checkLimits([...existing, input]);
+                const [created] = yield* tx
+                  .insert(projectEnvironmentVariables)
+                  .values({
+                    id: ProjectEnvironmentVariableId.make(crypto.randomUUID()),
+                    projectId,
+                    name: input.name,
+                    value: input.value,
+                  })
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (created === undefined)
+                  return yield* Effect.die(new Error("env insert returned no row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { variable: new ProjectEnvironmentVariable(created), revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const update = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          variableId: ProjectEnvironmentVariableId,
+          input: ProjectEnvironmentVariableInput & { readonly expectedRevision: number },
+        ) {
+          yield* validateInput(input);
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                const current = existing.find((row) => row.id === variableId);
+                if (current === undefined) {
+                  return yield* new ProjectEnvironmentVariableNotFoundError({ variableId });
+                }
+                if (current.revision !== input.expectedRevision) {
+                  return yield* new ProjectEnvironmentStaleWriteError({
+                    variableId,
+                    currentRevision: current.revision,
+                  });
+                }
+                // Rename is an atomic update of the same ID — uniqueness re-checked against the
+                // aggregate minus this row. Case-only rename passes (names are case-sensitive).
+                if (existing.some((row) => row.id !== variableId && row.name === input.name)) {
+                  return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
+                }
+                yield* checkLimits([...existing.filter((row) => row.id !== variableId), input]);
+                const [updated] = yield* tx
+                  .update(projectEnvironmentVariables)
+                  .set({
+                    name: input.name,
+                    value: input.value,
+                    revision: current.revision + 1,
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(projectEnvironmentVariables.id, variableId))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (updated === undefined)
+                  return yield* Effect.die(new Error("env update lost the row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { variable: new ProjectEnvironmentVariable(updated), revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const remove = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          variableId: ProjectEnvironmentVariableId,
+          expectedRevision: number,
+        ) {
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const [current] = yield* tx
+                  .select()
+                  .from(projectEnvironmentVariables)
+                  .where(eq(projectEnvironmentVariables.id, variableId))
+                  .limit(1)
+                  .pipe(Effect.orDie);
+                if (current === undefined || current.projectId !== projectId) {
+                  return yield* new ProjectEnvironmentVariableNotFoundError({ variableId });
+                }
+                if (current.revision !== expectedRevision) {
+                  return yield* new ProjectEnvironmentStaleWriteError({
+                    variableId,
+                    currentRevision: current.revision,
+                  });
+                }
+                yield* tx
+                  .delete(projectEnvironmentVariables)
+                  .where(eq(projectEnvironmentVariables.id, variableId))
+                  .pipe(Effect.orDie);
+                const revision = yield* bumpAggregate(tx, projectId);
+                return { revision };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        const upsertByName = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          input: ProjectEnvironmentVariableInput,
+        ) {
+          yield* validateInput(input);
+          const result = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* lockProject(tx, projectId);
+                const existing = yield* readAggregate(tx, projectId);
+                const current = existing.find((row) => row.name === input.name);
+                yield* checkLimits([...existing.filter((row) => row.name !== input.name), input]);
+                if (current === undefined) {
+                  const [created] = yield* tx
+                    .insert(projectEnvironmentVariables)
+                    .values({
+                      id: ProjectEnvironmentVariableId.make(crypto.randomUUID()),
+                      projectId,
+                      name: input.name,
+                      value: input.value,
+                    })
+                    .returning()
+                    .pipe(Effect.orDie);
+                  if (created === undefined)
+                    return yield* Effect.die(new Error("env insert returned no row"));
+                  const revision = yield* bumpAggregate(tx, projectId);
+                  return {
+                    variable: new ProjectEnvironmentVariable(created),
+                    revision,
+                    action: "created" as const,
+                  };
+                }
+                const [updated] = yield* tx
+                  .update(projectEnvironmentVariables)
+                  .set({
+                    value: input.value,
+                    revision: current.revision + 1,
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(projectEnvironmentVariables.id, current.id))
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (updated === undefined)
+                  return yield* Effect.die(new Error("env update lost the row"));
+                const revision = yield* bumpAggregate(tx, projectId);
+                return {
+                  variable: new ProjectEnvironmentVariable(updated),
+                  revision,
+                  action: "updated" as const,
+                };
+              }),
+            )
+            .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+          yield* notifyEvent(sqlClient, { type: "project", projectId });
+          return result;
+        });
+
+        return { snapshot, create, update, remove, upsertByName };
+      }),
+    );
+}
 
 type VariableRow = typeof projectEnvironmentVariables.$inferSelect;
 
@@ -245,220 +459,3 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
       return yield* Effect.die(new Error("aggregate bump lost the project row"));
     return row.environmentRevision;
   });
-
-export const ProjectEnvironmentRepoLive: Layer.Layer<
-  ProjectEnvironmentRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ProjectEnvironmentRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sqlClient = yield* PgClient.PgClient;
-
-    const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
-      // One statement — a LEFT JOIN sees the aggregate revision and its rows at the same MVCC
-      // instant, so a concurrent mutation lands wholly before or wholly after this read.
-      const rows = yield* db
-        .select({
-          environmentRevision: projects.environmentRevision,
-          variable: projectEnvironmentVariables,
-        })
-        .from(projects)
-        .leftJoin(
-          projectEnvironmentVariables,
-          eq(projectEnvironmentVariables.projectId, projects.id),
-        )
-        .where(and(projectListed, eq(projects.id, projectId)))
-        .orderBy(asc(projectEnvironmentVariables.name))
-        .pipe(Effect.orDie);
-      const first = rows[0];
-      if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
-      const variables = yield* Effect.forEach(
-        rows.flatMap((row) => (row.variable === null ? [] : [row.variable])),
-        toVariable,
-      );
-      return new ProjectEnvironmentSnapshot({ revision: first.environmentRevision, variables });
-    });
-
-    const create = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      input: ProjectEnvironmentVariableInput,
-    ) {
-      yield* validateInput(input);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            if (existing.some((row) => row.name === input.name)) {
-              return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
-            }
-            yield* checkLimits([...existing, input]);
-            const [created] = yield* tx
-              .insert(projectEnvironmentVariables)
-              .values({
-                id: ProjectEnvironmentVariableId.make(crypto.randomUUID()),
-                projectId,
-                name: input.name,
-                value: input.value,
-              })
-              .returning()
-              .pipe(Effect.orDie);
-            if (created === undefined)
-              return yield* Effect.die(new Error("env insert returned no row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { variable: new ProjectEnvironmentVariable(created), revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const update = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      variableId: ProjectEnvironmentVariableId,
-      input: ProjectEnvironmentVariableInput & { readonly expectedRevision: number },
-    ) {
-      yield* validateInput(input);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            const current = existing.find((row) => row.id === variableId);
-            if (current === undefined) {
-              return yield* new ProjectEnvironmentVariableNotFoundError({ variableId });
-            }
-            if (current.revision !== input.expectedRevision) {
-              return yield* new ProjectEnvironmentStaleWriteError({
-                variableId,
-                currentRevision: current.revision,
-              });
-            }
-            // Rename is an atomic update of the same ID — uniqueness re-checked against the
-            // aggregate minus this row. Case-only rename passes (names are case-sensitive).
-            if (existing.some((row) => row.id !== variableId && row.name === input.name)) {
-              return yield* new ProjectEnvironmentDuplicateNameError({ name: input.name });
-            }
-            yield* checkLimits([...existing.filter((row) => row.id !== variableId), input]);
-            const [updated] = yield* tx
-              .update(projectEnvironmentVariables)
-              .set({
-                name: input.name,
-                value: input.value,
-                revision: current.revision + 1,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(projectEnvironmentVariables.id, variableId))
-              .returning()
-              .pipe(Effect.orDie);
-            if (updated === undefined)
-              return yield* Effect.die(new Error("env update lost the row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { variable: new ProjectEnvironmentVariable(updated), revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      variableId: ProjectEnvironmentVariableId,
-      expectedRevision: number,
-    ) {
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const [current] = yield* tx
-              .select()
-              .from(projectEnvironmentVariables)
-              .where(eq(projectEnvironmentVariables.id, variableId))
-              .limit(1)
-              .pipe(Effect.orDie);
-            if (current === undefined || current.projectId !== projectId) {
-              return yield* new ProjectEnvironmentVariableNotFoundError({ variableId });
-            }
-            if (current.revision !== expectedRevision) {
-              return yield* new ProjectEnvironmentStaleWriteError({
-                variableId,
-                currentRevision: current.revision,
-              });
-            }
-            yield* tx
-              .delete(projectEnvironmentVariables)
-              .where(eq(projectEnvironmentVariables.id, variableId))
-              .pipe(Effect.orDie);
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const upsertByName = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      input: ProjectEnvironmentVariableInput,
-    ) {
-      yield* validateInput(input);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            const current = existing.find((row) => row.name === input.name);
-            yield* checkLimits([...existing.filter((row) => row.name !== input.name), input]);
-            if (current === undefined) {
-              const [created] = yield* tx
-                .insert(projectEnvironmentVariables)
-                .values({
-                  id: ProjectEnvironmentVariableId.make(crypto.randomUUID()),
-                  projectId,
-                  name: input.name,
-                  value: input.value,
-                })
-                .returning()
-                .pipe(Effect.orDie);
-              if (created === undefined)
-                return yield* Effect.die(new Error("env insert returned no row"));
-              const revision = yield* bumpAggregate(tx, projectId);
-              return {
-                variable: new ProjectEnvironmentVariable(created),
-                revision,
-                action: "created" as const,
-              };
-            }
-            const [updated] = yield* tx
-              .update(projectEnvironmentVariables)
-              .set({
-                value: input.value,
-                revision: current.revision + 1,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(projectEnvironmentVariables.id, current.id))
-              .returning()
-              .pipe(Effect.orDie);
-            if (updated === undefined)
-              return yield* Effect.die(new Error("env update lost the row"));
-            const revision = yield* bumpAggregate(tx, projectId);
-            return {
-              variable: new ProjectEnvironmentVariable(updated),
-              revision,
-              action: "updated" as const,
-            };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    return { snapshot, create, update, remove, upsertByName };
-  }),
-);

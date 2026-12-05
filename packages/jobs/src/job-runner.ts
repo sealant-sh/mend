@@ -90,296 +90,298 @@ export class JobRunner extends Context.Service<
 >()("@mend/jobs/JobRunner") {
   /** Compatibility entrypoint for existing composition roots. */
   static get pgBossLayer(): Layer.Layer<JobRunner, Config.ConfigError> {
-    return JobRunnerLive;
+    return JobRunner.layer;
   }
 
   /** Compatibility entrypoint for the existing inline test engine. */
   static get testLayer(): Layer.Layer<JobRunner> {
-    return JobRunnerTest;
+    return JobRunner.layerTest;
   }
-}
 
-/** PostgreSQL jobs with transaction-scoped exclusion of concurrent live keys. */
-export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.effect(
-  JobRunner,
-  Effect.gen(function* () {
-    const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
-      Config.orElse(() =>
-        Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
-      ),
-    );
+  /** PostgreSQL jobs with transaction-scoped exclusion of concurrent live keys. */
+  static readonly layer: Layer.Layer<JobRunner, Config.ConfigError> = Layer.effect(
+    JobRunner,
+    Effect.gen(function* () {
+      const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
+        Config.orElse(() =>
+          Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
+        ),
+      );
 
-    const poolMax = yield* Config.Int("MEND_JOBS_POOL_MAX").pipe(Config.withDefault(3));
+      const poolMax = yield* Config.Int("MEND_JOBS_POOL_MAX").pipe(Config.withDefault(3));
 
-    // pg-boss and the enqueue pool report through listeners: what those log runs with this
-    // layer's logger and tracer, and ends with its scope.
-    const runFork = yield* FiberSet.makeRuntime();
+      // pg-boss and the enqueue pool report through listeners: what those log runs with this
+      // layer's logger and tracer, and ends with its scope.
+      const runFork = yield* FiberSet.makeRuntime();
 
-    const boss = yield* Effect.acquireRelease(
-      Effect.promise(async () => {
-        const instance = new PgBoss({
-          connectionString: Redacted.value(databaseUrl),
-          application_name: "mend-jobs",
-          max: poolMax,
-        });
-        // pg-boss reports a failed poll or maintenance run as an `error` event and retries on
-        // its own. Node treats an `error` event with no listener as fatal, so without this a
-        // refused connection ("remaining connection slots are reserved") exits the API.
-        instance.on("error", (error) => {
-          runFork(
-            Effect.logError("jobs: pg-boss error").pipe(
-              Effect.annotateLogs({ error: error.message }),
-            ),
-          );
-        });
-        instance.on("warning", (warning) => {
-          runFork(
-            Effect.logWarning("jobs: pg-boss warning").pipe(
-              Effect.annotateLogs({ warning: warning.message }),
-            ),
-          );
-        });
-        await instance.start();
-        return instance;
-      }),
-      (instance) => Effect.promise(() => instance.stop({ close: true })),
-    );
-
-    const enqueuePoolMax = yield* Config.schema(
-      Schema.Int.check(Schema.isGreaterThan(0)),
-      "MEND_JOBS_ENQUEUE_POOL_MAX",
-    ).pipe(Config.withDefault(1));
-    // These connections only hold short enqueue transactions. Worker polling stays in pg-boss's
-    // own pool, so its queue metadata lookup cannot wait on a connection held by this transaction.
-    const enqueuePool = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const pool = new Pool({
-          connectionString: Redacted.value(databaseUrl),
-          application_name: "mend-jobs-enqueue",
-          max: enqueuePoolMax,
-          connectionTimeoutMillis: 5000,
-          statement_timeout: 5000,
-          lock_timeout: 5000,
-          query_timeout: 5000,
-          idle_in_transaction_session_timeout: 5000,
-        });
-        pool.on("error", (error) => {
-          runFork(
-            Effect.logError("jobs: enqueue pool error").pipe(
-              Effect.annotateLogs({ error: error.message }),
-            ),
-          );
-        });
-        return pool;
-      }),
-      (pool) => Effect.promise(() => pool.end()),
-    );
-
-    // pg-boss v10+ requires queues to exist before send/work.
-    const knownQueues = new Map<string, Promise<void>>();
-    const ensureQueue = (name: string) =>
-      Effect.tryPromise({
-        try: () => {
-          const known = knownQueues.get(name);
-          if (known !== undefined) return known;
-          const ready = (async () => {
-            await boss.createQueue(name);
-            // Prime pg-boss's metadata cache before taking a transaction connection. Only the
-            // lookup and insert below belong in that bounded critical section.
-            await boss.findJobs(name, { id: "00000000-0000-0000-0000-000000000000" });
-          })().catch((cause: unknown) => {
-            knownQueues.delete(name);
-            throw cause;
+      const boss = yield* Effect.acquireRelease(
+        Effect.promise(async () => {
+          const instance = new PgBoss({
+            connectionString: Redacted.value(databaseUrl),
+            application_name: "mend-jobs",
+            max: poolMax,
           });
-          knownQueues.set(name, ready);
-          return ready;
-        },
-        catch: (cause) => new JobEnqueueError({ job: name, cause }),
-      });
+          // pg-boss reports a failed poll or maintenance run as an `error` event and retries on
+          // its own. Node treats an `error` event with no listener as fatal, so without this a
+          // refused connection ("remaining connection slots are reserved") exits the API.
+          instance.on("error", (error) => {
+            runFork(
+              Effect.logError("jobs: pg-boss error").pipe(
+                Effect.annotateLogs({ error: error.message }),
+              ),
+            );
+          });
+          instance.on("warning", (warning) => {
+            runFork(
+              Effect.logWarning("jobs: pg-boss warning").pipe(
+                Effect.annotateLogs({ warning: warning.message }),
+              ),
+            );
+          });
+          await instance.start();
+          return instance;
+        }),
+        (instance) => Effect.promise(() => instance.stop({ close: true })),
+      );
 
-    const send = (job: JobSpec, db?: Db) =>
-      boss.send(job.name, job.payload, {
-        ...(db === undefined ? {} : { db }),
-        ...(job.idempotencyKey === undefined ? {} : { singletonKey: job.idempotencyKey }),
-        ...(job.startAfterSeconds === undefined ? {} : { startAfter: job.startAfterSeconds }),
-        ...(job.retryDelaySeconds === undefined ? {} : { retryDelay: job.retryDelaySeconds }),
-        retryLimit: job.retryLimit ?? 3,
-        retryBackoff: true,
-      });
+      const enqueuePoolMax = yield* Config.schema(
+        Schema.Int.check(Schema.isGreaterThan(0)),
+        "MEND_JOBS_ENQUEUE_POOL_MAX",
+      ).pipe(Config.withDefault(1));
+      // These connections only hold short enqueue transactions. Worker polling stays in pg-boss's
+      // own pool, so its queue metadata lookup cannot wait on a connection held by this transaction.
+      const enqueuePool = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const pool = new Pool({
+            connectionString: Redacted.value(databaseUrl),
+            application_name: "mend-jobs-enqueue",
+            max: enqueuePoolMax,
+            connectionTimeoutMillis: 5000,
+            statement_timeout: 5000,
+            lock_timeout: 5000,
+            query_timeout: 5000,
+            idle_in_transaction_session_timeout: 5000,
+          });
+          pool.on("error", (error) => {
+            runFork(
+              Effect.logError("jobs: enqueue pool error").pipe(
+                Effect.annotateLogs({ error: error.message }),
+              ),
+            );
+          });
+          return pool;
+        }),
+        (pool) => Effect.promise(() => pool.end()),
+      );
 
-    const enqueueKeyed = async (job: JobSpec, key: string) => {
-      const client = await enqueuePool.connect();
-      // pg accepts query_timeout per query, although @types/pg only declares it on ClientConfig.
-      // A URL can override the client defaults, so every query and the server transaction get bounds.
-      const query = (text: string, values?: unknown[]) => {
-        const config = { text, values, query_timeout: 5000 };
-        return client.query<Record<string, unknown>>(config);
-      };
-      let discard = false;
-      try {
-        // A lock waiter must observe its predecessor's committed insert on the next statement.
-        await query("BEGIN ISOLATION LEVEL READ COMMITTED");
-        await query("SET LOCAL statement_timeout = '5s'");
-        await query("SET LOCAL lock_timeout = '5s'");
-        await query("SET LOCAL idle_in_transaction_session_timeout = '5s'");
-        // JSON frames arbitrary names/keys without separator collisions. Hash collisions only
-        // serialize unrelated keys; they cannot admit duplicate live jobs.
-        await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-          JSON.stringify(["mend-live-job-v1", "pgboss", job.name, key]),
-        ]);
-        const db: Db = {
-          executeSql: query,
+      // pg-boss v10+ requires queues to exist before send/work.
+      const knownQueues = new Map<string, Promise<void>>();
+      const ensureQueue = (name: string) =>
+        Effect.tryPromise({
+          try: () => {
+            const known = knownQueues.get(name);
+            if (known !== undefined) return known;
+            const ready = (async () => {
+              await boss.createQueue(name);
+              // Prime pg-boss's metadata cache before taking a transaction connection. Only the
+              // lookup and insert below belong in that bounded critical section.
+              await boss.findJobs(name, { id: "00000000-0000-0000-0000-000000000000" });
+            })().catch((cause: unknown) => {
+              knownQueues.delete(name);
+              throw cause;
+            });
+            knownQueues.set(name, ready);
+            return ready;
+          },
+          catch: (cause) => new JobEnqueueError({ job: name, cause }),
+        });
+
+      const send = (job: JobSpec, db?: Db) =>
+        boss.send(job.name, job.payload, {
+          ...(db === undefined ? {} : { db }),
+          ...(job.idempotencyKey === undefined ? {} : { singletonKey: job.idempotencyKey }),
+          ...(job.startAfterSeconds === undefined ? {} : { startAfter: job.startAfterSeconds }),
+          ...(job.retryDelaySeconds === undefined ? {} : { retryDelay: job.retryDelaySeconds }),
+          retryLimit: job.retryLimit ?? 3,
+          retryBackoff: true,
+        });
+
+      const enqueueKeyed = async (job: JobSpec, key: string) => {
+        const client = await enqueuePool.connect();
+        // pg accepts query_timeout per query, although @types/pg only declares it on ClientConfig.
+        // A URL can override the client defaults, so every query and the server transaction get bounds.
+        const query = (text: string, values?: unknown[]) => {
+          const config = { text, values, query_timeout: 5000 };
+          return client.query<Record<string, unknown>>(config);
         };
-        const live = (await boss.findJobs(job.name, { key, db })).filter((item) =>
-          LIVE_JOB_STATES.has(item.state),
-        );
-        const result: Enqueued =
-          live.length === 0
-            ? queuedOrDropped(await send(job, db))
-            : { _tag: "Absorbed", running: live.every((item) => item.state === "active") };
-        await query("COMMIT");
-        return result;
-      } catch (cause) {
-        discard = true;
+        let discard = false;
         try {
-          await query("ROLLBACK");
-        } catch (rollbackCause) {
-          throw new JobRollbackError({ cause, rollbackCause });
+          // A lock waiter must observe its predecessor's committed insert on the next statement.
+          await query("BEGIN ISOLATION LEVEL READ COMMITTED");
+          await query("SET LOCAL statement_timeout = '5s'");
+          await query("SET LOCAL lock_timeout = '5s'");
+          await query("SET LOCAL idle_in_transaction_session_timeout = '5s'");
+          // JSON frames arbitrary names/keys without separator collisions. Hash collisions only
+          // serialize unrelated keys; they cannot admit duplicate live jobs.
+          await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+            JSON.stringify(["mend-live-job-v1", "pgboss", job.name, key]),
+          ]);
+          const db: Db = {
+            executeSql: query,
+          };
+          const live = (await boss.findJobs(job.name, { key, db })).filter((item) =>
+            LIVE_JOB_STATES.has(item.state),
+          );
+          const result: Enqueued =
+            live.length === 0
+              ? queuedOrDropped(await send(job, db))
+              : { _tag: "Absorbed", running: live.every((item) => item.state === "active") };
+          await query("COMMIT");
+          return result;
+        } catch (cause) {
+          discard = true;
+          try {
+            await query("ROLLBACK");
+          } catch (rollbackCause) {
+            throw new JobRollbackError({ cause, rollbackCause });
+          }
+          throw cause;
+        } finally {
+          client.release(discard);
         }
-        throw cause;
-      } finally {
-        client.release(discard);
-      }
-    };
-
-    // A PRODUCER span: it reads as `queue.publish — <queue>`, and its attempts join it.
-    const enqueue = Effect.fn("JobRunner.enqueue", { kind: "producer" })(function* (spec: JobSpec) {
-      // The job carries this span's context, so its attempts join the trace that queued it.
-      const job: JobSpec = {
-        ...spec,
-        payload: yield* withTraceEnvelope(spec.payload, spec.trace),
       };
-      yield* Effect.annotateCurrentSpan({
-        "messaging.system": "pg-boss",
-        "messaging.destination.name": job.name,
-      });
-      yield* ensureQueue(job.name);
-      const key = job.idempotencyKey;
-      const request = Effect.tryPromise({
-        try: () => (key === undefined ? send(job).then(queuedOrDropped) : enqueueKeyed(job, key)),
-        catch: (cause) => new JobEnqueueError({ job: job.name, cause }),
-      });
-      // Await the bounded transaction's commit/rollback and release before honoring interruption.
-      // Returning early from an uncancelled pg Promise could leave a lock or insert running.
-      // Capture failures inside the mask, then replay outside it so a pending abort is observed.
-      const result = yield* key === undefined
-        ? request
-        : Effect.uninterruptible(Effect.exit(request)).pipe(Effect.flatMap((exit) => exit));
-      if (result._tag === "Absorbed") {
-        yield* Effect.logDebug("jobs: enqueue dropped · the key's job is still live").pipe(
-          Effect.annotateLogs({ job: job.name, key, running: result.running }),
-        );
-      }
-      return result;
-    });
 
-    const work = Effect.fn("JobRunner.work")(function* (
-      name: string,
-      handler: (payload: unknown) => Effect.Effect<void>,
-      options?: WorkOptions,
-    ) {
-      yield* ensureQueue(name).pipe(Effect.orDie);
-      // pg-boss calls back outside any fiber: each attempt runs with this process's services (its
-      // tracer, logger and error reporter), under a span of its own (`processAttempt`).
-      const context = yield* Effect.context();
-      const run = Effect.runPromiseWith(context);
-      const localConcurrency = options?.localConcurrency ?? 1;
-      yield* Effect.promise(() =>
-        boss.work(name, { localConcurrency, includeMetadata: true }, async (jobs) => {
-          for (const job of jobs) {
-            // The handler's death must still fail the job into pg-boss
-            // retry — but never silently. Without these taps the reason
-            // lives only in the jobs table, and the server log shows a
-            // clean 200 for the enqueue and then nothing at all.
-            const attempt = {
-              queue: name,
-              id: job.id,
-              data: job.data,
-              retryCount: job.retryCount,
-              createdOn: job.createdOn,
-            };
-            await run(
-              processAttempt(attempt, (payload) =>
-                Effect.flatMap(Clock.currentTimeMillis, (started) => {
-                  const elapsed = Clock.currentTimeMillis.pipe(Effect.map((at) => at - started));
-                  return Effect.annotateLogs(Effect.logInfo("job started"), {
-                    job: name,
-                    jobId: job.id,
-                  }).pipe(
-                    Effect.andThen(handler(payload)),
-                    Effect.tap(() =>
-                      Effect.flatMap(elapsed, (durationMs) =>
-                        Effect.annotateLogs(Effect.logInfo("job completed"), {
-                          job: name,
-                          jobId: job.id,
-                          durationMs,
-                        }),
-                      ),
-                    ),
-                    Effect.tapDefect((cause) =>
-                      Effect.flatMap(elapsed, (durationMs) =>
-                        Effect.annotateLogs(
-                          Effect.logError(
-                            "job failed — pg-boss retries until the limit, then dead-letters",
-                          ),
-                          {
+      // A PRODUCER span: it reads as `queue.publish — <queue>`, and its attempts join it.
+      const enqueue = Effect.fn("JobRunner.enqueue", { kind: "producer" })(function* (
+        spec: JobSpec,
+      ) {
+        // The job carries this span's context, so its attempts join the trace that queued it.
+        const job: JobSpec = {
+          ...spec,
+          payload: yield* withTraceEnvelope(spec.payload, spec.trace),
+        };
+        yield* Effect.annotateCurrentSpan({
+          "messaging.system": "pg-boss",
+          "messaging.destination.name": job.name,
+        });
+        yield* ensureQueue(job.name);
+        const key = job.idempotencyKey;
+        const request = Effect.tryPromise({
+          try: () => (key === undefined ? send(job).then(queuedOrDropped) : enqueueKeyed(job, key)),
+          catch: (cause) => new JobEnqueueError({ job: job.name, cause }),
+        });
+        // Await the bounded transaction's commit/rollback and release before honoring interruption.
+        // Returning early from an uncancelled pg Promise could leave a lock or insert running.
+        // Capture failures inside the mask, then replay outside it so a pending abort is observed.
+        const result = yield* key === undefined
+          ? request
+          : Effect.uninterruptible(Effect.exit(request)).pipe(Effect.flatMap((exit) => exit));
+        if (result._tag === "Absorbed") {
+          yield* Effect.logDebug("jobs: enqueue dropped · the key's job is still live").pipe(
+            Effect.annotateLogs({ job: job.name, key, running: result.running }),
+          );
+        }
+        return result;
+      });
+
+      const work = Effect.fn("JobRunner.work")(function* (
+        name: string,
+        handler: (payload: unknown) => Effect.Effect<void>,
+        options?: WorkOptions,
+      ) {
+        yield* ensureQueue(name).pipe(Effect.orDie);
+        // pg-boss calls back outside any fiber: each attempt runs with this process's services (its
+        // tracer, logger and error reporter), under a span of its own (`processAttempt`).
+        const context = yield* Effect.context();
+        const run = Effect.runPromiseWith(context);
+        const localConcurrency = options?.localConcurrency ?? 1;
+        yield* Effect.promise(() =>
+          boss.work(name, { localConcurrency, includeMetadata: true }, async (jobs) => {
+            for (const job of jobs) {
+              // The handler's death must still fail the job into pg-boss
+              // retry — but never silently. Without these taps the reason
+              // lives only in the jobs table, and the server log shows a
+              // clean 200 for the enqueue and then nothing at all.
+              const attempt = {
+                queue: name,
+                id: job.id,
+                data: job.data,
+                retryCount: job.retryCount,
+                createdOn: job.createdOn,
+              };
+              await run(
+                processAttempt(attempt, (payload) =>
+                  Effect.flatMap(Clock.currentTimeMillis, (started) => {
+                    const elapsed = Clock.currentTimeMillis.pipe(Effect.map((at) => at - started));
+                    return Effect.annotateLogs(Effect.logInfo("job started"), {
+                      job: name,
+                      jobId: job.id,
+                    }).pipe(
+                      Effect.andThen(handler(payload)),
+                      Effect.tap(() =>
+                        Effect.flatMap(elapsed, (durationMs) =>
+                          Effect.annotateLogs(Effect.logInfo("job completed"), {
                             job: name,
                             jobId: job.id,
                             durationMs,
-                            cause: String(cause),
-                          },
+                          }),
                         ),
                       ),
-                    ),
-                  );
-                }),
-              ),
-            );
-          }
-        }),
-      );
-    });
+                      Effect.tapDefect((cause) =>
+                        Effect.flatMap(elapsed, (durationMs) =>
+                          Effect.annotateLogs(
+                            Effect.logError(
+                              "job failed — pg-boss retries until the limit, then dead-letters",
+                            ),
+                            {
+                              job: name,
+                              jobId: job.id,
+                              durationMs,
+                              cause: String(cause),
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              );
+            }
+          }),
+        );
+      });
+
+      return { enqueue, work };
+    }),
+  );
+
+  /**
+   * Existing inline test engine. A seen key remains consumed after its handler completes;
+   * PostgreSQL lifecycle guarantees are exercised through JobRunner.layer.
+   */
+  static readonly layerTest: Layer.Layer<JobRunner> = Layer.sync(JobRunner, () => {
+    const handlers = new Map<string, (payload: unknown) => Effect.Effect<void>>();
+    const seenKeys = new Set<string>();
+
+    const enqueue = (job: JobSpec): Effect.Effect<Enqueued, JobEnqueueError> =>
+      Effect.gen(function* () {
+        if (job.idempotencyKey !== undefined) {
+          if (seenKeys.has(job.idempotencyKey)) return queuedOrDropped(null);
+          seenKeys.add(job.idempotencyKey);
+        }
+        const handler = handlers.get(job.name);
+        const id = crypto.randomUUID();
+        if (handler !== undefined)
+          yield* processAttempt(
+            { queue: job.name, id, data: yield* withTraceEnvelope(job.payload, job.trace) },
+            handler,
+          );
+        return queuedOrDropped(id);
+      });
+
+    const work = (name: string, handler: (payload: unknown) => Effect.Effect<void>) =>
+      Effect.sync(() => void handlers.set(name, handler));
 
     return { enqueue, work };
-  }),
-);
-
-/**
- * Existing inline test engine. A seen key remains consumed after its handler completes;
- * PostgreSQL lifecycle guarantees are exercised through JobRunnerLive.
- */
-export const JobRunnerTest: Layer.Layer<JobRunner> = Layer.sync(JobRunner, () => {
-  const handlers = new Map<string, (payload: unknown) => Effect.Effect<void>>();
-  const seenKeys = new Set<string>();
-
-  const enqueue = (job: JobSpec): Effect.Effect<Enqueued, JobEnqueueError> =>
-    Effect.gen(function* () {
-      if (job.idempotencyKey !== undefined) {
-        if (seenKeys.has(job.idempotencyKey)) return queuedOrDropped(null);
-        seenKeys.add(job.idempotencyKey);
-      }
-      const handler = handlers.get(job.name);
-      const id = crypto.randomUUID();
-      if (handler !== undefined)
-        yield* processAttempt(
-          { queue: job.name, id, data: yield* withTraceEnvelope(job.payload, job.trace) },
-          handler,
-        );
-      return queuedOrDropped(id);
-    });
-
-  const work = (name: string, handler: (payload: unknown) => Effect.Effect<void>) =>
-    Effect.sync(() => void handlers.set(name, handler));
-
-  return { enqueue, work };
-});
+  });
+}

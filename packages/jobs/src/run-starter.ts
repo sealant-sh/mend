@@ -109,7 +109,19 @@ const asOperator = <A, E, R>(roles: InstanceRolesRepo["Service"], effect: Effect
     return yield* effect.pipe(asSealantUser(operator ?? null));
   });
 
-export const runStarterLayer = Layer.effect(
+export const runStarterLayer: Layer.Layer<
+  RunStarter,
+  never,
+  | ChangesRepo
+  | InstanceRolesRepo
+  | IssuesRepo
+  | JobRunner
+  | PgClient.PgClient
+  | RunsRepo
+  | SealantProcesses
+  | SealantRuns
+  | SealantWorkspaces
+> = Layer.effect(
   RunStarter,
   Effect.gen(function* () {
     const sealantWorkspaces = yield* SealantWorkspaces;

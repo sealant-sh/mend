@@ -37,45 +37,45 @@ export class SessionGitOpsRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<SessionGitOpRow>>;
   }
->()("@mend/db/SessionGitOpsRepo") {}
+>()("@mend/db/SessionGitOpsRepo") {
+  static readonly layer: Layer.Layer<SessionGitOpsRepo, never, MendDB> = Layer.effect(
+    SessionGitOpsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const SessionGitOpsRepoLive: Layer.Layer<SessionGitOpsRepo, never, MendDB> = Layer.effect(
-  SessionGitOpsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const record = Effect.fnUntraced(function* (op: NewSessionGitOp) {
+        const [row] = yield* db
+          .insert(sessionGitOps)
+          .values({ id: SessionGitOpId.make(crypto.randomUUID()), ...op })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("session git op insert returned no row"));
+        return row;
+      });
 
-    const record = Effect.fnUntraced(function* (op: NewSessionGitOp) {
-      const [row] = yield* db
-        .insert(sessionGitOps)
-        .values({ id: SessionGitOpId.make(crypto.randomUUID()), ...op })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("session git op insert returned no row"));
-      return row;
-    });
+      const finish = Effect.fnUntraced(function* (
+        id: SessionGitOpId,
+        exitCode: number | null,
+        refUpdates: ReadonlyArray<string> | null,
+      ) {
+        yield* db
+          .update(sessionGitOps)
+          .set({ exitCode, refUpdates, finishedAt: yield* DateTime.nowAsDate })
+          .where(eq(sessionGitOps.id, id))
+          .pipe(Effect.orDie);
+      });
 
-    const finish = Effect.fnUntraced(function* (
-      id: SessionGitOpId,
-      exitCode: number | null,
-      refUpdates: ReadonlyArray<string> | null,
-    ) {
-      yield* db
-        .update(sessionGitOps)
-        .set({ exitCode, refUpdates, finishedAt: yield* DateTime.nowAsDate })
-        .where(eq(sessionGitOps.id, id))
-        .pipe(Effect.orDie);
-    });
+      const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        return yield* db
+          .select()
+          .from(sessionGitOps)
+          .where(eq(sessionGitOps.sessionId, sessionId))
+          .orderBy(desc(sessionGitOps.startedAt))
+          .pipe(Effect.orDie);
+      });
 
-    const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      return yield* db
-        .select()
-        .from(sessionGitOps)
-        .where(eq(sessionGitOps.sessionId, sessionId))
-        .orderBy(desc(sessionGitOps.startedAt))
-        .pipe(Effect.orDie);
-    });
-
-    return { record, finish, listForSession };
-  }),
-);
+      return { record, finish, listForSession };
+    }),
+  );
+}

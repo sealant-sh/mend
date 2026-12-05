@@ -18,6 +18,7 @@ import {
   rowOf,
   sessionWithScreen,
   useXvnc,
+  world,
 } from "./screens-fixture.ts";
 import { dockerReady } from "./xvnc.ts";
 
@@ -297,6 +298,30 @@ describe.skipIf(postgres.skip || !dockerReady)("watching a screen, against Tiger
           expect(ended._tag).toBe("FellBehind");
           expect(ended._tag === "FellBehind" && ended.unsent).toBeGreaterThan(
             VIEWER_UNSENT_CEILING,
+          );
+        }),
+      ),
+    { timeout: 60_000 },
+  );
+
+  it.live(
+    "closes the watch's forward to the screen once the viewer leaves",
+    () =>
+      asProcess(
+        Effect.gen(function* () {
+          const { sessionId } = yield* sessionWithScreen;
+          answered(yield* (yield* Screens).look(agentOf(sessionId).call()));
+          const before = world.sockets.length;
+          const viewer = yield* watching(sessionId, false);
+          yield* viewer.hello;
+          const dialled = world.sockets.slice(before).map((each) => each.socket);
+          expect(dialled).toHaveLength(1);
+          yield* viewer.leave;
+          expect(yield* Fiber.join(viewer.relay)).toEqual({ _tag: "ViewerLeft" });
+          yield* eventually(
+            () => Effect.sync(() => dialled.every((socket) => socket.destroyed)),
+            "the watch's forward stayed open after the viewer left",
+            5_000,
           );
         }),
       ),

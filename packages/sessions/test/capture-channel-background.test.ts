@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo, CaptureSealsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
-import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
+import { BlobStore, BlobStoreError, captureKeys } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Deferred, Effect, Exit, FiberSet, Layer, Logger, LogLevel, Scope } from "effect";
 import * as Context from "effect/Context";
@@ -111,7 +111,7 @@ const channelWorld = (fault: ReadFault) => {
             )
           : store.get(key),
     })),
-  ).pipe(Layer.provide(BlobStoreFsLive(root)));
+  ).pipe(Layer.provide(BlobStore.layerFs(root)));
   const channel = CaptureChannelLive.pipe(
     Layer.provide(memory.layer),
     Layer.provide(faulty),
@@ -120,7 +120,7 @@ const channelWorld = (fault: ReadFault) => {
     Layer.provide(CaptureRemotesOff),
     Layer.provide(CaptureUploadPolicyDefault),
   );
-  return { channel, outside: Layer.merge(memory.layer, BlobStoreFsLive(root)) };
+  return { channel, outside: Layer.merge(memory.layer, BlobStore.layerFs(root)) };
 };
 
 /**

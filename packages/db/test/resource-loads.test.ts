@@ -6,13 +6,11 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  MendDBLive,
   migrations,
   ResourceLoadsRepo,
-  ResourceLoadsRepoLive,
   ResourcesRepo,
-  ResourcesRepoLive,
   type StoredResourceLoad,
+  MendDB,
 } from "../src/index.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -21,8 +19,10 @@ const name = `mend_loads_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${name}`;
 const pg = PgClient.layer({ url: Redacted.make(url.toString()) });
-const infra = MendDBLive.pipe(Layer.provideMerge(pg));
-const layer = Layer.merge(ResourceLoadsRepoLive, ResourcesRepoLive).pipe(Layer.provideMerge(infra));
+const infra = MendDB.layer.pipe(Layer.provideMerge(pg));
+const layer = Layer.merge(ResourceLoadsRepo.layer, ResourcesRepo.layer).pipe(
+  Layer.provideMerge(infra),
+);
 const admin = (query: string) =>
   Effect.runPromise(
     Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(query)).pipe(

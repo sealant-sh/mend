@@ -3,12 +3,11 @@ import {
   ConversationTurnsRepo,
   AgentConversationReposLayer,
   McpAppsRepo,
-  McpAppsRepoLive,
-  MendDBLive,
   migrations,
   SessionProcessesRepo,
   SessionProcessReposLayer,
   SessionReposLayer,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { SessionId, SessionProcessId } from "@mend/domain";
@@ -34,7 +33,7 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const repos = Layer.mergeAll(
-  McpAppsRepoLive,
+  McpAppsRepo.layer,
   AgentConversationReposLayer,
   SessionProcessReposLayer,
   SessionReposLayer,
@@ -48,7 +47,7 @@ const layer = Layer.mergeAll(
   McpAppRequestsLive.pipe(Layer.provide(hostLayer), Layer.provide(repos)),
 ).pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
+    MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
   ),
 );
 const run = <A, E>(

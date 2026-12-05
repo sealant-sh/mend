@@ -12,7 +12,7 @@ import {
   type SealantPlatformServices,
   SealantProcesses,
 } from "@mend/sealant";
-import { Cause, Clock, Data, Duration, Effect, Exit, Layer, Option, type Scope } from "effect";
+import { Cause, Clock, Duration, Effect, Exit, Layer, Option, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 /**
@@ -109,9 +109,13 @@ export type ForwardReady = Extract<ForwardDialRecord, { readonly kind: "ready" }
 export type ForwardRefused = Extract<ForwardDialRecord, { readonly kind: "failed" }>;
 
 /** A dial that gave no forward. Its record is the only place the reason is kept. */
-export class ForwardDialFailure extends Data.TaggedError("ForwardDialFailure")<{
-  readonly record: ForwardRefused;
-}> {}
+const isForwardRefused = (value: unknown): value is ForwardRefused =>
+  typeof value === "object" && value !== null && "kind" in value && value.kind === "failed";
+
+export class ForwardDialFailure extends Schema.TaggedError<ForwardDialFailure>()(
+  "ForwardDialFailure",
+  { record: Schema.declare(isForwardRefused) },
+) {}
 
 /** Bytes of an open forward, owned by the scope it was opened in. */
 export interface ForwardConnection {

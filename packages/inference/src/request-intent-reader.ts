@@ -76,56 +76,56 @@ export class RequestIntentReader extends Context.Service<
   {
     readonly read: (input: RequestIntentInput) => Effect.Effect<RequestIntent, InferenceError>;
   }
->()("@mend/inference/RequestIntentReader") {}
+>()("@mend/inference/RequestIntentReader") {
+  static readonly layer: Layer.Layer<RequestIntentReader, Config.ConfigError, InferenceProvider> =
+    Layer.effect(
+      RequestIntentReader,
+      Effect.gen(function* () {
+        const provider = yield* InferenceProvider;
+        const claudeModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CLAUDE").pipe(
+          Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
+        );
+        const codexModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CODEX").pipe(
+          Config.orElse(() => Config.succeed(CODEX_MODEL)),
+        );
+        const outputSchema: Record<string, unknown> = {
+          ...Schema.toJsonSchemaDocument(Answer).schema,
+        };
 
-export const RequestIntentReaderLive: Layer.Layer<
-  RequestIntentReader,
-  Config.ConfigError,
-  InferenceProvider
-> = Layer.effect(
-  RequestIntentReader,
-  Effect.gen(function* () {
-    const provider = yield* InferenceProvider;
-    const claudeModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CLAUDE").pipe(
-      Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
-    );
-    const codexModel = yield* Config.String("MEND_INFERENCE_INTENT_MODEL_CODEX").pipe(
-      Config.orElse(() => Config.succeed(CODEX_MODEL)),
-    );
-    const outputSchema: Record<string, unknown> = {
-      ...Schema.toJsonSchemaDocument(Answer).schema,
-    };
-
-    const read = Effect.fn("RequestIntentReader.read")(function* (input: RequestIntentInput) {
-      const attempt = (arm: { readonly provider: "claude" | "codex"; readonly model: string }) =>
-        provider.respond({
-          context: "request-intent",
-          system: SYSTEM,
-          prompt: requestIntentPrompt(input),
-          outputSchema,
-          provider: arm.provider,
-          model: arm.model,
-          maxRounds: 1,
+        const read = Effect.fn("RequestIntentReader.read")(function* (input: RequestIntentInput) {
+          const attempt = (arm: {
+            readonly provider: "claude" | "codex";
+            readonly model: string;
+          }) =>
+            provider.respond({
+              context: "request-intent",
+              system: SYSTEM,
+              prompt: requestIntentPrompt(input),
+              outputSchema,
+              provider: arm.provider,
+              model: arm.model,
+              maxRounds: 1,
+            });
+          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
+            Effect.catch((error) =>
+              isUnusableAccountError(error)
+                ? attempt({ provider: "codex", model: codexModel })
+                : Effect.fail(error),
+            ),
+          );
+          const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
+            Effect.mapError(
+              (error) =>
+                new InferenceError({
+                  message: `the request's intent did not match its schema: ${error.message}`,
+                  cause: error,
+                }),
+            ),
+          );
+          return decoded.intent;
         });
-      const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-        Effect.catch((error) =>
-          isUnusableAccountError(error)
-            ? attempt({ provider: "codex", model: codexModel })
-            : Effect.fail(error),
-        ),
-      );
-      const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
-        Effect.mapError(
-          (error) =>
-            new InferenceError({
-              message: `the request's intent did not match its schema: ${error.message}`,
-              cause: error,
-            }),
-        ),
-      );
-      return decoded.intent;
-    });
 
-    return { read };
-  }),
-);
+        return { read };
+      }),
+    );
+}

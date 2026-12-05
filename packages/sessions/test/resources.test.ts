@@ -1,27 +1,25 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   ResourceArchivesRepo,
-  ResourceArchivesRepoLive,
-  ServicesRepoLive,
   SessionProcessesRepo,
   SessionProcessReposLayer,
   migrations,
   OrganizationReposLayer,
-  ProjectEnvironmentRepoLive,
-  ProjectSecretsRepoLive,
   ProjectsRepo,
   ProjectReposLayer,
   ResourcesRepo,
-  ResourcesRepoLive,
   ResourceLoadsRepo,
   SessionsRepo,
   SessionLifecycleRepo,
   SessionReposLayer,
   type StoredResourceInstance,
   type StoredResourceLoad,
-  UsersRepoLive,
-  WorktreesRepoLive,
+  MendDB,
+  ServicesRepo,
+  ProjectEnvironmentRepo,
+  ProjectSecretsRepo,
+  UsersRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -236,21 +234,21 @@ const scopes = Layer.succeed(ResourceScopes, {
     key === `mend:${PROJECT}` ? Effect.succeed(fakeScope) : Effect.die(`no scope ${key}`),
 });
 
-const dbLayer = MendDBLive.pipe(
+const dbLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
 const repos = Layer.mergeAll(
-  ResourcesRepoLive,
-  ResourceArchivesRepoLive,
-  ServicesRepoLive,
+  ResourcesRepo.layer,
+  ResourceArchivesRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
   ProjectReposLayer,
   SessionReposLayer,
-  UsersRepoLive,
-  WorktreesRepoLive,
+  UsersRepo.layer,
+  WorktreesRepo.layer,
   OrganizationReposLayer,
-  ProjectEnvironmentRepoLive,
-  ProjectSecretsRepoLive,
+  ProjectEnvironmentRepo.layer,
+  ProjectSecretsRepo.layer,
 ).pipe(Layer.provideMerge(dbLayer));
 const images = Layer.succeed(ResourceImageResolver, {
   resolve: () => Effect.succeed({ digest: DIGEST, resolvedBy: "registry.example" }),

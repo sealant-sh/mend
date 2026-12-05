@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 
-import { BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type DirEntry,
   captureKeys,
@@ -84,7 +84,7 @@ it("measures a node_modules-sized format-2 section", async () => {
       format: FORMAT_DIR_PACKS,
       dir_packs: dirPacks,
     };
-    const layer = BlobStoreFsLive(path.join(scratch, "blobs"));
+    const layer = BlobStore.layerFs(path.join(scratch, "blobs"));
     await Effect.runPromise(uploadObjects(objects).pipe(Effect.provide(layer)));
     const timed = async () => {
       const started = performance.now();

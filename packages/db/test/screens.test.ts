@@ -15,7 +15,7 @@ import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import {
@@ -25,7 +25,6 @@ import {
   type ScreenCallArguments,
   screenCallDigest,
   ScreensRepo,
-  ScreensRepoLive,
 } from "../src/repos/screens.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -401,9 +400,9 @@ const SCRATCH_DB = `mend_screens_test_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = ScreensRepoLive.pipe(
+const reposLayer = ScreensRepo.layer.pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(
+    MendDB.layer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
     ),
   ),

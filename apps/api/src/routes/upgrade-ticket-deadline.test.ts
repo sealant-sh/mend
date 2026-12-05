@@ -2,13 +2,7 @@ import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
 import { upgradeTicketExchangeGroup } from "@mend/api-contracts";
-import {
-  makeUpgradeTicketsMemory,
-  MendDBLive,
-  migrations,
-  UpgradeTicketsRepo,
-  UpgradeTicketsRepoLive,
-} from "@mend/db";
+import { makeUpgradeTicketsMemory, migrations, UpgradeTicketsRepo, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -170,9 +164,9 @@ const database = `mend_upgrade_deadline_${process.pid}_${Date.now()}`;
 const scratch = new URL(postgres.adminUrl);
 scratch.pathname = `/${database}`;
 const runtime = ManagedRuntime.make(
-  UpgradeTicketsRepoLive.pipe(
+  UpgradeTicketsRepo.layer.pipe(
     Layer.provideMerge(
-      MendDBLive.pipe(
+      MendDB.layer.pipe(
         Layer.provideMerge(
           PgClient.layer({ url: Redacted.make(scratch.toString()), maxConnections: 2 }),
         ),

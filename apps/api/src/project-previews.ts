@@ -13,6 +13,7 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   previewAuthTarget,
@@ -93,7 +94,7 @@ const make: Effect.Effect<
   const serviceActions = yield* ServiceActions;
   const reads = yield* WorktreeReads;
   const { setup } = yield* PreviewSetupConfig;
-  const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionListsRepo>();
+  const readContext = yield* capturedServices<PreviewReadNeeds | Budgets | SessionListsRepo>();
   const operations = yield* makeKeyedLocks<ProjectId>();
   const serialize = <A, E, R>(id: ProjectId, effect: Effect.Effect<A, E, R>) =>
     operations.withLock(id)(effect);

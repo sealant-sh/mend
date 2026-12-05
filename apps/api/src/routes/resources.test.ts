@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
-import { MendDBLive, migrations, ResourcesRepo, ResourcesRepoLive, UserFacts } from "@mend/db";
+import { migrations, ResourcesRepo, UserFacts, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ImageDigest, resourceListEntries, type ResourcesPage } from "@mend/domain/workbench";
 import {
@@ -59,7 +59,7 @@ describe.skipIf(postgres.skip)("a project's resources over the API", () => {
   const database = `mend_resource_routes_${process.pid}_${Date.now()}`;
   const runtimeFor = (url: string) =>
     ManagedRuntime.make(
-      ResourcesRepoLive.pipe(Layer.provideMerge(MendDBLive), Layer.provideMerge(pgLayer(url))),
+      ResourcesRepo.layer.pipe(Layer.provideMerge(MendDB.layer), Layer.provideMerge(pgLayer(url))),
     );
   let runtime: ReturnType<typeof runtimeFor>;
   let api: TenancyApi | undefined;

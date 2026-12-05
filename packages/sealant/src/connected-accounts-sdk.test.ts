@@ -6,7 +6,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { ConnectAccountInput } from "./accounts.ts";
-import { SealantClients, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { SealantSdkLayer } from "./sdk.ts";
@@ -128,7 +128,7 @@ const connect = (input: Omit<ConnectAccountInput, "secret">) =>
         .connect({ ...input, secret: "sk-ant-oat01-fake" });
     }).pipe(
       Effect.provide(
-        SealantClientsLive.pipe(
+        SealantClients.layer.pipe(
           Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(
@@ -254,7 +254,7 @@ const disconnect = (id: string) =>
       return yield* clients.connectedAccounts("maria").disconnect(id);
     }).pipe(
       Effect.provide(
-        SealantClientsLive.pipe(
+        SealantClients.layer.pipe(
           Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(

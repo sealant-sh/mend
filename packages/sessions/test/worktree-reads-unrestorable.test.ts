@@ -4,13 +4,7 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
-import {
-  BlobStoreFsLive,
-  FORMAT_DIR_PACKS,
-  GitOpsRunner,
-  RawBlobCacheOff,
-  sha256Hex,
-} from "@mend/store";
+import { FORMAT_DIR_PACKS, GitOpsRunner, sha256Hex, BlobStore, RawBlobCache } from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -29,14 +23,14 @@ afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const changedFilesOver = async (manifest: "missing" | "malformed") => {
   const memory = makeMemoryCaptureStore();
-  const blobs = BlobStoreFsLive(path.join(scratch, `blobs-${manifest}`));
+  const blobs = BlobStore.layerFs(path.join(scratch, `blobs-${manifest}`));
   const layer = WorktreeReadsCapturedLive.pipe(
     Layer.provide(Layer.merge(Layer.mock(ProjectsRepo, {}), Layer.mock(WorktreesRepo, {}))),
     Layer.provide(memory.layer),
     Layer.provide(blobs),
     Layer.provide(memoryStoreRefs()),
     Layer.provide(Layer.mock(GitOpsRunner, {})),
-    Layer.provide(RawBlobCacheOff),
+    Layer.provide(RawBlobCache.layerOff),
   );
   const worktreeId = WorktreeId.make(`wt-${manifest}`);
   const built = buildManifest({

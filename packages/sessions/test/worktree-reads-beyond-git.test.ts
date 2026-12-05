@@ -5,14 +5,14 @@ import * as path from "node:path";
 import { CaptureChainsRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
-  BlobStoreFsLive,
   captureKeys,
   type DirEntry,
   encodeDirObject,
   FORMAT_DIR_PACKS,
   GitOpsRunner,
-  RawBlobCacheOff,
   sha256Hex,
+  BlobStore,
+  RawBlobCache,
 } from "@mend/store";
 import { buildManifest, uploadObjects, writeCdcPack } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
@@ -42,14 +42,14 @@ const file = (name: string): DirEntry => ({
 describe("WorktreeReads.pathsBeyondGit (captured)", () => {
   it("counts the head's paths git cannot reach, stamped with that capture; none before any capture", async () => {
     const memory = makeMemoryCaptureStore();
-    const blobs = BlobStoreFsLive(path.join(scratch, "blobs"));
+    const blobs = BlobStore.layerFs(path.join(scratch, "blobs"));
     const layer = WorktreeReadsCapturedLive.pipe(
       Layer.provide(Layer.merge(Layer.mock(ProjectsRepo, {}), Layer.mock(WorktreesRepo, {}))),
       Layer.provide(memory.layer),
       Layer.provide(blobs),
       Layer.provide(memoryStoreRefs()),
       Layer.provide(Layer.mock(GitOpsRunner, {})),
-      Layer.provide(RawBlobCacheOff),
+      Layer.provide(RawBlobCache.layerOff),
     );
     const worktreeId = WorktreeId.make("wt-beyond-git");
     const project = ProjectId.make("p-beyond-git");

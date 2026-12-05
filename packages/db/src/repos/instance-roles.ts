@@ -27,75 +27,75 @@ export class InstanceRolesRepo extends Context.Service<
     readonly grantOperator: (userId: string, grantedByUserId: string | null) => Effect.Effect<void>;
     readonly revokeOperator: (userId: string) => Effect.Effect<void, LastOperatorError>;
   }
->()("@mend/db/InstanceRolesRepo") {}
+>()("@mend/db/InstanceRolesRepo") {
+  static readonly layer: Layer.Layer<InstanceRolesRepo, never, MendDB> = Layer.effect(
+    InstanceRolesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const InstanceRolesRepoLive: Layer.Layer<InstanceRolesRepo, never, MendDB> = Layer.effect(
-  InstanceRolesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const isOperator = Effect.fnUntraced(function* (userId: string) {
+        const [row] = yield* db
+          .select({ userId: instanceRoles.userId })
+          .from(instanceRoles)
+          .where(and(eq(instanceRoles.userId, userId), eq(instanceRoles.role, "operator")))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row !== undefined;
+      });
 
-    const isOperator = Effect.fnUntraced(function* (userId: string) {
-      const [row] = yield* db
-        .select({ userId: instanceRoles.userId })
-        .from(instanceRoles)
-        .where(and(eq(instanceRoles.userId, userId), eq(instanceRoles.role, "operator")))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row !== undefined;
-    });
+      const operators = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select({ userId: instanceRoles.userId })
+          .from(instanceRoles)
+          .where(eq(instanceRoles.role, "operator"))
+          .orderBy(asc(instanceRoles.grantedAt), asc(instanceRoles.userId))
+          .pipe(Effect.orDie);
+        return rows.map((row) => row.userId);
+      });
 
-    const operators = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select({ userId: instanceRoles.userId })
-        .from(instanceRoles)
-        .where(eq(instanceRoles.role, "operator"))
-        .orderBy(asc(instanceRoles.grantedAt), asc(instanceRoles.userId))
-        .pipe(Effect.orDie);
-      return rows.map((row) => row.userId);
-    });
+      const operatorCount = Effect.fnUntraced(function* () {
+        const [row] = yield* db
+          .select({ total: count() })
+          .from(instanceRoles)
+          .where(eq(instanceRoles.role, "operator"))
+          .pipe(Effect.orDie);
+        return row?.total ?? 0;
+      });
 
-    const operatorCount = Effect.fnUntraced(function* () {
-      const [row] = yield* db
-        .select({ total: count() })
-        .from(instanceRoles)
-        .where(eq(instanceRoles.role, "operator"))
-        .pipe(Effect.orDie);
-      return row?.total ?? 0;
-    });
+      const grantOperator = Effect.fnUntraced(function* (
+        userId: string,
+        grantedByUserId: string | null,
+      ) {
+        yield* db
+          .insert(instanceRoles)
+          .values({ userId, role: "operator", grantedByUserId })
+          .onConflictDoNothing()
+          .pipe(Effect.orDie);
+      });
 
-    const grantOperator = Effect.fnUntraced(function* (
-      userId: string,
-      grantedByUserId: string | null,
-    ) {
-      yield* db
-        .insert(instanceRoles)
-        .values({ userId, role: "operator", grantedByUserId })
-        .onConflictDoNothing()
-        .pipe(Effect.orDie);
-    });
+      const revokeOperator = Effect.fnUntraced(function* (userId: string) {
+        yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .execute(rawSql`select pg_advisory_xact_lock(hashtext('mend:instance-roles'))`)
+                .pipe(Effect.orDie);
+              const [others] = yield* tx
+                .select({ total: count() })
+                .from(instanceRoles)
+                .where(and(eq(instanceRoles.role, "operator"), ne(instanceRoles.userId, userId)))
+                .pipe(Effect.orDie);
+              if ((others?.total ?? 0) === 0) return yield* new LastOperatorError();
+              yield* tx
+                .delete(instanceRoles)
+                .where(and(eq(instanceRoles.userId, userId), eq(instanceRoles.role, "operator")))
+                .pipe(Effect.orDie);
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
 
-    const revokeOperator = Effect.fnUntraced(function* (userId: string) {
-      yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .execute(rawSql`select pg_advisory_xact_lock(hashtext('mend:instance-roles'))`)
-              .pipe(Effect.orDie);
-            const [others] = yield* tx
-              .select({ total: count() })
-              .from(instanceRoles)
-              .where(and(eq(instanceRoles.role, "operator"), ne(instanceRoles.userId, userId)))
-              .pipe(Effect.orDie);
-            if ((others?.total ?? 0) === 0) return yield* new LastOperatorError();
-            yield* tx
-              .delete(instanceRoles)
-              .where(and(eq(instanceRoles.userId, userId), eq(instanceRoles.role, "operator")))
-              .pipe(Effect.orDie);
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    return { isOperator, operators, operatorCount, grantOperator, revokeOperator };
-  }),
-);
+      return { isOperator, operators, operatorCount, grantOperator, revokeOperator };
+    }),
+  );
+}

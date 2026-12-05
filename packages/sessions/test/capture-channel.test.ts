@@ -5,18 +5,11 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import {
-  CaptureChainsRepo,
-  FoldersRepo,
-  ReferencesRepo,
-  SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
-} from "@mend/db";
+import { CaptureChainsRepo, FoldersRepo, ReferencesRepo, SessionChannelTokensRepo } from "@mend/db";
 import { FolderId, OrganizationId, ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import { Folder, ProjectFolder } from "@mend/domain/workbench";
 import {
   BlobStore,
-  BlobStoreFsLive,
   captureKeys,
   changeSummaryKey,
   DeploymentConfig,
@@ -179,7 +172,7 @@ const makeRouteFixture = async () => {
             Effect.andThen(inner.presign(key, method, ttlSeconds)),
           ),
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(blobRoot)));
+    ).pipe(Layer.provide(BlobStore.layerFs(blobRoot)));
     // One folder the project selected, so `plan.get` is exercised with content beside the worktree.
     const folderPath = path.join(scratch, "folder-docs");
     fs.mkdirSync(folderPath, { recursive: true });
@@ -214,7 +207,7 @@ const makeRouteFixture = async () => {
       Layer.provide(blobs),
     );
     const registry = SessionChannelRegistryLive;
-    const tokens = SessionChannelTokensRepoMemory;
+    const tokens = SessionChannelTokensRepo.layerMemory;
     const deployment = Layer.succeed(DeploymentConfig, {
       mode: "local",
       sessionEndpoint: { listen: "127.0.0.1:0", url: "http://127.0.0.1:0" },
@@ -1762,7 +1755,7 @@ describe("manifest_format on both plan.gets", () => {
     "a session's plan and a standby's plan both answer %i as configured",
     async (manifestFormat) => {
       const memory = makeMemoryCaptureStore();
-      const blobs = BlobStoreFsLive(path.join(scratch, `blobs-${manifestFormat}`));
+      const blobs = BlobStore.layerFs(path.join(scratch, `blobs-${manifestFormat}`));
       const layer = CaptureChannelLive.pipe(
         Layer.provide(CaptureGitVerifierOff),
         Layer.provide(CaptureSourcesOff),

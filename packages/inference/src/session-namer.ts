@@ -243,72 +243,75 @@ export class SessionNamer extends Context.Service<
      */
     readonly name: (input: SessionNamingInput) => Effect.Effect<string | null, InferenceError>;
   }
->()("@mend/inference/SessionNamer") {}
-
-export const SessionNamerLive: Layer.Layer<SessionNamer, Config.ConfigError, InferenceProvider> =
-  Layer.effect(
-    SessionNamer,
-    Effect.gen(function* () {
-      const provider = yield* InferenceProvider;
-      const claudeModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CLAUDE").pipe(
-        Config.orElse(() => Config.succeed(CLAUDE_NAMING_MODEL)),
-      );
-      const codexModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CODEX").pipe(
-        Config.orElse(() => Config.succeed(CODEX_NAMING_MODEL)),
-      );
-
-      const outputDocument = Schema.toJsonSchemaDocument(NameAnswer);
-      // Codex's structured output is strict: it refuses an object schema that allows other keys
-      // ("'additionalProperties' is required to be supplied and to be false"), and every codex-arm
-      // naming pass failed on it (SLNT-1211, seen on the box). Effect writes `true` here.
-      const outputSchema: Record<string, unknown> = {
-        ...outputDocument.schema,
-        additionalProperties: false,
-      };
-
-      const name = Effect.fn("SessionNamer.name")(function* (input: SessionNamingInput) {
-        if (!input.messages.some(saysSomething)) return null;
-        const attempt = (arm: { readonly provider: "claude" | "codex"; readonly model: string }) =>
-          provider.respond({
-            context: "session-naming",
-            system: SYSTEM,
-            prompt: prompt(input),
-            outputSchema,
-            provider: arm.provider,
-            model: arm.model,
-            maxRounds: 1,
-          });
-
-        const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-          Effect.catch((error) =>
-            isUnusableAccountError(error)
-              ? attempt({ provider: "codex", model: codexModel })
-              : Effect.fail(error),
-          ),
+>()("@mend/inference/SessionNamer") {
+  static readonly layer: Layer.Layer<SessionNamer, Config.ConfigError, InferenceProvider> =
+    Layer.effect(
+      SessionNamer,
+      Effect.gen(function* () {
+        const provider = yield* InferenceProvider;
+        const claudeModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CLAUDE").pipe(
+          Config.orElse(() => Config.succeed(CLAUDE_NAMING_MODEL)),
+        );
+        const codexModel = yield* Config.String("MEND_INFERENCE_NAMING_MODEL_CODEX").pipe(
+          Config.orElse(() => Config.succeed(CODEX_NAMING_MODEL)),
         );
 
-        const decoded = yield* Schema.decodeUnknownEffect(NameAnswer)(answer).pipe(
-          Effect.mapError(
-            (error) =>
-              new InferenceError({
-                message: `the session name did not match its schema: ${error.message}`,
-                cause: error,
-              }),
-          ),
-        );
+        const outputDocument = Schema.toJsonSchemaDocument(NameAnswer);
+        // Codex's structured output is strict: it refuses an object schema that allows other keys
+        // ("'additionalProperties' is required to be supplied and to be false"), and every codex-arm
+        // naming pass failed on it (SLNT-1211, seen on the box). Effect writes `true` here.
+        const outputSchema: Record<string, unknown> = {
+          ...outputDocument.schema,
+          additionalProperties: false,
+        };
 
-        // Empty: the model's own "nothing to name yet".
-        const label = normalizeLabel(decoded.label);
-        if (label === undefined) return null;
-        if (isStandIn(label, input)) {
-          yield* Effect.logInfo("session namer answered a stand-in · not written").pipe(
-            Effect.annotateLogs({ label }),
+        const name = Effect.fn("SessionNamer.name")(function* (input: SessionNamingInput) {
+          if (!input.messages.some(saysSomething)) return null;
+          const attempt = (arm: {
+            readonly provider: "claude" | "codex";
+            readonly model: string;
+          }) =>
+            provider.respond({
+              context: "session-naming",
+              system: SYSTEM,
+              prompt: prompt(input),
+              outputSchema,
+              provider: arm.provider,
+              model: arm.model,
+              maxRounds: 1,
+            });
+
+          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
+            Effect.catch((error) =>
+              isUnusableAccountError(error)
+                ? attempt({ provider: "codex", model: codexModel })
+                : Effect.fail(error),
+            ),
           );
-          return null;
-        }
-        return label;
-      });
 
-      return { name };
-    }),
-  );
+          const decoded = yield* Schema.decodeUnknownEffect(NameAnswer)(answer).pipe(
+            Effect.mapError(
+              (error) =>
+                new InferenceError({
+                  message: `the session name did not match its schema: ${error.message}`,
+                  cause: error,
+                }),
+            ),
+          );
+
+          // Empty: the model's own "nothing to name yet".
+          const label = normalizeLabel(decoded.label);
+          if (label === undefined) return null;
+          if (isStandIn(label, input)) {
+            yield* Effect.logInfo("session namer answered a stand-in · not written").pipe(
+              Effect.annotateLogs({ label }),
+            );
+            return null;
+          }
+          return label;
+        });
+
+        return { name };
+      }),
+    );
+}

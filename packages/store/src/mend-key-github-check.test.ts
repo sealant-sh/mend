@@ -10,7 +10,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { checkMendKeyWithGitHub, readGitHubGreeting } from "./git-access-check.ts";
-import { MendKeys, MendKeysConfig, MendKeysLive } from "./git-auth.ts";
+import { MendKeys, MendKeysConfig } from "./git-auth.ts";
 
 const keyPath = "/srv/mend/keys/users/user-a/id_ed25519";
 
@@ -111,7 +111,7 @@ describe.skipIf(!hasSsh)("checkMendKeyWithGitHub", () => {
         Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "mend-key-check-"))),
         (dir) => Effect.sync(() => fs.rmSync(dir, { recursive: true, force: true })),
       );
-      const keys = MendKeysLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
+      const keys = MendKeys.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
       const port = yield* closedPort;
       const server = { host: "127.0.0.1", port };
 

@@ -9,7 +9,6 @@ import { Checkpoint } from "@mend/domain/workbench";
 import {
   parseImmutableTree,
   RawBlobCache,
-  RawBlobCacheLive,
   type RawBlobTarget,
   RawReadError,
   StoreConfig,
@@ -51,7 +50,7 @@ beforeAll(async () => {
   fs.writeFileSync(join(root, "empty.bin"), "");
   fs.symlinkSync("/etc/passwd", join(root, "escape.bin"));
   storeRuntime = ManagedRuntime.make(
-    Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(
+    Layer.merge(StoreServicesLayer, RawBlobCache.layer).pipe(
       Layer.provide(StoreConfig.layerFor(root)),
     ),
   );

@@ -4,6 +4,7 @@ import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { InferenceError, InferenceProvider } from "./provider.ts";
+import type { ReadRecording } from "./tools.ts";
 import { failureCommentTools } from "./toolset.ts";
 
 /** The `failure-brief` job's payload — enqueued when a run settles failed with a recording. */
@@ -35,7 +36,11 @@ export class FailureSummarizer extends Context.Service<
     readonly summarize: (job: SummarizeFailureJob) => Effect.Effect<void, InferenceError>;
   }
 >()("@mend/inference/FailureSummarizer") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<
+    FailureSummarizer,
+    never,
+    InferenceProvider | ReadRecording | RunsRepo
+  > = Layer.effect(
     FailureSummarizer,
     Effect.gen(function* () {
       const provider = yield* InferenceProvider;

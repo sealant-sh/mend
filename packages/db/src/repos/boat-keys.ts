@@ -61,7 +61,118 @@ export class BoatKeysRepo extends Context.Service<
     /** Forgets the owner's key; null when there was none. */
     readonly remove: (owner: BoatKeyOwner) => Effect.Effect<BoatKey | null>;
   }
->()("@mend/db/BoatKeysRepo") {}
+>()("@mend/db/BoatKeysRepo") {
+  static readonly layer: Layer.Layer<BoatKeysRepo, never, MendDB> = Layer.effect(
+    BoatKeysRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const launchKey = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        userId: string | null,
+      ) {
+        const [row] = yield* db
+          .select({
+            sealantBoatAccountId: boatKeys.sealantBoatAccountId,
+            ownerUserId: boatKeys.ownerUserId,
+          })
+          .from(boatKeys)
+          .where(
+            and(
+              eq(boatKeys.organizationId, organizationId),
+              userId === null
+                ? isNull(boatKeys.ownerUserId)
+                : or(isNull(boatKeys.ownerUserId), eq(boatKeys.ownerUserId, userId)),
+            ),
+          )
+          .orderBy(sql`${boatKeys.ownerUserId} IS NULL`, asc(boatKeys.connectedAt))
+          .limit(1)
+          .pipe(Effect.orDie);
+        const key: BoatLaunchKey =
+          row === undefined
+            ? { decidedBy: "server", sealantBoatAccountId: null }
+            : {
+                decidedBy: row.ownerUserId === null ? "organization" : "person",
+                sealantBoatAccountId: row.sealantBoatAccountId,
+              };
+        return key;
+      });
+
+      const peopleWithKeys = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select({ userId: boatKeys.ownerUserId, connectedAt: boatKeys.connectedAt })
+          .from(boatKeys)
+          .where(and(eq(boatKeys.organizationId, organizationId), isNotNull(boatKeys.ownerUserId)))
+          .orderBy(asc(boatKeys.connectedAt))
+          .pipe(Effect.orDie);
+        return rows.flatMap((row) =>
+          row.userId === null ? [] : [{ userId: row.userId, connectedAt: row.connectedAt }],
+        );
+      });
+
+      const byOwner = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
+        const [row] = yield* db
+          .select()
+          .from(boatKeys)
+          .where(ownerIs(owner))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toBoatKey(row);
+      });
+
+      const connect = Effect.fnUntraced(function* (key: NewBoatKey) {
+        const [row] = yield* db
+          .insert(boatKeys)
+          .values({
+            id: crypto.randomUUID(),
+            organizationId: key.owner.organizationId,
+            ownerUserId: key.owner.kind === "person" ? key.owner.userId : null,
+            sealantBoatAccountId: key.sealantBoatAccountId,
+            connectedByUserId: key.connectedByUserId,
+          })
+          .returning()
+          .pipe(
+            Effect.catchTag("EffectDrizzleQueryError", (error) =>
+              isUniqueViolation(error)
+                ? Effect.fail(new BoatKeyTakenError({ organizationId: key.owner.organizationId }))
+                : Effect.die(error),
+            ),
+          );
+        if (row === undefined)
+          return yield* Effect.die(new Error("boat_keys insert returned no row"));
+        return toBoatKey(row);
+      });
+
+      const markReplaced = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
+        const [row] = yield* db
+          .update(boatKeys)
+          .set({ keyReplacedAt: yield* DateTime.nowAsDate })
+          .where(ownerIs(owner))
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toBoatKey(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
+        const [row] = yield* db
+          .delete(boatKeys)
+          .where(ownerIs(owner))
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toBoatKey(row);
+      });
+
+      return BoatKeysRepo.of({
+        launchKey,
+        peopleWithKeys,
+        byOwner,
+        connect,
+        markReplaced,
+        remove,
+      });
+    }),
+  );
+}
 
 const toBoatKey = (row: typeof boatKeys.$inferSelect): BoatKey => ({
   owner:
@@ -81,110 +192,3 @@ const ownerIs = (owner: BoatKeyOwner) =>
       ? isNull(boatKeys.ownerUserId)
       : eq(boatKeys.ownerUserId, owner.userId),
   );
-
-export const BoatKeysRepoLive: Layer.Layer<BoatKeysRepo, never, MendDB> = Layer.effect(
-  BoatKeysRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const launchKey = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      userId: string | null,
-    ) {
-      const [row] = yield* db
-        .select({
-          sealantBoatAccountId: boatKeys.sealantBoatAccountId,
-          ownerUserId: boatKeys.ownerUserId,
-        })
-        .from(boatKeys)
-        .where(
-          and(
-            eq(boatKeys.organizationId, organizationId),
-            userId === null
-              ? isNull(boatKeys.ownerUserId)
-              : or(isNull(boatKeys.ownerUserId), eq(boatKeys.ownerUserId, userId)),
-          ),
-        )
-        .orderBy(sql`${boatKeys.ownerUserId} IS NULL`, asc(boatKeys.connectedAt))
-        .limit(1)
-        .pipe(Effect.orDie);
-      const key: BoatLaunchKey =
-        row === undefined
-          ? { decidedBy: "server", sealantBoatAccountId: null }
-          : {
-              decidedBy: row.ownerUserId === null ? "organization" : "person",
-              sealantBoatAccountId: row.sealantBoatAccountId,
-            };
-      return key;
-    });
-
-    const peopleWithKeys = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select({ userId: boatKeys.ownerUserId, connectedAt: boatKeys.connectedAt })
-        .from(boatKeys)
-        .where(and(eq(boatKeys.organizationId, organizationId), isNotNull(boatKeys.ownerUserId)))
-        .orderBy(asc(boatKeys.connectedAt))
-        .pipe(Effect.orDie);
-      return rows.flatMap((row) =>
-        row.userId === null ? [] : [{ userId: row.userId, connectedAt: row.connectedAt }],
-      );
-    });
-
-    const byOwner = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
-      const [row] = yield* db
-        .select()
-        .from(boatKeys)
-        .where(ownerIs(owner))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toBoatKey(row);
-    });
-
-    const connect = Effect.fnUntraced(function* (key: NewBoatKey) {
-      const [row] = yield* db
-        .insert(boatKeys)
-        .values({
-          id: crypto.randomUUID(),
-          organizationId: key.owner.organizationId,
-          ownerUserId: key.owner.kind === "person" ? key.owner.userId : null,
-          sealantBoatAccountId: key.sealantBoatAccountId,
-          connectedByUserId: key.connectedByUserId,
-        })
-        .returning()
-        .pipe(
-          Effect.catchTag("EffectDrizzleQueryError", (error) =>
-            isUniqueViolation(error)
-              ? Effect.fail(new BoatKeyTakenError({ organizationId: key.owner.organizationId }))
-              : Effect.die(error),
-          ),
-        );
-      if (row === undefined)
-        return yield* Effect.die(new Error("boat_keys insert returned no row"));
-      return toBoatKey(row);
-    });
-
-    const markReplaced = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
-      const [row] = yield* db
-        .update(boatKeys)
-        .set({ keyReplacedAt: yield* DateTime.nowAsDate })
-        .where(ownerIs(owner))
-        .returning()
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toBoatKey(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (owner: BoatKeyOwner) {
-      const [row] = yield* db.delete(boatKeys).where(ownerIs(owner)).returning().pipe(Effect.orDie);
-      return row === undefined ? null : toBoatKey(row);
-    });
-
-    return BoatKeysRepo.of({
-      launchKey,
-      peopleWithKeys,
-      byOwner,
-      connect,
-      markReplaced,
-      remove,
-    });
-  }),
-);

@@ -7,7 +7,7 @@ import * as Str from "effect/String";
 import * as FastCheck from "fast-check";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { type RegisterCapture } from "../src/repos/capture-store.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
@@ -16,7 +16,7 @@ import { CaptureSealsRepo } from "../src/repos/capture-store/capture-seals.ts";
 import { CaptureSummariesRepo } from "../src/repos/capture-store/capture-summaries.ts";
 import { CaptureUploadAuthorityRepo } from "../src/repos/capture-store/capture-upload-authority.ts";
 import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
-import { StoreRefsRepo, StoreRefsRepoLive } from "../src/repos/store-refs.ts";
+import { StoreRefsRepo } from "../src/repos/store-refs.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -38,8 +38,8 @@ const scratchLayer = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const reposLayer = Layer.mergeAll(CaptureStoreReposLayer, StoreRefsRepoLive).pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = Layer.mergeAll(CaptureStoreReposLayer, StoreRefsRepo.layer).pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const repeatableReadUrl = new URL(scratchUrl);
@@ -52,7 +52,7 @@ const repeatableReadPg = PgClient.layer({
   transformQueryNames: Str.camelToSnake,
 });
 const publisherLayer = CaptureStoreReposLayer.pipe(
-  Layer.provide(MendDBLive.pipe(Layer.provideMerge(repeatableReadPg))),
+  Layer.provide(MendDB.layer.pipe(Layer.provideMerge(repeatableReadPg))),
 );
 const publish = (input: Parameters<CaptureSummariesRepo["Service"]["publishObservedSummary"]>[0]) =>
   // A fresh memoization boundary also prevents reuse of the holder's repository/client.
@@ -2306,7 +2306,7 @@ describe.skipIf(postgres.skip)(
     const on = (database: string) => {
       const url = new URL(ADMIN_URL);
       url.pathname = `/${database}`;
-      const layer = MendDBLive.pipe(
+      const layer = MendDB.layer.pipe(
         Layer.provideMerge(
           PgClient.layer({
             url: Redacted.make(url.toString()),
@@ -2383,7 +2383,7 @@ describe.skipIf(postgres.skip)("migration 0092 over seals recorded before it", (
   })();
   const legacyLayer = CaptureStoreReposLayer.pipe(
     Layer.provideMerge(
-      MendDBLive.pipe(
+      MendDB.layer.pipe(
         Layer.provideMerge(
           PgClient.layer({
             url: Redacted.make(legacyUrl),
@@ -2488,7 +2488,7 @@ describe.skipIf(postgres.skip)("migration 0094 over git sections recorded failed
   })();
   const legacyLayer = CaptureStoreReposLayer.pipe(
     Layer.provideMerge(
-      MendDBLive.pipe(
+      MendDB.layer.pipe(
         Layer.provideMerge(
           PgClient.layer({
             url: Redacted.make(legacyUrl),

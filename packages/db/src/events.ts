@@ -57,7 +57,7 @@ const guarded = new WeakSet<PgClient.PgClient>();
 /**
  * Counts every LISTEN the client takes, however its caller reached it (`listenEvents`, a direct
  * `sql.listen`, an alias of the service tag), and refuses, as a defect, the one that would leave
- * its pool no connection for queries. `PgLive` installs it on Mend's pool.
+ * its pool no connection for queries. `PgLayer` installs it on Mend's pool.
  */
 export const guardListens = (sql: PgClient.PgClient): void => {
   if (guarded.has(sql)) return;

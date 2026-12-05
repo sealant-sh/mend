@@ -117,129 +117,139 @@ export class SetupRunsRepo extends Context.Service<
     /** The fingerprint a site's finished run stamped, done or failed; null with none. */
     readonly stampAt: (siteKey: string) => Effect.Effect<string | null>;
   }
->()("@mend/db/SetupRunsRepo") {}
+>()("@mend/db/SetupRunsRepo") {
+  static readonly layer: Layer.Layer<SetupRunsRepo, never, MendDB> = Layer.effect(
+    SetupRunsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const claim = Effect.fnUntraced(function* (request: SetupClaimRequest) {
+        const { siteKey } = request;
+        return yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.execute(
+              sql`select pg_advisory_xact_lock(hashtextextended(${`mend:setup:${siteKey}`}, 0))`,
+            );
+            const rows = yield* tx
+              .select({
+                fingerprint: setupRuns.fingerprint,
+                state: setupRuns.state,
+                claimId: setupRuns.claimId,
+                workspaceId: setupRuns.workspaceId,
+                lapsedMs: sql`extract(epoch from now() - ${setupRuns.leaseUntil}) * 1000`.mapWith(
+                  Number,
+                ),
+                finishedAt: setupRuns.finishedAt,
+                exitCode: setupRuns.exitCode,
+                outputTail: setupRuns.outputTail,
+              })
+              .from(setupRuns)
+              .where(eq(setupRuns.siteKey, siteKey));
+            const decided = decideSetupClaim(rows, request);
+            if (decided._tag !== "Claim") return decided;
+            // Once this run starts, no earlier run's stamp describes the directory.
+            yield* tx.delete(setupRuns).where(eq(setupRuns.siteKey, siteKey));
+            const claimId = crypto.randomUUID();
+            yield* tx.insert(setupRuns).values({
+              siteKey,
+              fingerprint: request.fingerprint,
+              worktreeId: request.worktreeId,
+              state: "running",
+              claimId,
+              workspaceId: request.workspaceId,
+              runsAs: request.runsAs,
+              claimedAt: sql`now()`,
+              leaseUntil: leaseEnd(request.leaseMs),
+            });
+            return { _tag: "Claimed", claimId } satisfies SetupClaim;
+          }),
+        );
+      }, Effect.orDie);
+
+      const busy = Effect.fnUntraced(function* (siteKey: string) {
+        const rows = yield* db
+          .select({ claimId: setupRuns.claimId })
+          .from(setupRuns)
+          .where(and(eq(setupRuns.siteKey, siteKey), running, leaseHolds))
+          .limit(1);
+        return rows.length > 0;
+      }, Effect.orDie);
+
+      const runningIn = Effect.fnUntraced(function* (workspaceId: string) {
+        const [row] = yield* db
+          .select({ n: count() })
+          .from(setupRuns)
+          .where(and(eq(setupRuns.workspaceId, workspaceId), running, leaseHolds));
+        return row?.n ?? 0;
+      }, Effect.orDie);
+
+      const unendedInWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const rows = yield* db
+          .select({ claimId: setupRuns.claimId })
+          .from(setupRuns)
+          .where(and(eq(setupRuns.worktreeId, worktreeId), running))
+          .limit(1);
+        return rows.length > 0;
+      }, Effect.orDie);
+
+      const renew = Effect.fnUntraced(function* (claimId: string, leaseMs: number) {
+        const rows = yield* db
+          .update(setupRuns)
+          .set({ leaseUntil: leaseEnd(leaseMs) })
+          .where(held(claimId))
+          .returning({ claimId: setupRuns.claimId });
+        return rows.length === 1;
+      }, Effect.orDie);
+
+      const finish = Effect.fnUntraced(function* (claimId: string, outcome: SetupOutcome) {
+        const rows = yield* db
+          .update(setupRuns)
+          .set({
+            state: outcome.state,
+            finishedAt: sql`now()`,
+            exitCode: outcome.exitCode,
+            outputTail: outcome.outputTail,
+          })
+          .where(held(claimId))
+          .returning({ claimId: setupRuns.claimId });
+        return rows.length === 1;
+      }, Effect.orDie);
+
+      const release = Effect.fnUntraced(function* (claimId: string) {
+        yield* db.delete(setupRuns).where(and(eq(setupRuns.claimId, claimId), running));
+      }, Effect.orDie);
+
+      const discard = Effect.fnUntraced(function* (claimId: string) {
+        yield* db.delete(setupRuns).where(eq(setupRuns.claimId, claimId));
+      }, Effect.orDie);
+
+      const stampAt = Effect.fnUntraced(function* (siteKey: string) {
+        const [row] = yield* db
+          .select({ fingerprint: setupRuns.fingerprint })
+          .from(setupRuns)
+          .where(and(eq(setupRuns.siteKey, siteKey), ne(setupRuns.state, "running")))
+          .orderBy(desc(setupRuns.finishedAt))
+          .limit(1);
+        return row?.fingerprint ?? null;
+      }, Effect.orDie);
+
+      return {
+        claim,
+        busy,
+        runningIn,
+        unendedInWorktree,
+        renew,
+        finish,
+        release,
+        discard,
+        stampAt,
+      };
+    }),
+  );
+}
 
 const leaseEnd = (leaseMs: number) => sql`now() + ${leaseMs} * interval '1 millisecond'`;
 
 const running = eq(setupRuns.state, "running");
 const leaseHolds = gt(setupRuns.leaseUntil, sql`now()`);
 const held = (claimId: string) => and(eq(setupRuns.claimId, claimId), running, leaseHolds);
-
-export const SetupRunsRepoLive: Layer.Layer<SetupRunsRepo, never, MendDB> = Layer.effect(
-  SetupRunsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const claim = Effect.fnUntraced(function* (request: SetupClaimRequest) {
-      const { siteKey } = request;
-      return yield* db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* tx.execute(
-            sql`select pg_advisory_xact_lock(hashtextextended(${`mend:setup:${siteKey}`}, 0))`,
-          );
-          const rows = yield* tx
-            .select({
-              fingerprint: setupRuns.fingerprint,
-              state: setupRuns.state,
-              claimId: setupRuns.claimId,
-              workspaceId: setupRuns.workspaceId,
-              lapsedMs: sql`extract(epoch from now() - ${setupRuns.leaseUntil}) * 1000`.mapWith(
-                Number,
-              ),
-              finishedAt: setupRuns.finishedAt,
-              exitCode: setupRuns.exitCode,
-              outputTail: setupRuns.outputTail,
-            })
-            .from(setupRuns)
-            .where(eq(setupRuns.siteKey, siteKey));
-          const decided = decideSetupClaim(rows, request);
-          if (decided._tag !== "Claim") return decided;
-          // Once this run starts, no earlier run's stamp describes the directory.
-          yield* tx.delete(setupRuns).where(eq(setupRuns.siteKey, siteKey));
-          const claimId = crypto.randomUUID();
-          yield* tx.insert(setupRuns).values({
-            siteKey,
-            fingerprint: request.fingerprint,
-            worktreeId: request.worktreeId,
-            state: "running",
-            claimId,
-            workspaceId: request.workspaceId,
-            runsAs: request.runsAs,
-            claimedAt: sql`now()`,
-            leaseUntil: leaseEnd(request.leaseMs),
-          });
-          return { _tag: "Claimed", claimId } satisfies SetupClaim;
-        }),
-      );
-    }, Effect.orDie);
-
-    const busy = Effect.fnUntraced(function* (siteKey: string) {
-      const rows = yield* db
-        .select({ claimId: setupRuns.claimId })
-        .from(setupRuns)
-        .where(and(eq(setupRuns.siteKey, siteKey), running, leaseHolds))
-        .limit(1);
-      return rows.length > 0;
-    }, Effect.orDie);
-
-    const runningIn = Effect.fnUntraced(function* (workspaceId: string) {
-      const [row] = yield* db
-        .select({ n: count() })
-        .from(setupRuns)
-        .where(and(eq(setupRuns.workspaceId, workspaceId), running, leaseHolds));
-      return row?.n ?? 0;
-    }, Effect.orDie);
-
-    const unendedInWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const rows = yield* db
-        .select({ claimId: setupRuns.claimId })
-        .from(setupRuns)
-        .where(and(eq(setupRuns.worktreeId, worktreeId), running))
-        .limit(1);
-      return rows.length > 0;
-    }, Effect.orDie);
-
-    const renew = Effect.fnUntraced(function* (claimId: string, leaseMs: number) {
-      const rows = yield* db
-        .update(setupRuns)
-        .set({ leaseUntil: leaseEnd(leaseMs) })
-        .where(held(claimId))
-        .returning({ claimId: setupRuns.claimId });
-      return rows.length === 1;
-    }, Effect.orDie);
-
-    const finish = Effect.fnUntraced(function* (claimId: string, outcome: SetupOutcome) {
-      const rows = yield* db
-        .update(setupRuns)
-        .set({
-          state: outcome.state,
-          finishedAt: sql`now()`,
-          exitCode: outcome.exitCode,
-          outputTail: outcome.outputTail,
-        })
-        .where(held(claimId))
-        .returning({ claimId: setupRuns.claimId });
-      return rows.length === 1;
-    }, Effect.orDie);
-
-    const release = Effect.fnUntraced(function* (claimId: string) {
-      yield* db.delete(setupRuns).where(and(eq(setupRuns.claimId, claimId), running));
-    }, Effect.orDie);
-
-    const discard = Effect.fnUntraced(function* (claimId: string) {
-      yield* db.delete(setupRuns).where(eq(setupRuns.claimId, claimId));
-    }, Effect.orDie);
-
-    const stampAt = Effect.fnUntraced(function* (siteKey: string) {
-      const [row] = yield* db
-        .select({ fingerprint: setupRuns.fingerprint })
-        .from(setupRuns)
-        .where(and(eq(setupRuns.siteKey, siteKey), ne(setupRuns.state, "running")))
-        .orderBy(desc(setupRuns.finishedAt))
-        .limit(1);
-      return row?.fingerprint ?? null;
-    }, Effect.orDie);
-
-    return { claim, busy, runningIn, unendedInWorktree, renew, finish, release, discard, stampAt };
-  }),
-);

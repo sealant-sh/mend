@@ -1,7 +1,7 @@
 import { NotFound } from "@mend/api-contracts";
 import { UpgradeTicketsRepo, EventBus } from "@mend/db";
 import type { SessionId, ViewerConnectionId } from "@mend/domain";
-import { Config, Data, Effect, Layer, type Scope } from "effect";
+import { Config, Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import {
@@ -20,9 +20,10 @@ export interface ScreenViewer extends Admission {
 }
 
 /** A recheck stopped the viewer: its access ended, or could not be checked in time. */
-export class ScreenAccessEnded extends Data.TaggedError("ScreenAccessEnded")<{
-  readonly reason: "access-ended" | "admission-unavailable";
-}> {}
+export class ScreenAccessEnded extends Schema.TaggedError<ScreenAccessEnded>()(
+  "ScreenAccessEnded",
+  { reason: Schema.Literals(["access-ended", "admission-unavailable"]) },
+) {}
 
 /**
  * Who may watch a session's screen, held for as long as they watch (ADR 0020, D2): anyone who can

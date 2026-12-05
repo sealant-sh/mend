@@ -88,7 +88,7 @@ export interface AuthHandlerOptions {
   /**
    * Who may register, and how Better Auth's registration hooks run its answers (with the
    * caller's context). Omitted only by tests that exercise Better Auth itself; the server always
-   * supplies one through `AuthLive`.
+   * supplies one through `Auth.layer`.
    */
   readonly registration?: {
     readonly policy: RegistrationPolicy["Service"];
@@ -259,7 +259,288 @@ export class Auth extends Context.Service<
       userId: string,
     ) => Effect.Effect<{ readonly token: string; readonly expiresAt: Date }>;
   }
->()("@mend/auth/Auth") {}
+>()("@mend/auth/Auth") {
+  /** Postgres-backed Better Auth and paired-device authentication. */
+  static readonly layer: Layer.Layer<Auth, Config.ConfigError, NetworkConfig | RegistrationPolicy> =
+    Layer.effect(
+      Auth,
+      Effect.gen(function* () {
+        const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
+          Config.orElse(() =>
+            Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
+          ),
+        );
+        const secret = yield* authSecret;
+        // Better Auth otherwise reads this ambient variable in addition to its
+        // options, which would create a second, unvalidated origin allowlist.
+        yield* Config.schema(Schema.Literal(""), "BETTER_AUTH_TRUSTED_ORIGINS").pipe(
+          Config.withDefault(""),
+        );
+        const network = yield* NetworkConfig;
+        const registration = yield* RegistrationPolicy;
+        // Better Auth's hooks and the pool's listener run their effects with this layer's logger
+        // and tracer, and end with its scope.
+        const runPromise = yield* FiberSet.makeRuntimePromise();
+        const runFork = yield* FiberSet.makeRuntime();
+
+        const poolMax = yield* Config.Int("MEND_AUTH_DATABASE_POOL_MAX").pipe(
+          Config.withDefault(3),
+        );
+        const pool = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const created = new Pool({
+              connectionString: Redacted.value(databaseUrl),
+              application_name: "mend-auth",
+              max: poolMax,
+            });
+            // An idle client that loses its connection emits `error` on the pool; with no listener
+            // Node exits the process. The pool drops that client and opens another on next use.
+            created.on("error", (error) => {
+              runFork(
+                Effect.logError("auth: database pool error").pipe(
+                  Effect.annotateLogs({ error: error.message }),
+                ),
+              );
+            });
+            return created;
+          }),
+          (p) => Effect.promise(() => p.end()),
+        );
+
+        // Registration is closed after the first account (docs/adr/0003).
+        const auth = createBetterAuth({
+          database: pool,
+          secret: Redacted.value(secret),
+          network,
+          registration: { policy: registration, runPromise },
+        });
+        const handle = refusingResetLinkCallback(auth.handler);
+
+        // Better Auth logs a sign-in it failed to delete on sign-out and answers success anyway,
+        // which would leave every grant and ticket of that sign-in standing (docs/adr/0017). So a
+        // sign-out it admitted is answered only once that sign-in's row is gone.
+        const signInOf = (headers: Headers) =>
+          Effect.promise(() =>
+            auth.api.getSession({ headers, query: { disableRefresh: true } }),
+          ).pipe(
+            Effect.map((found) =>
+              found === null ? null : { id: found.session.id, userId: found.user.id },
+            ),
+          );
+
+        const handler = Effect.fnUntraced(function* (request: Request) {
+          // An access key never reaches Better Auth (docs/adr/0023, decision 4), and it signs
+          // nothing in or out.
+          if (bearsAccessKey(request.headers)) {
+            return Response.json(
+              { message: "An access key does not sign in. Send it to Mend's API instead." },
+              { status: 401, headers: { "cache-control": "no-store" } },
+            );
+          }
+          const signingOut =
+            request.method === "POST" && new URL(request.url).pathname === "/api/auth/sign-out";
+          const signIn = signingOut ? yield* signInOf(request.headers) : null;
+          const response = yield* Effect.promise(() => handle(request));
+          if (signIn === null || !response.ok) return response;
+          const gone = yield* Effect.tryPromise(async () => {
+            await pool.query(`DELETE FROM "session" WHERE id = $1 AND "userId" = $2`, [
+              signIn.id,
+              signIn.userId,
+            ]);
+            const left = await pool.query(`SELECT 1 FROM "session" WHERE id = $1`, [signIn.id]);
+            return left.rowCount === 0;
+          }).pipe(Effect.orElseSucceed(() => false));
+          if (gone) return response;
+          yield* Effect.logError("auth: a sign-out could not delete its sign-in");
+          return Response.json(
+            { message: "Signing out did not complete. Try again." },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          );
+        });
+
+        // A fixed operator token for dev/device testing: MEND_STATIC_TOKEN=xyz
+        // makes `Bearer xyz` authenticate as the FIRST user. Opt-in via env,
+        // never set in anything deployed.
+        const staticToken = yield* Config.String("MEND_STATIC_TOKEN").pipe(
+          Config.orElse(() => Config.succeed("")),
+        );
+
+        // A paired device authenticates with its own bearer token (mdt_…): only the
+        // sha256 is stored, so the check is a hash and a lookup. `last_used_at` is
+        // a fact about the device, not a session clock — one write a minute is enough.
+        const DEVICE_LAST_USED_INTERVAL_MS = 60_000;
+
+        const deviceSession = Effect.fnUntraced(function* (headers: Headers) {
+          const authorization = headers.get("authorization");
+          if (authorization === null || !authorization.startsWith("Bearer ")) {
+            return Option.none<AuthSession>();
+          }
+          const token = authorization.slice("Bearer ".length).trim();
+          if (token === "") return Option.none<AuthSession>();
+          const tokenHash = createHash("sha256").update(token).digest("hex");
+
+          const rows = yield* Effect.promise(() =>
+            pool.query<{
+              readonly device_id: string;
+              readonly last_used_at: Date | null;
+              readonly user_id: string;
+              readonly email: string;
+              readonly name: string;
+            }>(
+              `SELECT d.id AS device_id, d.last_used_at, u.id AS user_id, u.email, u.name
+               FROM device_tokens d
+               JOIN "user" u ON u.id = d.user_id
+              WHERE d.token_hash = $1 AND d.kind = 'device' AND d.revoked_at IS NULL
+                AND u."deactivatedAt" IS NULL
+              LIMIT 1`,
+              [tokenHash],
+            ),
+          );
+          const row = rows.rows[0];
+          if (row === undefined) return Option.none<AuthSession>();
+
+          const stale =
+            row.last_used_at === null ||
+            Date.now() - row.last_used_at.getTime() >= DEVICE_LAST_USED_INTERVAL_MS;
+          if (stale) {
+            yield* Effect.promise(() =>
+              pool.query("UPDATE device_tokens SET last_used_at = now() WHERE id = $1", [
+                row.device_id,
+              ]),
+            );
+          }
+
+          return Option.some<AuthSession>({
+            user: { id: row.user_id, email: row.email, name: row.name },
+            expiresAt: new Date(Date.now() + 86_400_000),
+            credential: `device:${row.device_id}`,
+          });
+        });
+
+        // An access key (docs/adr/0023-access-keys.md) is found by its id and proven by its secret's
+        // hash. It works only while its person is active and still a member of the organization it
+        // was created in. The stamp and the `access_key.used` audit row are one statement on the
+        // database's clock: a minute between stamps, an hour between audit rows.
+        const accessKeySession = Effect.fn("Auth.accessKeySession")(function* (presented: string) {
+          const key = parseAccessKey(presented);
+          if (key === null) return Option.none<AuthSession>();
+          const rows = yield* Effect.promise(() =>
+            pool.query(
+              `SELECT d.token_hash, d.expires_at, u.id AS user_id, u.email, u.name,
+                    (d.last_used_at IS NULL OR d.last_used_at <= now() - interval '1 minute') AS stale
+               FROM device_tokens d
+               JOIN "user" u ON u.id = d.user_id
+               JOIN organization_members m
+                 ON m.organization_id = d.organization_id AND m.user_id = d.user_id
+              WHERE d.id = $1 AND d.kind = 'access_key' AND d.revoked_at IS NULL
+                AND (d.expires_at IS NULL OR d.expires_at > now())
+                AND u."deactivatedAt" IS NULL
+              LIMIT 1`,
+              [key.id],
+            ),
+          );
+          const row = decodeAccessKeyRow(rows.rows[0]);
+          if (Option.isNone(row) || !accessKeySecretMatches(key.secret, row.value.token_hash)) {
+            return Option.none<AuthSession>();
+          }
+          if (row.value.stale) {
+            yield* Effect.promise(() =>
+              pool.query(
+                `WITH previous AS (
+                 SELECT id, user_id, organization_id, name, last_used_at FROM device_tokens
+                  WHERE id = $1 FOR UPDATE
+               ), stamped AS (
+                 UPDATE device_tokens d SET last_used_at = now()
+                   FROM previous p
+                  WHERE d.id = p.id
+                    AND (p.last_used_at IS NULL OR p.last_used_at <= now() - interval '1 minute')
+                 RETURNING p.user_id, p.organization_id, p.name, p.last_used_at AS previous_use
+               )
+               INSERT INTO audit_events
+                 (id, organization_id, actor_user_id, action, subject_type, subject_id, data, access_key_id)
+               SELECT $2, organization_id, user_id, 'access_key.used', 'access_key', $1,
+                      jsonb_build_object('name', name), $1
+                 FROM stamped
+                WHERE previous_use IS NULL OR previous_use <= now() - interval '1 hour'`,
+                [key.id, crypto.randomUUID()],
+              ),
+            );
+          }
+          return Option.some<AuthSession>({
+            user: { id: row.value.user_id, email: row.value.email, name: row.value.name },
+            expiresAt: row.value.expires_at ?? new Date(Date.now() + 86_400_000),
+            credential: `key:${key.id}`,
+          });
+        });
+
+        const getSession = Effect.fn("Auth.getSession")(function* (headers: Headers) {
+          const presented = bearerOf(headers);
+          if (presented?.startsWith(ACCESS_KEY_PREFIX) === true) {
+            return yield* accessKeySession(presented);
+          }
+          if (staticToken !== "" && headers.get("authorization") === `Bearer ${staticToken}`) {
+            // The machine token acts as the longest-standing active operator (docs/adr/0003), never
+            // as whichever account happens to be oldest.
+            const rows = yield* Effect.promise(() =>
+              pool.query<{ readonly id: string; readonly email: string; readonly name: string }>(
+                `SELECT u.id, u.email, u.name FROM "user" u
+               JOIN instance_roles r ON r.user_id = u.id AND r.role = 'operator'
+               WHERE u."deactivatedAt" IS NULL
+               ORDER BY r.granted_at ASC, u.id ASC LIMIT 1`,
+              ),
+            );
+            const row = rows.rows[0];
+            if (row !== undefined) {
+              return Option.some<AuthSession>({
+                user: { id: row.id, email: row.email, name: row.name },
+                expiresAt: new Date(Date.now() + 86_400_000),
+              });
+            }
+          }
+          const result = yield* Effect.promise(() => auth.api.getSession({ headers }));
+          // Not a better-auth session: it may still be a paired device's token.
+          if (result === null) return yield* deviceSession(headers);
+          // A deactivated account keeps no working session (docs/adr/0003).
+          if (result.user.deactivatedAt !== null && result.user.deactivatedAt !== undefined) {
+            return Option.none<AuthSession>();
+          }
+          return Option.some<AuthSession>({
+            user: {
+              id: result.user.id,
+              email: result.user.email,
+              name: result.user.name,
+            },
+            expiresAt: result.session.expiresAt,
+            credential: `session:${result.session.id}`,
+          });
+        });
+
+        const issuePasswordReset = Effect.fnUntraced(function* (userId: string) {
+          const token = randomBytes(32).toString("base64url");
+          const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+          // Only the newest link works: an earlier one for the same account is spent now, so the
+          // audit log's latest issue is the one that can set the password.
+          yield* Effect.promise(() =>
+            pool.query(
+              `DELETE FROM "verification" WHERE "value" = $1 AND "identifier" LIKE 'reset-password:%'`,
+              [userId],
+            ),
+          );
+          const context = yield* Effect.promise(() => auth.$context);
+          yield* Effect.promise(() =>
+            context.internalAdapter.createVerificationValue({
+              value: userId,
+              identifier: `reset-password:${token}`,
+              expiresAt,
+            }),
+          );
+          return { token, expiresAt };
+        });
+
+        return { handler, getSession, issuePasswordReset };
+      }),
+    );
+}
 
 const decodeAccessKeyRow = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -278,282 +559,3 @@ export const PASSWORD_RESET_TTL_MS = 24 * 60 * 60 * 1000;
 export const authSecret = Config.Redacted("BETTER_AUTH_SECRET").pipe(
   Config.orElse(() => Config.succeed(Redacted.make("mend-dev-secret-do-not-deploy"))),
 );
-
-/** Postgres-backed Better Auth and paired-device authentication. */
-export const AuthLive: Layer.Layer<Auth, Config.ConfigError, NetworkConfig | RegistrationPolicy> =
-  Layer.effect(
-    Auth,
-    Effect.gen(function* () {
-      const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
-        Config.orElse(() =>
-          Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
-        ),
-      );
-      const secret = yield* authSecret;
-      // Better Auth otherwise reads this ambient variable in addition to its
-      // options, which would create a second, unvalidated origin allowlist.
-      yield* Config.schema(Schema.Literal(""), "BETTER_AUTH_TRUSTED_ORIGINS").pipe(
-        Config.withDefault(""),
-      );
-      const network = yield* NetworkConfig;
-      const registration = yield* RegistrationPolicy;
-      // Better Auth's hooks and the pool's listener run their effects with this layer's logger
-      // and tracer, and end with its scope.
-      const runPromise = yield* FiberSet.makeRuntimePromise();
-      const runFork = yield* FiberSet.makeRuntime();
-
-      const poolMax = yield* Config.Int("MEND_AUTH_DATABASE_POOL_MAX").pipe(Config.withDefault(3));
-      const pool = yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const created = new Pool({
-            connectionString: Redacted.value(databaseUrl),
-            application_name: "mend-auth",
-            max: poolMax,
-          });
-          // An idle client that loses its connection emits `error` on the pool; with no listener
-          // Node exits the process. The pool drops that client and opens another on next use.
-          created.on("error", (error) => {
-            runFork(
-              Effect.logError("auth: database pool error").pipe(
-                Effect.annotateLogs({ error: error.message }),
-              ),
-            );
-          });
-          return created;
-        }),
-        (p) => Effect.promise(() => p.end()),
-      );
-
-      // Registration is closed after the first account (docs/adr/0003).
-      const auth = createBetterAuth({
-        database: pool,
-        secret: Redacted.value(secret),
-        network,
-        registration: { policy: registration, runPromise },
-      });
-      const handle = refusingResetLinkCallback(auth.handler);
-
-      // Better Auth logs a sign-in it failed to delete on sign-out and answers success anyway,
-      // which would leave every grant and ticket of that sign-in standing (docs/adr/0017). So a
-      // sign-out it admitted is answered only once that sign-in's row is gone.
-      const signInOf = (headers: Headers) =>
-        Effect.promise(() =>
-          auth.api.getSession({ headers, query: { disableRefresh: true } }),
-        ).pipe(
-          Effect.map((found) =>
-            found === null ? null : { id: found.session.id, userId: found.user.id },
-          ),
-        );
-
-      const handler = Effect.fnUntraced(function* (request: Request) {
-        // An access key never reaches Better Auth (docs/adr/0023, decision 4), and it signs
-        // nothing in or out.
-        if (bearsAccessKey(request.headers)) {
-          return Response.json(
-            { message: "An access key does not sign in. Send it to Mend's API instead." },
-            { status: 401, headers: { "cache-control": "no-store" } },
-          );
-        }
-        const signingOut =
-          request.method === "POST" && new URL(request.url).pathname === "/api/auth/sign-out";
-        const signIn = signingOut ? yield* signInOf(request.headers) : null;
-        const response = yield* Effect.promise(() => handle(request));
-        if (signIn === null || !response.ok) return response;
-        const gone = yield* Effect.tryPromise(async () => {
-          await pool.query(`DELETE FROM "session" WHERE id = $1 AND "userId" = $2`, [
-            signIn.id,
-            signIn.userId,
-          ]);
-          const left = await pool.query(`SELECT 1 FROM "session" WHERE id = $1`, [signIn.id]);
-          return left.rowCount === 0;
-        }).pipe(Effect.orElseSucceed(() => false));
-        if (gone) return response;
-        yield* Effect.logError("auth: a sign-out could not delete its sign-in");
-        return Response.json(
-          { message: "Signing out did not complete. Try again." },
-          { status: 503, headers: { "cache-control": "no-store" } },
-        );
-      });
-
-      // A fixed operator token for dev/device testing: MEND_STATIC_TOKEN=xyz
-      // makes `Bearer xyz` authenticate as the FIRST user. Opt-in via env,
-      // never set in anything deployed.
-      const staticToken = yield* Config.String("MEND_STATIC_TOKEN").pipe(
-        Config.orElse(() => Config.succeed("")),
-      );
-
-      // A paired device authenticates with its own bearer token (mdt_…): only the
-      // sha256 is stored, so the check is a hash and a lookup. `last_used_at` is
-      // a fact about the device, not a session clock — one write a minute is enough.
-      const DEVICE_LAST_USED_INTERVAL_MS = 60_000;
-
-      const deviceSession = Effect.fnUntraced(function* (headers: Headers) {
-        const authorization = headers.get("authorization");
-        if (authorization === null || !authorization.startsWith("Bearer ")) {
-          return Option.none<AuthSession>();
-        }
-        const token = authorization.slice("Bearer ".length).trim();
-        if (token === "") return Option.none<AuthSession>();
-        const tokenHash = createHash("sha256").update(token).digest("hex");
-
-        const rows = yield* Effect.promise(() =>
-          pool.query<{
-            readonly device_id: string;
-            readonly last_used_at: Date | null;
-            readonly user_id: string;
-            readonly email: string;
-            readonly name: string;
-          }>(
-            `SELECT d.id AS device_id, d.last_used_at, u.id AS user_id, u.email, u.name
-               FROM device_tokens d
-               JOIN "user" u ON u.id = d.user_id
-              WHERE d.token_hash = $1 AND d.kind = 'device' AND d.revoked_at IS NULL
-                AND u."deactivatedAt" IS NULL
-              LIMIT 1`,
-            [tokenHash],
-          ),
-        );
-        const row = rows.rows[0];
-        if (row === undefined) return Option.none<AuthSession>();
-
-        const stale =
-          row.last_used_at === null ||
-          Date.now() - row.last_used_at.getTime() >= DEVICE_LAST_USED_INTERVAL_MS;
-        if (stale) {
-          yield* Effect.promise(() =>
-            pool.query("UPDATE device_tokens SET last_used_at = now() WHERE id = $1", [
-              row.device_id,
-            ]),
-          );
-        }
-
-        return Option.some<AuthSession>({
-          user: { id: row.user_id, email: row.email, name: row.name },
-          expiresAt: new Date(Date.now() + 86_400_000),
-          credential: `device:${row.device_id}`,
-        });
-      });
-
-      // An access key (docs/adr/0023-access-keys.md) is found by its id and proven by its secret's
-      // hash. It works only while its person is active and still a member of the organization it
-      // was created in. The stamp and the `access_key.used` audit row are one statement on the
-      // database's clock: a minute between stamps, an hour between audit rows.
-      const accessKeySession = Effect.fn("Auth.accessKeySession")(function* (presented: string) {
-        const key = parseAccessKey(presented);
-        if (key === null) return Option.none<AuthSession>();
-        const rows = yield* Effect.promise(() =>
-          pool.query(
-            `SELECT d.token_hash, d.expires_at, u.id AS user_id, u.email, u.name,
-                    (d.last_used_at IS NULL OR d.last_used_at <= now() - interval '1 minute') AS stale
-               FROM device_tokens d
-               JOIN "user" u ON u.id = d.user_id
-               JOIN organization_members m
-                 ON m.organization_id = d.organization_id AND m.user_id = d.user_id
-              WHERE d.id = $1 AND d.kind = 'access_key' AND d.revoked_at IS NULL
-                AND (d.expires_at IS NULL OR d.expires_at > now())
-                AND u."deactivatedAt" IS NULL
-              LIMIT 1`,
-            [key.id],
-          ),
-        );
-        const row = decodeAccessKeyRow(rows.rows[0]);
-        if (Option.isNone(row) || !accessKeySecretMatches(key.secret, row.value.token_hash)) {
-          return Option.none<AuthSession>();
-        }
-        if (row.value.stale) {
-          yield* Effect.promise(() =>
-            pool.query(
-              `WITH previous AS (
-                 SELECT id, user_id, organization_id, name, last_used_at FROM device_tokens
-                  WHERE id = $1 FOR UPDATE
-               ), stamped AS (
-                 UPDATE device_tokens d SET last_used_at = now()
-                   FROM previous p
-                  WHERE d.id = p.id
-                    AND (p.last_used_at IS NULL OR p.last_used_at <= now() - interval '1 minute')
-                 RETURNING p.user_id, p.organization_id, p.name, p.last_used_at AS previous_use
-               )
-               INSERT INTO audit_events
-                 (id, organization_id, actor_user_id, action, subject_type, subject_id, data, access_key_id)
-               SELECT $2, organization_id, user_id, 'access_key.used', 'access_key', $1,
-                      jsonb_build_object('name', name), $1
-                 FROM stamped
-                WHERE previous_use IS NULL OR previous_use <= now() - interval '1 hour'`,
-              [key.id, crypto.randomUUID()],
-            ),
-          );
-        }
-        return Option.some<AuthSession>({
-          user: { id: row.value.user_id, email: row.value.email, name: row.value.name },
-          expiresAt: row.value.expires_at ?? new Date(Date.now() + 86_400_000),
-          credential: `key:${key.id}`,
-        });
-      });
-
-      const getSession = Effect.fn("Auth.getSession")(function* (headers: Headers) {
-        const presented = bearerOf(headers);
-        if (presented?.startsWith(ACCESS_KEY_PREFIX) === true) {
-          return yield* accessKeySession(presented);
-        }
-        if (staticToken !== "" && headers.get("authorization") === `Bearer ${staticToken}`) {
-          // The machine token acts as the longest-standing active operator (docs/adr/0003), never
-          // as whichever account happens to be oldest.
-          const rows = yield* Effect.promise(() =>
-            pool.query<{ readonly id: string; readonly email: string; readonly name: string }>(
-              `SELECT u.id, u.email, u.name FROM "user" u
-               JOIN instance_roles r ON r.user_id = u.id AND r.role = 'operator'
-               WHERE u."deactivatedAt" IS NULL
-               ORDER BY r.granted_at ASC, u.id ASC LIMIT 1`,
-            ),
-          );
-          const row = rows.rows[0];
-          if (row !== undefined) {
-            return Option.some<AuthSession>({
-              user: { id: row.id, email: row.email, name: row.name },
-              expiresAt: new Date(Date.now() + 86_400_000),
-            });
-          }
-        }
-        const result = yield* Effect.promise(() => auth.api.getSession({ headers }));
-        // Not a better-auth session: it may still be a paired device's token.
-        if (result === null) return yield* deviceSession(headers);
-        // A deactivated account keeps no working session (docs/adr/0003).
-        if (result.user.deactivatedAt !== null && result.user.deactivatedAt !== undefined) {
-          return Option.none<AuthSession>();
-        }
-        return Option.some<AuthSession>({
-          user: {
-            id: result.user.id,
-            email: result.user.email,
-            name: result.user.name,
-          },
-          expiresAt: result.session.expiresAt,
-          credential: `session:${result.session.id}`,
-        });
-      });
-
-      const issuePasswordReset = Effect.fnUntraced(function* (userId: string) {
-        const token = randomBytes(32).toString("base64url");
-        const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
-        // Only the newest link works: an earlier one for the same account is spent now, so the
-        // audit log's latest issue is the one that can set the password.
-        yield* Effect.promise(() =>
-          pool.query(
-            `DELETE FROM "verification" WHERE "value" = $1 AND "identifier" LIKE 'reset-password:%'`,
-            [userId],
-          ),
-        );
-        const context = yield* Effect.promise(() => auth.$context);
-        yield* Effect.promise(() =>
-          context.internalAdapter.createVerificationValue({
-            value: userId,
-            identifier: `reset-password:${token}`,
-            expiresAt,
-          }),
-        );
-        return { token, expiresAt };
-      });
-
-      return { handler, getSession, issuePasswordReset };
-    }),
-  );

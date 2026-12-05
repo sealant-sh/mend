@@ -1,5 +1,6 @@
 import { ProjectsRepo, ReviewCommentsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { RecordLink } from "@mend/domain/workbench";
 import type { SealantPlatformServices } from "@mend/sealant";
 import type { WorktreeReads } from "@mend/sessions";
@@ -80,7 +81,17 @@ export class ChangeReader extends Context.Service<
     readonly read: (job: ReadChangeJob) => Effect.Effect<number, InferenceError>;
   }
 >()("@mend/inference/ChangeReader") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<
+    ChangeReader,
+    never,
+    | InferenceProvider
+    | ProjectsRepo
+    | ReviewCommentsRepo
+    | SessionsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | SealantPlatformServices
+  > = Layer.effect(
     ChangeReader,
     Effect.gen(function* () {
       const provider = yield* InferenceProvider;
@@ -90,7 +101,7 @@ export class ChangeReader extends Context.Service<
       const comments = yield* ReviewCommentsRepo;
       // The pass tools need Store + SealantPlatformServices; captured here, provided
       // per job (the comment-router pattern — tool sets are built fresh).
-      const toolContext = yield* Effect.context<WorktreeReads | SealantPlatformServices>();
+      const toolContext = yield* capturedServices<WorktreeReads | SealantPlatformServices>();
 
       const read = Effect.fn("ChangeReader.read")(function* (job: ReadChangeJob) {
         const change = yield* changes

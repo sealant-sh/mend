@@ -1,14 +1,13 @@
 import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationReposLayer,
-  CheckpointsRepoLive,
-  MendDBLive,
   migrations,
   PreviewPreparationsRepo,
-  PreviewPreparationsRepoLive,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
+  CheckpointsRepo,
+  MendDB,
+  WorktreeChangesRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { AgentTurnId } from "@mend/domain";
@@ -83,16 +82,16 @@ const fakes = Layer.mergeAll(
 
 const workerLayer = () =>
   Layer.mergeAll(
-    PreviewPreparationsRepoLive,
+    PreviewPreparationsRepo.layer,
     AgentConversationReposLayer,
     SessionReposLayer,
-    WorktreesRepoLive,
-    WorktreeChangesRepoLive,
-    CheckpointsRepoLive,
+    WorktreesRepo.layer,
+    WorktreeChangesRepo.layer,
+    CheckpointsRepo.layer,
     fakes,
   ).pipe(
     Layer.provideMerge(
-      MendDBLive.pipe(
+      MendDB.layer.pipe(
         Layer.provideMerge(PgClient.layer({ url: Redacted.make(databaseUrl.toString()) })),
       ),
     ),

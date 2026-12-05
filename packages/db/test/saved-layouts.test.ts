@@ -4,9 +4,9 @@ import { Effect, Exit, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SavedLayoutsRepo, SavedLayoutsRepoLive } from "../src/repos/saved-layouts.ts";
+import { SavedLayoutsRepo } from "../src/repos/saved-layouts.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -18,8 +18,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = SavedLayoutsRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = SavedLayoutsRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

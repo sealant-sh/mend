@@ -52,81 +52,81 @@ export class SettingsRepo extends Context.Service<
       update: (current: MendSettings) => MendSettings,
     ) => Effect.Effect<MendSettings>;
   }
->()("@mend/db/SettingsRepo") {}
+>()("@mend/db/SettingsRepo") {
+  static readonly layer: Layer.Layer<SettingsRepo, never, MendDB> = Layer.effect(
+    SettingsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+      const builtIn = yield* BuiltInSettings;
 
-export const SettingsRepoLive: Layer.Layer<SettingsRepo, never, MendDB> = Layer.effect(
-  SettingsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const builtIn = yield* BuiltInSettings;
+      const get = Effect.fnUntraced(function* () {
+        return yield* readInstanceSettings(db, builtIn);
+      });
 
-    const get = Effect.fnUntraced(function* () {
-      return yield* readInstanceSettings(db, builtIn);
-    });
+      const modify = Effect.fnUntraced(function* (update: (current: MendSettings) => MendSettings) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              // The row may not exist yet, so a row lock alone cannot serialize
+              // first-write races. This transaction-scoped lock covers that case.
+              yield* tx.execute(sql`select pg_advisory_xact_lock(hashtext('mend:settings'))`);
+              const [row] = yield* tx
+                .select({ value: settingsTable.value })
+                .from(settingsTable)
+                .where(eq(settingsTable.key, "mend"))
+                .limit(1)
+                .for("update");
+              const current =
+                row === undefined ? builtIn : yield* decodeSettings(row.value).pipe(Effect.orDie);
+              const next = update(current);
+              const encoded = yield* Schema.encodeEffect(MendSettings)(next).pipe(Effect.orDie);
+              yield* tx
+                .insert(settingsTable)
+                .values({ key: "mend", value: encoded })
+                .onConflictDoUpdate({
+                  target: settingsTable.key,
+                  set: { value: encoded, updatedAt: yield* DateTime.nowAsDate },
+                });
+              return next;
+            }),
+          )
+          .pipe(Effect.orDie);
+      });
 
-    const modify = Effect.fnUntraced(function* (update: (current: MendSettings) => MendSettings) {
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            // The row may not exist yet, so a row lock alone cannot serialize
-            // first-write races. This transaction-scoped lock covers that case.
-            yield* tx.execute(sql`select pg_advisory_xact_lock(hashtext('mend:settings'))`);
-            const [row] = yield* tx
-              .select({ value: settingsTable.value })
-              .from(settingsTable)
-              .where(eq(settingsTable.key, "mend"))
-              .limit(1)
-              .for("update");
-            const current =
-              row === undefined ? builtIn : yield* decodeSettings(row.value).pipe(Effect.orDie);
-            const next = update(current);
-            const encoded = yield* Schema.encodeEffect(MendSettings)(next).pipe(Effect.orDie);
-            yield* tx
-              .insert(settingsTable)
-              .values({ key: "mend", value: encoded })
-              .onConflictDoUpdate({
-                target: settingsTable.key,
-                set: { value: encoded, updatedAt: yield* DateTime.nowAsDate },
-              });
-            return next;
-          }),
-        )
-        .pipe(Effect.orDie);
-    });
+      const forOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const instance = yield* get();
+        const [row] = yield* db
+          .select()
+          .from(organizationSettingsTable)
+          .where(eq(organizationSettingsTable.organizationId, organizationId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        // Every organization has a row since migration 0230; one made since and not yet read has
+        // none until `OrganizationSettingsRepo` writes its copy, which would be this image.
+        return organizationDefaults(
+          instance,
+          row === undefined
+            ? newOrganizationSettings(instance.workspaceImage)
+            : yield* organizationSettingsFromRow(row),
+        );
+      });
 
-    const forOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const instance = yield* get();
-      const [row] = yield* db
-        .select()
-        .from(organizationSettingsTable)
-        .where(eq(organizationSettingsTable.organizationId, organizationId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      // Every organization has a row since migration 0230; one made since and not yet read has
-      // none until `OrganizationSettingsRepo` writes its copy, which would be this image.
-      return organizationDefaults(
-        instance,
-        row === undefined
-          ? newOrganizationSettings(instance.workspaceImage)
-          : yield* organizationSettingsFromRow(row),
-      );
-    });
+      const forPerson = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        userId: string | null,
+      ) {
+        const organization = yield* forOrganization(organizationId);
+        if (userId === null) return personDefaults(organization, null);
+        const [row] = yield* db
+          .select()
+          .from(userAutomationSettings)
+          .where(eq(userAutomationSettings.userId, userId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return personDefaults(organization, personSettingsFromRow(row));
+      });
 
-    const forPerson = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      userId: string | null,
-    ) {
-      const organization = yield* forOrganization(organizationId);
-      if (userId === null) return personDefaults(organization, null);
-      const [row] = yield* db
-        .select()
-        .from(userAutomationSettings)
-        .where(eq(userAutomationSettings.userId, userId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return personDefaults(organization, personSettingsFromRow(row));
-    });
-
-    return { get, forOrganization, forPerson, modify };
-  }),
-);
+      return { get, forOrganization, forPerson, modify };
+    }),
+  );
+}

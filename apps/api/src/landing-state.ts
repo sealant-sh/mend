@@ -8,6 +8,7 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { OrganizationId, WorktreeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   agentPushedBranches,
   type AgentTurn,
@@ -85,7 +86,7 @@ export const landingPushFor = (
   Effect.gen(function* () {
     const policy = yield* SourcePolicy;
     const keys = yield* MendKeys;
-    const signers = yield* Effect.context<MendKeys | AgentBridge>();
+    const signers = yield* capturedServices<MendKeys | AgentBridge>();
     const isOperator = yield* (yield* ProjectAccess).isOperator(userId);
     return Effect.gen(function* () {
       const sshUrl =

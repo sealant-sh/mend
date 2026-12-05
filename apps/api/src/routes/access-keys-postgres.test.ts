@@ -16,17 +16,11 @@ import {
   SessionNotSteerable,
   userDevicesGroup,
 } from "@mend/api-contracts";
-import { Auth, AuthLive, RegistrationPolicy } from "@mend/auth";
+import { Auth, RegistrationPolicy } from "@mend/auth";
 import {
-  AccessKeysRepoLive,
   AgentConversationReposLayer,
   AuditEventsRepo,
-  AuditEventsRepoLive,
-  DevicesRepoLive,
   HotWorkspacesRepo,
-  InstanceRolesRepoLive,
-  MemberRevocationsRepoLive,
-  MendDBLive,
   migrations,
   OrganizationSettingsRepo,
   OrganizationsRepo,
@@ -40,25 +34,29 @@ import {
   ResourceArchivesRepo,
   ResourcesRepo,
   ServiceForwardsRepo,
-  ServicesRepoLive,
-  SessionControlEventsRepoLive,
   SessionProcessReposLayer,
   SessionRepositoriesRepo,
-  ImportedConversationsRepoLive,
   SessionReposLayer,
   SettingsRepo,
-  SkillsRepoLive,
-  SlackLinksRepoLive,
   UpgradeTicketsRepo,
-  UpgradeTicketsRepoLive,
   upgradeTicketScope,
-  UserEventsLive,
-  UserGitAccessRepoLive,
-  UserGitAuthorRepoLive,
-  UsersRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  EventPublisherLive,
+  AccessKeysRepo,
+  DevicesRepo,
+  InstanceRolesRepo,
+  MemberRevocationsRepo,
+  MendDB,
+  ServicesRepo,
+  SessionControlEventsRepo,
+  ImportedConversationsRepo,
+  SkillsRepo,
+  SlackLinksRepo,
+  UserEvents,
+  UserGitAccessRepo,
+  UserGitAuthorRepo,
+  UsersRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  EventPublisher,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
@@ -140,7 +138,7 @@ const config = ConfigProvider.layer(
 );
 const storeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mend-access-keys-"));
 
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(
     PgClient.layer({
       url: Redacted.make(databaseUrl.toString()),
@@ -150,27 +148,27 @@ const databaseLayer = MendDBLive.pipe(
   ),
 );
 const repos = Layer.mergeAll(
-  AccessKeysRepoLive,
+  AccessKeysRepo.layer,
   AgentConversationReposLayer,
-  AuditEventsRepoLive,
-  DevicesRepoLive,
-  InstanceRolesRepoLive,
+  AuditEventsRepo.layer,
+  DevicesRepo.layer,
+  InstanceRolesRepo.layer,
   OrganizationReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
-  ImportedConversationsRepoLive,
+  ImportedConversationsRepo.layer,
   SessionReposLayer,
-  SkillsRepoLive,
-  UpgradeTicketsRepoLive,
-  UserGitAccessRepoLive,
-  UserGitAuthorRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  SessionControlEventsRepoLive,
-  UserEventsLive,
-  MemberRevocationsRepoLive.pipe(
-    Layer.provideMerge(Layer.mergeAll(UsersRepoLive, DevicesRepoLive, SlackLinksRepoLive)),
+  SkillsRepo.layer,
+  UpgradeTicketsRepo.layer,
+  UserGitAccessRepo.layer,
+  UserGitAuthorRepo.layer,
+  WorktreeChangesRepo.layer,
+  WorktreesRepo.layer,
+  SessionControlEventsRepo.layer,
+  UserEvents.layer,
+  MemberRevocationsRepo.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
   ),
 );
 const unused = Layer.mergeAll(
@@ -224,7 +222,7 @@ const unused = Layer.mergeAll(
     gate: Effect.succeed([]),
   }),
 );
-const authLayer = AuthLive.pipe(
+const authLayer = Auth.layer.pipe(
   Layer.provide(
     Layer.succeed(RegistrationPolicy, {
       decide: () => Effect.succeed({ kind: "bootstrap" }),
@@ -236,7 +234,7 @@ const dependencies = Layer.mergeAll(
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   SessionSteeringLive,
   ProjectCreationLive,
-  AdoptionsLive.pipe(Layer.provide(EventPublisherLive)),
+  AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)),
   MemberRemovalLive,
 ).pipe(
   Layer.provideMerge(ProjectAccessLive),

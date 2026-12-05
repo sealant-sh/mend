@@ -43,94 +43,94 @@ export class SlackDefaultsRepo extends Context.Service<
       projectId: ProjectId | null,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SlackDefaultsRepo") {}
+>()("@mend/db/SlackDefaultsRepo") {
+  static readonly layer: Layer.Layer<SlackDefaultsRepo, never, MendDB> = Layer.effect(
+    SlackDefaultsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const channelDefault = Effect.fnUntraced(function* (teamId: string, channelId: string) {
+        const [row] = yield* db
+          .select()
+          .from(slackChannelDefaults)
+          .where(channel(teamId, channelId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
+
+      const setChannelDefault = Effect.fnUntraced(function* (input: {
+        readonly teamId: string;
+        readonly channelId: string;
+        readonly projectId: ProjectId;
+        readonly setByUserId: string;
+      }) {
+        const now = yield* DateTime.nowAsDate;
+        const [row] = yield* db
+          .insert(slackChannelDefaults)
+          .values({ ...input, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [slackChannelDefaults.teamId, slackChannelDefaults.channelId],
+            set: { projectId: input.projectId, setByUserId: input.setByUserId, updatedAt: now },
+          })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("channel default upsert returned no row"));
+        return row;
+      });
+
+      const clearChannelDefault = Effect.fnUntraced(function* (teamId: string, channelId: string) {
+        const rows = yield* db
+          .delete(slackChannelDefaults)
+          .where(channel(teamId, channelId))
+          .returning({ channelId: slackChannelDefaults.channelId })
+          .pipe(Effect.orDie);
+        return rows.length > 0;
+      });
+
+      const personalDefault = Effect.fnUntraced(function* (userId: string) {
+        const [row] = yield* db
+          .select({ projectId: slackUserDefaults.projectId })
+          .from(slackUserDefaults)
+          .where(eq(slackUserDefaults.userId, userId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row?.projectId ?? null;
+      });
+
+      const setPersonalDefault = Effect.fnUntraced(function* (
+        userId: string,
+        projectId: ProjectId | null,
+      ) {
+        if (projectId === null) {
+          yield* db
+            .delete(slackUserDefaults)
+            .where(eq(slackUserDefaults.userId, userId))
+            .pipe(Effect.orDie);
+          return;
+        }
+        const now = yield* DateTime.nowAsDate;
+        yield* db
+          .insert(slackUserDefaults)
+          .values({ userId, projectId, updatedAt: now })
+          .onConflictDoUpdate({
+            target: slackUserDefaults.userId,
+            set: { projectId, updatedAt: now },
+          })
+          .pipe(Effect.orDie);
+      });
+
+      return {
+        channelDefault,
+        setChannelDefault,
+        clearChannelDefault,
+        personalDefault,
+        setPersonalDefault,
+      };
+    }),
+  );
+}
 
 const channel = (teamId: string, channelId: string) =>
   and(eq(slackChannelDefaults.teamId, teamId), eq(slackChannelDefaults.channelId, channelId));
-
-export const SlackDefaultsRepoLive: Layer.Layer<SlackDefaultsRepo, never, MendDB> = Layer.effect(
-  SlackDefaultsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const channelDefault = Effect.fnUntraced(function* (teamId: string, channelId: string) {
-      const [row] = yield* db
-        .select()
-        .from(slackChannelDefaults)
-        .where(channel(teamId, channelId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
-
-    const setChannelDefault = Effect.fnUntraced(function* (input: {
-      readonly teamId: string;
-      readonly channelId: string;
-      readonly projectId: ProjectId;
-      readonly setByUserId: string;
-    }) {
-      const now = yield* DateTime.nowAsDate;
-      const [row] = yield* db
-        .insert(slackChannelDefaults)
-        .values({ ...input, updatedAt: now })
-        .onConflictDoUpdate({
-          target: [slackChannelDefaults.teamId, slackChannelDefaults.channelId],
-          set: { projectId: input.projectId, setByUserId: input.setByUserId, updatedAt: now },
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("channel default upsert returned no row"));
-      return row;
-    });
-
-    const clearChannelDefault = Effect.fnUntraced(function* (teamId: string, channelId: string) {
-      const rows = yield* db
-        .delete(slackChannelDefaults)
-        .where(channel(teamId, channelId))
-        .returning({ channelId: slackChannelDefaults.channelId })
-        .pipe(Effect.orDie);
-      return rows.length > 0;
-    });
-
-    const personalDefault = Effect.fnUntraced(function* (userId: string) {
-      const [row] = yield* db
-        .select({ projectId: slackUserDefaults.projectId })
-        .from(slackUserDefaults)
-        .where(eq(slackUserDefaults.userId, userId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.projectId ?? null;
-    });
-
-    const setPersonalDefault = Effect.fnUntraced(function* (
-      userId: string,
-      projectId: ProjectId | null,
-    ) {
-      if (projectId === null) {
-        yield* db
-          .delete(slackUserDefaults)
-          .where(eq(slackUserDefaults.userId, userId))
-          .pipe(Effect.orDie);
-        return;
-      }
-      const now = yield* DateTime.nowAsDate;
-      yield* db
-        .insert(slackUserDefaults)
-        .values({ userId, projectId, updatedAt: now })
-        .onConflictDoUpdate({
-          target: slackUserDefaults.userId,
-          set: { projectId, updatedAt: now },
-        })
-        .pipe(Effect.orDie);
-    });
-
-    return {
-      channelDefault,
-      setChannelDefault,
-      clearChannelDefault,
-      personalDefault,
-      setPersonalDefault,
-    };
-  }),
-);

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 import { WorktreeId } from "@mend/domain";
 import { HistoryOperationId } from "@mend/domain/workbench";
-import { BlobStore, BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -386,7 +386,7 @@ describe.runIf(process.env["MEND_TEST_ROLLBACK_MOUNT"] === "1")(
                   ),
                 ),
               ).toEqual(beforeMetadata);
-            }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+            }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
           );
           expect(await fs.readFile(path.join(f.repo, "tracked"), "utf8")).toBe(
             "unstaged work before Undo\n",

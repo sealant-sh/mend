@@ -10,18 +10,17 @@ import {
   proofArtifactsGroup,
 } from "@mend/api-contracts";
 import {
-  InstanceRolesRepoLive,
-  MendDBLive,
   OrganizationReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
   ProofArtifactsRepo,
-  ProofArtifactsRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
   migrations,
+  InstanceRolesRepo,
+  MendDB,
+  ServicesRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -35,7 +34,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { ProofArtifact, proofBlobKey } from "@mend/domain/workbench";
-import { BlobStore, BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
@@ -51,24 +50,24 @@ const database = `mend_proof_http_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const db = MendDBLive.pipe(
+const db = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
 );
 const repos = Layer.mergeAll(
-  InstanceRolesRepoLive,
+  InstanceRolesRepo.layer,
   OrganizationReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
-  ProofArtifactsRepoLive,
+  ServicesRepo.layer,
+  ProofArtifactsRepo.layer,
   SessionProcessReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
+  WorktreeChangesRepo.layer,
+  WorktreesRepo.layer,
 ).pipe(Layer.provideMerge(db));
 const root = await mkdtemp(join(tmpdir(), "mend-proof-http-"));
 const services = Layer.mergeAll(
   ProjectAccessLive.pipe(Layer.provideMerge(repos)),
-  BlobStoreFsLive(root),
+  BlobStore.layerFs(root),
 );
 const runtime = ManagedRuntime.make(services);
 const auth = Layer.succeed(AuthMiddleware, (httpEffect) =>

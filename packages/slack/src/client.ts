@@ -252,7 +252,10 @@ export class SlackApi extends Context.Service<
       options: { readonly maxBytes: number },
     ) => Effect.Effect<SlackDownload, SlackApiError>;
   }
->()("@mend/slack/SlackApi") {}
+>()("@mend/slack/SlackApi") {
+  /** Slack over the network, for the API and the worker. */
+  static readonly layer: Layer.Layer<SlackApi> = Layer.sync(SlackApi, () => makeSlackApi());
+}
 
 // ─── Decoding what Slack answers ───────────────────────────────────────────
 
@@ -887,9 +890,6 @@ export const makeSlackApi = (options: SlackApiOptions = {}): SlackApi["Service"]
       }),
   };
 };
-
-/** Slack over the network, for the API and the worker. */
-export const SlackApiLive: Layer.Layer<SlackApi> = Layer.sync(SlackApi, () => makeSlackApi());
 
 // ─── A fake Slack for tests ─────────────────────────────────────────────────
 

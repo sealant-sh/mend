@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { SessionId } from "@mend/domain";
-import { DeploymentConfigColocated, StoreConfig } from "@mend/store";
+import { StoreConfig, DeploymentConfig } from "@mend/store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Context, Deferred, Effect, Exit, Layer, Logger, Scope } from "effect";
 
@@ -74,7 +74,7 @@ const get = (socketPath: string, route: string): Promise<{ status: number; json:
 const hostLayer = (root: string, lines: Array<string>) =>
   SessionSocketHostLive.pipe(
     Layer.provide(StoreConfig.layerFor(path.join(root, "store"))),
-    Layer.provide(DeploymentConfigColocated),
+    Layer.provide(DeploymentConfig.layerColocated),
     Layer.provide(SessionChannelRegistryLive),
     Layer.provide(Layer.succeed(Installed, "the listener's layer")),
     Layer.provide(Logger.layer([Logger.make((entry) => lines.push(Logger.formatJson.log(entry)))])),

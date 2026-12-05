@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
-import { BlobStoreFsLive, captureKeys } from "@mend/store";
+import { captureKeys, BlobStore } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -31,7 +31,7 @@ afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const world = (name: string) => {
   const memory = makeMemoryCaptureStore();
-  const blobs = BlobStoreFsLive(path.join(scratch, name));
+  const blobs = BlobStore.layerFs(path.join(scratch, name));
   const channel = CaptureChannelLive.pipe(
     Layer.provide(memory.layer),
     Layer.provide(blobs),

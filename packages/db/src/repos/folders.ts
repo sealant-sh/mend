@@ -70,122 +70,122 @@ export class FoldersRepo extends Context.Service<
       }>,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/FoldersRepo") {}
+>()("@mend/db/FoldersRepo") {
+  static readonly layer: Layer.Layer<FoldersRepo, never, MendDB> = Layer.effect(
+    FoldersRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const create = Effect.fnUntraced(function* (folder: NewFolder) {
+        const [row] = yield* db
+          .insert(folders)
+          .values(folder)
+          .returning()
+          .pipe(
+            Effect.catchTag("EffectDrizzleQueryError", (error) =>
+              isUniqueViolation(error)
+                ? Effect.fail(new FolderNameTakenError({ name: folder.name }))
+                : Effect.die(error),
+            ),
+          );
+        if (row === undefined) return yield* Effect.die(new Error("folder insert returned no row"));
+        return toFolder(row);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: FolderId) {
+        const [row] = yield* db
+          .select()
+          .from(folders)
+          .where(eq(folders.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new FolderNotFoundError({ folderId: id });
+        return toFolder(row);
+      });
+
+      const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select()
+          .from(folders)
+          .where(eq(folders.organizationId, organizationId))
+          .orderBy(asc(folders.name))
+          .pipe(Effect.orDie);
+        return rows.map(toFolder);
+      });
+
+      const rename = Effect.fnUntraced(function* (id: FolderId, name: string) {
+        const [row] = yield* db
+          .update(folders)
+          .set({ name, updatedAt: new Date() })
+          .where(eq(folders.id, id))
+          .returning()
+          .pipe(
+            Effect.catchTag("EffectDrizzleQueryError", (error) =>
+              isUniqueViolation(error)
+                ? Effect.fail(new FolderNameTakenError({ name }))
+                : Effect.die(error),
+            ),
+          );
+        if (row === undefined) return yield* new FolderNotFoundError({ folderId: id });
+        return toFolder(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (id: FolderId) {
+        const [usage] = yield* db
+          .select({ projects: count() })
+          .from(projectFolders)
+          .where(eq(projectFolders.folderId, id))
+          .pipe(Effect.orDie);
+        if ((usage?.projects ?? 0) > 0) {
+          return yield* new FolderInUseError({ projects: usage?.projects ?? 0 });
+        }
+        yield* db.delete(folders).where(eq(folders.id, id)).pipe(Effect.orDie);
+      });
+
+      const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({ folder: folders, selection: projectFolders })
+          .from(projectFolders)
+          .innerJoin(folders, eq(folders.id, projectFolders.folderId))
+          .where(eq(projectFolders.projectId, projectId))
+          .orderBy(asc(projectFolders.name))
+          .pipe(Effect.orDie);
+        return rows.map(
+          (row): SelectedFolder => ({
+            folder: toFolder(row.folder),
+            selection: new ProjectFolder(row.selection),
+          }),
+        );
+      });
+
+      const setForProject = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        selections: ReadonlyArray<{
+          readonly folderId: FolderId;
+          readonly name: string;
+          readonly readOnly: boolean;
+        }>,
+      ) {
+        yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .delete(projectFolders)
+                .where(eq(projectFolders.projectId, projectId))
+                .pipe(Effect.orDie);
+              if (selections.length === 0) return;
+              yield* tx
+                .insert(projectFolders)
+                .values(selections.map((selection) => ({ projectId, ...selection })))
+                .pipe(Effect.orDie);
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
+
+      return { create, byId, listForOrganization, rename, remove, listForProject, setForProject };
+    }),
+  );
+}
 
 const toFolder = (row: typeof folders.$inferSelect): Folder => new Folder(row);
-
-export const FoldersRepoLive: Layer.Layer<FoldersRepo, never, MendDB> = Layer.effect(
-  FoldersRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const create = Effect.fnUntraced(function* (folder: NewFolder) {
-      const [row] = yield* db
-        .insert(folders)
-        .values(folder)
-        .returning()
-        .pipe(
-          Effect.catchTag("EffectDrizzleQueryError", (error) =>
-            isUniqueViolation(error)
-              ? Effect.fail(new FolderNameTakenError({ name: folder.name }))
-              : Effect.die(error),
-          ),
-        );
-      if (row === undefined) return yield* Effect.die(new Error("folder insert returned no row"));
-      return toFolder(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: FolderId) {
-      const [row] = yield* db
-        .select()
-        .from(folders)
-        .where(eq(folders.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new FolderNotFoundError({ folderId: id });
-      return toFolder(row);
-    });
-
-    const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select()
-        .from(folders)
-        .where(eq(folders.organizationId, organizationId))
-        .orderBy(asc(folders.name))
-        .pipe(Effect.orDie);
-      return rows.map(toFolder);
-    });
-
-    const rename = Effect.fnUntraced(function* (id: FolderId, name: string) {
-      const [row] = yield* db
-        .update(folders)
-        .set({ name, updatedAt: new Date() })
-        .where(eq(folders.id, id))
-        .returning()
-        .pipe(
-          Effect.catchTag("EffectDrizzleQueryError", (error) =>
-            isUniqueViolation(error)
-              ? Effect.fail(new FolderNameTakenError({ name }))
-              : Effect.die(error),
-          ),
-        );
-      if (row === undefined) return yield* new FolderNotFoundError({ folderId: id });
-      return toFolder(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (id: FolderId) {
-      const [usage] = yield* db
-        .select({ projects: count() })
-        .from(projectFolders)
-        .where(eq(projectFolders.folderId, id))
-        .pipe(Effect.orDie);
-      if ((usage?.projects ?? 0) > 0) {
-        return yield* new FolderInUseError({ projects: usage?.projects ?? 0 });
-      }
-      yield* db.delete(folders).where(eq(folders.id, id)).pipe(Effect.orDie);
-    });
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select({ folder: folders, selection: projectFolders })
-        .from(projectFolders)
-        .innerJoin(folders, eq(folders.id, projectFolders.folderId))
-        .where(eq(projectFolders.projectId, projectId))
-        .orderBy(asc(projectFolders.name))
-        .pipe(Effect.orDie);
-      return rows.map(
-        (row): SelectedFolder => ({
-          folder: toFolder(row.folder),
-          selection: new ProjectFolder(row.selection),
-        }),
-      );
-    });
-
-    const setForProject = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      selections: ReadonlyArray<{
-        readonly folderId: FolderId;
-        readonly name: string;
-        readonly readOnly: boolean;
-      }>,
-    ) {
-      yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .delete(projectFolders)
-              .where(eq(projectFolders.projectId, projectId))
-              .pipe(Effect.orDie);
-            if (selections.length === 0) return;
-            yield* tx
-              .insert(projectFolders)
-              .values(selections.map((selection) => ({ projectId, ...selection })))
-              .pipe(Effect.orDie);
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    return { create, byId, listForOrganization, rename, remove, listForProject, setForProject };
-  }),
-);

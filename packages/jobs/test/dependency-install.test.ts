@@ -17,17 +17,12 @@ import {
   readDependencyCache,
 } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId } from "@mend/sessions/testing";
-import { BlobStore, BlobStoreFsLive, captureKeys, materialize } from "@mend/store";
+import { BlobStore, captureKeys, materialize } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import {
-  DependencyInstaller,
-  DependencyInstallerLive,
-  InstallRunError,
-  InstallRunner,
-} from "../src/dependency-install.ts";
+import { DependencyInstaller, InstallRunError, InstallRunner } from "../src/dependency-install.ts";
 
 /**
  * The install job (ADR-0002 decisions 2 and 9): the one path that promotes a dependency tree
@@ -120,7 +115,7 @@ describe("dependency-install", () => {
   });
 
   const installerWith = (runner: InstallRunner["Service"]) =>
-    DependencyInstallerLive.pipe(
+    DependencyInstaller.layer.pipe(
       Layer.provide(runtime),
       Layer.provide(Layer.succeed(InstallRunner, runner)),
       Layer.provide(organizations),
@@ -171,7 +166,7 @@ describe("dependency-install", () => {
     if (cache === null) throw new Error("Install did not publish its cache record");
     const prefix = dependencyCachePrefix(world.project.id, PLATFORM);
     // Restore with only cache objects available, so references back into either capture fail.
-    const cacheOnly = BlobStoreFsLive(path.join(world.scratch, "cache-only-blobs"));
+    const cacheOnly = BlobStore.layerFs(path.join(world.scratch, "cache-only-blobs"));
     await Effect.runPromise(
       Effect.gen(function* () {
         const source = yield* BlobStore;
@@ -293,7 +288,7 @@ describe("dependency-install", () => {
         });
       }).pipe(
         Effect.provide(
-          DependencyInstallerLive.pipe(
+          DependencyInstaller.layer.pipe(
             Layer.provide(runtime),
             Layer.provide(
               Layer.succeed(InstallRunner, {

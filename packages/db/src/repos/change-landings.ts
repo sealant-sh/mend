@@ -85,7 +85,141 @@ export class ChangeLandingsRepo extends Context.Service<
      */
     readonly claimTourDescription: (id: ChangeLandingId, tourId: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/ChangeLandingsRepo") {}
+>()("@mend/db/ChangeLandingsRepo") {
+  static readonly layer: Layer.Layer<ChangeLandingsRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ChangeLandingsRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sql = yield* PgClient.PgClient;
+
+        // The review page and the session page re-read the change on this pointer.
+        const notify = Effect.fnUntraced(function* (landing: ChangeLanding) {
+          const [row] = yield* db
+            .select({
+              worktreeId: worktreeChanges.worktreeId,
+              sessionId: worktreeChanges.sessionId,
+            })
+            .from(worktreeChanges)
+            .where(eq(worktreeChanges.id, landing.changeId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          yield* notifyEvent(sql, {
+            type: "session-change",
+            changeId: landing.changeId,
+            worktreeId: row?.worktreeId ?? "",
+            sessionId: landing.sessionId ?? row?.sessionId ?? "",
+            projectId: landing.projectId,
+          });
+        });
+
+        const record = Effect.fnUntraced(function* (landing: NewChangeLanding) {
+          const [row] = yield* db
+            .insert(changeLandings)
+            .values({
+              id: ChangeLandingId.make(crypto.randomUUID()),
+              changeId: landing.changeId,
+              sessionId: landing.sessionId,
+              projectId: landing.projectId,
+              checkpointId: landing.checkpoint?.id ?? null,
+              checkpointRef: landing.checkpoint?.ref ?? null,
+              checkpointSha: landing.checkpoint?.sha ?? null,
+              commitSha: landing.commitSha,
+              remoteBranch: landing.remoteBranch,
+              oneOff: landing.oneOff,
+              trigger: landing.trigger,
+              outcome: landing.result.outcome,
+              userId: landing.userId,
+              ...resultColumns(landing.result),
+            })
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined)
+            return yield* Effect.die(new Error("change landing insert returned no row"));
+          const recorded = toLanding(row);
+          yield* notify(recorded);
+          return recorded;
+        });
+
+        const byId = Effect.fnUntraced(function* (id: ChangeLandingId) {
+          const [row] = yield* db
+            .select()
+            .from(changeLandings)
+            .where(eq(changeLandings.id, id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toLanding(row);
+        });
+
+        const listForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
+          const rows = yield* db
+            .select()
+            .from(changeLandings)
+            .where(eq(changeLandings.changeId, changeId))
+            .orderBy(desc(changeLandings.createdAt), desc(changeLandings.id))
+            .pipe(Effect.orDie);
+          return rows.map(toLanding);
+        });
+
+        const latestForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
+          const [row] = yield* db
+            .select()
+            .from(changeLandings)
+            .where(eq(changeLandings.changeId, changeId))
+            .orderBy(desc(changeLandings.createdAt), desc(changeLandings.id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toLanding(row);
+        });
+
+        const observePullRequest = Effect.fnUntraced(function* (
+          id: ChangeLandingId,
+          pullRequest: LandedPullRequest,
+        ) {
+          const [row] = yield* db
+            .update(changeLandings)
+            .set(pullRequestColumns(pullRequest))
+            .where(eq(changeLandings.id, id))
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined) return null;
+          const observed = toLanding(row);
+          yield* notify(observed);
+          return observed;
+        });
+
+        const claimTourDescription = Effect.fnUntraced(function* (
+          id: ChangeLandingId,
+          tourId: string,
+        ) {
+          const rows = yield* db
+            .update(changeLandings)
+            .set({ describedTourId: tourId })
+            .where(
+              and(
+                eq(changeLandings.id, id),
+                or(
+                  isNull(changeLandings.describedTourId),
+                  ne(changeLandings.describedTourId, tourId),
+                ),
+              ),
+            )
+            .returning({ id: changeLandings.id })
+            .pipe(Effect.orDie);
+          return rows.length > 0;
+        });
+
+        return {
+          record,
+          byId,
+          listForChange,
+          latestForChange,
+          observePullRequest,
+          claimTourDescription,
+        };
+      }),
+    );
+}
 
 const toLanding = (row: typeof changeLandings.$inferSelect): ChangeLanding =>
   new ChangeLanding({
@@ -154,131 +288,3 @@ const resultColumns = (result: LandingResult) => {
       };
   }
 };
-
-export const ChangeLandingsRepoLive: Layer.Layer<
-  ChangeLandingsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ChangeLandingsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sql = yield* PgClient.PgClient;
-
-    // The review page and the session page re-read the change on this pointer.
-    const notify = Effect.fnUntraced(function* (landing: ChangeLanding) {
-      const [row] = yield* db
-        .select({ worktreeId: worktreeChanges.worktreeId, sessionId: worktreeChanges.sessionId })
-        .from(worktreeChanges)
-        .where(eq(worktreeChanges.id, landing.changeId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      yield* notifyEvent(sql, {
-        type: "session-change",
-        changeId: landing.changeId,
-        worktreeId: row?.worktreeId ?? "",
-        sessionId: landing.sessionId ?? row?.sessionId ?? "",
-        projectId: landing.projectId,
-      });
-    });
-
-    const record = Effect.fnUntraced(function* (landing: NewChangeLanding) {
-      const [row] = yield* db
-        .insert(changeLandings)
-        .values({
-          id: ChangeLandingId.make(crypto.randomUUID()),
-          changeId: landing.changeId,
-          sessionId: landing.sessionId,
-          projectId: landing.projectId,
-          checkpointId: landing.checkpoint?.id ?? null,
-          checkpointRef: landing.checkpoint?.ref ?? null,
-          checkpointSha: landing.checkpoint?.sha ?? null,
-          commitSha: landing.commitSha,
-          remoteBranch: landing.remoteBranch,
-          oneOff: landing.oneOff,
-          trigger: landing.trigger,
-          outcome: landing.result.outcome,
-          userId: landing.userId,
-          ...resultColumns(landing.result),
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("change landing insert returned no row"));
-      const recorded = toLanding(row);
-      yield* notify(recorded);
-      return recorded;
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ChangeLandingId) {
-      const [row] = yield* db
-        .select()
-        .from(changeLandings)
-        .where(eq(changeLandings.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toLanding(row);
-    });
-
-    const listForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
-      const rows = yield* db
-        .select()
-        .from(changeLandings)
-        .where(eq(changeLandings.changeId, changeId))
-        .orderBy(desc(changeLandings.createdAt), desc(changeLandings.id))
-        .pipe(Effect.orDie);
-      return rows.map(toLanding);
-    });
-
-    const latestForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
-      const [row] = yield* db
-        .select()
-        .from(changeLandings)
-        .where(eq(changeLandings.changeId, changeId))
-        .orderBy(desc(changeLandings.createdAt), desc(changeLandings.id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toLanding(row);
-    });
-
-    const observePullRequest = Effect.fnUntraced(function* (
-      id: ChangeLandingId,
-      pullRequest: LandedPullRequest,
-    ) {
-      const [row] = yield* db
-        .update(changeLandings)
-        .set(pullRequestColumns(pullRequest))
-        .where(eq(changeLandings.id, id))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return null;
-      const observed = toLanding(row);
-      yield* notify(observed);
-      return observed;
-    });
-
-    const claimTourDescription = Effect.fnUntraced(function* (id: ChangeLandingId, tourId: string) {
-      const rows = yield* db
-        .update(changeLandings)
-        .set({ describedTourId: tourId })
-        .where(
-          and(
-            eq(changeLandings.id, id),
-            or(isNull(changeLandings.describedTourId), ne(changeLandings.describedTourId, tourId)),
-          ),
-        )
-        .returning({ id: changeLandings.id })
-        .pipe(Effect.orDie);
-      return rows.length > 0;
-    });
-
-    return {
-      record,
-      byId,
-      listForChange,
-      latestForChange,
-      observePullRequest,
-      claimTourDescription,
-    };
-  }),
-);

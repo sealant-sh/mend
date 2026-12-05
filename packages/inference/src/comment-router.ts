@@ -1,5 +1,6 @@
 import { BriefCommentsRepo } from "@mend/db";
 import { BriefCommentId, ChangeId, IssueId, RunId, type BriefComment } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -52,12 +53,23 @@ export class CommentRouter extends Context.Service<
     readonly route: (job: RouteCommentJob) => Effect.Effect<void, InferenceError>;
   }
 >()("@mend/inference/CommentRouter") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<
+    CommentRouter,
+    never,
+    | BriefCommentsRepo
+    | InferenceProvider
+    | ReadBrief
+    | ReadChange
+    | ReadIssue
+    | ReadRecording
+    | ReplyOnBrief
+    | StartRun
+  > = Layer.effect(
     CommentRouter,
     Effect.gen(function* () {
       const provider = yield* InferenceProvider;
       const comments = yield* BriefCommentsRepo;
-      const toolServices = yield* Effect.context<
+      const toolServices = yield* capturedServices<
         ReadRecording | ReadIssue | ReadChange | ReadBrief | ReplyOnBrief | StartRun
       >();
 

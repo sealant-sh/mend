@@ -25,31 +25,8 @@ export class NotificationSettingsRepo extends Context.Service<
       settings: NotificationSettings,
     ) => Effect.Effect<NotificationSettings>;
   }
->()("@mend/db/NotificationSettingsRepo") {}
-
-const selected = {
-  userId: userNotificationSettings.userId,
-  slackSessions: userNotificationSettings.slackSessions,
-  turnFinished: userNotificationSettings.turnFinished,
-  needsInput: userNotificationSettings.needsInput,
-  failed: userNotificationSettings.failed,
-};
-
-const toSettings = (row: {
-  readonly slackSessions: boolean;
-  readonly turnFinished: boolean;
-  readonly needsInput: boolean;
-  readonly failed: boolean;
-}): NotificationSettings =>
-  new NotificationSettings({
-    slackSessions: row.slackSessions,
-    turnFinished: row.turnFinished,
-    needsInput: row.needsInput,
-    failed: row.failed,
-  });
-
-export const NotificationSettingsRepoLive: Layer.Layer<NotificationSettingsRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/NotificationSettingsRepo") {
+  static readonly layer: Layer.Layer<NotificationSettingsRepo, never, MendDB> = Layer.effect(
     NotificationSettingsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -97,3 +74,25 @@ export const NotificationSettingsRepoLive: Layer.Layer<NotificationSettingsRepo,
       return { forUser, forUsers, set };
     }),
   );
+}
+
+const selected = {
+  userId: userNotificationSettings.userId,
+  slackSessions: userNotificationSettings.slackSessions,
+  turnFinished: userNotificationSettings.turnFinished,
+  needsInput: userNotificationSettings.needsInput,
+  failed: userNotificationSettings.failed,
+};
+
+const toSettings = (row: {
+  readonly slackSessions: boolean;
+  readonly turnFinished: boolean;
+  readonly needsInput: boolean;
+  readonly failed: boolean;
+}): NotificationSettings =>
+  new NotificationSettings({
+    slackSessions: row.slackSessions,
+    turnFinished: row.turnFinished,
+    needsInput: row.needsInput,
+    failed: row.failed,
+  });

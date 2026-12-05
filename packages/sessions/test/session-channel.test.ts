@@ -4,7 +4,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
+import { SessionChannelTokensRepo } from "@mend/db";
 import { ProjectId, SessionId, SessionRepositoryId, Sha, WorktreeId } from "@mend/domain";
 import { type ResourceSessionAnswer, SessionRepository } from "@mend/domain/workbench";
 import { DeploymentConfig, StoreConfig } from "@mend/store";
@@ -136,12 +136,12 @@ const TokensTimingOut: Layer.Layer<SessionChannelTokensRepo> = Layer.effect(
     verify: () => Effect.die(new Error("canceling statement due to user request")),
     resolve: () => Effect.die(new Error("canceling statement due to user request")),
   })),
-).pipe(Layer.provide(SessionChannelTokensRepoMemory));
+).pipe(Layer.provide(SessionChannelTokensRepo.layerMemory));
 
 const layers = (
   endpoint: { listen: string; url: string } | undefined,
   mode: "local" | "kubernetes",
-  tokensLayer: Layer.Layer<SessionChannelTokensRepo> = SessionChannelTokensRepoMemory,
+  tokensLayer: Layer.Layer<SessionChannelTokensRepo> = SessionChannelTokensRepo.layerMemory,
   sessionStore: "colocated" | "captured" = "colocated",
 ) => {
   const registry = SessionChannelRegistryLive;

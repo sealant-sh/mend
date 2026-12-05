@@ -43,22 +43,8 @@ export class BriefsRepo extends Context.Service<
       document: BriefDocument,
     ) => Effect.Effect<{ readonly version: number }>;
   }
->()("@mend/db/BriefsRepo") {}
-
-const decodeBriefRow = (row: typeof briefs.$inferSelect) =>
-  decodeBrief(row).pipe(
-    Effect.map((decoded) => new Brief(decoded)),
-    Effect.orDie,
-  );
-
-const decodeVersionRow = (row: typeof briefVersions.$inferSelect) =>
-  decodeVersion(row).pipe(
-    Effect.map((decoded) => new BriefVersion(decoded)),
-    Effect.orDie,
-  );
-
-export const BriefsRepoLive: Layer.Layer<BriefsRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/BriefsRepo") {
+  static readonly layer: Layer.Layer<BriefsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     BriefsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -149,4 +135,17 @@ export const BriefsRepoLive: Layer.Layer<BriefsRepo, never, MendDB | PgClient.Pg
 
       return { byChange, versions, publish };
     }),
+  );
+}
+
+const decodeBriefRow = (row: typeof briefs.$inferSelect) =>
+  decodeBrief(row).pipe(
+    Effect.map((decoded) => new Brief(decoded)),
+    Effect.orDie,
+  );
+
+const decodeVersionRow = (row: typeof briefVersions.$inferSelect) =>
+  decodeVersion(row).pipe(
+    Effect.map((decoded) => new BriefVersion(decoded)),
+    Effect.orDie,
   );

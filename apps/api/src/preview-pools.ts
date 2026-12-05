@@ -3,6 +3,7 @@ import type { Duplex } from "node:stream";
 
 import type { BusSignal } from "@mend/db";
 import type { PreviewId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import type { PreviewBoundAttempt, PreviewGatewayResolution } from "@mend/domain/workbench";
 import { asSealantUser, ForwardSessionOwner } from "@mend/sealant";
 import {
@@ -117,7 +118,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
   Effect.gen(function* () {
     const targets = yield* PreviewTargets;
     const caller = yield* WorkspaceCaller;
-    const forwarding = yield* Effect.context<ForwardAdapter>();
+    const forwarding = yield* capturedServices<ForwardAdapter>();
     const runForwarding = Effect.runPromiseWith(forwarding);
     // An idle pool's timeout runs on the gateway's clock, in its scope: a shutdown ends it.
     const scope = yield* Scope.Scope;

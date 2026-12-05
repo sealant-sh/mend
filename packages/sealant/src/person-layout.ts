@@ -169,7 +169,7 @@ export interface DotfilesApplied {
 /**
  * The platform surface the person layout needs (docs/adr/0016, decisions 1, 5 and 11), behind one
  * contract so the engine is written against the ADR's stated interface. The live layer
- * (`PersonLayoutPlatformLive`, `person-layout-live.ts`) passes each piece through to sealant's SDK
+ * (`PersonLayoutPlatformLayer`, `person-layout-live.ts`) passes each piece through to sealant's SDK
  * (0.39): processes as a user, the image's per-person capability before create, the credentials
  * API (one person per home), and a person's dotfiles applied as them (`workspace.dotfiles.apply`,
  * sealant#334).
@@ -307,7 +307,45 @@ export class PersonLayoutPlatform extends Context.Service<
       },
     ) => Effect.Effect<DotfilesApplied, SealantPlatformError>;
   }
->()("@mend/sealant/PersonLayoutPlatform") {}
+>()("@mend/sealant/PersonLayoutPlatform") {
+  /**
+   * A platform with none of the person layout: its control plane obstacle rules out every person
+   * launch before create, and every call fails. For compositions and tests that never run the
+   * person layout.
+   */
+  static readonly layerNone: Layer.Layer<PersonLayoutPlatform> = Layer.succeed(
+    PersonLayoutPlatform,
+    {
+      dotfilesUser: false,
+      controlPlaneObstacle: Effect.succeed("this Mend's platform cannot start processes as a user"),
+      sshUser: Effect.succeed(false),
+      sshAsOwnerFor: () => Effect.succeed("not-taken"),
+      sshAsRoot: () => Effect.succeed(true),
+      workspaceProcessUser: () => Effect.succeed("unsupported"),
+      withOwnerMap: (options) => options,
+      imageReport: () => Effect.succeed(UNKNOWN_IMAGE_REPORT),
+      postCredentials: () =>
+        Effect.fail(
+          personLayoutUnsupported("write a person's logins into a home", "sealant Delivery 7"),
+        ),
+      deleteCredentials: () =>
+        Effect.fail(personLayoutUnsupported("release a home's logins", "sealant Delivery 7")),
+      loginOf: () => Effect.succeed({ _tag: "unreachable" }),
+      loginIsKey: () => Effect.succeed(false),
+      sealantUserOf: () =>
+        Effect.fail(personLayoutUnsupported("name a person's Sealant user", "sealant Delivery 7")),
+      listCredentials: () =>
+        Effect.fail(personLayoutUnsupported("list a workspace's homes", "sealant Delivery 7")),
+      applyDotfiles: () =>
+        Effect.fail(
+          personLayoutUnsupported(
+            "apply dotfiles as a person",
+            "sealantd Delivery 5, sealant Delivery 8",
+          ),
+        ),
+    },
+  );
+}
 
 /** A piece of the person layout this platform cannot do. */
 export const personLayoutUnsupported = (what: string, delivery: string) =>
@@ -317,44 +355,6 @@ export const personLayoutUnsupported = (what: string, delivery: string) =>
     message: `this platform cannot ${what} yet (docs/adr/0016, ${delivery})`,
     cause: null,
   });
-
-/**
- * A platform with none of the person layout: its control plane obstacle rules out every person
- * launch before create, and every call fails. For compositions and tests that never run the
- * person layout.
- */
-export const PersonLayoutPlatformNone: Layer.Layer<PersonLayoutPlatform> = Layer.succeed(
-  PersonLayoutPlatform,
-  {
-    dotfilesUser: false,
-    controlPlaneObstacle: Effect.succeed("this Mend's platform cannot start processes as a user"),
-    sshUser: Effect.succeed(false),
-    sshAsOwnerFor: () => Effect.succeed("not-taken"),
-    sshAsRoot: () => Effect.succeed(true),
-    workspaceProcessUser: () => Effect.succeed("unsupported"),
-    withOwnerMap: (options) => options,
-    imageReport: () => Effect.succeed(UNKNOWN_IMAGE_REPORT),
-    postCredentials: () =>
-      Effect.fail(
-        personLayoutUnsupported("write a person's logins into a home", "sealant Delivery 7"),
-      ),
-    deleteCredentials: () =>
-      Effect.fail(personLayoutUnsupported("release a home's logins", "sealant Delivery 7")),
-    loginOf: () => Effect.succeed({ _tag: "unreachable" }),
-    loginIsKey: () => Effect.succeed(false),
-    sealantUserOf: () =>
-      Effect.fail(personLayoutUnsupported("name a person's Sealant user", "sealant Delivery 7")),
-    listCredentials: () =>
-      Effect.fail(personLayoutUnsupported("list a workspace's homes", "sealant Delivery 7")),
-    applyDotfiles: () =>
-      Effect.fail(
-        personLayoutUnsupported(
-          "apply dotfiles as a person",
-          "sealantd Delivery 5, sealant Delivery 8",
-        ),
-      ),
-  },
-);
 
 /**
  * Mend's line for a process sealant or the SDK refused to start as a person (`user-unsupported`,

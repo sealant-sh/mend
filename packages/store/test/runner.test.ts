@@ -7,7 +7,7 @@ import { ChildEnvironment, StoreServicesLayer } from "@mend/store";
 import { Effect, Layer, Ref, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type CaptureManifest,
   captureKeys,
@@ -17,7 +17,6 @@ import {
 } from "../src/captures.ts";
 import {
   GitOpsRunner,
-  GitOpsRunnerLive,
   parseLinePorcelain,
   parseLog,
   renderHead,
@@ -111,10 +110,10 @@ describe("GitOpsRunner", () => {
 
   const storeRoot = () => path.join(scratch, "store");
   const layer = () =>
-    GitOpsRunnerLive.pipe(
+    GitOpsRunner.layer.pipe(
       Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(storeRoot())),
-      Layer.provideMerge(BlobStoreFsLive(path.join(scratch, "blobs"))),
+      Layer.provideMerge(BlobStore.layerFs(path.join(scratch, "blobs"))),
     );
   const run = <A, E>(effect: Effect.Effect<A, E, GitOpsRunner | BlobStore>) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer())));
@@ -513,8 +512,8 @@ describe("GitOpsRunner", () => {
           return inner.getStream(key);
         },
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(path.join(scratch, "blobs-proof"))));
-    const runnerLayer = GitOpsRunnerLive.pipe(
+    ).pipe(Layer.provide(BlobStore.layerFs(path.join(scratch, "blobs-proof"))));
+    const runnerLayer = GitOpsRunner.layer.pipe(
       Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(path.join(scratch, "store-proof"))),
       Layer.provideMerge(counting),

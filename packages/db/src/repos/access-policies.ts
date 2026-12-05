@@ -125,7 +125,262 @@ export class AccessPoliciesRepo extends Context.Service<
       policyId: AccessPolicyId | null,
     ) => Effect.Effect<ReadonlyArray<ReachedWorktree>>;
   }
->()("@mend/db/AccessPoliciesRepo") {}
+>()("@mend/db/AccessPoliciesRepo") {
+  static readonly layer: Layer.Layer<AccessPoliciesRepo, never, MendDB> = Layer.effect(
+    AccessPoliciesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const list = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select()
+          .from(accessPolicies)
+          .where(eq(accessPolicies.organizationId, organizationId))
+          .orderBy(asc(sql`lower(${accessPolicies.name})`))
+          .pipe(Effect.orDie);
+        return [standardAccessPolicy(organizationId), ...rows.map(toPolicy)];
+      });
+
+      const byId = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        id: AccessPolicyId,
+      ) {
+        if (id === STANDARD_ACCESS_POLICY_ID) return standardAccessPolicy(organizationId);
+        const [row] = yield* db
+          .select()
+          .from(accessPolicies)
+          .where(and(eq(accessPolicies.id, id), eq(accessPolicies.organizationId, organizationId)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new AccessPolicyNotFoundError({ policyId: id });
+        return toPolicy(row);
+      });
+
+      const nameTaken = (name: string) => (cause: unknown) =>
+        isUniqueViolation(cause)
+          ? Effect.fail(new AccessPolicyNameTakenError({ name }))
+          : Effect.die(cause);
+
+      const create = Effect.fnUntraced(function* (input: {
+        readonly organizationId: OrganizationId;
+        readonly name: string;
+        readonly rules: AccessPolicyRules;
+        readonly createdByUserId: string;
+      }) {
+        const name = input.name.trim();
+        const [row] = yield* db
+          .insert(accessPolicies)
+          .values({
+            id: AccessPolicyId.make(`ap_${crypto.randomUUID()}`),
+            organizationId: input.organizationId,
+            name,
+            rules: canonicalAccessPolicyRules(input.rules),
+            createdByUserId: input.createdByUserId,
+          })
+          .returning()
+          .pipe(Effect.catch(nameTaken(name)));
+        if (row === undefined)
+          return yield* Effect.die(new Error("access policy insert returned no row"));
+        return toPolicy(row);
+      });
+
+      const update = Effect.fnUntraced(function* (input: {
+        readonly organizationId: OrganizationId;
+        readonly id: AccessPolicyId;
+        readonly name: string;
+        readonly rules: AccessPolicyRules;
+        readonly expectedRevision: number;
+      }) {
+        if (input.id === STANDARD_ACCESS_POLICY_ID) {
+          return yield* new AccessPolicyBuiltInError({ policyId: input.id });
+        }
+        const current = yield* byId(input.organizationId, input.id);
+        if (current.revision !== input.expectedRevision) {
+          return yield* new AccessPolicyStaleWriteError({
+            policyId: input.id,
+            currentRevision: current.revision,
+          });
+        }
+        const name = input.name.trim();
+        const [row] = yield* db
+          .update(accessPolicies)
+          .set({
+            name,
+            rules: canonicalAccessPolicyRules(input.rules),
+            revision: sql`${accessPolicies.revision} + 1`,
+            updatedAt: yield* DateTime.nowAsDate,
+          })
+          .where(
+            and(
+              eq(accessPolicies.id, input.id),
+              eq(accessPolicies.organizationId, input.organizationId),
+              eq(accessPolicies.revision, input.expectedRevision),
+            ),
+          )
+          .returning()
+          .pipe(Effect.catch(nameTaken(name)));
+        if (row === undefined) {
+          const latest = yield* byId(input.organizationId, input.id);
+          return yield* new AccessPolicyStaleWriteError({
+            policyId: input.id,
+            currentRevision: latest.revision,
+          });
+        }
+        return toPolicy(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        id: AccessPolicyId,
+      ) {
+        if (id === STANDARD_ACCESS_POLICY_ID) {
+          return yield* new AccessPolicyBuiltInError({ policyId: id });
+        }
+        const [row] = yield* db
+          .delete(accessPolicies)
+          .where(and(eq(accessPolicies.id, id), eq(accessPolicies.organizationId, organizationId)))
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new AccessPolicyNotFoundError({ policyId: id });
+        return toPolicy(row);
+      });
+
+      const projectPolicy = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const [row] = yield* db
+          .select({ accessPolicy: projects.accessPolicy })
+          .from(projects)
+          .where(and(eq(projects.id, projectId), projectListed))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : decodeProjectPolicy(row.accessPolicy);
+      });
+
+      const setProjectPolicy = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        policy: ProjectAccessPolicy,
+      ) {
+        yield* db
+          .update(projects)
+          .set({
+            accessPolicy: encodeProjectPolicy({
+              ...policy,
+              rules: canonicalAccessPolicyRules(policy.rules),
+            }),
+            updatedAt: yield* DateTime.nowAsDate,
+          })
+          .where(and(eq(projects.id, projectId), projectListed))
+          .pipe(Effect.orDie);
+      });
+
+      const revoke = Effect.fnUntraced(function* (revocation: NewAccessRevocation) {
+        const [row] = yield* db
+          .insert(accessRevocations)
+          .values({
+            id: `arv_${crypto.randomUUID()}`,
+            organizationId: revocation.organizationId,
+            policyId: revocation.policyId,
+            kind: revocation.kind,
+            target:
+              revocation.kind === "host" && revocation.target !== null
+                ? canonicalPolicyHost(revocation.target)
+                : revocation.target,
+            revokedByUserId: revocation.revokedByUserId,
+          })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("revocation insert returned no row"));
+        return toRevocation(row);
+      });
+
+      const revocations = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select()
+          .from(accessRevocations)
+          .where(eq(accessRevocations.organizationId, organizationId))
+          .orderBy(asc(accessRevocations.revokedAt), asc(accessRevocations.id))
+          .pipe(Effect.orDie);
+        return rows.map(toRevocation);
+      });
+
+      const revocationsForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({ revocation: accessRevocations })
+          .from(accessRevocations)
+          .innerJoin(projects, eq(projects.organizationId, accessRevocations.organizationId))
+          .where(
+            and(
+              eq(projects.id, projectId),
+              projectListed,
+              // A secret's revocation is its own project's alone: another project's never reaches
+              // this one's launches, nor drains its standbys.
+              or(
+                ne(accessRevocations.kind, "secret"),
+                inArray(
+                  accessRevocations.target,
+                  db
+                    .select({ id: projectSecrets.id })
+                    .from(projectSecrets)
+                    .where(eq(projectSecrets.projectId, projectId)),
+                ),
+              ),
+            ),
+          )
+          .orderBy(asc(accessRevocations.revokedAt), asc(accessRevocations.id))
+          .pipe(Effect.orDie);
+        return rows.map((row) => toRevocation(row.revocation));
+      });
+
+      const worktreesFrom = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        policyId: AccessPolicyId | null,
+      ) {
+        const rows = yield* db
+          .select({
+            worktreeId: worktrees.id,
+            projectId: worktrees.projectId,
+            pin: worktrees.accessPolicy,
+          })
+          .from(worktrees)
+          .innerJoin(projects, eq(projects.id, worktrees.projectId))
+          .where(
+            and(
+              eq(projects.organizationId, organizationId),
+              projectListed,
+              policyId === null
+                ? undefined
+                : policyId === STANDARD_ACCESS_POLICY_ID
+                  ? sql`coalesce(${worktrees.accessPolicy} #>> '{source,policyId}', 'standard') = ${policyId}`
+                  : and(
+                      isNotNull(worktrees.accessPolicy),
+                      sql`${worktrees.accessPolicy} #>> '{source,policyId}' = ${policyId}`,
+                    ),
+            ),
+          )
+          .pipe(Effect.orDie);
+        return rows.map((row) => ({
+          worktreeId: row.worktreeId,
+          projectId: row.projectId,
+          pin: row.pin === null ? null : decodePin(row.pin),
+        }));
+      });
+
+      return {
+        list,
+        byId,
+        create,
+        update,
+        remove,
+        projectPolicy,
+        setProjectPolicy,
+        revoke,
+        revocations,
+        revocationsForProject,
+        worktreesFrom,
+      };
+    }),
+  );
+}
 
 const decodeRules = Schema.decodeUnknownSync(AccessPolicyRules);
 const decodeProjectPolicy = Schema.decodeUnknownSync(ProjectAccessPolicy);
@@ -171,255 +426,3 @@ const toRevocation = (row: typeof accessRevocations.$inferSelect): AccessRevocat
     revokedByUserId: row.revokedByUserId,
     revokedAt: row.revokedAt,
   });
-
-export const AccessPoliciesRepoLive: Layer.Layer<AccessPoliciesRepo, never, MendDB> = Layer.effect(
-  AccessPoliciesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const list = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select()
-        .from(accessPolicies)
-        .where(eq(accessPolicies.organizationId, organizationId))
-        .orderBy(asc(sql`lower(${accessPolicies.name})`))
-        .pipe(Effect.orDie);
-      return [standardAccessPolicy(organizationId), ...rows.map(toPolicy)];
-    });
-
-    const byId = Effect.fnUntraced(function* (organizationId: OrganizationId, id: AccessPolicyId) {
-      if (id === STANDARD_ACCESS_POLICY_ID) return standardAccessPolicy(organizationId);
-      const [row] = yield* db
-        .select()
-        .from(accessPolicies)
-        .where(and(eq(accessPolicies.id, id), eq(accessPolicies.organizationId, organizationId)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new AccessPolicyNotFoundError({ policyId: id });
-      return toPolicy(row);
-    });
-
-    const nameTaken = (name: string) => (cause: unknown) =>
-      isUniqueViolation(cause)
-        ? Effect.fail(new AccessPolicyNameTakenError({ name }))
-        : Effect.die(cause);
-
-    const create = Effect.fnUntraced(function* (input: {
-      readonly organizationId: OrganizationId;
-      readonly name: string;
-      readonly rules: AccessPolicyRules;
-      readonly createdByUserId: string;
-    }) {
-      const name = input.name.trim();
-      const [row] = yield* db
-        .insert(accessPolicies)
-        .values({
-          id: AccessPolicyId.make(`ap_${crypto.randomUUID()}`),
-          organizationId: input.organizationId,
-          name,
-          rules: canonicalAccessPolicyRules(input.rules),
-          createdByUserId: input.createdByUserId,
-        })
-        .returning()
-        .pipe(Effect.catch(nameTaken(name)));
-      if (row === undefined)
-        return yield* Effect.die(new Error("access policy insert returned no row"));
-      return toPolicy(row);
-    });
-
-    const update = Effect.fnUntraced(function* (input: {
-      readonly organizationId: OrganizationId;
-      readonly id: AccessPolicyId;
-      readonly name: string;
-      readonly rules: AccessPolicyRules;
-      readonly expectedRevision: number;
-    }) {
-      if (input.id === STANDARD_ACCESS_POLICY_ID) {
-        return yield* new AccessPolicyBuiltInError({ policyId: input.id });
-      }
-      const current = yield* byId(input.organizationId, input.id);
-      if (current.revision !== input.expectedRevision) {
-        return yield* new AccessPolicyStaleWriteError({
-          policyId: input.id,
-          currentRevision: current.revision,
-        });
-      }
-      const name = input.name.trim();
-      const [row] = yield* db
-        .update(accessPolicies)
-        .set({
-          name,
-          rules: canonicalAccessPolicyRules(input.rules),
-          revision: sql`${accessPolicies.revision} + 1`,
-          updatedAt: yield* DateTime.nowAsDate,
-        })
-        .where(
-          and(
-            eq(accessPolicies.id, input.id),
-            eq(accessPolicies.organizationId, input.organizationId),
-            eq(accessPolicies.revision, input.expectedRevision),
-          ),
-        )
-        .returning()
-        .pipe(Effect.catch(nameTaken(name)));
-      if (row === undefined) {
-        const latest = yield* byId(input.organizationId, input.id);
-        return yield* new AccessPolicyStaleWriteError({
-          policyId: input.id,
-          currentRevision: latest.revision,
-        });
-      }
-      return toPolicy(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      id: AccessPolicyId,
-    ) {
-      if (id === STANDARD_ACCESS_POLICY_ID) {
-        return yield* new AccessPolicyBuiltInError({ policyId: id });
-      }
-      const [row] = yield* db
-        .delete(accessPolicies)
-        .where(and(eq(accessPolicies.id, id), eq(accessPolicies.organizationId, organizationId)))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new AccessPolicyNotFoundError({ policyId: id });
-      return toPolicy(row);
-    });
-
-    const projectPolicy = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const [row] = yield* db
-        .select({ accessPolicy: projects.accessPolicy })
-        .from(projects)
-        .where(and(eq(projects.id, projectId), projectListed))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : decodeProjectPolicy(row.accessPolicy);
-    });
-
-    const setProjectPolicy = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      policy: ProjectAccessPolicy,
-    ) {
-      yield* db
-        .update(projects)
-        .set({
-          accessPolicy: encodeProjectPolicy({
-            ...policy,
-            rules: canonicalAccessPolicyRules(policy.rules),
-          }),
-          updatedAt: yield* DateTime.nowAsDate,
-        })
-        .where(and(eq(projects.id, projectId), projectListed))
-        .pipe(Effect.orDie);
-    });
-
-    const revoke = Effect.fnUntraced(function* (revocation: NewAccessRevocation) {
-      const [row] = yield* db
-        .insert(accessRevocations)
-        .values({
-          id: `arv_${crypto.randomUUID()}`,
-          organizationId: revocation.organizationId,
-          policyId: revocation.policyId,
-          kind: revocation.kind,
-          target:
-            revocation.kind === "host" && revocation.target !== null
-              ? canonicalPolicyHost(revocation.target)
-              : revocation.target,
-          revokedByUserId: revocation.revokedByUserId,
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("revocation insert returned no row"));
-      return toRevocation(row);
-    });
-
-    const revocations = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select()
-        .from(accessRevocations)
-        .where(eq(accessRevocations.organizationId, organizationId))
-        .orderBy(asc(accessRevocations.revokedAt), asc(accessRevocations.id))
-        .pipe(Effect.orDie);
-      return rows.map(toRevocation);
-    });
-
-    const revocationsForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select({ revocation: accessRevocations })
-        .from(accessRevocations)
-        .innerJoin(projects, eq(projects.organizationId, accessRevocations.organizationId))
-        .where(
-          and(
-            eq(projects.id, projectId),
-            projectListed,
-            // A secret's revocation is its own project's alone: another project's never reaches
-            // this one's launches, nor drains its standbys.
-            or(
-              ne(accessRevocations.kind, "secret"),
-              inArray(
-                accessRevocations.target,
-                db
-                  .select({ id: projectSecrets.id })
-                  .from(projectSecrets)
-                  .where(eq(projectSecrets.projectId, projectId)),
-              ),
-            ),
-          ),
-        )
-        .orderBy(asc(accessRevocations.revokedAt), asc(accessRevocations.id))
-        .pipe(Effect.orDie);
-      return rows.map((row) => toRevocation(row.revocation));
-    });
-
-    const worktreesFrom = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      policyId: AccessPolicyId | null,
-    ) {
-      const rows = yield* db
-        .select({
-          worktreeId: worktrees.id,
-          projectId: worktrees.projectId,
-          pin: worktrees.accessPolicy,
-        })
-        .from(worktrees)
-        .innerJoin(projects, eq(projects.id, worktrees.projectId))
-        .where(
-          and(
-            eq(projects.organizationId, organizationId),
-            projectListed,
-            policyId === null
-              ? undefined
-              : policyId === STANDARD_ACCESS_POLICY_ID
-                ? sql`coalesce(${worktrees.accessPolicy} #>> '{source,policyId}', 'standard') = ${policyId}`
-                : and(
-                    isNotNull(worktrees.accessPolicy),
-                    sql`${worktrees.accessPolicy} #>> '{source,policyId}' = ${policyId}`,
-                  ),
-          ),
-        )
-        .pipe(Effect.orDie);
-      return rows.map((row) => ({
-        worktreeId: row.worktreeId,
-        projectId: row.projectId,
-        pin: row.pin === null ? null : decodePin(row.pin),
-      }));
-    });
-
-    return {
-      list,
-      byId,
-      create,
-      update,
-      remove,
-      projectPolicy,
-      setProjectPolicy,
-      revoke,
-      revocations,
-      revocationsForProject,
-      worktreesFrom,
-    };
-  }),
-);

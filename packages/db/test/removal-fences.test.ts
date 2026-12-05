@@ -10,7 +10,6 @@ import {
   isRemovalStopped,
   RemovalFenceId,
   RemovalFencesRepo,
-  RemovalFencesRepoLive,
 } from "../src/repos/removal-fences.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -23,7 +22,7 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = RemovalFencesRepoLive.pipe(Layer.provideMerge(scratchLayer));
+const repoLayer = RemovalFencesRepo.layer.pipe(Layer.provideMerge(scratchLayer));
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));

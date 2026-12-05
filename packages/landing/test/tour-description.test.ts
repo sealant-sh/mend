@@ -7,7 +7,7 @@ import { Effect, Layer } from "effect";
 import { DESCRIPTION_START } from "../src/description.ts";
 import { LandingGit } from "../src/landing.ts";
 import { type PublishInput, PullRequests, PullRequestStepError } from "../src/pull-requests.ts";
-import { LandingDescriptions, LandingDescriptionsLive } from "../src/tour-description.ts";
+import { LandingDescriptions } from "../src/tour-description.ts";
 import { checkpointOf, makeWorld, NOW, OWNER, type WorldOptions } from "./world.ts";
 
 /**
@@ -55,7 +55,7 @@ const harness = (
       createdAt: EARLIER,
       ...overrides,
     });
-  const layer = LandingDescriptionsLive.pipe(
+  const layer = LandingDescriptions.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         world.repos,

@@ -1,4 +1,5 @@
 import type { SessionId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { MEND_MCP_SERVER } from "@mend/domain/workbench";
 import { survivePass } from "@mend/telemetry";
 import { Config, Duration, Effect, Layer, Schedule } from "effect";
@@ -51,7 +52,7 @@ export const mendMcpServing = <R>(
       const idle = yield* SessionIdleConfig;
       const provided: Layer.Layer<never> = Layer.provide(
         toolkits,
-        Layer.succeedContext(yield* Effect.context<R>()),
+        Layer.succeedContext(yield* capturedServices<R>()),
       );
       // The server registers its route on the handler's router and forks its runtime as it
       // builds; nothing a request runs yields it, so it stays inside.

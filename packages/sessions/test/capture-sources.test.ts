@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { FoldersRepo, ReferencesRepo } from "@mend/db";
 import { FolderId, OrganizationId, ProjectId, ReferenceId, WorktreeId } from "@mend/domain";
 import { Folder, ProjectFolder, Reference } from "@mend/domain/workbench";
-import { BlobStoreFsLive, captureSourceKey } from "@mend/store";
+import { captureSourceKey, BlobStore } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -70,7 +70,7 @@ const published = (
           Layer.provide(
             Layer.mock(ReferencesRepo, { listForProject: () => Effect.succeed(references) }),
           ),
-          Layer.provide(BlobStoreFsLive(storageRoot)),
+          Layer.provide(BlobStore.layerFs(storageRoot)),
         ),
       ),
     ),

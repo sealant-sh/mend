@@ -78,7 +78,145 @@ export class ProjectClusterBindingsRepo extends Context.Service<
       ProjectNotFoundError | ClusterBindingInvalidInputError
     >;
   }
->()("@mend/db/ProjectClusterBindingsRepo") {}
+>()("@mend/db/ProjectClusterBindingsRepo") {
+  static readonly layer: Layer.Layer<
+    ProjectClusterBindingsRepo,
+    never,
+    MendDB | PgClient.PgClient
+  > = Layer.effect(
+    ProjectClusterBindingsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+      const sqlClient = yield* PgClient.PgClient;
+
+      const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({
+            clusterBindingRevision: projects.clusterBindingRevision,
+            workspaceServiceAccount: projects.workspaceServiceAccount,
+            binding: projectClusterBindings,
+          })
+          .from(projects)
+          .leftJoin(projectClusterBindings, eq(projectClusterBindings.projectId, projects.id))
+          .where(and(projectListed, eq(projects.id, projectId)))
+          .orderBy(asc(projectClusterBindings.kind), asc(projectClusterBindings.objectName))
+          .pipe(Effect.orDie);
+        const first = rows[0];
+        if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
+        return new ProjectClusterBindingsSnapshot({
+          revision: first.clusterBindingRevision,
+          bindings: rows.flatMap((row) => (row.binding === null ? [] : [toBinding(row.binding)])),
+          serviceAccount: first.workspaceServiceAccount,
+        });
+      });
+
+      const add = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        input: { readonly kind: ClusterBindingKind; readonly objectName: string },
+      ) {
+        yield* validateObjectName(input.objectName);
+        const result = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* lockProject(tx, projectId);
+              const existing = yield* readAggregate(tx, projectId);
+              if (
+                existing.some(
+                  (row) => row.kind === input.kind && row.objectName === input.objectName,
+                )
+              ) {
+                return yield* new ClusterBindingDuplicateError({
+                  kind: input.kind,
+                  objectName: input.objectName,
+                });
+              }
+              if (existing.length + 1 > CLUSTER_BINDING_MAX_ENTRIES) {
+                return yield* new ClusterBindingInvalidInputError({
+                  message: `A project takes at most ${CLUSTER_BINDING_MAX_ENTRIES} cluster bindings (the platform's envFrom bound).`,
+                });
+              }
+              const [created] = yield* tx
+                .insert(projectClusterBindings)
+                .values({
+                  id: ProjectClusterBindingId.make(crypto.randomUUID()),
+                  projectId,
+                  kind: input.kind,
+                  objectName: input.objectName,
+                })
+                .returning()
+                .pipe(Effect.orDie);
+              if (created === undefined) {
+                return yield* Effect.die(new Error("cluster-binding insert returned no row"));
+              }
+              const revision = yield* bumpAggregate(tx, projectId);
+              return { binding: toBinding(created), revision };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+        yield* notifyEvent(sqlClient, { type: "project", projectId });
+        return result;
+      });
+
+      const remove = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        bindingId: ProjectClusterBindingId,
+      ) {
+        const result = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* lockProject(tx, projectId);
+              const [current] = yield* tx
+                .select()
+                .from(projectClusterBindings)
+                .where(eq(projectClusterBindings.id, bindingId))
+                .limit(1)
+                .pipe(Effect.orDie);
+              if (current === undefined || current.projectId !== projectId) {
+                return yield* new ClusterBindingNotFoundError({ bindingId });
+              }
+              yield* tx
+                .delete(projectClusterBindings)
+                .where(eq(projectClusterBindings.id, bindingId))
+                .pipe(Effect.orDie);
+              const revision = yield* bumpAggregate(tx, projectId);
+              return { revision };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+        yield* notifyEvent(sqlClient, { type: "project", projectId });
+        return result;
+      });
+
+      const setServiceAccount = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        serviceAccount: string | null,
+      ) {
+        if (serviceAccount !== null) yield* validateObjectName(serviceAccount);
+        const result = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* lockProject(tx, projectId);
+              yield* tx
+                .update(projects)
+                .set({
+                  workspaceServiceAccount: serviceAccount,
+                  updatedAt: yield* DateTime.nowAsDate,
+                })
+                .where(and(projectListed, eq(projects.id, projectId)))
+                .pipe(Effect.orDie);
+              const revision = yield* bumpAggregate(tx, projectId);
+              return { serviceAccount, revision };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+        yield* notifyEvent(sqlClient, { type: "project", projectId });
+        return result;
+      });
+
+      return { snapshot, add, remove, setServiceAccount };
+    }),
+  );
+}
 
 type Tx = Pick<MendDatabase, "select" | "insert" | "update" | "delete">;
 
@@ -141,139 +279,3 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
     }
     return row.clusterBindingRevision;
   });
-
-export const ProjectClusterBindingsRepoLive: Layer.Layer<
-  ProjectClusterBindingsRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ProjectClusterBindingsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sqlClient = yield* PgClient.PgClient;
-
-    const snapshot = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select({
-          clusterBindingRevision: projects.clusterBindingRevision,
-          workspaceServiceAccount: projects.workspaceServiceAccount,
-          binding: projectClusterBindings,
-        })
-        .from(projects)
-        .leftJoin(projectClusterBindings, eq(projectClusterBindings.projectId, projects.id))
-        .where(and(projectListed, eq(projects.id, projectId)))
-        .orderBy(asc(projectClusterBindings.kind), asc(projectClusterBindings.objectName))
-        .pipe(Effect.orDie);
-      const first = rows[0];
-      if (first === undefined) return yield* new ProjectNotFoundError({ projectId });
-      return new ProjectClusterBindingsSnapshot({
-        revision: first.clusterBindingRevision,
-        bindings: rows.flatMap((row) => (row.binding === null ? [] : [toBinding(row.binding)])),
-        serviceAccount: first.workspaceServiceAccount,
-      });
-    });
-
-    const add = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      input: { readonly kind: ClusterBindingKind; readonly objectName: string },
-    ) {
-      yield* validateObjectName(input.objectName);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const existing = yield* readAggregate(tx, projectId);
-            if (
-              existing.some((row) => row.kind === input.kind && row.objectName === input.objectName)
-            ) {
-              return yield* new ClusterBindingDuplicateError({
-                kind: input.kind,
-                objectName: input.objectName,
-              });
-            }
-            if (existing.length + 1 > CLUSTER_BINDING_MAX_ENTRIES) {
-              return yield* new ClusterBindingInvalidInputError({
-                message: `A project takes at most ${CLUSTER_BINDING_MAX_ENTRIES} cluster bindings (the platform's envFrom bound).`,
-              });
-            }
-            const [created] = yield* tx
-              .insert(projectClusterBindings)
-              .values({
-                id: ProjectClusterBindingId.make(crypto.randomUUID()),
-                projectId,
-                kind: input.kind,
-                objectName: input.objectName,
-              })
-              .returning()
-              .pipe(Effect.orDie);
-            if (created === undefined) {
-              return yield* Effect.die(new Error("cluster-binding insert returned no row"));
-            }
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { binding: toBinding(created), revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      bindingId: ProjectClusterBindingId,
-    ) {
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            const [current] = yield* tx
-              .select()
-              .from(projectClusterBindings)
-              .where(eq(projectClusterBindings.id, bindingId))
-              .limit(1)
-              .pipe(Effect.orDie);
-            if (current === undefined || current.projectId !== projectId) {
-              return yield* new ClusterBindingNotFoundError({ bindingId });
-            }
-            yield* tx
-              .delete(projectClusterBindings)
-              .where(eq(projectClusterBindings.id, bindingId))
-              .pipe(Effect.orDie);
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    const setServiceAccount = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      serviceAccount: string | null,
-    ) {
-      if (serviceAccount !== null) yield* validateObjectName(serviceAccount);
-      const result = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockProject(tx, projectId);
-            yield* tx
-              .update(projects)
-              .set({
-                workspaceServiceAccount: serviceAccount,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(and(projectListed, eq(projects.id, projectId)))
-              .pipe(Effect.orDie);
-            const revision = yield* bumpAggregate(tx, projectId);
-            return { serviceAccount, revision };
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-      yield* notifyEvent(sqlClient, { type: "project", projectId });
-      return result;
-    });
-
-    return { snapshot, add, remove, setServiceAccount };
-  }),
-);

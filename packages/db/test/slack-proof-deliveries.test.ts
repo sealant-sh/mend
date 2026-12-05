@@ -5,10 +5,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { migrations } from "../src/migrations.ts";
-import {
-  SlackProofDeliveriesRepo,
-  SlackProofDeliveriesRepoLive,
-} from "../src/repos/slack-proof-deliveries.ts";
+import { SlackProofDeliveriesRepo } from "../src/repos/slack-proof-deliveries.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const config = postgresTestConfig();
@@ -16,7 +13,7 @@ const database = `mend_slack_proof_${process.pid}_${Date.now()}`;
 const url = new URL(config.adminUrl);
 url.pathname = `/${database}`;
 const pg = PgClient.layer({ url: Redacted.make(url.toString()) });
-const layer = SlackProofDeliveriesRepoLive.pipe(Layer.provideMerge(pg));
+const layer = SlackProofDeliveriesRepo.layer.pipe(Layer.provideMerge(pg));
 const admin = (query: string) =>
   Effect.runPromise(
     Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(query)).pipe(

@@ -62,7 +62,7 @@ const removeBestEffort = (directory: string) =>
     }),
   );
 
-export const PullRequestWorkspacesLive: Layer.Layer<
+export const PullRequestWorkspacesLayer: Layer.Layer<
   PullRequestWorkspaces,
   never,
   SealantClients | StoreConfig | SessionProcessesRepo

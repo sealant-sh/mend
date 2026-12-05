@@ -34,67 +34,71 @@ export class SessionStartsRepo extends Context.Service<
     /** Forget starts made before `before`: their sessions carry on alone. */
     readonly forgetBefore: (before: Date) => Effect.Effect<number>;
   }
->()("@mend/db/SessionStartsRepo") {}
+>()("@mend/db/SessionStartsRepo") {
+  static readonly layer: Layer.Layer<SessionStartsRepo, never, MendDB> = Layer.effect(
+    SessionStartsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const claim = Effect.fnUntraced(function* (ownerUserId: string, key: string) {
+        const rows = yield* db
+          .insert(sessionStarts)
+          .values({ ownerUserId, key })
+          .onConflictDoNothing({ target: [sessionStarts.ownerUserId, sessionStarts.key] })
+          .returning({ key: sessionStarts.key })
+          .pipe(Effect.orDie);
+        return rows.length > 0;
+      });
+
+      const made = Effect.fnUntraced(function* (
+        ownerUserId: string,
+        key: string,
+        sessionId: SessionId,
+      ) {
+        yield* db
+          .update(sessionStarts)
+          .set({ sessionId })
+          .where(open(ownerUserId, key))
+          .pipe(Effect.orDie);
+      });
+
+      const failed = Effect.fnUntraced(function* (
+        ownerUserId: string,
+        key: string,
+        failure: string,
+      ) {
+        yield* db
+          .update(sessionStarts)
+          .set({ failure })
+          .where(open(ownerUserId, key))
+          .pipe(Effect.orDie);
+      });
+
+      const read = Effect.fnUntraced(function* (ownerUserId: string, key: string) {
+        const [row] = yield* db
+          .select()
+          .from(sessionStarts)
+          .where(keyed(ownerUserId, key))
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
+
+      const forgetBefore = Effect.fnUntraced(function* (before: Date) {
+        const rows = yield* db
+          .delete(sessionStarts)
+          .where(lt(sessionStarts.createdAt, before))
+          .returning({ key: sessionStarts.key })
+          .pipe(Effect.orDie);
+        return rows.length;
+      });
+
+      return { claim, made, failed, read, forgetBefore };
+    }),
+  );
+}
 
 const keyed = (ownerUserId: string, key: string) =>
   and(eq(sessionStarts.ownerUserId, ownerUserId), eq(sessionStarts.key, key));
 // Only a start that has not ended yet ends: made and failed never overwrite each other.
 const open = (ownerUserId: string, key: string) =>
   and(keyed(ownerUserId, key), isNull(sessionStarts.sessionId), isNull(sessionStarts.failure));
-
-export const SessionStartsRepoLive: Layer.Layer<SessionStartsRepo, never, MendDB> = Layer.effect(
-  SessionStartsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const claim = Effect.fnUntraced(function* (ownerUserId: string, key: string) {
-      const rows = yield* db
-        .insert(sessionStarts)
-        .values({ ownerUserId, key })
-        .onConflictDoNothing({ target: [sessionStarts.ownerUserId, sessionStarts.key] })
-        .returning({ key: sessionStarts.key })
-        .pipe(Effect.orDie);
-      return rows.length > 0;
-    });
-
-    const made = Effect.fnUntraced(function* (
-      ownerUserId: string,
-      key: string,
-      sessionId: SessionId,
-    ) {
-      yield* db
-        .update(sessionStarts)
-        .set({ sessionId })
-        .where(open(ownerUserId, key))
-        .pipe(Effect.orDie);
-    });
-
-    const failed = Effect.fnUntraced(function* (ownerUserId: string, key: string, failure: string) {
-      yield* db
-        .update(sessionStarts)
-        .set({ failure })
-        .where(open(ownerUserId, key))
-        .pipe(Effect.orDie);
-    });
-
-    const read = Effect.fnUntraced(function* (ownerUserId: string, key: string) {
-      const [row] = yield* db
-        .select()
-        .from(sessionStarts)
-        .where(keyed(ownerUserId, key))
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
-
-    const forgetBefore = Effect.fnUntraced(function* (before: Date) {
-      const rows = yield* db
-        .delete(sessionStarts)
-        .where(lt(sessionStarts.createdAt, before))
-        .returning({ key: sessionStarts.key })
-        .pipe(Effect.orDie);
-      return rows.length;
-    });
-
-    return { claim, made, failed, read, forgetBefore };
-  }),
-);

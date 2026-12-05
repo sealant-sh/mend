@@ -25,12 +25,7 @@ import {
 import { BlobStore } from "@mend/store";
 import { Effect, Layer } from "effect";
 
-import {
-  PullRequests,
-  PullRequestsLive,
-  PullRequestWorkspaces,
-  type ExecOutput,
-} from "../src/pull-requests.ts";
+import { PullRequests, PullRequestWorkspaces, type ExecOutput } from "../src/pull-requests.ts";
 
 const repository = { owner: "acme", name: "api", slug: "Acme/API" };
 const changeId = ChangeId.make("change");
@@ -162,7 +157,7 @@ const harness = (
     }
     throw new Error(`unexpected fake command ${argv.join(" ")}`);
   };
-  const layer = PullRequestsLive.pipe(
+  const layer = PullRequests.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProofArtifactsRepo, { listForChange: () => Effect.succeed(artifacts) }),

@@ -7,6 +7,7 @@ import {
   type ScreenToolText,
 } from "@mend/agent-protocol";
 import { UsersRepo } from "@mend/db";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   SCREEN_ACT_TOOL,
   SCREEN_LIMITS,
@@ -274,7 +275,7 @@ const screenToolsLayer = <R>(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const context = yield* Effect.context<R>();
+      const context = yield* capturedServices<R>();
       const run = (call: Call) =>
         asCaller((_: unknown, caller: Caller) =>
           answer(caller, call).pipe(Effect.provideContext(context)),

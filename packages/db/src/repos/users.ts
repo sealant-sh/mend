@@ -33,59 +33,59 @@ export class UsersRepo extends Context.Service<
     /** End the account's browser and bearer sessions (better-auth's `session` rows). */
     readonly revokeAuthSessions: (id: string) => Effect.Effect<void>;
   }
->()("@mend/db/UsersRepo") {}
+>()("@mend/db/UsersRepo") {
+  static readonly layer: Layer.Layer<UsersRepo, never, PgClient.PgClient> = Layer.effect(
+    UsersRepo,
+    Effect.gen(function* () {
+      const sql = yield* PgClient.PgClient;
 
-export const UsersRepoLive: Layer.Layer<UsersRepo, never, PgClient.PgClient> = Layer.effect(
-  UsersRepo,
-  Effect.gen(function* () {
-    const sql = yield* PgClient.PgClient;
+      const count = Effect.fnUntraced(function* () {
+        const rows = yield* sql`SELECT count(*)::int AS count FROM "user"`.pipe(Effect.orDie);
+        return rows[0] === undefined ? 0 : decodeCount(rows[0]).count;
+      });
 
-    const count = Effect.fnUntraced(function* () {
-      const rows = yield* sql`SELECT count(*)::int AS count FROM "user"`.pipe(Effect.orDie);
-      return rows[0] === undefined ? 0 : decodeCount(rows[0]).count;
-    });
+      const byId = Effect.fnUntraced(function* (id: string) {
+        const rows = yield* sql`SELECT id, name, email FROM "user" WHERE id = ${id} LIMIT 1`.pipe(
+          Effect.orDie,
+        );
+        return rows[0] === undefined ? null : decodeFacts(rows[0]);
+      });
 
-    const byId = Effect.fnUntraced(function* (id: string) {
-      const rows = yield* sql`SELECT id, name, email FROM "user" WHERE id = ${id} LIMIT 1`.pipe(
-        Effect.orDie,
-      );
-      return rows[0] === undefined ? null : decodeFacts(rows[0]);
-    });
+      const byIds = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+        if (ids.length === 0) return [];
+        const rows = yield* sql`SELECT id, name, email FROM "user" WHERE id IN ${sql.in([
+          ...new Set(ids),
+        ])}`.pipe(Effect.orDie);
+        return rows.map((row) => decodeFacts(row));
+      });
 
-    const byIds = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
-      if (ids.length === 0) return [];
-      const rows = yield* sql`SELECT id, name, email FROM "user" WHERE id IN ${sql.in([
-        ...new Set(ids),
-      ])}`.pipe(Effect.orDie);
-      return rows.map((row) => decodeFacts(row));
-    });
-
-    const byEmail = Effect.fnUntraced(function* (email: string) {
-      const rows = yield* sql`
+      const byEmail = Effect.fnUntraced(function* (email: string) {
+        const rows = yield* sql`
         SELECT id, name, email FROM "user" WHERE lower(email) = lower(${email.trim()}) LIMIT 1`.pipe(
-        Effect.orDie,
-      );
-      return rows[0] === undefined ? null : decodeFacts(rows[0]);
-    });
+          Effect.orDie,
+        );
+        return rows[0] === undefined ? null : decodeFacts(rows[0]);
+      });
 
-    const oldest = Effect.fnUntraced(function* () {
-      const rows = yield* sql`
+      const oldest = Effect.fnUntraced(function* () {
+        const rows = yield* sql`
         SELECT id, name, email FROM "user" ORDER BY "createdAt" ASC, id ASC LIMIT 1`.pipe(
-        Effect.orDie,
-      );
-      return rows[0] === undefined ? null : decodeFacts(rows[0]);
-    });
+          Effect.orDie,
+        );
+        return rows[0] === undefined ? null : decodeFacts(rows[0]);
+      });
 
-    const deactivate = Effect.fnUntraced(function* (id: string) {
-      yield* sql`
+      const deactivate = Effect.fnUntraced(function* (id: string) {
+        yield* sql`
         UPDATE "user" SET "deactivatedAt" = now()
         WHERE id = ${id} AND "deactivatedAt" IS NULL`.pipe(Effect.orDie);
-    });
+      });
 
-    const revokeAuthSessions = Effect.fnUntraced(function* (id: string) {
-      yield* sql`DELETE FROM "session" WHERE "userId" = ${id}`.pipe(Effect.orDie);
-    });
+      const revokeAuthSessions = Effect.fnUntraced(function* (id: string) {
+        yield* sql`DELETE FROM "session" WHERE "userId" = ${id}`.pipe(Effect.orDie);
+      });
 
-    return { count, byId, byIds, byEmail, oldest, deactivate, revokeAuthSessions };
-  }),
-);
+      return { count, byId, byIds, byEmail, oldest, deactivate, revokeAuthSessions };
+    }),
+  );
+}

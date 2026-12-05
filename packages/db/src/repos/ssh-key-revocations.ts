@@ -55,21 +55,8 @@ export class SshKeyRevocationsRepo extends Context.Service<
       },
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SshKeyRevocationsRepo") {}
-
-const toRevocation = (row: typeof sshKeyRevocations.$inferSelect): SshKeyRevocation => ({
-  id: row.id,
-  userId: row.userId,
-  organizationId: row.organizationId,
-  actorUserId: row.actorUserId,
-  requestedAt: row.requestedAt,
-  attempts: row.attempts,
-  outstanding: row.outstanding,
-  lastError: row.lastError,
-});
-
-export const SshKeyRevocationsRepoLive: Layer.Layer<SshKeyRevocationsRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/SshKeyRevocationsRepo") {
+  static readonly layer: Layer.Layer<SshKeyRevocationsRepo, never, MendDB> = Layer.effect(
     SshKeyRevocationsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -127,3 +114,15 @@ export const SshKeyRevocationsRepoLive: Layer.Layer<SshKeyRevocationsRepo, never
       return { list, claimDue, settle, defer };
     }),
   );
+}
+
+const toRevocation = (row: typeof sshKeyRevocations.$inferSelect): SshKeyRevocation => ({
+  id: row.id,
+  userId: row.userId,
+  organizationId: row.organizationId,
+  actorUserId: row.actorUserId,
+  requestedAt: row.requestedAt,
+  attempts: row.attempts,
+  outstanding: row.outstanding,
+  lastError: row.lastError,
+});

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FolderStore, FolderStoreLive, isSafeFolderPath } from "../src/folder-store.ts";
+import { FolderStore, isSafeFolderPath } from "../src/folder-store.ts";
 import { StoreConfig } from "../src/store.ts";
 
 const roots: Array<string> = [];
@@ -15,7 +15,7 @@ const withStore = <A, E>(effect: (root: string) => Effect.Effect<A, E, FolderSto
   roots.push(root);
   return Effect.runPromise(
     effect(root).pipe(
-      Effect.provide(FolderStoreLive.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })))),
+      Effect.provide(FolderStore.layer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })))),
     ),
   );
 };

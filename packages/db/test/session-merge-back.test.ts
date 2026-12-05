@@ -4,7 +4,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
 import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
@@ -24,7 +24,7 @@ const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
   SessionHistoryReposLayer,
-  AgentConversationReposLayer.pipe(Layer.provide(MendDBLive)),
+  AgentConversationReposLayer.pipe(Layer.provide(MendDB.layer)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<

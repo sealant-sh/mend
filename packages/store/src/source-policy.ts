@@ -66,7 +66,35 @@ export class SourcePolicy extends Context.Service<
       env: Readonly<Record<string, string>>,
     ) => Record<string, string>;
   }
->()("@mend/store/SourcePolicy") {}
+>()("@mend/store/SourcePolicy") {
+  static readonly layer: Layer.Layer<SourcePolicy, Config.ConfigError> = Layer.effect(
+    SourcePolicy,
+    Effect.gen(function* () {
+      const profile = yield* Config.schema(
+        Schema.Literals(["operator", "tenant"]),
+        "MEND_SOURCE_POLICY",
+      ).pipe(Config.withDefault("operator" as const));
+      const allowed = yield* Config.String("MEND_SOURCE_ALLOWED_HOSTS").pipe(
+        Config.withDefault(""),
+      );
+      return makeSourcePolicy({
+        profile,
+        allowedHosts: allowed
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter((entry) => entry !== ""),
+        resolve: resolveAll,
+        gitConfig: Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] =>
+              entry[1] !== undefined &&
+              /^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(entry[0]),
+          ),
+        ),
+      });
+    }),
+  );
+}
 
 /** Cleared effective destinations and the final environment composer for authentication. */
 export interface GitRemoteClearance {
@@ -354,29 +382,3 @@ export const makeSourcePolicy = (options: SourcePolicyOptions): SourcePolicy["Se
 
 const resolveAll = async (host: string): Promise<ReadonlyArray<string>> =>
   (await lookup(host, { all: true, verbatim: true })).map((answer) => answer.address);
-
-export const SourcePolicyLive: Layer.Layer<SourcePolicy, Config.ConfigError> = Layer.effect(
-  SourcePolicy,
-  Effect.gen(function* () {
-    const profile = yield* Config.schema(
-      Schema.Literals(["operator", "tenant"]),
-      "MEND_SOURCE_POLICY",
-    ).pipe(Config.withDefault("operator" as const));
-    const allowed = yield* Config.String("MEND_SOURCE_ALLOWED_HOSTS").pipe(Config.withDefault(""));
-    return makeSourcePolicy({
-      profile,
-      allowedHosts: allowed
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry !== ""),
-      resolve: resolveAll,
-      gitConfig: Object.fromEntries(
-        Object.entries(process.env).filter(
-          (entry): entry is [string, string] =>
-            entry[1] !== undefined &&
-            /^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(entry[0]),
-        ),
-      ),
-    });
-  }),
-);

@@ -80,7 +80,175 @@ export class DotfilesStore extends Context.Service<
     /** Remove the user's snapshot history entirely. */
     readonly clear: (userId: string) => Effect.Effect<void, DotfilesStoreError>;
   }
->()("@mend/store/DotfilesStore") {}
+>()("@mend/store/DotfilesStore") {
+  static readonly layer: Layer.Layer<DotfilesStore, never, StoreConfig> = Layer.effect(
+    DotfilesStore,
+    Effect.gen(function* () {
+      const config = yield* StoreConfig;
+
+      const repoDir = (userId: string) =>
+        Effect.gen(function* () {
+          if (!isSafeUserId(userId)) {
+            return yield* Effect.fail(
+              new DotfilesStoreError({ message: `invalid user id: ${userId}` }),
+            );
+          }
+          return path.join(config.root, "_dotfiles", `${userId}.git`);
+        });
+
+      const summarize = (dir: string): Effect.Effect<DotfilesSnapshotSummary, DotfilesStoreError> =>
+        Effect.gen(function* () {
+          const env = { GIT_DIR: dir };
+          const head = yield* git(["log", "-1", "--format=%H%n%cI%n%s"], dir, env).pipe(
+            Effect.mapError(toStoreError("reading snapshot head")),
+          );
+          const [sha = "", committedAt = "", subject = ""] = head.split("\n");
+          const listing = yield* git(["ls-tree", "-r", "-l", "HEAD"], dir, env).pipe(
+            Effect.mapError(toStoreError("listing snapshot files")),
+          );
+          const files = listing
+            .split("\n")
+            .filter((line) => line !== "")
+            .flatMap((line) => {
+              // <mode> blob <sha> <size>\t<path>
+              const [meta, filePath] = line.split("\t");
+              const size = Number(meta?.trim().split(/\s+/).at(-1));
+              return filePath === undefined || Number.isNaN(size)
+                ? []
+                : [{ path: filePath, bytes: size }];
+            });
+          return {
+            sha,
+            source: subject.replace(/^sync from /, ""),
+            committedAt: new Date(committedAt),
+            files,
+          };
+        });
+
+      const snapshot = Effect.fn("DotfilesStore.snapshot")(function* (
+        userId: string,
+        files: ReadonlyArray<DotfilesSnapshotFile>,
+        options: { readonly source: string; readonly merge: boolean },
+      ) {
+        const dir = yield* repoDir(userId);
+        const unsafe = files.find((file) => !isSafeHomePath(file.path));
+        if (unsafe !== undefined) {
+          return yield* Effect.fail(
+            new DotfilesStoreError({
+              message: `snapshot contains a non-home-relative path: ${unsafe.path}`,
+            }),
+          );
+        }
+        const decoded = files.map((file) => ({
+          ...file,
+          contents: Buffer.from(file.contentsBase64, "base64"),
+        }));
+        const oversized = decoded.find((file) => file.contents.byteLength > MAX_FILE_BYTES);
+        if (oversized !== undefined) {
+          return yield* Effect.fail(
+            new DotfilesStoreError({
+              message: `${oversized.path} is over 1MB — dotfiles are text; large blobs do not belong in the snapshot`,
+            }),
+          );
+        }
+        const total = decoded.reduce((sum, file) => sum + file.contents.byteLength, 0);
+        if (total > MAX_SNAPSHOT_BYTES) {
+          return yield* Effect.fail(
+            new DotfilesStoreError({
+              message: "snapshot exceeds the 4MB cap — trim the selection",
+            }),
+          );
+        }
+        // A merge keeps every current file it does not replace, so the cap is on the result:
+        // otherwise repeated merges grow a snapshot past what one launch can carry.
+        if (options.merge && (yield* hasSnapshot(dir))) {
+          const replaced = new Set(decoded.map((file) => file.path));
+          const kept = (yield* summarize(dir)).files
+            .filter((file) => !replaced.has(file.path))
+            .reduce((sum, file) => sum + file.bytes, 0);
+          if (total + kept > MAX_SNAPSHOT_BYTES) {
+            return yield* Effect.fail(
+              new DotfilesStoreError({
+                message:
+                  "snapshot exceeds the 4MB cap with the files it already holds — trim the selection",
+              }),
+            );
+          }
+        }
+
+        yield* Effect.promise(() => fs.promises.mkdir(path.dirname(dir), { recursive: true }));
+        if (!(yield* Effect.promise(() => pathExists(dir)))) {
+          yield* git(["init", "--bare", dir], config.root).pipe(
+            Effect.mapError(toStoreError("initializing the dotfiles store")),
+          );
+        }
+
+        // The scratch work tree is removed on every exit: success, failure, defect or interruption.
+        return yield* Effect.acquireUseRelease(
+          Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-dotfiles-store-"))),
+          (workTree) =>
+            Effect.gen(function* () {
+              const env = { GIT_DIR: dir, GIT_WORK_TREE: workTree };
+              const existing = yield* hasSnapshot(dir);
+              if (options.merge && existing) {
+                yield* git(["checkout", "HEAD", "--", "."], workTree, env).pipe(
+                  Effect.mapError(toStoreError("materializing the current snapshot")),
+                );
+              }
+              yield* Effect.promise(async () => {
+                for (const file of decoded) {
+                  const target = path.join(workTree, file.path);
+                  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+                  await fs.promises.writeFile(target, file.contents);
+                  if (file.mode !== undefined && /^[0-7]{3,4}$/.test(file.mode)) {
+                    await fs.promises.chmod(target, Number.parseInt(file.mode, 8));
+                  }
+                }
+              });
+              yield* git(["add", "-A"], workTree, env).pipe(
+                Effect.mapError(toStoreError("staging the snapshot")),
+              );
+              const status = yield* git(["status", "--porcelain"], workTree, env).pipe(
+                Effect.mapError(toStoreError("checking the snapshot")),
+              );
+              if (existing && status === "") {
+                return yield* summarize(dir);
+              }
+              yield* git(["commit", "-m", `sync from ${options.source}`], workTree, env).pipe(
+                Effect.mapError(toStoreError("committing the snapshot")),
+              );
+              return yield* summarize(dir);
+            }),
+          (workTree) =>
+            Effect.promise(() => fs.promises.rm(workTree, { recursive: true, force: true })),
+        );
+      });
+
+      const current = Effect.fnUntraced(function* (userId: string) {
+        const dir = yield* repoDir(userId);
+        const existing = yield* hasSnapshot(dir);
+        if (!existing) return null;
+        return yield* summarize(dir);
+      });
+
+      const archive = Effect.fnUntraced(function* (userId: string) {
+        const dir = yield* repoDir(userId);
+        const existing = yield* hasSnapshot(dir);
+        if (!existing) return null;
+        const summary = yield* summarize(dir);
+        const packed = yield* gitBuffer(["archive", "--format=tar.gz", "HEAD"], { GIT_DIR: dir });
+        return { sha: summary.sha, data: packed.toString("base64") };
+      });
+
+      const clear = Effect.fnUntraced(function* (userId: string) {
+        const dir = yield* repoDir(userId);
+        yield* Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true }));
+      });
+
+      return { snapshot, current, archive, clear };
+    }),
+  );
+}
 
 const toStoreError = (context: string) => (error: { readonly stderr?: string }) =>
   new DotfilesStoreError({
@@ -125,171 +293,3 @@ const hasSnapshot = (dir: string): Effect.Effect<boolean> =>
         : Effect.succeed(false),
     ),
   );
-
-export const DotfilesStoreLive: Layer.Layer<DotfilesStore, never, StoreConfig> = Layer.effect(
-  DotfilesStore,
-  Effect.gen(function* () {
-    const config = yield* StoreConfig;
-
-    const repoDir = (userId: string) =>
-      Effect.gen(function* () {
-        if (!isSafeUserId(userId)) {
-          return yield* Effect.fail(
-            new DotfilesStoreError({ message: `invalid user id: ${userId}` }),
-          );
-        }
-        return path.join(config.root, "_dotfiles", `${userId}.git`);
-      });
-
-    const summarize = (dir: string): Effect.Effect<DotfilesSnapshotSummary, DotfilesStoreError> =>
-      Effect.gen(function* () {
-        const env = { GIT_DIR: dir };
-        const head = yield* git(["log", "-1", "--format=%H%n%cI%n%s"], dir, env).pipe(
-          Effect.mapError(toStoreError("reading snapshot head")),
-        );
-        const [sha = "", committedAt = "", subject = ""] = head.split("\n");
-        const listing = yield* git(["ls-tree", "-r", "-l", "HEAD"], dir, env).pipe(
-          Effect.mapError(toStoreError("listing snapshot files")),
-        );
-        const files = listing
-          .split("\n")
-          .filter((line) => line !== "")
-          .flatMap((line) => {
-            // <mode> blob <sha> <size>\t<path>
-            const [meta, filePath] = line.split("\t");
-            const size = Number(meta?.trim().split(/\s+/).at(-1));
-            return filePath === undefined || Number.isNaN(size)
-              ? []
-              : [{ path: filePath, bytes: size }];
-          });
-        return {
-          sha,
-          source: subject.replace(/^sync from /, ""),
-          committedAt: new Date(committedAt),
-          files,
-        };
-      });
-
-    const snapshot = Effect.fn("DotfilesStore.snapshot")(function* (
-      userId: string,
-      files: ReadonlyArray<DotfilesSnapshotFile>,
-      options: { readonly source: string; readonly merge: boolean },
-    ) {
-      const dir = yield* repoDir(userId);
-      const unsafe = files.find((file) => !isSafeHomePath(file.path));
-      if (unsafe !== undefined) {
-        return yield* Effect.fail(
-          new DotfilesStoreError({
-            message: `snapshot contains a non-home-relative path: ${unsafe.path}`,
-          }),
-        );
-      }
-      const decoded = files.map((file) => ({
-        ...file,
-        contents: Buffer.from(file.contentsBase64, "base64"),
-      }));
-      const oversized = decoded.find((file) => file.contents.byteLength > MAX_FILE_BYTES);
-      if (oversized !== undefined) {
-        return yield* Effect.fail(
-          new DotfilesStoreError({
-            message: `${oversized.path} is over 1MB — dotfiles are text; large blobs do not belong in the snapshot`,
-          }),
-        );
-      }
-      const total = decoded.reduce((sum, file) => sum + file.contents.byteLength, 0);
-      if (total > MAX_SNAPSHOT_BYTES) {
-        return yield* Effect.fail(
-          new DotfilesStoreError({
-            message: "snapshot exceeds the 4MB cap — trim the selection",
-          }),
-        );
-      }
-      // A merge keeps every current file it does not replace, so the cap is on the result:
-      // otherwise repeated merges grow a snapshot past what one launch can carry.
-      if (options.merge && (yield* hasSnapshot(dir))) {
-        const replaced = new Set(decoded.map((file) => file.path));
-        const kept = (yield* summarize(dir)).files
-          .filter((file) => !replaced.has(file.path))
-          .reduce((sum, file) => sum + file.bytes, 0);
-        if (total + kept > MAX_SNAPSHOT_BYTES) {
-          return yield* Effect.fail(
-            new DotfilesStoreError({
-              message:
-                "snapshot exceeds the 4MB cap with the files it already holds — trim the selection",
-            }),
-          );
-        }
-      }
-
-      yield* Effect.promise(() => fs.promises.mkdir(path.dirname(dir), { recursive: true }));
-      if (!(yield* Effect.promise(() => pathExists(dir)))) {
-        yield* git(["init", "--bare", dir], config.root).pipe(
-          Effect.mapError(toStoreError("initializing the dotfiles store")),
-        );
-      }
-
-      // The scratch work tree is removed on every exit: success, failure, defect or interruption.
-      return yield* Effect.acquireUseRelease(
-        Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-dotfiles-store-"))),
-        (workTree) =>
-          Effect.gen(function* () {
-            const env = { GIT_DIR: dir, GIT_WORK_TREE: workTree };
-            const existing = yield* hasSnapshot(dir);
-            if (options.merge && existing) {
-              yield* git(["checkout", "HEAD", "--", "."], workTree, env).pipe(
-                Effect.mapError(toStoreError("materializing the current snapshot")),
-              );
-            }
-            yield* Effect.promise(async () => {
-              for (const file of decoded) {
-                const target = path.join(workTree, file.path);
-                await fs.promises.mkdir(path.dirname(target), { recursive: true });
-                await fs.promises.writeFile(target, file.contents);
-                if (file.mode !== undefined && /^[0-7]{3,4}$/.test(file.mode)) {
-                  await fs.promises.chmod(target, Number.parseInt(file.mode, 8));
-                }
-              }
-            });
-            yield* git(["add", "-A"], workTree, env).pipe(
-              Effect.mapError(toStoreError("staging the snapshot")),
-            );
-            const status = yield* git(["status", "--porcelain"], workTree, env).pipe(
-              Effect.mapError(toStoreError("checking the snapshot")),
-            );
-            if (existing && status === "") {
-              return yield* summarize(dir);
-            }
-            yield* git(["commit", "-m", `sync from ${options.source}`], workTree, env).pipe(
-              Effect.mapError(toStoreError("committing the snapshot")),
-            );
-            return yield* summarize(dir);
-          }),
-        (workTree) =>
-          Effect.promise(() => fs.promises.rm(workTree, { recursive: true, force: true })),
-      );
-    });
-
-    const current = Effect.fnUntraced(function* (userId: string) {
-      const dir = yield* repoDir(userId);
-      const existing = yield* hasSnapshot(dir);
-      if (!existing) return null;
-      return yield* summarize(dir);
-    });
-
-    const archive = Effect.fnUntraced(function* (userId: string) {
-      const dir = yield* repoDir(userId);
-      const existing = yield* hasSnapshot(dir);
-      if (!existing) return null;
-      const summary = yield* summarize(dir);
-      const packed = yield* gitBuffer(["archive", "--format=tar.gz", "HEAD"], { GIT_DIR: dir });
-      return { sha: summary.sha, data: packed.toString("base64") };
-    });
-
-    const clear = Effect.fnUntraced(function* (userId: string) {
-      const dir = yield* repoDir(userId);
-      yield* Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true }));
-    });
-
-    return { snapshot, current, archive, clear };
-  }),
-);

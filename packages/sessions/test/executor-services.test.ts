@@ -6,8 +6,8 @@ import {
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   ExecutorReposLayer,
-  MendDBLive,
   migrations,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
@@ -23,7 +23,7 @@ const database = `mend_executor_services_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const db = MendDBLive.pipe(
+const db = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.href), maxConnections: 6 })),
 );
 const repos = ExecutorReposLayer.pipe(Layer.provideMerge(db));

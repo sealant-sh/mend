@@ -6,13 +6,7 @@ import {
   NotFound,
   StartSessionRequest,
 } from "@mend/api-contracts";
-import {
-  MendDBLive,
-  SessionStartsRepoLive,
-  SessionsRepo,
-  SessionReposLayer,
-  migrations,
-} from "@mend/db";
+import { SessionsRepo, SessionReposLayer, migrations, MendDB, SessionStartsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
@@ -42,8 +36,8 @@ const pg = PgClient.layer({
   url: Redacted.make(scratchUrl.toString()),
   transformResultNames: Str.snakeToCamel,
 });
-const repos = Layer.mergeAll(SessionStartsRepoLive, SessionReposLayer).pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))),
+const repos = Layer.mergeAll(SessionStartsRepo.layer, SessionReposLayer).pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))),
 );
 const reposRuntime = ManagedRuntime.make(repos);
 

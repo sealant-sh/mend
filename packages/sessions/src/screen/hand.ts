@@ -2,7 +2,17 @@ import { SCREEN_LIMITS, type ScreenActionResult } from "@mend/domain/workbench";
 import { withSealantRequestPriority } from "@mend/sealant";
 import type { ForwardBytes } from "@mend/sealant";
 import { logFailureByName } from "@mend/telemetry";
-import { Cause, Clock, Data, Deferred, Duration, Effect, Queue, Redacted, Semaphore } from "effect";
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Queue,
+  Redacted,
+  Schema,
+  Semaphore,
+} from "effect";
 
 import type { Step } from "./hand-steps.ts";
 import {
@@ -84,7 +94,11 @@ export type HandEndReason =
   | "connection-failed"
   | "closed";
 
-export class HandEnded extends Data.TaggedError("HandEnded")<{ readonly reason: HandEndReason }> {}
+const isHandEndReason = (value: unknown): value is HandEndReason => typeof value === "string";
+
+export class HandEnded extends Schema.TaggedError<HandEnded>()("HandEnded", {
+  reason: Schema.declare(isHandEndReason),
+}) {}
 
 export interface Answer {
   readonly results: ReadonlyArray<ScreenActionResult>;

@@ -12,14 +12,14 @@ import { SqlClient } from "effect/sql";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { MendDB, MendDBLive, type MendDatabase } from "../src/client.ts";
+import { MendDB, type MendDatabase } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
 import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
 import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
 import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
-import { MessageSettingsRepo, MessageSettingsRepoLive } from "../src/repos/message-settings.ts";
+import { MessageSettingsRepo } from "../src/repos/message-settings.ts";
 import { newAttempt, sendNext } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -29,8 +29,8 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = Layer.mergeAll(AgentConversationReposLayer, MessageSettingsRepoLive).pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = Layer.mergeAll(AgentConversationReposLayer, MessageSettingsRepo.layer).pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));

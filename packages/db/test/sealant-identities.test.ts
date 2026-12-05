@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { migrations } from "../src/migrations.ts";
-import { SealantIdentityStoreLive } from "../src/repos/sealant-identities.ts";
+import { SealantIdentityStoreLayer } from "../src/repos/sealant-identities.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -13,13 +13,13 @@ const database = `mend_sealant_identity_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-// Match PgLive: the identity reader must consume the transformed result names.
+// Match PgLayer: the identity reader must consume the transformed result names.
 const pool = PgClient.layer({
   url: Redacted.make(scratchUrl.toString()),
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const live = SealantIdentityStoreLive.pipe(Layer.provideMerge(pool));
+const live = SealantIdentityStoreLayer.pipe(Layer.provideMerge(pool));
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(admin), Effect.scoped));
 const run = <A, E>(effect: Effect.Effect<A, E, SealantIdentityStore | SqlClient.SqlClient>) =>
