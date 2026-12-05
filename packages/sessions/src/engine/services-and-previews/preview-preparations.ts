@@ -48,12 +48,7 @@ import {
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
 } from "@mend/db";
-import {
-  type SessionId,
-  type SessionProcessId,
-  type PreviewId,
-  type AgentTurnId,
-} from "@mend/domain";
+import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
   ServiceDeclarations,
   RecipeDigestView,
@@ -66,7 +61,6 @@ import {
   type PreviewPhase,
   previewPhaseOf,
   type SetupDeclaration,
-  isWakeShell,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -84,7 +78,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
-import { Effect, Exit, Cause, Option, Result, Deferred, Clock, Context, Layer } from "effect";
+import { Effect, Exit, Cause, Option, Result, Deferred, Context, Layer } from "effect";
 
 import { type AccessPolicyStore, type AccessPolicies } from "../../access-policy.ts";
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -92,7 +86,7 @@ import { type DotfilesCloner } from "../../dotfiles.ts";
 import { type ForwardAdapter } from "../../forward.ts";
 import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
-import { ProtocolHost } from "../../protocol-host.ts";
+import { type ProtocolHost } from "../../protocol-host.ts";
 import { recipeDigestsOf } from "../../recipe-digest.ts";
 import { sameLaunch, type RecipePlan } from "../../recipe-plan.ts";
 import { resolveDeclarations, type RecipeFileError } from "../../recipes.ts";
@@ -106,9 +100,6 @@ import { WorkspaceCaller } from "../../workspace-caller.ts";
 import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
 import { workspaceMissing } from "../capture.ts";
-import { DrainRegistry } from "../capture/drain-registry.ts";
-import { LaunchRegistry } from "../capture/launch-registry.ts";
-import { SessionGates } from "../capture/session-gates.ts";
 import { Conversations } from "../conversations.ts";
 import { PreviewStartRefused, SessionNotLiveError } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
@@ -129,11 +120,10 @@ import {
   type PlanFailure,
   type PlanFollower,
 } from "../workspace-services.ts";
-import { ServicePlanRegistry } from "../workspace-services/service-plan-registry.ts";
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 
-/** A preview made ready before a person opens it, the declared Services it reads from, and an idle preview stopped. */
+/** A preview made ready before a person opens it, the declared Services it reads from, and the workspace a preview starts in. */
 export interface PreviewPreparationsShape {
   readonly restartReplacedServices: (
     holder: Session,
@@ -145,12 +135,6 @@ export interface PreviewPreparationsShape {
     ServiceDeclarations,
     SessionNotFoundError | SealantPlatformError | ProjectNotFoundError | RecipeFileError
   >;
-  readonly stopIdlePreview: (
-    previewId: PreviewId,
-    attemptId: SessionProcessId,
-    idleMs: number,
-    beforeStop: Effect.Effect<void>,
-  ) => Effect.Effect<boolean>;
   readonly preparePreview: (
     sessionId: SessionId,
     turnId: AgentTurnId,
@@ -212,7 +196,7 @@ export interface PreviewPreparationsShape {
   ) => Effect.Effect<WorkspaceRef, PreviewStartRefused>;
 }
 
-/** A preview made ready before a person opens it, the declared Services it reads from, and an idle preview stopped. */
+/** A preview made ready before a person opens it, the declared Services it reads from, and the workspace a preview starts in. */
 export class PreviewPreparations extends Context.Service<
   PreviewPreparations,
   PreviewPreparationsShape
@@ -223,57 +207,44 @@ export class PreviewPreparations extends Context.Service<
     | SealantClient
     | WorkspaceCaller
     | AgentConversationRepo
-    | ProtocolHost
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
-    | SessionGates
-    | LaunchRegistry
-    | DrainRegistry
     | ExecutorLayouts
     | ExecutorWiring
     | ServiceLifecycles
     | WorkspaceProvisioning
     | ServiceRecipes
     | ServiceRecords
-    | ServicePlanRegistry
     | ServicePlanRuns
     | ServiceStops
     | SessionLaunches
     | Conversations
   > = Effect.gen(function* () {
-    // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
-    // Epoch milliseconds remain comparable with persisted records and platform timestamps.
-    const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
     const conversations = yield* AgentConversationRepo;
-    const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
     const { capture } = yield* SessionPrincipals;
-    const { launchGate } = yield* SessionGates;
-    const { creatingExecutors } = yield* LaunchRegistry;
-    const { drains } = yield* DrainRegistry;
-    const { retirementRefusalFor, turnsBeingQueued } = yield* ExecutorLayouts;
+    const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { setupRunner } = yield* ExecutorWiring;
-    const { withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
+    const { withServiceLifecycle } = yield* ServiceLifecycles;
     const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
     const { declarationsOf, mendTomlOf, recipePlanFrom, worktreeCopyOf } = yield* ServiceRecipes;
     const { liveServiceNamed } = yield* ServiceRecords;
-    const { servicePlans } = yield* ServicePlanRegistry;
     const { runServiceRecipe, beginRecipePlan } = yield* ServicePlanRuns;
-    const { stopService, stopServiceUnlocked } = yield* ServiceStops;
-    const { ownedByProcess, oneLaunch } = yield* SessionLaunches;
+    const { stopService } = yield* ServiceStops;
+    const { oneLaunch } = yield* SessionLaunches;
     const { wakeWorkspace } = yield* Conversations;
 
     const serviceDeclarations = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -585,87 +556,6 @@ export class PreviewPreparations extends Context.Service<
       Effect.catch(() => Effect.succeed(false)),
     );
 
-    const stopIdlePreview = (
-      previewId: PreviewId,
-      attemptId: SessionProcessId,
-      idleMs: number,
-      beforeStop: Effect.Effect<void>,
-    ) =>
-      ownedByProcess(attemptId)(
-        withServiceLifecycle(
-          Effect.gen(function* () {
-            const read = yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
-            if (
-              read?.resolution._tag !== "Bound" ||
-              read.resolution.attempt.attemptId !== attemptId
-            )
-              return false;
-            if ((yield* previews.controlOf(previewId))._tag === "Stopped") return false;
-            const attempt = yield* processes.byId(attemptId);
-            if (attempt === null || attempt.exitedAt !== null) return false;
-            const activity = yield* previews.activityOf(previewId);
-            const now = clock.currentTimeMillisUnsafe();
-            if (
-              now -
-                Math.max(attempt.createdAt.getTime(), activity?.lastAdmittedAt?.getTime() ?? 0) <
-              idleMs
-            )
-              return false;
-            const service = yield* services.byId(read.resolution.attempt.serviceId);
-            if (service === null) return false;
-            const session = yield* sessions
-              .byId(service.sessionId)
-              .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
-            if (session === null) return false;
-            for (const member of yield* sessions.listForWorktree(session.worktreeId)) {
-              if (member.captureDrain !== null) return false;
-              if (
-                launchGate.underWay(member.id) ||
-                creatingExecutors.has(member.id) ||
-                (turnsBeingQueued.get(member.id) ?? 0) > 0
-              )
-                return false;
-              if ((yield* conversations.openTurns(member.id)).length > 0) return false;
-            }
-            for (const live of yield* processes.listLiveForWorkspace(attempt.sealantWorkspaceId)) {
-              if (live.kind === "service" || isWakeShell(live)) continue;
-              if (live.kind !== "agent-protocol") return false;
-              if (!(yield* protocolHost.quiescence(live.id))?.quiescent) return false;
-            }
-            if (drains.has(attempt.sealantWorkspaceId)) return false;
-            if (
-              [...servicePlans.values()].some(
-                (plan) => plan.sessionId === session.id && plan.progress.state === "running",
-              )
-            )
-              return false;
-            yield* beforeStop;
-            yield* recordStop(service.id, { kind: "system", reason: "idle" });
-            yield* stopServiceUnlocked(service.id);
-            if ((yield* processes.byId(attemptId))?.exitedAt == null) return false;
-            const aliases = yield* previews.previewsOfService(service.id);
-            for (const id of new Set([previewId, ...aliases])) {
-              yield* previews.recordIdleStop(
-                id,
-                attemptId,
-                Math.ceil(idleMs / 60_000),
-                new Date(now),
-              );
-            }
-            return true;
-          }),
-        ),
-      ).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("preview: idle stop could not complete").pipe(
-                Effect.annotateLogs({ previewId, cause: Cause.pretty(cause) }),
-                Effect.as(false),
-              ),
-        ),
-      );
-
     // Capture wakes share the screen's workspace resume. Live executors work
     // with a paused lease too; co-located worktrees keep their restart path.
     const workspaceForPreview = (session: Session, starter: string | null) =>
@@ -719,7 +609,6 @@ export class PreviewPreparations extends Context.Service<
     return PreviewPreparations.of({
       restartReplacedServices,
       serviceDeclarations,
-      stopIdlePreview,
       preparePreview,
       workspaceForPreview,
     });
@@ -730,23 +619,18 @@ export class PreviewPreparations extends Context.Service<
     | SealantClient
     | WorkspaceCaller
     | AgentConversationRepo
-    | ProtocolHost
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
-    | SessionGates
-    | LaunchRegistry
-    | DrainRegistry
     | ExecutorLayouts
     | ExecutorWiring
     | ServiceLifecycles
     | WorkspaceProvisioning
     | ServiceRecipes
     | ServiceRecords
-    | ServicePlanRegistry
     | ServicePlanRuns
     | ServiceStops
     | SessionLaunches
@@ -758,7 +642,6 @@ export class PreviewPreparations extends Context.Service<
     | SealantClient
     | WorkspaceCaller
     | AgentConversationRepo
-    | ProtocolHost
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -823,6 +706,7 @@ export class PreviewPreparations extends Context.Service<
     | PreviewUrls
     | ForwardAdapter
     | EventPublisher
+    | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
     | WorkspaceHostUserNamespaces
@@ -840,13 +724,9 @@ export class PreviewPreparations extends Context.Service<
           ServiceLifecycles.layer,
           ServiceStops.layer,
           ExecutorWiring.layer,
-          SessionLaunches.layer,
-          SessionGates.layer,
-          LaunchRegistry.layer,
-          ExecutorLayouts.layer,
-          DrainRegistry.layer,
-          ServicePlanRegistry.layer,
           SessionPrincipals.layer,
+          ExecutorLayouts.layer,
+          SessionLaunches.layer,
           Conversations.layer,
         ),
       ),

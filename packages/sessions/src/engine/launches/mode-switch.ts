@@ -26,7 +26,10 @@ import { readHarnessStateManifest } from "../../harness-state.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
 import { type AgentHookOutcome } from "../../session-socket.ts";
 import { SessionGates } from "../capture/session-gates.ts";
-import { type SwitchStep, ConversationState } from "../conversation-state.ts";
+import { type SwitchStep } from "../conversation-state.ts";
+import { ConversationWaits } from "../conversation-state/conversation-waits.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
+import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { LegacyBenchReadOnlyError, ModeSwitchUnsupportedError } from "../errors.ts";
@@ -136,8 +139,9 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
     const { endOwnership } = yield* ExecutorEnds;
     const { flushBeforeHarvest, tryHarvest, harvestOrFail } = yield* Harvests;
 
-    const { letGoForSwitch, probeConversation, sharedConversationIn, backfillNativeHistory } =
-      yield* ConversationState;
+    const { letGoForSwitch } = yield* ConversationWaits;
+    const { probeConversation, sharedConversationIn } = yield* SessionLiveness;
+    const { backfillNativeHistory } = yield* TurnBoundaries;
 
     const { closeProcessPty, notStopped } = yield* ProcessExits;
     const {

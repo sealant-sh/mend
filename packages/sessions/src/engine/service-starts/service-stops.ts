@@ -84,7 +84,7 @@ import { type SessionSocketHost } from "../../session-socket.ts";
 import { type WorkspaceCaller } from "../../workspace-caller.ts";
 import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ServiceStartError, ServiceNotFoundError } from "../errors.ts";
 import { type AcceptedStart } from "../executors.ts";
@@ -140,7 +140,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServiceForwardsRepo
     | ServiceHost
     | ServiceLifecycles
-    | ConversationState
+    | SessionLiveness
     | ProcessExits
     | ServiceRecipes
     | ServicePlanRegistry
@@ -156,7 +156,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     const serviceHost = yield* ServiceHost;
     const { clearStop, readServiceView, withServiceLifecycle, recordStop } =
       yield* ServiceLifecycles;
-    const { serviceIsLive } = yield* ConversationState;
+    const { serviceIsLive } = yield* SessionLiveness;
     const { markProcessExited, closeProcessPty, notStopped } = yield* ProcessExits;
     const { filePreviewOf } = yield* ServiceRecipes;
     const { stopPlans } = yield* ServicePlanRegistry;
@@ -347,7 +347,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServiceForwardsRepo
     | ServiceHost
     | ServiceLifecycles
-    | ConversationState
+    | SessionLiveness
     | ProcessExits
     | ServiceRecipes
     | ServicePlanRegistry
@@ -439,7 +439,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
           ServiceRecipes.layer,
           SessionReconciles.layer,
           ServicePlanRegistry.layer,
-          ConversationState.layer,
+          SessionLiveness.layer,
           ServiceAttempts.layer,
           ServiceDependencies.layer,
         ),

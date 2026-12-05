@@ -89,7 +89,8 @@ import { RelaunchPlan, readRelaunchPlan, planIdOf } from "../capture.ts";
 import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { SessionGates } from "../capture/session-gates.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
+import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
@@ -131,7 +132,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
-    | ConversationState
+    | TurnBoundaries
+    | SessionLiveness
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
@@ -155,7 +157,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
-    const { forkSelectionFor, agentIsLive } = yield* ConversationState;
+    const { forkSelectionFor } = yield* TurnBoundaries;
+    const { agentIsLive } = yield* SessionLiveness;
     const { oneLaunch, resumeSession, launchInternalBody } = yield* SessionLaunches;
     const { restartReplacedServices } = yield* PreviewPreparations;
     const { stoppedDuringReplacement, updatePlan, replacing, relaunching, endPlannedLaunch } =
@@ -502,7 +505,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
-    | ConversationState
+    | TurnBoundaries
+    | SessionLiveness
     | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
@@ -598,7 +602,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
           ExecutorEndWrites.layer,
           LaunchRegistry.layer,
           SessionGates.layer,
-          ConversationState.layer,
+          TurnBoundaries.layer,
+          SessionLiveness.layer,
           WorkspaceTermination.layer,
           SessionReconciles.layer,
           CaptureHarvests.layer,

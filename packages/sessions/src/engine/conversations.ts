@@ -137,7 +137,10 @@ import type { WorktreeReads } from "../worktree-reads.ts";
 import { workspaceMissing } from "./capture.ts";
 import { ExecutorIdentity } from "./capture/executor-identity.ts";
 import { SessionGates } from "./capture/session-gates.ts";
-import { ConversationState } from "./conversation-state.ts";
+import { ConversationWaits } from "./conversation-state/conversation-waits.ts";
+import { SessionLiveness } from "./conversation-state/session-liveness.ts";
+import { SteeringRefusals } from "./conversation-state/steering-refusals.ts";
+import { TurnBoundaries } from "./conversation-state/turn-boundaries.ts";
 import { ProcessWatch } from "./drains/process-watch.ts";
 import { SessionReconciles } from "./drains/session-reconciles.ts";
 import {
@@ -209,7 +212,10 @@ type ConversationsRequirementsNoDeps =
   | SessionGates
   | ExecutorLayouts
   | WorkspaceProvisioning
-  | ConversationState
+  | SteeringRefusals
+  | TurnBoundaries
+  | ConversationWaits
+  | SessionLiveness
   | TerminalTurns
   | ProcessWatch
   | SessionLaunches;
@@ -313,15 +319,10 @@ const build = Effect.gen(function* () {
   const { layoutSteps, requireReplacementSender, retirementRefusalFor, turnsBeingQueued } =
     yield* ExecutorLayouts;
   const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceProvisioning;
-  const {
-    steeringRefusalOf,
-    forkSelectionFor,
-    conversationWaits,
-    namesFor,
-    refuseSteeringAt,
-    agentIsLive,
-    retainedWorkspaceAvailable,
-  } = yield* ConversationState;
+  const { steeringRefusalOf, refuseSteeringAt } = yield* SteeringRefusals;
+  const { forkSelectionFor } = yield* TurnBoundaries;
+  const { conversationWaits, namesFor } = yield* ConversationWaits;
+  const { agentIsLive, retainedWorkspaceAvailable } = yield* SessionLiveness;
   const { deliverTerminalTurns } = yield* TerminalTurns;
   const { settleSession } = yield* ProcessWatch;
   const { detached, launchProtocol, launchInRetainedWorkspace, launchInternal } =
@@ -1073,7 +1074,10 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
           SessionGates.layer,
           ExecutorLayouts.layer,
           WorkspaceProvisioning.layer,
-          ConversationState.layer,
+          SteeringRefusals.layer,
+          TurnBoundaries.layer,
+          ConversationWaits.layer,
+          SessionLiveness.layer,
           TerminalTurns.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,

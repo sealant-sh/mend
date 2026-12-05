@@ -95,7 +95,7 @@ import {
 } from "../../service-launch.ts";
 import { type SessionRepository } from "../../session-repository.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { LegacyBenchReadOnlyError, SessionNotLiveError } from "../errors.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
@@ -218,7 +218,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ExecutorWiring
     | ServiceLifecycles
     | WorkspaceProvisioning
-    | ConversationState
+    | SessionLiveness
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -234,7 +234,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { withServiceLifecycle, readServiceView } = yield* ServiceLifecycles;
     const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
-    const { serviceIsLive } = yield* ConversationState;
+    const { serviceIsLive } = yield* SessionLiveness;
 
     const getOrCreateService = Effect.fnUntraced(function* (
       sessionId: SessionId,
@@ -564,7 +564,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ExecutorWiring
     | ServiceLifecycles
     | WorkspaceProvisioning
-    | ConversationState
+    | SessionLiveness
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecords,
@@ -643,7 +643,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
           ExecutorWiring.layer,
           WorkspaceProvisioning.layer,
           ServiceLifecycles.layer,
-          ConversationState.layer,
+          SessionLiveness.layer,
         ),
       ),
     ),

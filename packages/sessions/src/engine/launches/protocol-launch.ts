@@ -33,7 +33,8 @@ import {
   type LocatedHarnessState,
 } from "../../harness-state.ts";
 import { convertNativeSession, type ConvertedNativeSession } from "../../native-convert.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
+import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { LegacyBenchReadOnlyError } from "../errors.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
@@ -89,7 +90,8 @@ export const makeProtocolLaunches = (deps: ProtocolLaunchesDeps) =>
 
     const { undeliveredImportOf } = yield* WorkspaceProvisioning;
 
-    const { refuseSteeringAt, retainedWorkspaceAvailable, agentIsLive } = yield* ConversationState;
+    const { refuseSteeringAt } = yield* SteeringRefusals;
+    const { retainedWorkspaceAvailable, agentIsLive } = yield* SessionLiveness;
 
     const { confirmDeadExecutor } = yield* SessionReconciles;
 

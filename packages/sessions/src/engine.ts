@@ -73,7 +73,8 @@ import { type CaptureRuntime, type CaptureDrainPolicy } from "./capture-runtime.
 import { type DotfilesCloner } from "./dotfiles.ts";
 import { LaunchRegistry } from "./engine/capture/launch-registry.ts";
 import { SessionGates } from "./engine/capture/session-gates.ts";
-import { ConversationState } from "./engine/conversation-state.ts";
+import { SessionLiveness } from "./engine/conversation-state/session-liveness.ts";
+import { SteeringRefusals } from "./engine/conversation-state/steering-refusals.ts";
 import { Conversations } from "./engine/conversations.ts";
 import { SYSTEM_START } from "./engine/deliveries.ts";
 import { ChangeCheckpoints } from "./engine/deliveries/change-checkpoints.ts";
@@ -105,6 +106,7 @@ import { ServiceAttempts } from "./engine/service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "./engine/service-starts/service-plan-runs.ts";
 import { ServiceStops } from "./engine/service-starts/service-stops.ts";
 import { SessionEngine } from "./engine/service.ts";
+import { IdlePreviewStops } from "./engine/services-and-previews/idle-preview-stops.ts";
 import { PreviewPreparations } from "./engine/services-and-previews/preview-preparations.ts";
 import { PreviewStarts } from "./engine/services-and-previews/preview-starts.ts";
 import { SessionShells } from "./engine/services-and-previews/session-shells.ts";
@@ -237,7 +239,8 @@ const make: Effect.Effect<
   | ExecutorLayouts
   | Transcripts
   | WorkspaceProvisioning
-  | ConversationState
+  | SteeringRefusals
+  | SessionLiveness
   | ServiceRecords
   | ServiceRecipes
   | ServicePlanRegistry
@@ -254,6 +257,7 @@ const make: Effect.Effect<
   | WorktreeGitActions
   | SessionShells
   | PreviewPreparations
+  | IdlePreviewStops
   | PreviewStarts
   | ExternalAgentObserver
   | CaptureReaper
@@ -285,7 +289,8 @@ const make: Effect.Effect<
   const { layoutSteps } = yield* ExecutorLayouts;
   const { transcript } = yield* Transcripts;
   const { listRepositories, addableProjects, addRepository } = yield* WorkspaceProvisioning;
-  const { steeringRefusal, stopSessionReachOf } = yield* ConversationState;
+  const { steeringRefusal } = yield* SteeringRefusals;
+  const { stopSessionReachOf } = yield* SessionLiveness;
   const { addService } = yield* ServiceRecords;
   const { listServiceRecipes } = yield* ServiceRecipes;
   const { servicePlans, stopPlans } = yield* ServicePlanRegistry;
@@ -343,7 +348,8 @@ const make: Effect.Effect<
     writeWorktreeFile,
   } = yield* WorktreeGitActions;
   const { openShell, wakeScreen, renameShell, terminalClient, personTyped } = yield* SessionShells;
-  const { serviceDeclarations, stopIdlePreview, preparePreview } = yield* PreviewPreparations;
+  const { serviceDeclarations, preparePreview } = yield* PreviewPreparations;
+  const { stopIdlePreview } = yield* IdlePreviewStops;
   const { ensurePreviewRunning } = yield* PreviewStarts;
   const { observeExternalAgents } = yield* ExternalAgentObserver;
   const { captureReaper } = yield* CaptureReaper;
@@ -640,7 +646,8 @@ export const SessionEngineNoDeps: Layer.Layer<
   | ExecutorLayouts
   | Transcripts
   | WorkspaceProvisioning
-  | ConversationState
+  | SteeringRefusals
+  | SessionLiveness
   | ServiceRecords
   | ServiceRecipes
   | ServicePlanRegistry
@@ -657,6 +664,7 @@ export const SessionEngineNoDeps: Layer.Layer<
   | WorktreeGitActions
   | SessionShells
   | PreviewPreparations
+  | IdlePreviewStops
   | PreviewStarts
   | ExternalAgentObserver
   | CaptureReaper
@@ -690,7 +698,8 @@ export const SessionEngineLive: Layer.Layer<
           ExecutorLayouts.layer,
           Transcripts.layer,
           WorkspaceProvisioning.layer,
-          ConversationState.layer,
+          SteeringRefusals.layer,
+          SessionLiveness.layer,
           ServiceRecords.layer,
           ServiceRecipes.layer,
           ServicePlanRegistry.layer,
@@ -707,7 +716,8 @@ export const SessionEngineLive: Layer.Layer<
           ChangeCheckpoints.layer,
           WorktreeGitActions.layer,
           SessionShells.layer,
-          PreviewPreparations.layer,
+          Layer.mergeAll(PreviewPreparations.layer, IdlePreviewStops.layer),
+          IdlePreviewStops.layer,
           PreviewStarts.layer,
           ExternalAgentObserver.layer,
           CaptureReaper.layer,

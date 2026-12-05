@@ -50,7 +50,7 @@ import {
 } from "../../session-socket.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { SessionGates } from "../capture/session-gates.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionNotLiveError } from "../errors.ts";
@@ -181,7 +181,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
       startAsPerson,
     } = yield* WorkspaceProvisioning;
 
-    const { forkSelectionFor } = yield* ConversationState;
+    const { forkSelectionFor } = yield* TurnBoundaries;
 
     const { closeProcessPty } = yield* ProcessExits;
 

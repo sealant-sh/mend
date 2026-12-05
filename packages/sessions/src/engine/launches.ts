@@ -116,7 +116,10 @@ import { CaptureLaunchSetup } from "./capture/launch-setup.ts";
 import { SessionGates } from "./capture/session-gates.ts";
 import { WorkspaceLookups } from "./capture/workspace-lookups.ts";
 import { WorktreeLeases } from "./capture/worktree-leases.ts";
-import { ConversationState } from "./conversation-state.ts";
+import { ConversationWaits } from "./conversation-state/conversation-waits.ts";
+import { SessionLiveness } from "./conversation-state/session-liveness.ts";
+import { SteeringRefusals } from "./conversation-state/steering-refusals.ts";
+import { TurnBoundaries } from "./conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "./drains/agent-ends.ts";
 import { ProcessWatch } from "./drains/process-watch.ts";
 import { SessionReconciles } from "./drains/session-reconciles.ts";
@@ -230,7 +233,10 @@ type SessionLaunchesRequirementsNoDeps =
   | Harvests
   | WorkspaceProvisioning
   | Standbys
-  | ConversationState
+  | SessionLiveness
+  | SteeringRefusals
+  | ConversationWaits
+  | TurnBoundaries
   | ProcessExits
   | ServiceRecipes
   | ServiceRecords
@@ -715,7 +721,10 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           Harvests.layer,
           WorkspaceProvisioning.layer,
           Standbys.layer,
-          ConversationState.layer,
+          SessionLiveness.layer,
+          SteeringRefusals.layer,
+          ConversationWaits.layer,
+          TurnBoundaries.layer,
           ProcessExits.layer,
           ServiceRecipes.layer,
           ServiceRecords.layer,

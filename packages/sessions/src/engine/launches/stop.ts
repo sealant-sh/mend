@@ -28,7 +28,7 @@ import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
@@ -95,7 +95,7 @@ export const makeStops = Effect.gen(function* () {
   const { tryCheckpoint, refreshChangeHead } = yield* Checkpoints;
   const { endOwnership } = yield* ExecutorEnds;
 
-  const { stopSessionReachOf } = yield* ConversationState;
+  const { stopSessionReachOf } = yield* SessionLiveness;
 
   const { closeProcessPty, notStopped, stoppedAfterAll, markProcessExited } = yield* ProcessExits;
 

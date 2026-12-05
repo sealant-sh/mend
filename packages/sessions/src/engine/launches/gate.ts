@@ -12,7 +12,7 @@ import {
 } from "../../launch-admission.ts";
 import { launchCancelled } from "../capture.ts";
 import { SessionGates } from "../capture/session-gates.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { LaunchCancelledError, launchUnderWayError } from "../refusals.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import type { Stops } from "./stop.ts";
@@ -35,7 +35,7 @@ export const makeGating = (deps: GatingDeps) =>
 
     const { launchGate, stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
 
-    const { agentIsLive } = yield* ConversationState;
+    const { agentIsLive } = yield* SessionLiveness;
 
     const { holdingLaunch } = yield* ProcessExits;
 

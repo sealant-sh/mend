@@ -37,7 +37,10 @@ import {
   ProtocolHost,
 } from "../../protocol-host.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
-import { ConversationState } from "../conversation-state.ts";
+import { ConversationWaits } from "../conversation-state/conversation-waits.ts";
+import { SessionLiveness } from "../conversation-state/session-liveness.ts";
+import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
+import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
@@ -126,16 +129,14 @@ export const makeHandOvers = (deps: HandOversDeps) =>
     const {
       OWNERS_PROCESS_ONLY,
       STEERED_AFTER_SHARING_OFF,
-      recordConversationWait,
-      failedHandOvers,
       activeLogins,
       steeringRefusal,
-      namesFor,
-      sealSessionOrigin,
       reloginAfterFailure,
       sayForeignReasoning,
-      sealTurnBoundary,
-    } = yield* ConversationState;
+    } = yield* SteeringRefusals;
+    const { recordConversationWait, namesFor } = yield* ConversationWaits;
+    const { failedHandOvers } = yield* SessionLiveness;
+    const { sealSessionOrigin, sealTurnBoundary } = yield* TurnBoundaries;
 
     const { closeProcessPty } = yield* ProcessExits;
     const { restoreNotesOf } = yield* TerminalTurns;
