@@ -86,11 +86,11 @@ const makeServer = () => {
 
 /** A restore answer the test settles later: the server has restored, its answer is on its way. */
 const held = () => {
-  let settle: (answer: Answer) => void = () => undefined;
-  const promise = new Promise<Answer>((resolve) => {
-    settle = resolve;
+  let resolve: ((answer: Answer) => void) | undefined;
+  const promise = new Promise<Answer>((done) => {
+    resolve = done;
   });
-  return { promise, settle };
+  return { promise, settle: (answer: Answer) => resolve?.(answer) };
 };
 
 let root: Root | null = null;
