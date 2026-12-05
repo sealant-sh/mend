@@ -128,8 +128,7 @@ import {
   conversationDirOf,
   conversationQuiescenceScript,
   parseConversationReport,
-  conversationArgv,
-} from "../conversation-home.ts";
+  conversationArgv, type ConversationHarness } from "../conversation-home.ts";
 import type { DotfilesCloner } from "../dotfiles.ts";
 import type { ForwardAdapter } from "../forward.ts";
 import type { HarnessLayoutConfig } from "../harness-layout-steps.ts";
@@ -205,6 +204,28 @@ export const SYSTEM_START: ServiceStartCause = { kind: "system", runsAs: null };
 /** Going back to a checkpoint refused before or while it ran, in words a person reads. */
 const restoreRefused = (message: string) =>
   new WorktreeGitRefused({ code: "unavailable", message });
+
+/** What a rollback's continuation holds when it prepares the agent's native history. */
+export interface RollbackNativeRun {
+  readonly claimed: RollbackOperation;
+  readonly actor: string;
+  readonly check: (
+    files?: boolean,
+  ) => Effect.Effect<undefined, SessionNotFoundError | RollbackRefusedError>;
+  readonly harness: ConversationHarness;
+  readonly workspace: WorkspaceRef;
+  readonly workspaceId: SealantWorkspaceId;
+  readonly launchId: string;
+  readonly session: Session;
+  readonly liveSession: Session;
+  readonly binding: HistoryNativeBinding | null;
+  readonly stopWriters: (
+    rows: ReadonlyArray<SessionProcess>,
+  ) => Effect.Effect<undefined, RollbackRefusedError>;
+  readonly flush: Effect.Effect<string | null, RollbackRefusedError>;
+  /** Records the process started to replace the agent, for the publish step to bind. */
+  readonly setCandidate: (process: SessionProcess) => void;
+}
 
 /** What the service yields itself, its sibling services included. */
 type DeliveriesRequirementsNoDeps =
@@ -687,7 +708,7 @@ const build = Effect.gen(function* () {
       ),
     );
 
-  const editWorktreeBranch: SessionEngine["Service"]["changeWorktreeBranch"] = (
+  const editWorktreeBranch: WorktreeGitActionsShape["changeWorktreeBranch"] = (
     sessionId,
     actor,
     action,
@@ -706,7 +727,7 @@ const build = Effect.gen(function* () {
         ),
     );
 
-  const commitWorktreeAsOwner: SessionEngine["Service"]["commitWorktree"] = (
+  const commitWorktreeAsOwner: WorktreeGitActionsShape["commitWorktree"] = (
     sessionId,
     actor,
     input,
@@ -716,12 +737,12 @@ const build = Effect.gen(function* () {
       commitWorktree("/workspace/repo", input, execute, generate),
     );
 
-  const pullWorktreeAsOwner: SessionEngine["Service"]["pullWorktree"] = (sessionId, actor) =>
+  const pullWorktreeAsOwner: WorktreeGitActionsShape["pullWorktree"] = (sessionId, actor) =>
     withOwnedWorktreeGit(sessionId, actor, "worktree", (execute) =>
       pullWorktree("/workspace/repo", execute),
     );
 
-  const restoreCheckpointAsOwner: SessionEngine["Service"]["restoreCheckpoint"] = (
+  const restoreCheckpointAsOwner: WorktreeGitActionsShape["restoreCheckpoint"] = (
     sessionId,
     checkpointId,
     actor,
@@ -858,6 +879,280 @@ const build = Effect.gen(function* () {
     );
 
   const liveRollbacks = new Set<string>();
+
+  /**
+   * The native half of a rollback's continuation: stops the session's writers, places the
+   * recovered history in the workspace and starts the candidate process that will replace the
+   * agent (`RollbackRuntime.prepareNative`). `run` carries what the continuation already holds.
+   */
+  const prepareRollbackNative = (
+    run: RollbackNativeRun,
+    current: RollbackOperation,
+    boundary: Parameters<RollbackRuntime["prepareNative"]>[1],
+  ) => {
+    const {
+      claimed,
+      actor,
+      check,
+      harness,
+      workspace,
+      workspaceId,
+      launchId,
+      session,
+      liveSession,
+      binding,
+      stopWriters,
+      flush,
+      setCandidate,
+    } = run;
+    return Effect.gen(function* () {
+      const attempt = current.nativeAttempts?.at(-1);
+      if (
+        attempt === undefined ||
+        attempt.generation !== claimed.generation ||
+        attempt.actorId !== actor
+      )
+        return yield* rollbackRefused(
+          "authority_uncertain",
+          "This continuation has no persisted native preparation location.",
+        );
+      const candidateKey = attempt.key;
+      yield* check();
+      if ((yield* personPlatform.loginOf(actor, harness))._tag !== "active")
+        return yield* rollbackRefused(
+          "login_required",
+          "Your provider login is no longer active. The original save remains retained.",
+        );
+      const as = yield* layoutSteps.processAs({
+        workspace,
+        launchId,
+        accountId: actor,
+        sessionId: session.id,
+        worktreeId: session.worktreeId,
+        harness,
+        live: peopleLiveIn(workspaceId),
+      });
+      if (as === null) yield* requireSharedLoginHolder(liveSession, actor);
+      const person = yield* harnessLayouts.ensureIdentity(actor);
+      const personExec: PersonExec | undefined =
+        as === null
+          ? undefined
+          : {
+              person,
+              user: as.user,
+              sessionId: session.id,
+              places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, person),
+            };
+      const placement = {
+        location: as === null ? "holderHome" : "revisionHome",
+        ownerId: actor,
+        key: candidateKey,
+      } satisfies Pick<HistoryNativeBinding, "location" | "ownerId" | "key">;
+      const paths = historyBindingPaths(placement, session.id);
+      const root = paths.seed;
+      yield* writeWorkspaceFiles(
+        session,
+        workspace,
+        [
+          {
+            path: `${root}/.mend-history`,
+            bytes: new TextEncoder().encode(current.id),
+            absent: true,
+            within: {
+              root: personExec?.places.saved ?? HARNESS_HOME_MOUNT_PATH,
+              directoryMode: 0o700,
+              fileMode: 0o600,
+            },
+          },
+        ],
+        "workspace-files",
+        personExec,
+      );
+      const seed =
+        boundary.nativeSeedId === null
+          ? null
+          : yield* history.seed(boundary.nativeSeedId);
+      if (boundary.nativeSeedId !== null && seed === null)
+        return yield* rollbackRefused(
+          "boundary_unavailable",
+          "The exact native prefix is no longer retained.",
+        );
+      if (
+        seed === null &&
+        (boundary.anchor.kind !== "threadStart" ||
+          boundary.originProof?.beforeFirstDispatch !== true)
+      )
+        return yield* rollbackRefused(
+          "boundary_unavailable",
+          "This boundary has no proved empty native origin.",
+        );
+      const bootstrap: NonNullable<AgentStartOptions["nativeBootstrap"]> =
+        seed === null
+          ? {
+              kind: "emptyOrigin",
+              purpose: "rollback",
+              childSessionId: candidateKey,
+            }
+          : yield* deliverNativeBootstrap(
+              seed,
+              session,
+              workspace,
+              root,
+              paths.home,
+              candidateKey,
+              "rollback",
+              personExec,
+            );
+      const start: LaunchStart = {
+        mode: "protocol",
+        model: boundary.selection.model ?? undefined,
+        effort: boundary.selection.effort ?? undefined,
+      };
+      const composed = composeProtocolArgv(harness, start);
+      if (composed instanceof ProtocolHarnessUnsupportedError)
+        return yield* rollbackRefused(
+          "unsupported_native_format",
+          composed.message,
+        );
+      const handed =
+        as === null
+          ? { env: {}, fence: null, login: undefined }
+          : yield* startInConversation({
+              session: liveSession,
+              workspace,
+              launchId,
+              conversation: {
+                harness,
+                owner: actor,
+                move: false,
+                revisionKey: candidateKey,
+              },
+              sender: actor,
+              personEnv: as?.env ?? {},
+              providerSessionId: null,
+              model: boundary.selection.model,
+              stop: null,
+            });
+      const processId = SessionProcessId.make(
+        `history-${current.id}-${claimed.generation}`,
+      );
+      // The actor's own MCP servers (docs/adr/0024): a shared home is
+      // theirs here (`requireSharedLoginHolder`).
+      const personal = yield* personalMcpFor({
+        session: liveSession,
+        workspace,
+        harness,
+        person: mcpPersonOf({
+          runsAs: as === null ? null : actor,
+          holder: actor,
+          sessionOwner: liveSession.ownerUserId,
+          onceShared: !neverShared(liveSession),
+          terminal: false,
+        }),
+        as: as === null ? null : { accountId: actor, user: as.user },
+      });
+      const argv = nativeBootstrapArgv(
+        conversationArgv({
+          harness,
+          argv: composed,
+          resumePath: null,
+          terminal: false,
+          login: handed.login,
+          mcp: personal.mcp,
+        }),
+        bootstrap,
+      );
+      yield* check();
+      const pipe = yield* sealant.openSession(workspace.id, argv, {
+        mode: "pipe",
+        cwd: "/workspace/repo",
+        ...(as === null ? {} : { user: as.user }),
+        env: { ...handed.env, [MEND_AGENT_PROCESS_ENV]: processId },
+        metadata: {
+          historyOperation: current.id,
+          historyGeneration: claimed.generation,
+        },
+      });
+      const process = yield* processes.create({
+        id: processId,
+        sessionId: session.id,
+        sealantWorkspaceId: workspaceId,
+        sealantSessionId: pipe.id,
+        sealantRunId: SealantRunId.make(pipe.runId),
+        kind: "agent-protocol",
+        harness,
+        label: "history preparation",
+        // What every process row records: the command before Mend's flags.
+        argv: composed,
+        launchCorrelationId: `history-${current.id}-${claimed.generation}`,
+        runsAs: actor,
+        providerSessionId: harness === "claude" ? candidateKey : null,
+      });
+      setCandidate(process);
+      if (handed.fence !== null)
+        yield* bindConversationProcess(process, handed.fence);
+      if (
+        protocolHost.prepareHistoryReplacement === undefined ||
+        protocolHost.stopHistoryReplacement === undefined
+      )
+        return yield* rollbackRefused(
+          "native_preparation_failed",
+          "The protocol host does not support retained history preparation.",
+        );
+      const native = yield* protocolHost.prepareHistoryReplacement({
+        process,
+        pipe: protocolPipeOf(sealant, workspaceId, pipe.id),
+        cwd: "/workspace/repo",
+        permissionMode: "bypass",
+        model: boundary.selection.model ?? undefined,
+        effort: boundary.selection.effort ?? undefined,
+        hooks: {
+          onRequestChanged: () => Effect.void,
+          onTurnCompleted: () => Effect.void,
+        },
+        nativeBootstrap: bootstrap,
+        launchedWithLoginOf: actor,
+        runsAs: actor,
+        historyCandidate: {
+          operationId: current.id,
+          sourceProviderSessionId:
+            binding?.providerSessionId ?? session.providerSessionId,
+          key: candidateKey,
+          actorId: actor,
+        },
+      });
+      yield* protocolHost.stopHistoryReplacement(
+        process.id,
+        stopWriters([process]).pipe(
+          Effect.as(true),
+          // Said as this preparation's own refusal, as every failure below is.
+          Effect.mapError((error) =>
+            rollbackRefused("native_preparation_failed", error.message),
+          ),
+        ),
+      );
+      return {
+        provider: harness,
+        providerSessionId: native,
+        ...placement,
+        verifiedDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              boundary: boundary.id,
+              seed: seed?.manifest.manifestDigest ?? null,
+              native,
+            }),
+          )
+          .digest("hex"),
+      };
+    }).pipe(
+      Effect.mapError((error) =>
+        error._tag === "RollbackRefusedError"
+          ? error
+          : rollbackRefused("native_preparation_failed", error.message),
+      ),
+    );
+  };
 
   const runRollback = (claimed: RollbackOperation, token: string, actor: string) =>
     Effect.suspend(() => {
@@ -1148,252 +1443,26 @@ const build = Effect.gen(function* () {
                       ),
                     ),
                   prepareNative: (current, boundary, _existing) =>
-                    Effect.gen(function* () {
-                      const attempt = current.nativeAttempts?.at(-1);
-                      if (
-                        attempt === undefined ||
-                        attempt.generation !== claimed.generation ||
-                        attempt.actorId !== actor
-                      )
-                        return yield* rollbackRefused(
-                          "authority_uncertain",
-                          "This continuation has no persisted native preparation location.",
-                        );
-                      const candidateKey = attempt.key;
-                      yield* check();
-                      if ((yield* personPlatform.loginOf(actor, harness))._tag !== "active")
-                        return yield* rollbackRefused(
-                          "login_required",
-                          "Your provider login is no longer active. The original save remains retained.",
-                        );
-                      const as = yield* layoutSteps.processAs({
+                    prepareRollbackNative(
+                      {
+                        claimed,
+                        actor,
+                        check,
+                        harness,
                         workspace,
+                        workspaceId,
                         launchId,
-                        accountId: actor,
-                        sessionId: session.id,
-                        worktreeId: session.worktreeId,
-                        harness,
-                        live: peopleLiveIn(workspaceId),
-                      });
-                      if (as === null) yield* requireSharedLoginHolder(liveSession, actor);
-                      const person = yield* harnessLayouts.ensureIdentity(actor);
-                      const personExec: PersonExec | undefined =
-                        as === null
-                          ? undefined
-                          : {
-                              person,
-                              user: as.user,
-                              sessionId: session.id,
-                              places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, person),
-                            };
-                      const placement = {
-                        location: as === null ? "holderHome" : "revisionHome",
-                        ownerId: actor,
-                        key: candidateKey,
-                      } satisfies Pick<HistoryNativeBinding, "location" | "ownerId" | "key">;
-                      const paths = historyBindingPaths(placement, session.id);
-                      const root = paths.seed;
-                      yield* writeWorkspaceFiles(
                         session,
-                        workspace,
-                        [
-                          {
-                            path: `${root}/.mend-history`,
-                            bytes: new TextEncoder().encode(current.id),
-                            absent: true,
-                            within: {
-                              root: personExec?.places.saved ?? HARNESS_HOME_MOUNT_PATH,
-                              directoryMode: 0o700,
-                              fileMode: 0o600,
-                            },
-                          },
-                        ],
-                        "workspace-files",
-                        personExec,
-                      );
-                      const seed =
-                        boundary.nativeSeedId === null
-                          ? null
-                          : yield* history.seed(boundary.nativeSeedId);
-                      if (boundary.nativeSeedId !== null && seed === null)
-                        return yield* rollbackRefused(
-                          "boundary_unavailable",
-                          "The exact native prefix is no longer retained.",
-                        );
-                      if (
-                        seed === null &&
-                        (boundary.anchor.kind !== "threadStart" ||
-                          boundary.originProof?.beforeFirstDispatch !== true)
-                      )
-                        return yield* rollbackRefused(
-                          "boundary_unavailable",
-                          "This boundary has no proved empty native origin.",
-                        );
-                      const bootstrap: NonNullable<AgentStartOptions["nativeBootstrap"]> =
-                        seed === null
-                          ? {
-                              kind: "emptyOrigin",
-                              purpose: "rollback",
-                              childSessionId: candidateKey,
-                            }
-                          : yield* deliverNativeBootstrap(
-                              seed,
-                              session,
-                              workspace,
-                              root,
-                              paths.home,
-                              candidateKey,
-                              "rollback",
-                              personExec,
-                            );
-                      const start: LaunchStart = {
-                        mode: "protocol",
-                        model: boundary.selection.model ?? undefined,
-                        effort: boundary.selection.effort ?? undefined,
-                      };
-                      const composed = composeProtocolArgv(harness, start);
-                      if (composed instanceof ProtocolHarnessUnsupportedError)
-                        return yield* rollbackRefused(
-                          "unsupported_native_format",
-                          composed.message,
-                        );
-                      const handed =
-                        as === null
-                          ? { env: {}, fence: null, login: undefined }
-                          : yield* startInConversation({
-                              session: liveSession,
-                              workspace,
-                              launchId,
-                              conversation: {
-                                harness,
-                                owner: actor,
-                                move: false,
-                                revisionKey: candidateKey,
-                              },
-                              sender: actor,
-                              personEnv: as?.env ?? {},
-                              providerSessionId: null,
-                              model: boundary.selection.model,
-                              stop: null,
-                            });
-                      const processId = SessionProcessId.make(
-                        `history-${current.id}-${claimed.generation}`,
-                      );
-                      // The actor's own MCP servers (docs/adr/0024): a shared home is
-                      // theirs here (`requireSharedLoginHolder`).
-                      const personal = yield* personalMcpFor({
-                        session: liveSession,
-                        workspace,
-                        harness,
-                        person: mcpPersonOf({
-                          runsAs: as === null ? null : actor,
-                          holder: actor,
-                          sessionOwner: liveSession.ownerUserId,
-                          onceShared: !neverShared(liveSession),
-                          terminal: false,
-                        }),
-                        as: as === null ? null : { accountId: actor, user: as.user },
-                      });
-                      const argv = nativeBootstrapArgv(
-                        conversationArgv({
-                          harness,
-                          argv: composed,
-                          resumePath: null,
-                          terminal: false,
-                          login: handed.login,
-                          mcp: personal.mcp,
-                        }),
-                        bootstrap,
-                      );
-                      yield* check();
-                      const pipe = yield* sealant.openSession(workspace.id, argv, {
-                        mode: "pipe",
-                        cwd: "/workspace/repo",
-                        ...(as === null ? {} : { user: as.user }),
-                        env: { ...handed.env, [MEND_AGENT_PROCESS_ENV]: processId },
-                        metadata: {
-                          historyOperation: current.id,
-                          historyGeneration: claimed.generation,
+                        liveSession,
+                        binding,
+                        stopWriters,
+                        flush,
+                        setCandidate: (process) => {
+                          candidateProcess = process;
                         },
-                      });
-                      const process = yield* processes.create({
-                        id: processId,
-                        sessionId: session.id,
-                        sealantWorkspaceId: workspaceId,
-                        sealantSessionId: pipe.id,
-                        sealantRunId: SealantRunId.make(pipe.runId),
-                        kind: "agent-protocol",
-                        harness,
-                        label: "history preparation",
-                        // What every process row records: the command before Mend's flags.
-                        argv: composed,
-                        launchCorrelationId: `history-${current.id}-${claimed.generation}`,
-                        runsAs: actor,
-                        providerSessionId: harness === "claude" ? candidateKey : null,
-                      });
-                      candidateProcess = process;
-                      if (handed.fence !== null)
-                        yield* bindConversationProcess(process, handed.fence);
-                      if (
-                        protocolHost.prepareHistoryReplacement === undefined ||
-                        protocolHost.stopHistoryReplacement === undefined
-                      )
-                        return yield* rollbackRefused(
-                          "native_preparation_failed",
-                          "The protocol host does not support retained history preparation.",
-                        );
-                      const native = yield* protocolHost.prepareHistoryReplacement({
-                        process,
-                        pipe: protocolPipeOf(sealant, workspaceId, pipe.id),
-                        cwd: "/workspace/repo",
-                        permissionMode: "bypass",
-                        model: boundary.selection.model ?? undefined,
-                        effort: boundary.selection.effort ?? undefined,
-                        hooks: {
-                          onRequestChanged: () => Effect.void,
-                          onTurnCompleted: () => Effect.void,
-                        },
-                        nativeBootstrap: bootstrap,
-                        launchedWithLoginOf: actor,
-                        runsAs: actor,
-                        historyCandidate: {
-                          operationId: current.id,
-                          sourceProviderSessionId:
-                            binding?.providerSessionId ?? session.providerSessionId,
-                          key: candidateKey,
-                          actorId: actor,
-                        },
-                      });
-                      yield* protocolHost.stopHistoryReplacement(
-                        process.id,
-                        stopWriters([process]).pipe(
-                          Effect.as(true),
-                          // Said as this preparation's own refusal, as every failure below is.
-                          Effect.mapError((error) =>
-                            rollbackRefused("native_preparation_failed", error.message),
-                          ),
-                        ),
-                      );
-                      return {
-                        provider: harness,
-                        providerSessionId: native,
-                        ...placement,
-                        verifiedDigest: createHash("sha256")
-                          .update(
-                            JSON.stringify({
-                              boundary: boundary.id,
-                              seed: seed?.manifest.manifestDigest ?? null,
-                              native,
-                            }),
-                          )
-                          .digest("hex"),
-                      };
-                    }).pipe(
-                      Effect.mapError((error) =>
-                        error._tag === "RollbackRefusedError"
-                          ? error
-                          : rollbackRefused("native_preparation_failed", error.message),
-                      ),
+                      },
+                      current,
+                      boundary,
                     ),
                   flush,
                   candidateFiles: (candidate: HistoryNativeBinding) =>
