@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import * as net from "node:net";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import type { ForwardBytes, ForwardRead } from "@mend/sealant";
 import { Effect } from "effect";
@@ -38,12 +39,8 @@ const docker = (...args: ReadonlyArray<string>) =>
   execFileSync("docker", [...args], { encoding: "utf8", timeout: 30_000 });
 
 /** `docker ...args`, bounded by the calling hook's budget rather than a clock of its own. */
-const answered = (...args: ReadonlyArray<string>) =>
-  new Promise<string>((resolve, reject) =>
-    execFile("docker", [...args], { encoding: "utf8" }, (error, stdout) =>
-      error === null ? resolve(stdout) : reject(error),
-    ),
-  );
+const answered = async (...args: ReadonlyArray<string>) =>
+  (await promisify(execFile)("docker", [...args], { encoding: "utf8" })).stdout;
 
 /** Reports the daemon's answer to a `docker run`, then removes the container once let go of. */
 const RUN_THEN_REMOVE = [
