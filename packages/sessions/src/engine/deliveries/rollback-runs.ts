@@ -8,6 +8,45 @@ import {
   SessionHistoryRepo,
   HarnessLayoutsRepo,
   ServicesRepo,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type UserGitAuthorRepo,
+  type EventPublisher,
+  type AgentConversationRepo,
+  type DopplerRepo,
+  type ServiceForwardsRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type ProjectServiceRecipesRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type SetupRunsRepo,
+  type WorktreesRepo,
+  type McpServersRepo,
+  type SessionRunsRepo,
+  type SessionPagesRepo,
+  type WorktreeChangesRepo,
+  type RemovalFencesRepo,
+  type InstanceRolesRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type MessageSettingsRepo,
+  type SessionGitOpsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -29,26 +68,50 @@ import {
   type TurnBoundaryId,
   type RollbackRecoveryId,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
-import { makeFsBlobStore } from "@mend/store";
+import {
+  makeFsBlobStore,
+  type DeploymentConfig,
+  type SecretCipher,
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DotfilesStore,
+} from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
+import { type AccessPolicyStore, type AccessPolicies } from "../../access-policy.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import {
   isConversationHarness,
   conversationDirOf,
   conversationQuiescenceScript,
   parseConversationReport,
 } from "../../conversation-home.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type ForwardAdapter } from "../../forward.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { savedDirOf } from "../../harness-layout.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
+import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import {
   type RollbackFileAuthority,
   hydrateRollbackTarget,
   hydrateRollbackRecovery,
 } from "../../rollback-files.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { continueSessionRollback, type RollbackRuntime } from "../../session-rollback.ts";
+import { type SessionSocketHost } from "../../session-socket.ts";
+import { type WorkspaceCaller } from "../../workspace-caller.ts";
+import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { DrainRegistry } from "../capture/drain-registry.ts";
 import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
@@ -62,7 +125,9 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
-import { WORKSPACE_STOP, ServiceStarts } from "../service-starts.ts";
+import { WORKSPACE_STOP } from "../service-starts.ts";
+import { ServiceStops } from "../service-starts/service-stops.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { ChangeCheckpoints } from "./change-checkpoints.ts";
 import { RollbackNatives } from "./rollback-natives.ts";
@@ -305,7 +370,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | WorkspaceProvisioning
     | ProcessExits
     | ProcessWatch
-    | ServiceStarts
+    | ServiceStops
     | Conversations
     | ChangeCheckpoints
     | RollbackNatives
@@ -344,7 +409,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
 
     const { closeProcessPty } = yield* ProcessExits;
     const { reapWorkspaceProcesses } = yield* ProcessWatch;
-    const { stopService, restartService } = yield* ServiceStarts;
+    const { stopService, restartService } = yield* ServiceStops;
     const { wakeWorkspace } = yield* Conversations;
     const { flushCaptures } = yield* ChangeCheckpoints;
     const { prepareRollbackNative } = yield* RollbackNatives;
@@ -794,12 +859,89 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | WorkspaceProvisioning
     | ProcessExits
     | ProcessWatch
-    | ServiceStarts
+    | ServiceStops
     | Conversations
     | ChangeCheckpoints
     | RollbackNatives
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<RollbackRuns, never, any> = memoizedLayer(() =>
+  static readonly layer: Layer.Layer<
+    RollbackRuns,
+    never,
+    | SealantClient
+    | ProtocolHost
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | CheckpointsRepo
+    | SessionHistoryRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | OrganizationsRepo
+    | UserGitAuthorRepo
+    | HarnessLayoutConfig
+    | EventPublisher
+    | WorkspaceCaller
+    | AgentConversationRepo
+    | PreviewUrls
+    | DopplerRepo
+    | ServiceForwardsRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | ForwardAdapter
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | SessionRepository
+    | ResourceRuntime
+    | CaptureDrainPolicy
+    | HotWorkspacesRepo
+    | AgentMemoryRepo
+    | SetupRunsRepo
+    | WorktreesRepo
+    | McpServersRepo
+    | SessionRunsRepo
+    | SessionPagesRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | RemovalFencesRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | MendKeys
+    | AgentBridge
+    | ResourceStatusReads
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | SecretFilesRepo
+    | ScreensRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | WorkspaceGitHooks
+    | MessageSettingsRepo
+    | SessionSocketHost
+    | WorkspaceHostUserNamespaces
+    | AccessPolicies
+    | SessionGitOpsRepo
+  > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -813,7 +955,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           ExecutorIdentity.layer,
           SessionPrincipals.layer,
           ProcessExits.layer,
-          ServiceStarts.layer,
+          ServiceStops.layer,
           Checkpoints.layer,
           ChangeCheckpoints.layer,
           RollbackNatives.layer,

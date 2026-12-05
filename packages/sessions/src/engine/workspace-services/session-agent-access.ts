@@ -4,6 +4,7 @@ import {
   ProjectsRepo,
   OrganizationsRepo,
   DopplerRepo,
+  type OrganizationSettingsRepo,
 } from "@mend/db";
 import { type SessionId, type ProjectId } from "@mend/domain";
 import {
@@ -12,11 +13,16 @@ import {
   dopplerSelectionIssue,
   canTypeInTerminal,
 } from "@mend/domain/workbench";
-import { SecretCipher } from "@mend/store";
+import { type NetworkConfig } from "@mend/network";
+import { type SealantClient } from "@mend/sealant";
+import { SecretCipher, type DeploymentConfig } from "@mend/store";
 import { Effect, Schema, Redacted, Context, Layer } from "effect";
 
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { CHANNEL_OWNER_RUNS } from "../../channel-identity.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 
 /** What a session's agent may reach through its socket: the project's Doppler secrets, a command as a person, and the login its workspace launched with. */
@@ -231,15 +237,15 @@ export class SessionAgentAccess extends Context.Service<
     | ProjectsRepo
     | SecretCipher
     | (
-        | import("@mend/sealant").SealantClient
+        | SealantClient
         | SessionsRepo
-        | import("../session-scope-registry.ts").SessionScopeRegistry
-        | import("@mend/store").DeploymentConfig
-        | import("@mend/db").OrganizationSettingsRepo
-        | import("../../capture-runtime.ts").CaptureRuntime
-        | import("@mend/network").NetworkConfig
-        | import("../../capture-runtime.ts").CaptureDrainPolicy
-        | import("../../resources/runtime.ts").ResourceRuntime
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+        | CaptureDrainPolicy
+        | ResourceRuntime
       )
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer))));
 }

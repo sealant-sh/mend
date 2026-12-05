@@ -159,7 +159,10 @@ import { interactiveShellArgv } from "./launches/launch-plan.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import { WorkspaceRetiringError, type EngineRefusal } from "./refusals.ts";
-import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP, planKey, ServiceStarts } from "./service-starts.ts";
+import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP, planKey } from "./service-starts.ts";
+import { ServiceAttempts } from "./service-starts/service-attempts.ts";
+import { ServicePlanRuns } from "./service-starts/service-plan-runs.ts";
+import { ServiceStops } from "./service-starts/service-stops.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 import {
@@ -271,7 +274,9 @@ type ServicesAndPreviewsRequirementsNoDeps =
   | ServicePlanRegistry
   | SessionReconciles
   | ProcessWatch
-  | ServiceStarts
+  | ServicePlanRuns
+  | ServiceStops
+  | ServiceAttempts
   | SessionLaunches
   | Conversations;
 /** The infrastructure the composition root provides. */
@@ -400,15 +405,10 @@ const build = Effect.gen(function* () {
   const { servicePlans } = yield* ServicePlanRegistry;
   const { reconcileSession } = yield* SessionReconciles;
   const { watchProcess, screenProcess } = yield* ProcessWatch;
-  const {
-    runServiceRecipe,
-    stopService,
-    beginRecipePlan,
-    stopServiceUnlocked,
-    openServiceAttemptAsOwner,
-    attemptDependencyAddressesOf,
-    awaitServicePort,
-  } = yield* ServiceStarts;
+  const { runServiceRecipe, beginRecipePlan, attemptDependencyAddressesOf } =
+    yield* ServicePlanRuns;
+  const { stopService, stopServiceUnlocked } = yield* ServiceStops;
+  const { openServiceAttemptAsOwner, awaitServicePort } = yield* ServiceAttempts;
   const { returnLater, ownedByProcess, oneLaunch } = yield* SessionLaunches;
   const { wakeWorkspace } = yield* Conversations;
 
@@ -1517,7 +1517,9 @@ export class ServicesAndPreviews extends Context.Service<
           ServicePlanRegistry.layer,
           SessionReconciles.layer,
           ProcessWatch.layer,
-          ServiceStarts.layer,
+          ServicePlanRuns.layer,
+          ServiceStops.layer,
+          ServiceAttempts.layer,
           SessionLaunches.layer,
           Conversations.layer,
         ),

@@ -73,6 +73,7 @@ import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ServiceHost } from "../../service-host.ts";
 import { type PreviewUrls } from "../../service-launch.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { type SessionSocketHost } from "../../session-socket.ts";
 import { type WorkspaceCaller } from "../../workspace-caller.ts";
 import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
@@ -321,7 +322,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | UserAgentLoginsRepo
     | AgentMemoryRepo
     | SetupRunsRepo
-    | import("../../session-repository.ts").SessionRepository
+    | SessionRepository
     | UserGitAuthorRepo
     | McpServersRepo
     | DopplerRepo

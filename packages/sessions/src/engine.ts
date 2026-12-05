@@ -100,7 +100,10 @@ import { RetirementChecks } from "./engine/recovery/retirement-checks.ts";
 import { Retirements } from "./engine/recovery/retirements.ts";
 import { SessionDiscards } from "./engine/recovery/session-discards.ts";
 import { type SessionBusyError } from "./engine/refusals.ts";
-import { planKey, ServiceStarts } from "./engine/service-starts.ts";
+import { planKey } from "./engine/service-starts.ts";
+import { ServiceAttempts } from "./engine/service-starts/service-attempts.ts";
+import { ServicePlanRuns } from "./engine/service-starts/service-plan-runs.ts";
+import { ServiceStops } from "./engine/service-starts/service-stops.ts";
 import { SessionEngine } from "./engine/service.ts";
 import { ServicesAndPreviews } from "./engine/services-and-previews.ts";
 import { SessionProvisioning } from "./engine/session-provisioning.ts";
@@ -237,7 +240,9 @@ const make: Effect.Effect<
   | ServiceRecipes
   | ServicePlanRegistry
   | ProcessWatch
-  | ServiceStarts
+  | ServiceAttempts
+  | ServicePlanRuns
+  | ServiceStops
   | SessionLaunches
   | HotPool
   | SessionProvisioning
@@ -281,8 +286,9 @@ const make: Effect.Effect<
   const { listServiceRecipes } = yield* ServiceRecipes;
   const { servicePlans, stopPlans } = yield* ServicePlanRegistry;
   const { screenProcess, stopShell } = yield* ProcessWatch;
-  const { runService, runServiceRecipe, restartService, stopService, stopServices } =
-    yield* ServiceStarts;
+  const { runService } = yield* ServiceAttempts;
+  const { runServiceRecipe } = yield* ServicePlanRuns;
+  const { restartService, stopService, stopServices } = yield* ServiceStops;
   const {
     detached,
     admittedLaunch,
@@ -643,7 +649,9 @@ export const SessionEngineNoDeps: Layer.Layer<
   | ServiceRecipes
   | ServicePlanRegistry
   | ProcessWatch
-  | ServiceStarts
+  | ServiceAttempts
+  | ServicePlanRuns
+  | ServiceStops
   | SessionLaunches
   | HotPool
   | SessionProvisioning
@@ -690,7 +698,9 @@ export const SessionEngineLive: Layer.Layer<
           ServicePlanRegistry.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,
-          ServiceStarts.layer,
+          ServiceAttempts.layer,
+          ServicePlanRuns.layer,
+          ServiceStops.layer,
           SessionLaunches.layer,
           HotPool.layer,
           SessionProvisioning.layer,

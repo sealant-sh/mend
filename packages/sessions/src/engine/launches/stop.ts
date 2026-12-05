@@ -36,7 +36,7 @@ import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { ServiceStarts } from "../service-starts.ts";
+import { ServiceStops } from "../service-starts/service-stops.ts";
 import {
   launchUnderWay as launchUnderWayIn,
   SessionScopeRegistry,
@@ -104,7 +104,7 @@ export const makeStops = Effect.gen(function* () {
   const { endAgentProcess, finishAgentProcess } = yield* AgentEnds;
   const { endDrain } = yield* WorkspaceTermination;
 
-  const { stopServices } = yield* ServiceStarts;
+  const { stopServices } = yield* ServiceStops;
 
   /** The executor holding `worktreeId`'s lease, when a Stop is under way on it; else null. */
   const executorStopping = Effect.fnUntraced(function* (worktreeId: WorktreeId) {

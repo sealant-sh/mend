@@ -73,6 +73,7 @@ import {
   type Service,
   isWakeShell,
   type LaunchStart,
+  type BoundaryUnavailableReason,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { SealantClient, PersonLayoutPlatform, type WorkspaceRef } from "@mend/sealant";
@@ -467,7 +468,7 @@ const build = Effect.gen(function* () {
     native: NativeHistoryObservation | undefined,
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
   ) {
-    const unavailable = (reason: import("@mend/domain/workbench").BoundaryUnavailableReason) =>
+    const unavailable = (reason: BoundaryUnavailableReason) =>
       history.observe({ kind: "unavailable", sessionId: session.id, turnId: turn.id, reason });
     // The turn's own checkpoint, named for it, and taken whatever the capture says: one Mend
     // can't confirm holds exactly this turn's files says why (SLNT-1263).

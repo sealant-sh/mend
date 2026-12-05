@@ -93,7 +93,7 @@ import {
   EXECUTOR_RETIRED,
   accessStopReason,
 } from "../recovery.ts";
-import { ServiceStarts } from "../service-starts.ts";
+import { ServiceStops } from "../service-starts/service-stops.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What AccessWindDown offers the rest of the engine. */
@@ -126,7 +126,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
-    | ServiceStarts
+    | ServiceStops
     | SessionLaunches
   > = Effect.gen(function* () {
     // Mend's own stops for lost access are on the organization's record (`reconcileAccess`).
@@ -136,7 +136,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     const projects = yield* ProjectsRepo;
     const organizations = yield* OrganizationsRepo;
     const { owned } = yield* SessionPrincipals;
-    const { stopServices } = yield* ServiceStarts;
+    const { stopServices } = yield* ServiceStops;
     const { stop } = yield* SessionLaunches;
     const { stopShell } = yield* ProcessWatch;
 
@@ -406,7 +406,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
-    | ServiceStarts
+    | ServiceStops
     | SessionLaunches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -492,7 +492,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
         Layer.mergeAll(
           SessionPrincipals.layer,
           ProcessWatch.layer,
-          ServiceStarts.layer,
+          ServiceStops.layer,
           SessionLaunches.layer,
         ),
       ),

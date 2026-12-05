@@ -20,6 +20,7 @@ import {
   isTextConversationFile,
   isConversationTranscript,
   type SessionProcess,
+  type NativeHistorySeed,
 } from "@mend/domain/workbench";
 import {
   SealantPlatformError,
@@ -212,7 +213,7 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
 
     const deliverNativeBootstrap = Effect.fn("SessionEngine.deliverNativeBootstrap")(function* (
       seed: {
-        readonly manifest: import("@mend/domain/workbench").NativeHistorySeed;
+        readonly manifest: NativeHistorySeed;
         readonly files: ReadonlyArray<{
           readonly relativePath: string;
           readonly content: string;

@@ -3,6 +3,47 @@ import {
   type SessionNotFoundError,
   SessionsRepo,
   PreviewsRepo,
+  type SessionProcessesRepo,
+  type ServicesRepo,
+  type ServiceForwardsRepo,
+  type HarnessLayoutsRepo,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type AgentConversationRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type AgentMemoryRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ProjectsRepo,
+  type WorktreesRepo,
+  type RemovalFencesRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type InstanceRolesRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type HotWorkspacesRepo,
+  type SetupRunsRepo,
+  type SessionRunsRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type WorktreeChangesRepo,
+  type CheckpointsRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -12,8 +53,28 @@ import {
   serviceRunsAs,
   ServiceStartProgress,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
+import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type DeploymentConfig,
+  type DotfilesStore,
+  type SourcePolicy,
+  type SecretCipher,
+  type MendKeys,
+  type AgentBridge,
+} from "@mend/store";
 import { Effect, Deferred, Clock, Context, Layer, Scope } from "effect";
 
+import { type AccessPolicyStore } from "../../access-policy.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
+import { type SessionRepository } from "../../session-repository.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { DrainRegistry } from "../capture/drain-registry.ts";
 import { ServiceStartError } from "../errors.ts";
 import { type AcceptedStart } from "../executors.ts";
@@ -21,6 +82,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import {
   type PlanFailure,
@@ -184,7 +246,74 @@ export class ServicePlanRegistry extends Context.Service<
     | WorkspaceProvisioning
     | ServiceRecipes
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<ServicePlanRegistry, never, any> = memoizedLayer(() =>
+  static readonly layer: Layer.Layer<
+    ServicePlanRegistry,
+    never,
+    | SealantClient
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | HarnessLayoutsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | OrganizationsRepo
+    | SessionHistoryRepo
+    | UserGitAuthorRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | AgentMemoryRepo
+    | SecretFilesRepo
+    | McpServersRepo
+    | DopplerRepo
+    | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
+    | SessionPagesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
+  > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(

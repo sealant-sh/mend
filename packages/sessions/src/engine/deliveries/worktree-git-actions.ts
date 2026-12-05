@@ -10,6 +10,44 @@ import {
   AgentConversationRepo,
   SessionProcessesRepo,
   CheckpointsRepo,
+  type ServicesRepo,
+  type ServiceForwardsRepo,
+  type HarnessLayoutsRepo,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type AgentMemoryRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type InstanceRolesRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type HotWorkspacesRepo,
+  type SetupRunsRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type WorktreeChangesRepo,
+  type EventPublisher,
+  type MessageSettingsRepo,
+  type SessionGitOpsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -23,25 +61,49 @@ import {
   type CheckpointRestore,
   type WorktreePullResult,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
+  type PersonLayoutPlatform,
 } from "@mend/sealant";
-import { worktreePathOf } from "@mend/store";
+import {
+  worktreePathOf,
+  type DeploymentConfig,
+  type DotfilesStore,
+  type SourcePolicy,
+  type SecretCipher,
+  type MendKeys,
+  type AgentBridge,
+} from "@mend/store";
 import { Effect, Schema, Context, Layer, type Scope } from "effect";
 
+import { type AccessPolicyStore, type AccessPolicies } from "../../access-policy.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import {
   terminalAgentWorking,
   restoreCheckpointExec,
   restoreFailureWords,
   RestoreOutcome,
 } from "../../checkpoint-restore.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type ForwardAdapter } from "../../forward.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
+import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
+import { type ProtocolHost } from "../../protocol-host.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
 import { SessionRepository } from "../../session-repository.ts";
+import { type SessionSocketHost } from "../../session-socket.ts";
+import { type WorkspaceCaller } from "../../workspace-caller.ts";
 import { WorkspaceFileError } from "../../workspace-files.ts";
+import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import {
   type WorktreeGitExec,
   commitWorktree,
@@ -50,6 +112,7 @@ import {
 import { writeWorktreeFileOnHost } from "../../worktree-file-write.ts";
 import { changeWorktreeBranch } from "../../worktree-git.ts";
 import { pullWorktree } from "../../worktree-pull.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { withEnvArgv } from "../capture.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { Conversations } from "../conversations.ts";
@@ -63,6 +126,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { type LaunchStepFailedError, type LaunchRefusedError } from "../refusals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ChangeCheckpoints } from "./change-checkpoints.ts";
 
 /** A person's git actions on a session's worktree, run as its owner, and the files they write into it. */
@@ -551,7 +615,84 @@ export class WorktreeGitActions extends Context.Service<
     | Conversations
     | ChangeCheckpoints
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<WorktreeGitActions, never, any> = memoizedLayer(() =>
+  static readonly layer: Layer.Layer<
+    WorktreeGitActions,
+    never,
+    | SealantClient
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | OrganizationsRepo
+    | SessionHistoryRepo
+    | UserGitAuthorRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | AgentMemoryRepo
+    | SecretFilesRepo
+    | McpServersRepo
+    | DopplerRepo
+    | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
+    | SessionPagesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
+    | EventPublisher
+    | ForwardAdapter
+    | ProtocolHost
+    | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
+    | AccessPolicies
+    | SessionGitOpsRepo
+  > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(

@@ -1,7 +1,51 @@
 import { createHash } from "node:crypto";
 
 import { type AgentStartOptions, nativeBootstrapArgv } from "@mend/agent-protocol";
-import { SessionProcessesRepo, SessionHistoryRepo, HarnessLayoutsRepo } from "@mend/db";
+import {
+  SessionProcessesRepo,
+  SessionHistoryRepo,
+  HarnessLayoutsRepo,
+  type SessionsRepo,
+  type SessionRunsRepo,
+  type WorktreesRepo,
+  type OrganizationSettingsRepo,
+  type AgentConversationRepo,
+  type HotWorkspacesRepo,
+  type UserDotfilesRepo,
+  type SecretFilesRepo,
+  type ServicesRepo,
+  type ServiceForwardsRepo,
+  type ProjectsRepo,
+  type RemovalFencesRepo,
+  type ImportedConversationsRepo,
+  type SessionRepositoriesRepo,
+  type OrganizationsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type AgentMemoryRepo,
+  type SetupRunsRepo,
+  type UserGitAuthorRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type WorktreeChangesRepo,
+  type CheckpointsRepo,
+  type InstanceRolesRepo,
+  type BoatKeysRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type ScreensRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+} from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
   type RollbackOperation,
@@ -11,22 +55,41 @@ import {
   ProtocolHarnessUnsupportedError,
   type RollbackRefusedError,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type DeploymentConfig,
+  type SecretCipher,
+  type MendKeys,
+  type AgentBridge,
+  type SourcePolicy,
+  type DotfilesStore,
+} from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
+import { type AccessPolicyStore } from "../../access-policy.ts";
+import { type CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
 import { conversationArgv, type ConversationHarness } from "../../conversation-home.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
 import { mcpPersonOf } from "../../mend-mcp/personal.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { type RollbackRuntime } from "../../session-rollback.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { type RollbackNativeRun } from "../deliveries.ts";
 import { type PersonExec, rollbackRefused, neverShared } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** The native half of a rollback: the agent's history placed back in the workspace and the process that replaces the agent. */
 export interface RollbackNativesShape {
@@ -371,69 +434,69 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     never,
     | ProtocolHost
     | (
-        | import("../../capture-runtime.ts").CaptureDrainPolicy
-        | import("@mend/db").SessionsRepo
-        | import("@mend/db").SessionRunsRepo
-        | import("@mend/db").WorktreesRepo
-        | import("../session-scope-registry.ts").SessionScopeRegistry
-        | import("@mend/store").DeploymentConfig
-        | import("@mend/db").OrganizationSettingsRepo
-        | import("../../capture-runtime.ts").CaptureRuntime
-        | import("@mend/network").NetworkConfig
+        | CaptureDrainPolicy
+        | SessionsRepo
+        | SessionRunsRepo
+        | WorktreesRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
         | SealantClient
-        | import("../../resources/runtime.ts").ResourceRuntime
-        | import("@mend/db").AgentConversationRepo
-        | import("@mend/db").HotWorkspacesRepo
-        | import("@mend/db").UserDotfilesRepo
-        | import("@mend/db").SecretFilesRepo
+        | ResourceRuntime
+        | AgentConversationRepo
+        | HotWorkspacesRepo
+        | UserDotfilesRepo
+        | SecretFilesRepo
         | SessionProcessesRepo
-        | import("@mend/db").ServicesRepo
-        | import("@mend/db").ServiceForwardsRepo
-        | import("@mend/db").ProjectsRepo
-        | import("@mend/db").RemovalFencesRepo
+        | ServicesRepo
+        | ServiceForwardsRepo
+        | ProjectsRepo
+        | RemovalFencesRepo
         | SessionHistoryRepo
-        | import("@mend/db").ImportedConversationsRepo
-        | import("@mend/db").SessionRepositoriesRepo
-        | import("@mend/db").OrganizationsRepo
-        | import("@mend/store").SecretCipher
-        | import("@mend/store").MendKeys
-        | import("@mend/store").AgentBridge
+        | ImportedConversationsRepo
+        | SessionRepositoriesRepo
+        | OrganizationsRepo
+        | SecretCipher
+        | MendKeys
+        | AgentBridge
         | HarnessLayoutsRepo
         | PersonLayoutPlatform
-        | import("@mend/db").SessionChannelTokensRepo
-        | import("@mend/db").UserAgentLoginsRepo
-        | import("@mend/db").AgentMemoryRepo
-        | import("@mend/db").SetupRunsRepo
-        | import("../../session-repository.ts").SessionRepository
-        | import("@mend/db").UserGitAuthorRepo
-        | import("@mend/db").McpServersRepo
-        | import("@mend/db").DopplerRepo
-        | import("@mend/db").SessionPagesRepo
-        | import("@mend/db").ServiceObservationsRepo
-        | import("@mend/db").PreviewsRepo
-        | import("../../service-host.ts").ServiceHost
-        | import("@mend/db").WorktreeChangesRepo
-        | import("../../worktree-reads.ts").WorktreeReads
-        | import("@mend/db").CheckpointsRepo
-        | import("@mend/store").SourcePolicy
-        | import("@mend/db").InstanceRolesRepo
-        | import("../../harness-layout-steps.ts").HarnessLayoutConfig
-        | import("../../resources/status-reads.ts").ResourceStatusReads
-        | import("@mend/db").BoatKeysRepo
-        | import("@mend/store").DotfilesStore
-        | import("../../dotfiles.ts").DotfilesCloner
-        | import("@mend/db").SkillsRepo
-        | import("@mend/db").PiProfilesRepo
-        | import("@mend/db").ScreensRepo
-        | import("@mend/db").ReferencesRepo
-        | import("@mend/db").ProjectMountsRepo
-        | import("@mend/db").ProjectLinksRepo
-        | import("@mend/db").FoldersRepo
-        | import("../../access-policy.ts").AccessPolicyStore
-        | import("@mend/db").ProjectEnvironmentRepo
-        | import("@mend/db").ProjectSecretsRepo
-        | import("@mend/db").ProjectClusterBindingsRepo
-        | import("@mend/db").ProjectServiceRecipesRepo
+        | SessionChannelTokensRepo
+        | UserAgentLoginsRepo
+        | AgentMemoryRepo
+        | SetupRunsRepo
+        | SessionRepository
+        | UserGitAuthorRepo
+        | McpServersRepo
+        | DopplerRepo
+        | SessionPagesRepo
+        | ServiceObservationsRepo
+        | PreviewsRepo
+        | ServiceHost
+        | WorktreeChangesRepo
+        | WorktreeReads
+        | CheckpointsRepo
+        | SourcePolicy
+        | InstanceRolesRepo
+        | HarnessLayoutConfig
+        | ResourceStatusReads
+        | BoatKeysRepo
+        | DotfilesStore
+        | DotfilesCloner
+        | SkillsRepo
+        | PiProfilesRepo
+        | ScreensRepo
+        | ReferencesRepo
+        | ProjectMountsRepo
+        | ProjectLinksRepo
+        | FoldersRepo
+        | AccessPolicyStore
+        | ProjectEnvironmentRepo
+        | ProjectSecretsRepo
+        | ProjectClusterBindingsRepo
+        | ProjectServiceRecipesRepo
       )
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(

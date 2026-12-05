@@ -49,7 +49,10 @@ import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
-import { WORKSPACE_STOP, ServiceStarts } from "../service-starts.ts";
+import { WORKSPACE_STOP } from "../service-starts.ts";
+import { ServiceAttempts } from "../service-starts/service-attempts.ts";
+import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
+import { ServiceStops } from "../service-starts/service-stops.ts";
 import { SessionWords } from "../session-words.ts";
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
@@ -122,7 +125,9 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
     const { listServiceRecipes } = yield* ServiceRecipes;
     const { addService } = yield* ServiceRecords;
 
-    const { runServiceRecipe, runService, stopService, restartService } = yield* ServiceStarts;
+    const { runServiceRecipe } = yield* ServicePlanRuns;
+    const { runService } = yield* ServiceAttempts;
+    const { stopService, restartService } = yield* ServiceStops;
 
     const socketClosures = (sessionId: SessionId, actor: string | null): SessionSocketApi => ({
       doppler: (input) => sessionDoppler(sessionId, actor, input),

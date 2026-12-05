@@ -74,6 +74,7 @@ import {
   SessionHistoryRefusedError,
   type TurnBoundaryId,
   type Session,
+  type AgentItem,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -607,7 +608,7 @@ const build = Effect.gen(function* () {
               turn.ordinal <= selected.ordinal &&
               turn.withdrawnHistoryRevision === null,
           );
-          const items: import("@mend/domain/workbench").AgentItem[] = [];
+          const items: AgentItem[] = [];
           let after = 0;
           for (;;) {
             const page = yield* conversations.listItems(source.id, after, 512);
