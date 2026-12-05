@@ -102,7 +102,7 @@ export const conversationEndedMeanwhile = () =>
     }),
   );
 
-/**  */
+/** The agent a mode switch leaves: ended or reattached to its conversation, and the conversation started again when no terminal came. */
 export interface SwitchEndingsShape {
   readonly endForSwitch: (
     step: SwitchStep,
@@ -125,7 +125,7 @@ export interface SwitchEndingsShape {
   ) => Effect.Effect<never, ModeSwitchFailedError | E>;
 }
 
-/**  */
+/** The agent a mode switch leaves: ended or reattached to its conversation, and the conversation started again when no terminal came. */
 export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsShape>()(
   "@mend/sessions/engine/launches/SwitchEndings",
 ) {

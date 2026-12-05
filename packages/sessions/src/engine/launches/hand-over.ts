@@ -107,7 +107,7 @@ import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import { ConversationHandOvers } from "./conversation-hand-overs.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
 
-/** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. export interface HandOversShape { readonly rehydrateInputOf: (protocolProcess: SessionProcess, pipe: ProtocolPipe) => Effect.Effect<{ process: SessionProcess; pipe: ProtocolPipe; cwd: string; claudePlanFile: ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined; model: string | undefined; effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined; permissionMode: "bypass" | "ask"; hooks: ProtocolHostHooks; launchedWithLoginOf: string | null; runsAs: string | null; }, SessionNotFoundError | LaunchRefusedError>; /** The engine-side observations a protocol adapter reports back; both launch paths and rehydrate share them. */
+/** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. */
 export interface HandOversShape {
   readonly rehydrateInputOf: (
     protocolProcess: SessionProcess,
@@ -133,7 +133,7 @@ export interface HandOversShape {
   readonly protocolHooksFor: (agentProcess: SessionProcess, fresh?: boolean) => ProtocolHostHooks;
 }
 
-/** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. export interface HandOversShape { readonly rehydrateInputOf: (protocolProcess: SessionProcess, pipe: ProtocolPipe) => Effect.Effect<{ process: SessionProcess; pipe: ProtocolPipe; cwd: string; claudePlanFile: ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined; model: string | undefined; effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined; permissionMode: "bypass" | "ask"; hooks: ProtocolHostHooks; launchedWithLoginOf: string | null; runsAs: string | null; }, SessionNotFoundError | LaunchRefusedError>; /** The engine-side observations a protocol adapter reports back; both launch paths and rehydrate share them. */
+/** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. */
 export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
   "@mend/sessions/engine/launches/HandOvers",
 ) {

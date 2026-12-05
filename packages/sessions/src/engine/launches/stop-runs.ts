@@ -114,7 +114,7 @@ import { isEngineAgentProcess } from "./launch-plan.ts";
  */
 export const STOP_CLOSE_DEADLINE = Duration.seconds(30);
 
-/** One stop of a session: its agent ended, its work saved and its processes closed, one stop at a time. export interface StopRunsShape { /** A Stop is in flight from its entry to its tail's end (`stopTailsDone`), so a discard can wait for every one of them; under a discard that has stopped the session itself (`discardSealed`) a Stop is already answered and starts nothing that could read under the lease the discard is about to release (Astra review, 2026-10-03). Entry and release are one uninterruptible step; the Stop itself runs interruptible. / */
+/** One stop of a session: its agent ended, its work saved and its processes closed, one stop at a time. */
 export interface StopRunsShape {
   /**
    * A Stop is in flight from its entry to its tail's end (`stopTailsDone`), so a discard can
@@ -129,7 +129,7 @@ export interface StopRunsShape {
   ) => Effect.Effect<void, SessionNotFoundError>;
 }
 
-/** One stop of a session: its agent ended, its work saved and its processes closed, one stop at a time. export interface StopRunsShape { /** A Stop is in flight from its entry to its tail's end (`stopTailsDone`), so a discard can wait for every one of them; under a discard that has stopped the session itself (`discardSealed`) a Stop is already answered and starts nothing that could read under the lease the discard is about to release (Astra review, 2026-10-03). Entry and release are one uninterruptible step; the Stop itself runs interruptible. / */
+/** One stop of a session: its agent ended, its work saved and its processes closed, one stop at a time. */
 export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
   "@mend/sessions/engine/launches/StopRuns",
 ) {

@@ -94,7 +94,7 @@ import { StopRuns } from "./stop-runs.ts";
 /** Between two looks at whether a Stop under way has settled. */
 const STOP_SETTLE_LOOK = Duration.millis(250);
 
-/** A session stopped as its owner asks, its workspace with it when nothing else runs there, a stop's tail awaited, and a launch the owner stopped stood down. export interface SessionStopsShape { /** Wait, at most `wait`, for a Stop under way on the worktree's executor to settle (saved and ended, or kept): a landing then reads the chain as the Stop left it, or asks the executor as before. False when it has not settled in time. Asked outside the checkpoint writer, which the Stop's own checkpoint needs before the executor can end. / */
+/** A session stopped as its owner asks, its workspace with it when nothing else runs there, a stop's tail awaited, and a launch the owner stopped stood down. */
 export interface SessionStopsShape {
   /**
    * Wait, at most `wait`, for a Stop under way on the worktree's executor to settle (saved
@@ -127,7 +127,7 @@ export interface SessionStopsShape {
   readonly stopAfterStoppedLaunch: (sessionId: SessionId) => Effect.Effect<void>;
 }
 
-/** A session stopped as its owner asks, its workspace with it when nothing else runs there, a stop's tail awaited, and a launch the owner stopped stood down. export interface SessionStopsShape { /** Wait, at most `wait`, for a Stop under way on the worktree's executor to settle (saved and ended, or kept): a landing then reads the chain as the Stop left it, or asks the executor as before. False when it has not settled in time. Asked outside the checkpoint writer, which the Stop's own checkpoint needs before the executor can end. / */
+/** A session stopped as its owner asks, its workspace with it when nothing else runs there, a stop's tail awaited, and a launch the owner stopped stood down. */
 export class SessionStops extends Context.Service<SessionStops, SessionStopsShape>()(
   "@mend/sessions/engine/launches/SessionStops",
 ) {

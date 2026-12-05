@@ -117,12 +117,12 @@ export const pushedBranches = (refUpdates: ReadonlyArray<string> | null): boolea
 /** A harvest of MCP sign-ins the channel keeps nothing of, and why (docs/adr/0024). */
 export const signInsRefused = (why: string): KeepSignInsAnswer => ({ _tag: "Refused", why });
 
-/**  */
+/** The closures a session's socket serves to one actor: secrets, pickups, captures, Services, commands and the agent's hooks. */
 export interface SocketClosuresShape {
   readonly socketClosures: (sessionId: SessionId, actor: string | null) => SessionSocketApi;
 }
 
-/**  */
+/** The closures a session's socket serves to one actor: secrets, pickups, captures, Services, commands and the agent's hooks. */
 export class SocketClosures extends Context.Service<SocketClosures, SocketClosuresShape>()(
   "@mend/sessions/engine/launches/SocketClosures",
 ) {

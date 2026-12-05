@@ -90,12 +90,12 @@ import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
 import { SocketClosures } from "./socket-closures.ts";
 
-/**  */
+/** What a session's in-workspace socket serves, as the workspace asks or as a person's token does, every closure scoped to that one session. */
 export interface SocketApisShape {
   readonly socketApiFor: (sessionId: SessionId) => SessionSocketApi;
 }
 
-/**  */
+/** What a session's in-workspace socket serves, as the workspace asks or as a person's token does, every closure scoped to that one session. */
 export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   "@mend/sessions/engine/launches/SocketApis",
 ) {

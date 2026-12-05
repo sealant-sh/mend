@@ -120,7 +120,7 @@ export const HAND_OVER_BACKOFF_MS = 60_000;
 export const steerWords = (message: string) =>
   message.replace("to start a session here.", "to steer this session.");
 
-/** A conversation handed over to another process: the old one stopped and the conversation launched again. export interface ConversationHandOversShape { readonly launchConversation: (sessionId: SessionId, next: ConversationStart, workspace: WorkspaceRef, handOver: NonNullable<RetainedLaunch["handOver"]>) => Effect.Effect<Session, SessionNotFoundError | SessionNotLiveError | SealantPlatformError | EngineRefusal | ProjectNotFoundError | HarnessStateIOError | HarnessStateCommandError>; /** In the launch gate, start to end, its fallback included (SLNT-167): between its stop and its start no agent of the session runs, and a launch admitted then would tear down the next sender's. One under way makes it not now, and the host tries again. / */
+/** A conversation handed over to another process: the old one stopped and the conversation launched again. */
 export interface ConversationHandOversShape {
   readonly launchConversation: (
     sessionId: SessionId,
@@ -150,7 +150,7 @@ export interface ConversationHandOversShape {
   ) => Effect.Effect<void, SealantPlatformError | EngineRefusal>;
 }
 
-/** A conversation handed over to another process: the old one stopped and the conversation launched again. export interface ConversationHandOversShape { readonly launchConversation: (sessionId: SessionId, next: ConversationStart, workspace: WorkspaceRef, handOver: NonNullable<RetainedLaunch["handOver"]>) => Effect.Effect<Session, SessionNotFoundError | SessionNotLiveError | SealantPlatformError | EngineRefusal | ProjectNotFoundError | HarnessStateIOError | HarnessStateCommandError>; /** In the launch gate, start to end, its fallback included (SLNT-167): between its stop and its start no agent of the session runs, and a launch admitted then would tear down the next sender's. One under way makes it not now, and the host tries again. / */
+/** A conversation handed over to another process: the old one stopped and the conversation launched again. */
 export class ConversationHandOvers extends Context.Service<
   ConversationHandOvers,
   ConversationHandOversShape

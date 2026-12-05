@@ -168,7 +168,7 @@ const tookOverConversation = (rows: ReadonlyArray<SessionProcess>, agent: Sessio
   return at > 0 && agents[at - 1]?.kind === "agent-protocol";
 };
 
-/** A session switched between its terminal and its conversation, and back to its conversation once its terminal closes. export interface ModeSwitchesShape { readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>; /** A session taken over in a terminal goes back to being a conversation once no terminal is open on it (SLNT-1235): only past the grace, only at a turn boundary, never while the agent asks something in the terminal, and only for a session that was a conversation before the takeover. A turn still running is waited for (`returnsPending`), never ended. Words typed there and not sent are lost with the TUI; the conversation says so. / */
+/** A session switched between its terminal and its conversation, and back to its conversation once its terminal closes. */
 export interface ModeSwitchesShape {
   readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>;
   /**
@@ -228,7 +228,7 @@ export interface ModeSwitchesShape {
   >;
 }
 
-/** A session switched between its terminal and its conversation, and back to its conversation once its terminal closes. export interface ModeSwitchesShape { readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>; /** A session taken over in a terminal goes back to being a conversation once no terminal is open on it (SLNT-1235): only past the grace, only at a turn boundary, never while the agent asks something in the terminal, and only for a session that was a conversation before the takeover. A turn still running is waited for (`returnsPending`), never ended. Words typed there and not sent are lost with the TUI; the conversation says so. / */
+/** A session switched between its terminal and its conversation, and back to its conversation once its terminal closes. */
 export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShape>()(
   "@mend/sessions/engine/launches/ModeSwitches",
 ) {

@@ -92,7 +92,7 @@ import {
   ModeSwitches,
 } from "./mode-switch.ts";
 
-/**  */
+/** An agent's hooks into Mend: its turns as a terminal agent takes them, what it waits on, and its return to the conversation after a terminal turn. */
 export interface AgentHooksShape {
   readonly agentHook: (
     sessionId: SessionId,
@@ -100,7 +100,7 @@ export interface AgentHooksShape {
   ) => Effect.Effect<AgentHookOutcome>;
 }
 
-/**  */
+/** An agent's hooks into Mend: its turns as a terminal agent takes them, what it waits on, and its return to the conversation after a terminal turn. */
 export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   "@mend/sessions/engine/launches/AgentHooks",
 ) {
