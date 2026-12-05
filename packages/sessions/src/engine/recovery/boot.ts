@@ -94,7 +94,8 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
-import { HotPool } from "../hot-pool.ts";
+import { HotPoolReconciles } from "../hot-pool/hot-pool-reconciles.ts";
+import { HotSessionClaims } from "../hot-pool/hot-session-claims.ts";
 import { SessionLaunches } from "../launches.ts";
 import { TERMINAL_RETURN_GRACE } from "../launches/mode-switch.ts";
 import { SessionPrincipals } from "../principals.ts";
@@ -131,7 +132,8 @@ const boot: Effect.Effect<
   | SessionLaunches
   | AccessWindDown
   | SessionProvisioning
-  | HotPool
+  | HotSessionClaims
+  | HotPoolReconciles
   | BootResume
   | Retirements
   | CaptureReaper
@@ -155,7 +157,8 @@ const boot: Effect.Effect<
   const harnessLayoutConfig = yield* HarnessLayoutConfig;
   const { capture, owned, detach } = yield* SessionPrincipals;
   const { returnToConversation } = yield* SessionLaunches;
-  const { rebindExecutorScopes, hotPoolSweep } = yield* HotPool;
+  const { rebindExecutorScopes } = yield* HotSessionClaims;
+  const { hotPoolSweep } = yield* HotPoolReconciles;
   const { reconcileLoginsAtStartup } = yield* SessionProvisioning;
   const { pickups, identityAnswers } = yield* ExecutorPickups;
   const { renewWorkspaceLease } = yield* ExecutorWiring;
@@ -521,7 +524,8 @@ export const RecoveryBootLayer: Layer.Layer<
       SessionLaunches.layer,
       AccessWindDown.layer,
       SessionProvisioning.layer,
-      HotPool.layer,
+      HotSessionClaims.layer,
+      HotPoolReconciles.layer,
       BootResume.layer,
       Retirements.layer,
       CaptureReaper.layer,

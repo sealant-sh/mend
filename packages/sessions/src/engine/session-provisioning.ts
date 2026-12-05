@@ -124,7 +124,8 @@ import { Checkpoints } from "./executors/checkpoints.ts";
 import { ExecutorLayouts } from "./executors/layouts.ts";
 import { SessionRunWrites } from "./executors/session-runs.ts";
 import { WorktreeCreation } from "./executors/worktree-creation.ts";
-import { HotPool } from "./hot-pool.ts";
+import { HotPoolReconciles } from "./hot-pool/hot-pool-reconciles.ts";
+import { HotSessionClaims } from "./hot-pool/hot-session-claims.ts";
 import { SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
@@ -169,7 +170,8 @@ type SessionProvisioningRequirementsNoDeps =
   | ExecutorLayouts
   | WorkspaceProvisioning
   | SessionLaunches
-  | HotPool;
+  | HotSessionClaims
+  | HotPoolReconciles;
 /** The infrastructure the composition root provides. */
 type SessionProvisioningRequirements =
   | EventPublisher
@@ -287,7 +289,8 @@ const build = Effect.gen(function* () {
   const { layoutSteps, conversationSteps } = yield* ExecutorLayouts;
   const { peopleLiveIn } = yield* WorkspaceProvisioning;
   const { detached, forkSupervision } = yield* SessionLaunches;
-  const { claimHotSession, requestHotReconcile } = yield* HotPool;
+  const { claimHotSession } = yield* HotSessionClaims;
+  const { requestHotReconcile } = yield* HotPoolReconciles;
 
   /**
    * Runs left `running` under sessions that settled, each settled with its session's outcome
@@ -1025,7 +1028,8 @@ export class SessionProvisioning extends Context.Service<
           ExecutorLayouts.layer,
           WorkspaceProvisioning.layer,
           SessionLaunches.layer,
-          HotPool.layer,
+          HotSessionClaims.layer,
+          HotPoolReconciles.layer,
         ),
       ),
     );

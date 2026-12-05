@@ -87,7 +87,7 @@ import { ExecutorLayouts } from "./engine/executors/layouts.ts";
 import { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts";
 import { Transcripts } from "./engine/executors/transcripts.ts";
 import { WorktreeCreation } from "./engine/executors/worktree-creation.ts";
-import { HotPool } from "./engine/hot-pool.ts";
+import { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
 import { SessionLaunches } from "./engine/launches.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
 import { WorkspaceProvisioning } from "./engine/provisioning.ts";
@@ -249,7 +249,7 @@ const make: Effect.Effect<
   | ServicePlanRuns
   | ServiceStops
   | SessionLaunches
-  | HotPool
+  | HotPoolReconciles
   | SessionProvisioning
   | Conversations
   | SessionRollbacks
@@ -313,7 +313,7 @@ const make: Effect.Effect<
     gatedLaunch,
     switchMode,
   } = yield* SessionLaunches;
-  const { requestHotReconcile, changingBoatKey } = yield* HotPool;
+  const { requestHotReconcile, changingBoatKey } = yield* HotPoolReconciles;
   const {
     forkSession,
     provision,
@@ -656,7 +656,7 @@ export const SessionEngineNoDeps: Layer.Layer<
   | ServicePlanRuns
   | ServiceStops
   | SessionLaunches
-  | HotPool
+  | HotPoolReconciles
   | SessionProvisioning
   | Conversations
   | SessionRollbacks
@@ -709,7 +709,7 @@ export const SessionEngineLive: Layer.Layer<
           ServicePlanRuns.layer,
           ServiceStops.layer,
           SessionLaunches.layer,
-          HotPool.layer,
+          HotPoolReconciles.layer,
           SessionProvisioning.layer,
           Conversations.layer,
           SessionRollbacks.layer,
