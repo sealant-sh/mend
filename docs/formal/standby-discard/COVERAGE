@@ -428,6 +428,17 @@ path packages/sessions/src/engine/launches/agent-hooks.ts
 path packages/sessions/src/engine/launches/conversation-hand-overs.ts
 path packages/sessions/src/engine/launches/executor-create.ts
 path packages/sessions/src/engine/launches/fresh-launch.ts
+path packages/sessions/src/engine/launches/claimed-standby.ts
+path packages/sessions/src/engine/launches/cold-executors.ts
+path packages/sessions/src/engine/launches/fresh-admission.ts
+path packages/sessions/src/engine/launches/fresh-agent-start.ts
+path packages/sessions/src/engine/launches/fresh-executor-claim.ts
+path packages/sessions/src/engine/launches/fresh-launch-state.ts
+path packages/sessions/src/engine/launches/fresh-workspace-setup.ts
+path packages/sessions/src/engine/launches/harness-state-restore.ts
+path packages/sessions/src/engine/launches/retained-agent-start.ts
+path packages/sessions/src/engine/launches/retained-executor-prep.ts
+path packages/sessions/src/engine/launches/started-agent.ts
 path packages/sessions/src/engine/launches/gate.ts
 path packages/sessions/src/engine/launches/hand-over.ts
 path packages/sessions/src/engine/launches/hooks-link.ts

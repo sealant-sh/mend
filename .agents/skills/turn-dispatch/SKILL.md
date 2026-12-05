@@ -24,9 +24,20 @@ finding, kept on purpose (README, "Why it stays pinned").
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat 321caa9c4d -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff 321caa9c4d -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat 321caa9c4d -- packages/sessions/src/protocol-host.ts packages/sessions/src/protocol-host packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff 321caa9c4d -- packages/sessions/src/protocol-host.ts packages/sessions/src/protocol-host packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
+
+The protocol host was one file, `protocol-host.ts`, until SLNT-1544 split it into services under
+`packages/sessions/src/protocol-host/`, with no change to what any covered function does. Its
+covered functions now live there: `dispatchNext`, `dispatchOne`, `dispatchJoined` and the hand-over
+(`turn-dispatch.ts`); `putBack`, `failClaimed`, `applyCompletion`, `settleCompletion` and
+`finishSend` (`turn-settles.ts`); `attachInternal` (`attachments.ts`, over the pipe opened in
+`attachment-streams.ts`); the events' projection, the `turn.started` bind included
+(`event-projection.ts`); `submitTurn`, `sendTurnMessage`, `waitForStart` and `interruptTurn` in
+`ProtocolTurns` (`turns.ts`); the map of hosted processes and `liveAttempts` (`registry.ts`); and
+`rehydrate`, `detach` and the hand-over's detach in `ProtocolHost` (`protocol-host.ts`). The record
+below names them by function.
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
 not in `COVERAGE`. Look for a change to the session Stop's order (`protocolHost.detach`, then
@@ -112,7 +123,7 @@ the code's guards allow it, and the value it acts on was read where and when the
 | Model action                         | Code it stands for                                                                                                                                                                                                                                                           |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Submit`                             | `ConversationAdmissionsRepo.submitTurn`, new row; refused by `lockOpenConversation` once the conversation is stopped                                                                                                                                                         |
-| `WRead`, `WAdmit`, `WTake`           | `ProtocolHost.sendTurnMessage` with `starting` (the engine's `conversationStartsFor`): no hosted process read, then `admitTurnMessage(input, null)` under `readsStarting`, then `waitForStart`'s hand-over (`takeWaitingTurns`, dispatch)                                    |
+| `WRead`, `WAdmit`, `WTake`           | `ProtocolTurns.sendTurnMessage` with `starting` (the engine's `conversationStartsFor`): no hosted process read, then `admitTurnMessage(input, null)` under `readsStarting`, then `waitForStart`'s hand-over (`takeWaitingTurns`, dispatch)                                   |
 | `Attach`, `ATake`                    | `attachInternal`: `hosted.set`, then `takeWaitingTurns` before anything dispatches                                                                                                                                                                                           |
 | `LaunchFails`                        | a launch that fails before its process is hosted: the settle ends waiting turns `failed` (`endWaitingOfSettled`, the API's `settleUnlaunched`)                                                                                                                               |
 | `StopAsk`, `Settle`                  | the session Stop's entry (`endWaitingTurns` cancelled) and its settle (`endWaitingOfSettled`)                                                                                                                                                                                |
@@ -129,7 +140,7 @@ the code's guards allow it, and the value it acts on was read where and when the
 | `CompleteTurn`                       | `completeTurn` (WHERE provider turn id, and status queued or running: an ended turn keeps its end, SLNT-1478), from `applyCompletion`                                                                                                                                        |
 | `Read`                               | the Codex adapter's `handleNotification` (`turn/started`'s `ownTurn`, `turn/completed`) and call answers; the host's `turn.started` bind and `settleCompletion`                                                                                                              |
 | `CAccept`, `CReject`, `COwn`, `CEnd` | Codex app-server: takes, refuses or ignores `turn/start`; starts its own turn; ends a turn, or on `turn/interrupt`                                                                                                                                                           |
-| `SRead`, `SAct`                      | `ProtocolHost.interruptTurn`: `cancelQueuedTurn` (WHERE status = 'queued' RETURNING) first; on a miss `byTurnId`, then `adapter.interrupt()`, or for a turn claimed and unbound the `stopOnceBound` mark, whose interrupt `finishSend` sends once bound (SAct, later)        |
+| `SRead`, `SAct`                      | `ProtocolTurns.interruptTurn`: `cancelQueuedTurn` (WHERE status = 'queued' RETURNING) first; on a miss `byTurnId`, then `adapter.interrupt()`, or for a turn claimed and unbound the `stopOnceBound` mark, whose interrupt `finishSend` sends once bound (SAct, later)       |
 | `StopDetach`, `StopCancel`           | the session Stop in `engine/launches/stop.ts`: `protocolHost.detach`, then `conversations.cancelOpenForProcess` (the process's own rows)                                                                                                                                     |
 | `Restart`                            | a Mend restart; `ProtocolHost.rehydrate` (`failUnconfirmedTurn` on running turns with no provider turn id: status `unconfirmed`) and the adapter's `options.rehydrate`                                                                                                       |
 

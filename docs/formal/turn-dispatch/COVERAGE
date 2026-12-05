@@ -287,6 +287,15 @@ model MCTurnDispatch.tla
 model check.sh
 
 path packages/sessions/src/protocol-host.ts
+path packages/sessions/src/protocol-host/shared.ts
+path packages/sessions/src/protocol-host/registry.ts
+path packages/sessions/src/protocol-host/turn-settles.ts
+path packages/sessions/src/protocol-host/turn-dispatch.ts
+path packages/sessions/src/protocol-host/event-projection.ts
+path packages/sessions/src/protocol-host/attachment-streams.ts
+path packages/sessions/src/protocol-host/attachments.ts
+path packages/sessions/src/protocol-host/turns.ts
+path packages/sessions/src/protocol-host/internals.ts
 path packages/db/src/repos/agent-conversation.ts
 path packages/db/src/repos/agent-conversation/conversation-admissions.ts
 path packages/db/src/repos/agent-conversation/conversation-dispatch.ts

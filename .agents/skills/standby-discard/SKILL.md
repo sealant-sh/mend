@@ -32,8 +32,12 @@ services; its covered functions now live in `packages/sessions/src/engine/` (`st
 `drainHotWorkspace`, `adoptClaimedWorkspace`, `replanClaimedStandby`; `hot-pool/`: the pool
 (`hot-pool-reconciles.ts`: `reconcileHotPoolOnce`, `hotPoolSweep`, `changingBoatKey`;
 `hot-workspace-inputs.ts`: `provisionHotWorkspace`) and `claimHotSession` (`hot-session-claims.ts`);
-`launches/fresh-launch.ts`: `launchSession` (`launchInternalBody`); `launches/stop-runs.ts`: `stop`;
-the rest of `launches/`, one service per file, is covered too; `drains/`:
+`launches/fresh-launch.ts`: `launchSession` (`launchInternalBody`), whose phases SLNT-1544 carved
+into services beside it with no change to what they do (`fresh-executor-claim.ts`: `claimedEntry`,
+`adoptClaimedWorkspace`, the `standbyMismatch` drain and the join; `cold-executors.ts`:
+`acceptExecutor`; `claimed-standby.ts`: the claimed standby's accept, `hotWorkspaces.remove` and
+`replanClaimedStandby`; the state they pass on in `fresh-launch-state.ts`); `launches/stop-runs.ts`:
+`stop`; the rest of `launches/`, one service per file, is covered too; `drains/`:
 `discardStandbyNeverClaimed` (`workspace-termination.ts`), `settleSession` (`process-watch.ts`);
 `capture/`: `readClaimedStandby` (`capture-observations.ts`), `enterJoin` (`drain-registry.ts`),
 `leaseHolderWorkspace` (`worktree-leases.ts`), `captureApiFor` (`capture-apis.ts`); `recovery/`:
