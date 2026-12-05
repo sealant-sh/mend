@@ -47,8 +47,8 @@ export function RemovedProjectPage({
       </div>
     );
   }
-  // Restoring it takes it out of the removed list before its row's callback runs: the row stays
-  // on screen until the page reads the project again, so the callback isn't lost with it.
+  // Restoring it takes it out of the removed list before the page has read the project again: the
+  // row stays on screen until then, rather than not found.
   const project = purged ? null : (listed ?? seen);
   if (project === null) return <NotFoundScreen />;
   const removedBy =
