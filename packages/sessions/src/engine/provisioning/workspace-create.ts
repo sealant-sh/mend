@@ -923,7 +923,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
         secretEnv,
         clusterBindings,
         clusterBindingNames,
-        env,
         scopeRuntime,
         executorScope,
         captureSource,
@@ -936,7 +935,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     const provisionWorkspace = Effect.fn("SessionEngine.provisionWorkspace")(function* (
       input: ProvisionWorkspaceInput,
     ) {
-      const { project, sessionId, socketDir, shape, ownerUserId } = input;
+      const { project, sessionId, shape, ownerUserId } = input;
       // The project's own image. What a runtime can run is sealant's to say: it refuses a create
       // it cannot run, before anything is reserved (sealant#633).
       // The Boat account this workspace runs in and is billed to, for its whole life: the
@@ -966,7 +965,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
         secretEnv,
         clusterBindings,
         clusterBindingNames,
-        env,
         scopeRuntime,
         executorScope,
         captureSource,
