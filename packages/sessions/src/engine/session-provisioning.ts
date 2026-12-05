@@ -40,6 +40,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -49,7 +50,7 @@ import {
   ProjectsRepo,
   HarnessLayoutsRepo,
   type OrganizationsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   AgentConversationRepo,
   CheckpointsRepo,
   SessionProcessesRepo,
@@ -601,7 +602,6 @@ export class SessionProvisioning extends Context.Service<
     | ServicesRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -652,6 +652,8 @@ export class SessionProvisioning extends Context.Service<
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

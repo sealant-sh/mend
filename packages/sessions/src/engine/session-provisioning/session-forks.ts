@@ -165,7 +165,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | SessionRepository
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -174,6 +173,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | LaunchGating
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -535,7 +535,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | SessionRepository
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -544,6 +543,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | LaunchGating
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
@@ -577,7 +577,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ServicesRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -628,6 +627,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

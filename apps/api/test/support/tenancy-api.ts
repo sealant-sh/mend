@@ -6,6 +6,9 @@ import {
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   SessionHistoryRepo,
+  SessionMergeBacksRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
   CaptureStoreRepo,
   type BusSignal,
   EventBus,
@@ -489,6 +492,9 @@ export const createTenancyApi = async (
       readonly settings?: Layer.PartialEffectful<SettingsRepo["Service"]>;
       readonly pullRequests?: Layer.PartialEffectful<ProjectPullRequests["Service"]>;
       readonly history?: Layer.PartialEffectful<SessionHistoryRepo["Service"]>;
+      readonly rollbacks?: Layer.PartialEffectful<SessionRollbacksRepo["Service"]>;
+      readonly rollbackWorkers?: Layer.PartialEffectful<SessionRollbackWorkersRepo["Service"]>;
+      readonly mergeBacks?: Layer.PartialEffectful<SessionMergeBacksRepo["Service"]>;
       readonly mcpAppsRepo?: Layer.PartialEffectful<McpAppsRepo["Service"]>;
       readonly mcpAppConnections?: Layer.PartialEffectful<McpAppConnections["Service"]>;
       readonly gitAccess?: Layer.PartialEffectful<UserGitAccessRepo["Service"]>;
@@ -847,11 +853,16 @@ export const createTenancyApi = async (
   const effects = Layer.mergeAll(
     Layer.mock(SessionHistoryRepo, {
       read: () => Effect.succeed({ observations: [], fork: null }),
-      rollback: () => Effect.succeed(null),
       ...options.implement?.history,
       observations: () => Effect.succeed([]),
       fork: () => Effect.succeed(null),
     }),
+    Layer.mock(SessionRollbacksRepo, {
+      rollback: () => Effect.succeed(null),
+      ...options.implement?.rollbacks,
+    }),
+    Layer.mock(SessionRollbackWorkersRepo, { ...options.implement?.rollbackWorkers }),
+    Layer.mock(SessionMergeBacksRepo, { ...options.implement?.mergeBacks }),
     ProjectLocalWorktreesRepoMemory,
     Layer.mergeAll(
       recording(

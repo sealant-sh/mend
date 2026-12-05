@@ -51,6 +51,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { type ProjectId, type OrganizationId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -566,7 +567,6 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | WorktreeReads
     | RemovalFencesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -612,6 +612,8 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -19,7 +19,7 @@ import {
   UserAgentLoginsRepo,
   WorktreesRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   AgentMemoryRepo,
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
@@ -415,7 +415,6 @@ export class PreReleaseMigration extends Context.Service<
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -428,6 +427,7 @@ export class PreReleaseMigration extends Context.Service<
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

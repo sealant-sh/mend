@@ -56,6 +56,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
@@ -282,7 +283,6 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | WorkspaceCaller
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -357,6 +357,8 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

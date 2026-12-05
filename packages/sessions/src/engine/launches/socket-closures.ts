@@ -52,6 +52,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -579,7 +580,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | HotWorkspacesRepo
     | SessionRepository
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
@@ -634,6 +634,8 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -456,7 +456,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -500,6 +499,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

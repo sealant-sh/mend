@@ -586,7 +586,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -624,6 +623,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

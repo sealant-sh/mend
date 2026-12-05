@@ -6,7 +6,7 @@ import {
   type ProjectNotFoundError,
   SessionRunsRepo,
   type ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   type OrganizationsRepo,
   type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
@@ -52,6 +52,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -517,7 +518,6 @@ export class ConversationHandOvers extends Context.Service<
     | WorkspaceCaller
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -590,6 +590,8 @@ export class ConversationHandOvers extends Context.Service<
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

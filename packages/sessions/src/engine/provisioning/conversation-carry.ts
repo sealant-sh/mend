@@ -571,7 +571,6 @@ export class ConversationCarries extends Context.Service<
     | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | SessionProcessObservationsRepo
@@ -582,6 +581,7 @@ export class ConversationCarries extends Context.Service<
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

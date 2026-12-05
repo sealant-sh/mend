@@ -631,7 +631,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -669,6 +668,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

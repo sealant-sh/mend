@@ -734,7 +734,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -794,6 +793,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

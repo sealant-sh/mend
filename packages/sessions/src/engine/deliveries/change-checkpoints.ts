@@ -314,7 +314,6 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionSocketHost
     | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | AccessPolicies
@@ -368,6 +367,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

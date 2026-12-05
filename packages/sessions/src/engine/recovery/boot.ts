@@ -40,6 +40,7 @@ import type {
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
   AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -463,7 +464,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | HotWorkspacesRepo
   | SessionRepository
   | UserAgentLoginsRepo
-  | SessionHistoryRepo
   | PersonLayoutPlatform
   | ResourceRuntime
   | EventPublisher
@@ -523,6 +523,8 @@ export const RecoveryBootLayer: Layer.Layer<
   | SharedConversationsRepo
   | AgentMemoryRepo
   | AgentMemoryHomesRepo
+  | SessionHistoryRepo
+  | SessionRollbacksRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

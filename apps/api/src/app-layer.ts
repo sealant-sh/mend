@@ -13,7 +13,7 @@ import {
 } from "@mend/auth";
 import {
   AgentConversationRepoLive,
-  SessionHistoryRepoLive,
+  SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   McpAppsRepoLive,
   BriefCommentsRepoLive,
@@ -419,7 +419,7 @@ const BuiltInSettingsLive: Layer.Layer<never> = Layer.effect(
 const RepositoriesLayer = Layer.mergeAll(
   McpAppsRepoLive,
   AgentConversationRepoLive,
-  SessionHistoryRepoLive,
+  SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   UserDotfilesRepoLive,
   UserGitAccessRepoLive,

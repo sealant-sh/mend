@@ -500,7 +500,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | UserGitAuthorRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | SessionHistoryRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -526,6 +525,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

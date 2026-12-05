@@ -54,6 +54,8 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbackWorkersRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -245,6 +247,15 @@ export const SessionEngineLayer: Layer.Layer<
   | PreviewsRepo
   | ProjectsRepo
   | SessionProcessesRepo
+  | AgentMemoryRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionHistoryRepo
+  | SessionProcessesRepo
+  | SessionRollbackWorkersRepo
+  | SessionRollbacksRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

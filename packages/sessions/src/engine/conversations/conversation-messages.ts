@@ -54,6 +54,7 @@ import {
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
@@ -514,7 +515,6 @@ export class ConversationMessages extends Context.Service<
     | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | AccessPolicies
@@ -572,6 +572,8 @@ export class ConversationMessages extends Context.Service<
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

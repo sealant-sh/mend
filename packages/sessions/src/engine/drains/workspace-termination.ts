@@ -466,7 +466,6 @@ export class WorkspaceTermination extends Context.Service<
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -505,6 +504,7 @@ export class WorkspaceTermination extends Context.Service<
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -46,6 +46,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -597,7 +598,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ServicesRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -639,6 +639,8 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

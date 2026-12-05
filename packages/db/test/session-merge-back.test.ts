@@ -10,7 +10,9 @@ import {
   AgentConversationRepo,
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
-import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
+import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
+import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
+import { SessionMergeBacksRepo } from "../src/repos/session-history/session-merge-backs.ts";
 import { newAttempt } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -21,14 +23,18 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
-  SessionHistoryRepoLive,
+  SessionHistoryReposLayer,
   AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    SessionHistoryRepo | AgentConversationRepo | PgClient.PgClient | SqlClient.SqlClient
+    | SessionMergeBacksRepo
+    | SessionHistoryRepo
+    | AgentConversationRepo
+    | PgClient.PgClient
+    | SqlClient.SqlClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
 let created = false;
@@ -195,7 +201,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     const saved = await run(
       Effect.gen(function* () {
         const f = yield* pair("consume");
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         const receipt = yield* repo.mergeBack(f.request);
         expect(receipt.summary).toContain("amber is the fork result");
         expect(receipt.state).toEqual({ kind: "pending" });
@@ -230,7 +236,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     await run(
       Effect.gen(function* () {
         const f = yield* pair("replace");
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         const old = yield* repo.mergeBack(f.request);
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE agent_items SET text='later edit' WHERE turn_id=${f.selected.id}`;
@@ -252,7 +258,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     await run(
       Effect.gen(function* () {
         const f = yield* pair("rights");
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         for (const actorId of ["bob", "outsider"])
           expect((yield* repo.mergeBack({ ...f.request, actorId }).pipe(Effect.result))._tag).toBe(
             "Failure",
@@ -280,7 +286,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
           "alice",
         );
         yield* sql`UPDATE agent_turns SET status='completed',ended_at=now() WHERE id=${later.id}`;
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         const nested = {
           id: "nested-context",
           sourceSessionId: "nested-child",
@@ -332,7 +338,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         const turns = yield* AgentConversationRepo;
         const running = yield* turns.submitTurn(f.parent, f.process, "already running", "alice");
         yield* turns.claimNextTurn(f.process, newAttempt());
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         const transfer = yield* repo.mergeBack(f.request);
         yield* turns.submitTurn(f.parent, f.process, "cancel this queued message", "alice");
         expect(yield* turns.claimNextTurn(f.process, newAttempt())).toBeNull();
@@ -363,7 +369,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     await run(
       Effect.gen(function* () {
         const f = yield* pair("put-back");
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         const transfer = yield* repo.mergeBack(f.request);
         const turns = yield* AgentConversationRepo;
         yield* turns.submitTurn(f.parent, f.process, "next", "bob");
@@ -383,14 +389,17 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
       Effect.gen(function* () {
         const f = yield* pair("delete");
         const sql = yield* SqlClient.SqlClient;
+        const sessionMergeBacks = yield* SessionMergeBacksRepo;
         const repo = yield* SessionHistoryRepo;
-        const transfer = yield* repo.mergeBack(f.request);
+        const transfer = yield* sessionMergeBacks.mergeBack(f.request);
         yield* sql`UPDATE worktrees SET history_operation_id='delete' WHERE id=${f.parent}`;
         expect(
-          (yield* repo.mergeBack({ ...f.request, commandId: "held" }).pipe(Effect.result))._tag,
+          (yield* sessionMergeBacks
+            .mergeBack({ ...f.request, commandId: "held" })
+            .pipe(Effect.result))._tag,
         ).toBe("Failure");
         // Replays remain the same receipt, even while a later operation holds the worktree.
-        expect(yield* repo.mergeBack(f.request)).toEqual(transfer);
+        expect(yield* sessionMergeBacks.mergeBack(f.request)).toEqual(transfer);
         yield* sql`UPDATE worktrees SET history_operation_id=NULL WHERE id=${f.parent}`;
         yield* sql`DELETE FROM agent_sessions WHERE id=${f.child}`;
         const turns = yield* AgentConversationRepo;
@@ -407,7 +416,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     await run(
       Effect.gen(function* () {
         const f = yield* pair("scope");
-        const repo = yield* SessionHistoryRepo;
+        const repo = yield* SessionMergeBacksRepo;
         expect(
           (yield* repo.mergeBack({ ...f.request, targetSessionId: f.child }).pipe(Effect.result))
             ._tag,
@@ -433,7 +442,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         yield* sql`UPDATE agent_turns SET status='running',ended_at=NULL WHERE id=${f.selected.id}`;
         yield* sql`INSERT INTO agent_requests (id,session_id,process_id,turn_id,kind,provider_request_id,title)
         VALUES ('waiting-request',${f.child},'waiting-child-process',${f.selected.id},'user-input','question','Which option should I use?')`;
-        const transfer = yield* (yield* SessionHistoryRepo).mergeBack(f.request);
+        const transfer = yield* (yield* SessionMergeBacksRepo).mergeBack(f.request);
         expect(transfer.sourceTurnId).toBe(f.selected.id);
         expect(transfer.summary).toContain("Which option should I use?");
         const [request] = yield* sql`SELECT status FROM agent_requests WHERE id='waiting-request'`;
@@ -445,12 +454,12 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     const f = await run(pair("concurrent"));
     const results = await Promise.all(
       [0, 1, 2].map(() =>
-        run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.mergeBack(f.request))),
+        run(Effect.flatMap(SessionMergeBacksRepo, (repo) => repo.mergeBack(f.request))),
       ),
     );
     expect(new Set(results.map((row) => row.id)).size).toBe(1);
     expect(
-      await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.mergeBackTransfers(f.parent))),
+      await run(Effect.flatMap(SessionMergeBacksRepo, (repo) => repo.mergeBackTransfers(f.parent))),
     ).toHaveLength(1);
   });
 
@@ -458,7 +467,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     await run(
       Effect.gen(function* () {
         const f = yield* pair("siblings");
-        const history = yield* SessionHistoryRepo;
+        const history = yield* SessionMergeBacksRepo;
         const first = yield* history.mergeBack(f.request);
         const sql = yield* SqlClient.SqlClient;
         // A retained transfer remains valid after deleting its sibling source session.
@@ -501,7 +510,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
             '{boundary,anchor}',jsonb_build_object('kind','turn','turnId',${f.selected.id}::text)),
             '{boundary,checkpointId}','"child-checkpoint"'::jsonb)
         FROM session_turn_boundaries WHERE id='checkpoint'`;
-        const selected = yield* (yield* SessionHistoryRepo).mergeBack({
+        const selected = yield* (yield* SessionMergeBacksRepo).mergeBack({
           ...f.request,
           at: { kind: "checkpoint", checkpointId: CheckpointId.make("child-checkpoint") },
         });

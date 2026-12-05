@@ -509,7 +509,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -554,6 +553,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

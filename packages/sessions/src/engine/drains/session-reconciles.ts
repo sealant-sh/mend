@@ -680,7 +680,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -719,6 +718,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

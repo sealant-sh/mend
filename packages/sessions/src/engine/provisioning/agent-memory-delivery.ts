@@ -524,7 +524,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | SessionProcessObservationsRepo
@@ -535,6 +534,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

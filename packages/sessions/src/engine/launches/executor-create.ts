@@ -441,7 +441,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -480,6 +479,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

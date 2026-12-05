@@ -589,7 +589,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -651,6 +650,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

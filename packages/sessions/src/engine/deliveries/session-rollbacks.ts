@@ -2,6 +2,8 @@ import {
   SessionsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
   OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -544,7 +546,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | CaptureDrainPolicy
     | SessionsRepo
     | ProjectsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -553,11 +554,16 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | ExecutorLayouts
     | RollbackRuns
     | OrganizationMembersRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
+    const sessionRollbacks = yield* SessionRollbacksRepo;
+    const sessionRollbackWorkers = yield* SessionRollbackWorkersRepo;
     const history = yield* SessionHistoryRepo;
     const organizations = yield* OrganizationMembersRepo;
     const personPlatform = yield* PersonLayoutPlatform;
@@ -606,7 +612,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
                 "Connect and select your own provider login before rolling back this conversation.",
               );
           }
-          const operation = yield* history.admitRollback({
+          const operation = yield* sessionRollbacks.admitRollback({
             actorId: input.actor,
             commandId: input.commandId,
             request: input.request,
@@ -618,13 +624,14 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
           )
             return operation;
           const token = crypto.randomUUID();
-          const claimed = yield* history.claimRollback({
+          const claimed = yield* sessionRollbackWorkers.claimRollback({
             operationId: operation.id,
             token,
             expectedVersion: operation.version,
             previousWorkerExited: false,
           });
-          if (claimed === null) return (yield* history.rollback(operation.id)) ?? operation;
+          if (claimed === null)
+            return (yield* sessionRollbacks.rollback(operation.id)) ?? operation;
           return yield* runRollback(claimed, token, input.actor);
         }).pipe(
           Effect.mapError((error) =>
@@ -643,7 +650,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     }) =>
       recoverSessionRollback(
         input,
-        history,
+        { rollbacks: sessionRollbacks, workers: sessionRollbackWorkers },
         (operation, recheck) =>
           owned(operation.intent.sessionId)(
             Effect.gen(function* () {
@@ -716,7 +723,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | CaptureDrainPolicy
     | SessionsRepo
     | ProjectsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -725,6 +731,9 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | ExecutorLayouts
     | RollbackRuns
     | OrganizationMembersRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRollbacks,
@@ -732,7 +741,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SealantClient
     | CaptureDrainPolicy
     | ProjectsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | (
         | SessionsRepo
@@ -812,6 +820,9 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

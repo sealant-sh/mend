@@ -375,7 +375,6 @@ export class CaptureStatusReads extends Context.Service<
     | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | AccessPolicies
@@ -426,6 +425,7 @@ export class CaptureStatusReads extends Context.Service<
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

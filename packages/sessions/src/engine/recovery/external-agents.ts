@@ -554,7 +554,6 @@ export class ExternalAgentObserver extends Context.Service<
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -615,6 +614,7 @@ export class ExternalAgentObserver extends Context.Service<
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

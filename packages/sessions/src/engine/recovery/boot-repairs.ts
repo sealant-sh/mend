@@ -39,6 +39,7 @@ import type {
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -489,7 +490,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -532,6 +532,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

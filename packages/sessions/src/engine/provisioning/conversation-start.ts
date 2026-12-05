@@ -16,6 +16,7 @@ import {
   type OrganizationMembersRepo,
   type ExecutorRetirementsRepo,
   type HarnessLayoutsRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -210,7 +211,6 @@ export class ConversationStarts extends Context.Service<
     | WorkspaceFiles
     | SealantClient
     | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -218,6 +218,7 @@ export class ConversationStarts extends Context.Service<
     | NativeHistories
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
@@ -616,7 +617,6 @@ export class ConversationStarts extends Context.Service<
     | WorkspaceFiles
     | SealantClient
     | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -624,13 +624,13 @@ export class ConversationStarts extends Context.Service<
     | NativeHistories
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
     | SealantClient
     | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -653,6 +653,8 @@ export class ConversationStarts extends Context.Service<
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

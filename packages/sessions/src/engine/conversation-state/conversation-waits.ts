@@ -48,6 +48,7 @@ import {
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -368,6 +369,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, ConversationStarts.layer)),

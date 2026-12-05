@@ -264,7 +264,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -330,6 +329,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

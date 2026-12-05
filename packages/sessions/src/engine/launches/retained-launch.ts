@@ -53,6 +53,7 @@ import {
   type HarnessLayoutsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -219,7 +220,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionSocketHost
     | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
@@ -247,6 +247,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessWatch
     | AgentEnds
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
@@ -1113,7 +1114,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionSocketHost
     | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
@@ -1141,6 +1141,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessWatch
     | AgentEnds
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
@@ -1156,7 +1157,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionSocketHost
     | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
     | SessionScopeRegistry
@@ -1221,6 +1221,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

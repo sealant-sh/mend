@@ -168,12 +168,12 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
   | Store
   | ProjectsRepo
   | WorktreesRepo
-  | SessionHistoryRepo
   | BlobStore
   | CaptureStoreRepo
   | StoreRefsRepo
   | GitOpsRunner
   | CaptureChannel
+  | SessionHistoryRepo
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {

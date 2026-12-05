@@ -57,6 +57,7 @@ import {
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -424,7 +425,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -464,6 +464,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionReconciles
     | AgentEnds
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
@@ -2521,7 +2522,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -2561,6 +2561,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionReconciles
     | AgentEnds
     | SharedConversationsRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     FreshLaunches,
@@ -2579,7 +2580,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
@@ -2643,6 +2643,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

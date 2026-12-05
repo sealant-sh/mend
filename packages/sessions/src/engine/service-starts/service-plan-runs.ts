@@ -592,7 +592,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -655,6 +654,7 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -646,7 +646,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -685,6 +684,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

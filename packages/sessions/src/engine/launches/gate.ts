@@ -319,7 +319,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -358,6 +357,7 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

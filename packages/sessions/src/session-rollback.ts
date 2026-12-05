@@ -1,4 +1,9 @@
-import type { RollbackWorker, SessionHistoryRepo } from "@mend/db";
+import type {
+  RollbackWorker,
+  SessionHistoryRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
+} from "@mend/db";
 import { HistoryWorkerContext } from "@mend/db";
 import type {
   HistoryNativeBinding,
@@ -52,11 +57,18 @@ type Stage = Exclude<
 const refused = (message: string) =>
   new RollbackRefusedError({ code: "recovery_required", message });
 
+/** The history repositories a rollback's continuation reads and writes. */
+export interface RollbackRepos {
+  readonly history: SessionHistoryRepo["Service"];
+  readonly rollbacks: SessionRollbacksRepo["Service"];
+  readonly workers: SessionRollbackWorkersRepo["Service"];
+}
+
 /** One continuation of the durable receipt, never a turn, queue, timer or independent scheduler. */
 export const continueSessionRollback = (
   claimed: RollbackOperation,
   token: string,
-  history: SessionHistoryRepo["Service"],
+  repos: RollbackRepos,
   makeRuntime: (
     check: (files?: boolean) => Effect.Effect<void, RollbackRefusedError>,
   ) => Effect.Effect<RollbackRuntime, RollbackRefusedError>,
@@ -71,17 +83,17 @@ export const continueSessionRollback = (
       version: operation.version,
     });
     const check = (files = operation.intent.restoreFiles) =>
-      history.checkRollbackWorker(worker(), actor, files).pipe(Effect.asVoid);
+      repos.workers.checkRollbackWorker(worker(), actor, files).pipe(Effect.asVoid);
     const advance = (progress: Exclude<RollbackProgress, { readonly kind: "complete" }>) =>
       Effect.gen(function* () {
-        const next = yield* history.advanceRollback(worker(), progress);
+        const next = yield* repos.workers.advanceRollback(worker(), progress);
         if (next === null)
           return yield* refused(
             "A newer continuation owns this rollback. Read its receipt before retrying.",
           );
         operation = next;
       });
-    let recovery = yield* history.recovery(operation.id);
+    let recovery = yield* repos.rollbacks.recovery(operation.id);
     let evidenceAuthority: RollbackFileAuthority | null = null;
     const resume =
       operation.progress.kind === "recoveryRequired" ? operation.progress.resume : undefined;
@@ -118,7 +130,7 @@ export const continueSessionRollback = (
             },
             resume: operation.progress,
           });
-        return yield* history.releaseRollback(
+        return yield* repos.workers.releaseRollback(
           worker(),
           actor,
           {
@@ -140,7 +152,7 @@ export const continueSessionRollback = (
       if (operation.progress.kind === "saving") {
         if (recovery === null) {
           recovery = yield* saveRollbackRecovery(files);
-          if (!(yield* history.saveRecovery(worker(), recovery)))
+          if (!(yield* repos.workers.saveRecovery(worker(), recovery)))
             return yield* refused(
               "The original recovery save could not be committed. Its retained bytes were preserved.",
             );
@@ -151,7 +163,7 @@ export const continueSessionRollback = (
       }
       if (recovery === null)
         return yield* refused("The independently retained original save is unavailable.");
-      const boundary = yield* history.boundary(operation.intent.targetBoundaryId);
+      const boundary = yield* repos.history.boundary(operation.intent.targetBoundaryId);
       if (boundary === null)
         return yield* refused("The exact retained rollback boundary is unavailable.");
       if (operation.progress.kind === "saved")
@@ -198,7 +210,7 @@ export const continueSessionRollback = (
         });
       }
       yield* check();
-      return yield* runtime.publish(candidate, history.publishRollback(worker()));
+      return yield* runtime.publish(candidate, repos.workers.publishRollback(worker()));
     });
     return yield* execution.pipe(
       Effect.provideService(HistoryWorkerContext, {
@@ -252,7 +264,9 @@ export const continueSessionRollback = (
           return operation;
         }).pipe(
           Effect.catch(() =>
-            history.rollback(operation.id).pipe(Effect.map((current) => current ?? operation)),
+            repos.rollbacks
+              .rollback(operation.id)
+              .pipe(Effect.map((current) => current ?? operation)),
           ),
         ),
       ),
@@ -267,7 +281,7 @@ export const recoverSessionRollback = (
     readonly expectedProgressVersion: number;
     readonly action: "finish" | "restoreSaved";
   },
-  history: SessionHistoryRepo["Service"],
+  repos: Pick<RollbackRepos, "rollbacks" | "workers">,
   stopPrevious: (
     operation: RollbackOperation,
     recheck: Effect.Effect<void, RollbackRefusedError>,
@@ -278,7 +292,7 @@ export const recoverSessionRollback = (
   ) => Effect.Effect<RollbackOperation>,
 ): Effect.Effect<RollbackOperation, RollbackRefusedError> =>
   Effect.gen(function* () {
-    const authorization = history.authorizeRollbackRecovery({
+    const authorization = repos.rollbacks.authorizeRollbackRecovery({
       operationId: input.operationId,
       actorId: input.actor,
       expectedVersion: input.expectedProgressVersion,
@@ -290,7 +304,7 @@ export const recoverSessionRollback = (
     yield* stopPrevious(operation, authorization.pipe(Effect.asVoid));
     yield* authorization;
     const token = crypto.randomUUID();
-    const claimed = yield* history.claimRollback({
+    const claimed = yield* repos.workers.claimRollback({
       operationId: operation.id,
       token,
       expectedVersion: operation.version,

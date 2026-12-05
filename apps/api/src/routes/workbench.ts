@@ -98,6 +98,8 @@ import {
   ProjectLinksRepo,
   AgentConversationRepo,
   SessionHistoryRepo,
+  SessionMergeBacksRepo,
+  SessionRollbacksRepo,
   AuditEventsRepo,
   SessionControlEventsRepo,
   SessionSharedControlRepo,
@@ -4426,7 +4428,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("mergeBack", ({ params, payload }) =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionHistoryRepo).mergeBack({
+        return yield* (yield* SessionMergeBacksRepo).mergeBack({
           actorId: caller.user.id,
           commandId: payload.commandId,
           sourceSessionId: params.id,
@@ -4454,7 +4456,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("rollbackReceipt", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const receipt = yield* (yield* SessionHistoryRepo).rollback(params.operationId);
+        const receipt = yield* (yield* SessionRollbacksRepo).rollback(params.operationId);
         if (receipt === null || receipt.intent.sessionId !== params.id)
           return yield* new NotFound({ id: params.operationId });
         return receipt;
@@ -4463,7 +4465,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("recoverRollback", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const receipt = yield* (yield* SessionHistoryRepo).rollback(params.operationId);
+        const receipt = yield* (yield* SessionRollbacksRepo).rollback(params.operationId);
         if (receipt === null || receipt.intent.sessionId !== params.id)
           return yield* new NotFound({ id: params.operationId });
         const caller = yield* CurrentUser;

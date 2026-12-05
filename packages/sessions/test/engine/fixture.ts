@@ -47,6 +47,9 @@ import {
   SessionProcessObservationsRepo,
   type ImportedConversationsRepo,
   type SessionHistoryRepo,
+  type SessionMergeBacksRepo,
+  type SessionRollbacksRepo,
+  type SessionRollbackWorkersRepo,
   SessionRunActiveError,
   SessionRunsRepo,
   SessionsRepo,
@@ -4239,7 +4242,11 @@ interface EngineOptions {
   readonly sealantLayer?: Layer.Layer<SealantClient>;
   /** Hands a test the platform client exactly as the engine reaches it (`WorkspaceCaller` on). */
   readonly exposeSealant?: (client: SealantClientShape) => void;
-  readonly history?: { readonly layer: Layer.Layer<SessionHistoryRepo> };
+  readonly history?: {
+    readonly layer: Layer.Layer<
+      SessionHistoryRepo | SessionRollbacksRepo | SessionRollbackWorkersRepo | SessionMergeBacksRepo
+    >;
+  };
   /** Conversations people imported (SLNT-895); none unless a test seeds one. */
   readonly importedConversations?: { readonly layer: Layer.Layer<ImportedConversationsRepo> };
   readonly protocolHostLayer?: Layer.Layer<ProtocolHost>;

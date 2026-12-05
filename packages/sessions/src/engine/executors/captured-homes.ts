@@ -19,7 +19,7 @@ import {
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
 } from "@mend/db";
 import type { CaptureRow } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
@@ -489,7 +489,6 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -499,6 +498,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

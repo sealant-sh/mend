@@ -144,7 +144,6 @@ export class MaintenanceActions extends Context.Service<
     | import("../../worktree-reads.ts").WorktreeReads
     | import("@mend/db").RemovalFencesRepo
     | import("@mend/db").CheckpointsRepo
-    | import("@mend/db").SessionHistoryRepo
     | import("@mend/store").SourcePolicy
     | import("@mend/db").InstanceRolesRepo
     | import("@mend/store").MendKeys
@@ -192,6 +191,8 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SharedConversationsRepo
     | import("@mend/db").AgentMemoryRepo
     | import("@mend/db").AgentMemoryHomesRepo
+    | import("@mend/db").SessionHistoryRepo
+    | import("@mend/db").SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

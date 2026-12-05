@@ -363,7 +363,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ServicesRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -404,6 +403,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

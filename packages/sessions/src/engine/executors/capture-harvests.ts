@@ -21,7 +21,7 @@ import {
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { type Session, type SessionProcess, agentProcessesOf } from "@mend/domain/workbench";
@@ -536,7 +536,6 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -546,6 +545,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),

@@ -20,7 +20,7 @@ import {
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   type AgentMemoryRepo,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
@@ -588,7 +588,6 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -600,6 +599,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

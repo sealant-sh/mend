@@ -501,7 +501,6 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | SessionProcessObservationsRepo
@@ -512,6 +511,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | LinuxIdentitiesRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

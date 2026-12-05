@@ -507,7 +507,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -542,6 +541,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

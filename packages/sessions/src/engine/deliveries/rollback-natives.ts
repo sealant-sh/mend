@@ -51,6 +51,7 @@ import {
   type HarnessLayoutsRepo,
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
@@ -135,7 +136,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | SealantClient
     | ProtocolHost
     | SessionProcessesRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -144,6 +144,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ConversationStarts
     | PersonalMcpDelivery
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -435,7 +436,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | SealantClient
     | ProtocolHost
     | SessionProcessesRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -444,6 +444,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ConversationStarts
     | PersonalMcpDelivery
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackNatives,
@@ -520,6 +521,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | AgentMemoryHomesRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

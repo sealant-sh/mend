@@ -55,6 +55,7 @@ import {
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -203,7 +204,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | AgentConversationRepo
     | SessionsRepo
     | SessionProcessesRepo
-    | SessionHistoryRepo
     | SessionPrincipals
     | ExecutorLayouts
     | SessionRunWrites
@@ -212,6 +212,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SteeringRefusals
     | SessionLiveness
     | SessionReconciles
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchInternal } = yield* FreshLaunches;
@@ -595,7 +596,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | AgentConversationRepo
     | SessionsRepo
     | SessionProcessesRepo
-    | SessionHistoryRepo
     | SessionPrincipals
     | ExecutorLayouts
     | SessionRunWrites
@@ -604,13 +604,13 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SteeringRefusals
     | SessionLiveness
     | SessionReconciles
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProtocolLaunches,
     never,
     | AgentConversationRepo
     | SessionProcessesRepo
-    | SessionHistoryRepo
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -688,6 +688,8 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

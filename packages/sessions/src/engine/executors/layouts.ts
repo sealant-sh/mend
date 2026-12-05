@@ -88,7 +88,6 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -97,6 +96,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const channelTokens = yield* SessionChannelTokensRepo;
@@ -356,7 +356,6 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -365,6 +364,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorLayouts,
@@ -378,7 +378,6 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -387,6 +386,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

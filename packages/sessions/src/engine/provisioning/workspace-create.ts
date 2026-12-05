@@ -688,7 +688,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionHistoryRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
@@ -698,6 +697,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

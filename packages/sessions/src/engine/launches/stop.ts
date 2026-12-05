@@ -336,7 +336,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -375,6 +374,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

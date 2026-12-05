@@ -8,6 +8,7 @@ import {
   AgentConversationRepo,
   ProjectsRepo,
   SessionHistoryRepo,
+  SessionRollbacksRepo,
   WorktreesRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
@@ -141,11 +142,12 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | SessionHistoryRepo
     | SessionRepository
     | SessionPrincipals
     | Checkpoints
     | CapturedHomes
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -157,6 +159,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
+    const sessionRollbacks = yield* SessionRollbacksRepo;
     const sessionRepo = yield* SessionRepository;
     const { capture } = yield* SessionPrincipals;
     const { tryCheckpoint, takeWorktreeSnapshot } = yield* Checkpoints;
@@ -305,7 +308,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         boundary: {
           id,
           sessionId: session.id,
-          revision: (yield* history.historyPosition(session.id))?.historyRevision ?? 0,
+          revision: (yield* sessionRollbacks.historyPosition(session.id))?.historyRevision ?? 0,
           anchor: { kind: "turn", turnId: turn.id },
           checkpointId: taken.checkpoint.id,
           checkpointSha: taken.checkpoint.sha,
@@ -471,11 +474,12 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionProcessesRepo
     | ProjectsRepo
     | WorktreesRepo
-    | SessionHistoryRepo
     | SessionRepository
     | SessionPrincipals
     | Checkpoints
     | CapturedHomes
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TurnBoundaries,
@@ -488,7 +492,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionProcessesRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -517,6 +520,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

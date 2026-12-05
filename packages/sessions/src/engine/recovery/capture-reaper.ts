@@ -40,6 +40,7 @@ import type {
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
   AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -526,7 +527,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -570,6 +570,8 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SharedConversationsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

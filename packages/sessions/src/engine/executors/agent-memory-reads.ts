@@ -16,7 +16,7 @@ import {
   type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   AgentMemoryRepo,
   AgentMemoryHomesRepo,
 } from "@mend/db";
@@ -597,7 +597,6 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | SessionRepository
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -609,6 +608,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

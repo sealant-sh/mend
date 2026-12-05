@@ -1897,7 +1897,7 @@ describe("merge-back authorization in its durable repository", () => {
         {},
         {
           implement: {
-            history: {
+            mergeBacks: {
               mergeBack: (input) =>
                 Effect.sync(() => {
                   observed = input;

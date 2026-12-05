@@ -533,7 +533,6 @@ export class PersonHomeDeliveries extends Context.Service<
     | SessionProcessesRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -574,6 +573,7 @@ export class PersonHomeDeliveries extends Context.Service<
     | SharedConversationsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

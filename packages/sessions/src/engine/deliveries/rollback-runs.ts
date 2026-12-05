@@ -6,6 +6,8 @@ import {
   SessionProcessesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
   SharedConversationsRepo,
   ServicesRepo,
   type OrganizationSettingsRepo,
@@ -365,7 +367,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ServicesRepo
     | ProjectsRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -383,6 +384,9 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ChangeCheckpoints
     | RollbackNatives
     | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionRollbackWorkersRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -391,6 +395,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     const services = yield* ServicesRepo;
     const projects = yield* ProjectsRepo;
     const checkpoints = yield* CheckpointsRepo;
+    const sessionRollbacks = yield* SessionRollbacksRepo;
+    const sessionRollbackWorkers = yield* SessionRollbackWorkersRepo;
     const history = yield* SessionHistoryRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -435,373 +441,382 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           () =>
             Effect.gen(function* () {
               const operation = claimed;
-              return yield* continueSessionRollback(claimed, token, history, (checkWorker) =>
-                Effect.gen(function* () {
-                  const session = yield* sessions.byId(operation.intent.sessionId);
-                  if (!isConversationHarness(session.harness))
-                    return yield* rollbackRefused(
-                      "unsupported_native_format",
-                      "This provider has no retained native rollback format.",
-                    );
-                  const harness = session.harness;
-                  const check = (files?: boolean) =>
-                    checkWorker(files).pipe(
-                      Effect.andThen(
-                        Effect.gen(function* () {
-                          if (claimed.recoveryAttempt?.action !== "restoreSaved")
-                            yield* requireSharedLoginHolder(
-                              yield* sessions.byId(session.id),
-                              actor,
-                            );
-                          if (
-                            claimed.recoveryAttempt?.action !== "restoreSaved" &&
-                            (yield* personPlatform.loginOf(actor, harness))._tag !== "active"
-                          )
-                            return yield* rollbackRefused(
-                              "login_required",
-                              "Your provider login is no longer active. The original recovery remains retained.",
-                            );
-                        }),
-                      ),
-                    );
-                  yield* check();
-                  const login = yield* personPlatform.loginOf(actor, harness);
-                  if (claimed.recoveryAttempt?.action !== "restoreSaved" && login._tag !== "active")
-                    return yield* rollbackRefused(
-                      "login_required",
-                      "Connect and select your own provider login before finishing this rollback.",
-                    );
-                  let liveSession = session;
-                  if (claimed.generation > 1) {
-                    if (session.sealantWorkspaceId !== null) {
-                      yield* reapWorkspaceProcesses(session.sealantWorkspaceId);
-                      yield* revokeExecutorTokens(session.id, session.sealantWorkspaceId);
-                      yield* releaseLeaseOfWorkspace(session, session.sealantWorkspaceId);
-                    }
-                    liveSession = yield* wakeWorkspace(session.id, {
-                      reason: "rollback",
-                      runsAs: actor,
-                    });
-                  }
-                  const workspace = yield* workspaceForSupportingProcess(liveSession).pipe(
-                    Effect.catchTag("SessionNotLiveError", () =>
-                      Effect.gen(function* () {
-                        liveSession = yield* wakeWorkspace(session.id, {
-                          reason: "rollback",
-                          runsAs: actor,
-                        });
-                        return yield* workspaceForSupportingProcess(liveSession);
-                      }),
-                    ),
-                  );
-                  const workspaceId = SealantWorkspaceId.make(workspace.id);
-                  held = workspaceId;
-                  adjustHold(workspaceId, 1);
-                  const launchId = yield* executorLaunchIdOf(liveSession, workspaceId);
-                  if (launchId === null)
-                    return yield* rollbackRefused(
-                      "authority_uncertain",
-                      "The authoritative workspace launch could not be identified. The rollback remains held.",
-                    );
-                  const project = yield* projects.byId(session.projectId);
-                  const binding = yield* (
-                    history.nativeBinding?.(session.id) ?? Effect.succeed(null)
-                  );
-                  const shared = yield* harnessLayouts.sharedConversationOf(session.id);
-                  const sourceRoot =
-                    binding !== null
-                      ? historyBindingPaths(binding, session.id).saved
-                      : shared !== null
-                        ? conversationDirOf(HARNESS_HOME_MOUNT_PATH, shared.owner, session.id)
-                        : capture === null ||
-                            (yield* executorLayoutOf(liveSession, workspaceId)) !== "person"
-                          ? HARNESS_HOME_MOUNT_PATH
-                          : savedDirOf(HARNESS_HOME_MOUNT_PATH, session.ownerUserId ?? actor);
-                  const targetBoundary = yield* history.boundary(operation.intent.targetBoundaryId);
-                  const observations = yield* history.observations(session.id);
-                  const sourcePaths = new Set<string>();
-                  for (const observation of observations)
-                    if (
-                      observation.kind === "ready" &&
-                      observation.boundary.nativeSeedId !== null
-                    ) {
-                      const seed = yield* history.seed(observation.boundary.nativeSeedId);
-                      for (const file of seed?.manifest.files ?? [])
-                        sourcePaths.add(file.relativePath);
-                    }
-                  const blobs =
-                    capture?.blobs ??
-                    makeFsBlobStore(path.join(project.storePath, "history-blobs"));
-                  const authority: RollbackFileAuthority = {
-                    operationId: operation.id,
-                    worktreeId: session.worktreeId,
-                    workspaceId,
-                    launchId,
-                    generation: claimed.generation,
-                    previousExecutionExited: claimed.generation > 1,
-                    repository: "/workspace/repo",
-                    journalRoot: `${HARNESS_HOME_MOUNT_PATH}/history`,
-                    nativeRoot: sourceRoot,
-                    nativePaths: [...sourcePaths],
-                    target: targetBoundary?.checkpointSha ?? null,
-                    blobs,
-                    execute: (argv) =>
-                      check().pipe(Effect.andThen(sealant.exec(workspace.id, argv))),
-                    placeRecovery: (files) =>
-                      writeWorkspaceFiles(
-                        session,
-                        workspace,
-                        files.map((file) => ({
-                          ...file,
-                          absent: true,
-                          within: {
-                            root: `${HARNESS_HOME_MOUNT_PATH}/history`,
-                            directoryMode: 0o700,
-                            fileMode: 0o600,
-                          },
-                        })),
-                      ),
-                  };
-                  let candidateProcess: SessionProcess | null = null;
-                  const stopWriters = (rows: ReadonlyArray<SessionProcess>) =>
-                    Effect.gen(function* () {
-                      yield* check();
-                      for (const process of rows) {
-                        const ptyId = process.sealantSessionId;
-                        // Detached once its close is observed (`detachAfter`): a process the
-                        // platform would not close stays hosted, as it still runs.
-                        const closed =
-                          ptyId === null
-                            ? yield* protocolHost.detach(process.id).pipe(Effect.as(true))
-                            : yield* protocolHost.detachAfter(
-                                process.id,
-                                closeProcessPty(workspaceId, ptyId),
-                                (ended) => ended,
+              return yield* continueSessionRollback(
+                claimed,
+                token,
+                { history, rollbacks: sessionRollbacks, workers: sessionRollbackWorkers },
+                (checkWorker) =>
+                  Effect.gen(function* () {
+                    const session = yield* sessions.byId(operation.intent.sessionId);
+                    if (!isConversationHarness(session.harness))
+                      return yield* rollbackRefused(
+                        "unsupported_native_format",
+                        "This provider has no retained native rollback format.",
+                      );
+                    const harness = session.harness;
+                    const check = (files?: boolean) =>
+                      checkWorker(files).pipe(
+                        Effect.andThen(
+                          Effect.gen(function* () {
+                            if (claimed.recoveryAttempt?.action !== "restoreSaved")
+                              yield* requireSharedLoginHolder(
+                                yield* sessions.byId(session.id),
+                                actor,
                               );
-                        if (!closed)
-                          return yield* rollbackRefused(
-                            "authority_uncertain",
-                            "Mend has not observed this conversation's process exit. No replacement was published.",
-                          );
+                            if (
+                              claimed.recoveryAttempt?.action !== "restoreSaved" &&
+                              (yield* personPlatform.loginOf(actor, harness))._tag !== "active"
+                            )
+                              return yield* rollbackRefused(
+                                "login_required",
+                                "Your provider login is no longer active. The original recovery remains retained.",
+                              );
+                          }),
+                        ),
+                      );
+                    yield* check();
+                    const login = yield* personPlatform.loginOf(actor, harness);
+                    if (
+                      claimed.recoveryAttempt?.action !== "restoreSaved" &&
+                      login._tag !== "active"
+                    )
+                      return yield* rollbackRefused(
+                        "login_required",
+                        "Connect and select your own provider login before finishing this rollback.",
+                      );
+                    let liveSession = session;
+                    if (claimed.generation > 1) {
+                      if (session.sealantWorkspaceId !== null) {
+                        yield* reapWorkspaceProcesses(session.sealantWorkspaceId);
+                        yield* revokeExecutorTokens(session.id, session.sealantWorkspaceId);
+                        yield* releaseLeaseOfWorkspace(session, session.sealantWorkspaceId);
                       }
-                      const observed = yield* sealant.exec(workspace.id, [
-                        "sh",
-                        "-c",
-                        conversationQuiescenceScript({
-                          sessionId: session.id,
-                          processIds: rows.map((row) => row.id),
+                      liveSession = yield* wakeWorkspace(session.id, {
+                        reason: "rollback",
+                        runsAs: actor,
+                      });
+                    }
+                    const workspace = yield* workspaceForSupportingProcess(liveSession).pipe(
+                      Effect.catchTag("SessionNotLiveError", () =>
+                        Effect.gen(function* () {
+                          liveSession = yield* wakeWorkspace(session.id, {
+                            reason: "rollback",
+                            runsAs: actor,
+                          });
+                          return yield* workspaceForSupportingProcess(liveSession);
                         }),
-                      ]);
-                      if (
-                        observed.exitCode !== 0 ||
-                        !parseConversationReport(observed.stdout).empty
-                      )
-                        return yield* rollbackRefused(
-                          "authority_uncertain",
-                          "A process belonging to this conversation still holds its files. The rollback remains held.",
-                        );
-                      for (const process of rows) {
-                        yield* processes.markExited(process.id, "stopped", null);
-                        yield* harnessLayouts.releaseConversation(session.id, {
-                          processId: process.id,
-                        });
-                        yield* conversationSteps.release({
-                          workspace: Effect.succeed(workspace),
-                          workspaceId,
-                          sessionId: session.id,
-                          processId: process.id,
-                        });
-                      }
-                    }).pipe(
-                      Effect.mapError((error) =>
-                        error._tag === "RollbackRefusedError"
-                          ? error
-                          : rollbackRefused("authority_uncertain", error.message),
                       ),
                     );
-                  const flush = Effect.gen(function* () {
-                    yield* check();
-                    const observed = yield* flushCaptures(session.id, "checkpoint rollback");
-                    if (observed === "incomplete")
+                    const workspaceId = SealantWorkspaceId.make(workspace.id);
+                    held = workspaceId;
+                    adjustHold(workspaceId, 1);
+                    const launchId = yield* executorLaunchIdOf(liveSession, workspaceId);
+                    if (launchId === null)
                       return yield* rollbackRefused(
                         "authority_uncertain",
-                        "The authoritative capture has not caught up. The rollback remains held.",
+                        "The authoritative workspace launch could not be identified. The rollback remains held.",
                       );
-                    return capture === null
-                      ? null
-                      : ((yield* capture.repo.headOf(session.worktreeId))?.head?.id ?? null);
-                  }).pipe(
-                    Effect.mapError((error) =>
-                      error._tag === "RollbackRefusedError"
-                        ? error
-                        : rollbackRefused("authority_uncertain", error.message),
-                    ),
-                  );
-                  const runtime: RollbackRuntime = {
-                    stopTarget: Effect.gen(function* () {
-                      for (const service of yield* services.listForSession(session.id)) {
-                        const attempt =
-                          service.currentAttemptId === null
-                            ? null
-                            : yield* processes.byId(service.currentAttemptId);
-                        if (
-                          attempt === null ||
-                          attempt.exitedAt !== null ||
-                          attempt.kind !== "service"
-                        )
-                          continue;
-                        pausedServices.push({ serviceId: service.id, attempt });
-                        yield* stopService(service.id, WORKSPACE_STOP);
-                        const stopped = yield* processes.byId(attempt.id);
-                        if (stopped === null || stopped.exitedAt === null)
-                          return yield* rollbackRefused(
-                            "busy",
-                            "Undo couldn't stop this session's Service. Nothing changed. Try again after it stops.",
-                          );
+                    const project = yield* projects.byId(session.projectId);
+                    const binding = yield* (
+                      history.nativeBinding?.(session.id) ?? Effect.succeed(null)
+                    );
+                    const shared = yield* harnessLayouts.sharedConversationOf(session.id);
+                    const sourceRoot =
+                      binding !== null
+                        ? historyBindingPaths(binding, session.id).saved
+                        : shared !== null
+                          ? conversationDirOf(HARNESS_HOME_MOUNT_PATH, shared.owner, session.id)
+                          : capture === null ||
+                              (yield* executorLayoutOf(liveSession, workspaceId)) !== "person"
+                            ? HARNESS_HOME_MOUNT_PATH
+                            : savedDirOf(HARNESS_HOME_MOUNT_PATH, session.ownerUserId ?? actor);
+                    const targetBoundary = yield* history.boundary(
+                      operation.intent.targetBoundaryId,
+                    );
+                    const observations = yield* history.observations(session.id);
+                    const sourcePaths = new Set<string>();
+                    for (const observation of observations)
+                      if (
+                        observation.kind === "ready" &&
+                        observation.boundary.nativeSeedId !== null
+                      ) {
+                        const seed = yield* history.seed(observation.boundary.nativeSeedId);
+                        for (const file of seed?.manifest.files ?? [])
+                          sourcePaths.add(file.relativePath);
                       }
-                      const rows = yield* processes.listForSession(session.id);
-                      yield* stopWriters(rows.filter((row) => row.exitedAt === null));
-                      yield* flush;
+                    const blobs =
+                      capture?.blobs ??
+                      makeFsBlobStore(path.join(project.storePath, "history-blobs"));
+                    const authority: RollbackFileAuthority = {
+                      operationId: operation.id,
+                      worktreeId: session.worktreeId,
+                      workspaceId,
+                      launchId,
+                      generation: claimed.generation,
+                      previousExecutionExited: claimed.generation > 1,
+                      repository: "/workspace/repo",
+                      journalRoot: `${HARNESS_HOME_MOUNT_PATH}/history`,
+                      nativeRoot: sourceRoot,
+                      nativePaths: [...sourcePaths],
+                      target: targetBoundary?.checkpointSha ?? null,
+                      blobs,
+                      execute: (argv) =>
+                        check().pipe(Effect.andThen(sealant.exec(workspace.id, argv))),
+                      placeRecovery: (files) =>
+                        writeWorkspaceFiles(
+                          session,
+                          workspace,
+                          files.map((file) => ({
+                            ...file,
+                            absent: true,
+                            within: {
+                              root: `${HARNESS_HOME_MOUNT_PATH}/history`,
+                              directoryMode: 0o700,
+                              fileMode: 0o600,
+                            },
+                          })),
+                        ),
+                    };
+                    let candidateProcess: SessionProcess | null = null;
+                    const stopWriters = (rows: ReadonlyArray<SessionProcess>) =>
+                      Effect.gen(function* () {
+                        yield* check();
+                        for (const process of rows) {
+                          const ptyId = process.sealantSessionId;
+                          // Detached once its close is observed (`detachAfter`): a process the
+                          // platform would not close stays hosted, as it still runs.
+                          const closed =
+                            ptyId === null
+                              ? yield* protocolHost.detach(process.id).pipe(Effect.as(true))
+                              : yield* protocolHost.detachAfter(
+                                  process.id,
+                                  closeProcessPty(workspaceId, ptyId),
+                                  (ended) => ended,
+                                );
+                          if (!closed)
+                            return yield* rollbackRefused(
+                              "authority_uncertain",
+                              "Mend has not observed this conversation's process exit. No replacement was published.",
+                            );
+                        }
+                        const observed = yield* sealant.exec(workspace.id, [
+                          "sh",
+                          "-c",
+                          conversationQuiescenceScript({
+                            sessionId: session.id,
+                            processIds: rows.map((row) => row.id),
+                          }),
+                        ]);
+                        if (
+                          observed.exitCode !== 0 ||
+                          !parseConversationReport(observed.stdout).empty
+                        )
+                          return yield* rollbackRefused(
+                            "authority_uncertain",
+                            "A process belonging to this conversation still holds its files. The rollback remains held.",
+                          );
+                        for (const process of rows) {
+                          yield* processes.markExited(process.id, "stopped", null);
+                          yield* harnessLayouts.releaseConversation(session.id, {
+                            processId: process.id,
+                          });
+                          yield* conversationSteps.release({
+                            workspace: Effect.succeed(workspace),
+                            workspaceId,
+                            sessionId: session.id,
+                            processId: process.id,
+                          });
+                        }
+                      }).pipe(
+                        Effect.mapError((error) =>
+                          error._tag === "RollbackRefusedError"
+                            ? error
+                            : rollbackRefused("authority_uncertain", error.message),
+                        ),
+                      );
+                    const flush = Effect.gen(function* () {
+                      yield* check();
+                      const observed = yield* flushCaptures(session.id, "checkpoint rollback");
+                      if (observed === "incomplete")
+                        return yield* rollbackRefused(
+                          "authority_uncertain",
+                          "The authoritative capture has not caught up. The rollback remains held.",
+                        );
+                      return capture === null
+                        ? null
+                        : ((yield* capture.repo.headOf(session.worktreeId))?.head?.id ?? null);
                     }).pipe(
                       Effect.mapError((error) =>
                         error._tag === "RollbackRefusedError"
                           ? error
                           : rollbackRefused("authority_uncertain", error.message),
                       ),
-                    ),
-                    files: Effect.gen(function* () {
-                      yield* hydrateRollbackTarget(
-                        authority,
-                        targetBoundary?.repositorySeed?.packs ?? [],
-                      );
-                      const saved = yield* history.recovery(operation.id);
-                      if (saved !== null) yield* hydrateRollbackRecovery(authority, saved);
-                      const providerId = binding?.providerSessionId ?? session.providerSessionId;
-                      if (providerId === null) return authority;
-                      const unused = yield* unusedHistoryReplacement(session);
-                      return {
-                        ...authority,
-                        ...(yield* boundNativePaths(
-                          workspace,
-                          sourceRoot,
-                          harness,
-                          providerId,
-                          unused !== null,
-                        )),
-                      };
-                    }).pipe(
-                      Effect.mapError((error) =>
-                        error._tag === "RollbackRefusedError"
-                          ? error
-                          : rollbackRefused("save_incomplete", error.message),
-                      ),
-                    ),
-                    checkpointSaved: (recovery) =>
-                      withCheckpointWriter(
-                        session.worktreeId,
-                        Effect.gen(function* () {
-                          const chain = yield* checkpoints.listForWorktree(session.worktreeId);
+                    );
+                    const runtime: RollbackRuntime = {
+                      stopTarget: Effect.gen(function* () {
+                        for (const service of yield* services.listForSession(session.id)) {
+                          const attempt =
+                            service.currentAttemptId === null
+                              ? null
+                              : yield* processes.byId(service.currentAttemptId);
                           if (
-                            chain.some((checkpoint) => checkpoint.ref === recovery.checkpoint.ref)
+                            attempt === null ||
+                            attempt.exitedAt !== null ||
+                            attempt.kind !== "service"
                           )
-                            return;
-                          yield* checkpoints.create({
-                            worktreeId: session.worktreeId,
-                            sessionId: session.id,
-                            ordinal: chain.length,
-                            ref: recovery.checkpoint.ref,
-                            sha: Sha.make(recovery.checkpoint.sha),
-                            sealantRunId: null,
-                            seq: 0n,
-                            trigger: "user-mark",
-                          });
-                        }),
-                      ).pipe(
-                        Effect.mapError(() =>
-                          rollbackRefused(
-                            "save_incomplete",
-                            "The saved recovery checkpoint could not be registered.",
-                          ),
+                            continue;
+                          pausedServices.push({ serviceId: service.id, attempt });
+                          yield* stopService(service.id, WORKSPACE_STOP);
+                          const stopped = yield* processes.byId(attempt.id);
+                          if (stopped === null || stopped.exitedAt === null)
+                            return yield* rollbackRefused(
+                              "busy",
+                              "Undo couldn't stop this session's Service. Nothing changed. Try again after it stops.",
+                            );
+                        }
+                        const rows = yield* processes.listForSession(session.id);
+                        yield* stopWriters(rows.filter((row) => row.exitedAt === null));
+                        yield* flush;
+                      }).pipe(
+                        Effect.mapError((error) =>
+                          error._tag === "RollbackRefusedError"
+                            ? error
+                            : rollbackRefused("authority_uncertain", error.message),
                         ),
                       ),
-                    prepareNative: (current, boundary, _existing) =>
-                      prepareRollbackNative(
-                        {
-                          claimed,
-                          actor,
-                          check,
-                          harness,
-                          workspace,
-                          workspaceId,
-                          launchId,
-                          session,
-                          liveSession,
-                          binding,
-                          stopWriters,
-                          setCandidate: (process) => {
-                            candidateProcess = process;
-                          },
-                        },
-                        current,
-                        boundary,
-                      ),
-                    flush,
-                    candidateFiles: (candidate: HistoryNativeBinding) =>
-                      Effect.gen(function* () {
-                        yield* check();
-                        const nativeRoot = historyBindingPaths(candidate, session.id).saved;
+                      files: Effect.gen(function* () {
+                        yield* hydrateRollbackTarget(
+                          authority,
+                          targetBoundary?.repositorySeed?.packs ?? [],
+                        );
+                        const saved = yield* sessionRollbacks.recovery(operation.id);
+                        if (saved !== null) yield* hydrateRollbackRecovery(authority, saved);
+                        const providerId = binding?.providerSessionId ?? session.providerSessionId;
+                        if (providerId === null) return authority;
+                        const unused = yield* unusedHistoryReplacement(session);
                         return {
                           ...authority,
-                          nativeRoot,
                           ...(yield* boundNativePaths(
                             workspace,
-                            nativeRoot,
+                            sourceRoot,
                             harness,
-                            candidate.providerSessionId,
-                            harness === "claude",
+                            providerId,
+                            unused !== null,
                           )),
                         };
                       }).pipe(
                         Effect.mapError((error) =>
                           error._tag === "RollbackRefusedError"
                             ? error
-                            : rollbackRefused("native_preparation_failed", error.message),
+                            : rollbackRefused("save_incomplete", error.message),
                         ),
                       ),
-                    publish: (
-                      candidate: HistoryNativeBinding,
-                      commit: Effect.Effect<RollbackOperation, RollbackRefusedError>,
-                    ) =>
-                      candidateProcess === null ||
-                      protocolHost.publishHistoryReplacement === undefined
-                        ? Effect.fail(
-                            rollbackRefused(
-                              "recovery_required",
-                              "The stopped native candidate has not been verified by this host.",
-                            ),
-                          )
-                        : protocolHost.publishHistoryReplacement(
-                            candidateProcess.id,
-                            {
-                              operationId: operation.id,
-                              sourceProviderSessionId:
-                                binding?.providerSessionId ?? session.providerSessionId,
-                              key: candidate.key,
-                              actorId: actor,
+                      checkpointSaved: (recovery) =>
+                        withCheckpointWriter(
+                          session.worktreeId,
+                          Effect.gen(function* () {
+                            const chain = yield* checkpoints.listForWorktree(session.worktreeId);
+                            if (
+                              chain.some((checkpoint) => checkpoint.ref === recovery.checkpoint.ref)
+                            )
+                              return;
+                            yield* checkpoints.create({
+                              worktreeId: session.worktreeId,
                               sessionId: session.id,
-                              providerSessionId: candidate.providerSessionId,
-                            },
-                            commit,
+                              ordinal: chain.length,
+                              ref: recovery.checkpoint.ref,
+                              sha: Sha.make(recovery.checkpoint.sha),
+                              sealantRunId: null,
+                              seq: 0n,
+                              trigger: "user-mark",
+                            });
+                          }),
+                        ).pipe(
+                          Effect.mapError(() =>
+                            rollbackRefused(
+                              "save_incomplete",
+                              "The saved recovery checkpoint could not be registered.",
+                            ),
                           ),
-                  };
-                  return runtime;
-                }).pipe(
-                  Effect.mapError((error) =>
-                    error._tag === "RollbackRefusedError"
-                      ? error
-                      : rollbackRefused("authority_uncertain", error.message),
+                        ),
+                      prepareNative: (current, boundary, _existing) =>
+                        prepareRollbackNative(
+                          {
+                            claimed,
+                            actor,
+                            check,
+                            harness,
+                            workspace,
+                            workspaceId,
+                            launchId,
+                            session,
+                            liveSession,
+                            binding,
+                            stopWriters,
+                            setCandidate: (process) => {
+                              candidateProcess = process;
+                            },
+                          },
+                          current,
+                          boundary,
+                        ),
+                      flush,
+                      candidateFiles: (candidate: HistoryNativeBinding) =>
+                        Effect.gen(function* () {
+                          yield* check();
+                          const nativeRoot = historyBindingPaths(candidate, session.id).saved;
+                          return {
+                            ...authority,
+                            nativeRoot,
+                            ...(yield* boundNativePaths(
+                              workspace,
+                              nativeRoot,
+                              harness,
+                              candidate.providerSessionId,
+                              harness === "claude",
+                            )),
+                          };
+                        }).pipe(
+                          Effect.mapError((error) =>
+                            error._tag === "RollbackRefusedError"
+                              ? error
+                              : rollbackRefused("native_preparation_failed", error.message),
+                          ),
+                        ),
+                      publish: (
+                        candidate: HistoryNativeBinding,
+                        commit: Effect.Effect<RollbackOperation, RollbackRefusedError>,
+                      ) =>
+                        candidateProcess === null ||
+                        protocolHost.publishHistoryReplacement === undefined
+                          ? Effect.fail(
+                              rollbackRefused(
+                                "recovery_required",
+                                "The stopped native candidate has not been verified by this host.",
+                              ),
+                            )
+                          : protocolHost.publishHistoryReplacement(
+                              candidateProcess.id,
+                              {
+                                operationId: operation.id,
+                                sourceProviderSessionId:
+                                  binding?.providerSessionId ?? session.providerSessionId,
+                                key: candidate.key,
+                                actorId: actor,
+                                sessionId: session.id,
+                                providerSessionId: candidate.providerSessionId,
+                              },
+                              commit,
+                            ),
+                    };
+                    return runtime;
+                  }).pipe(
+                    Effect.mapError((error) =>
+                      error._tag === "RollbackRefusedError"
+                        ? error
+                        : rollbackRefused("authority_uncertain", error.message),
+                    ),
                   ),
-                ),
               );
             }),
           () =>
@@ -851,7 +866,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ServicesRepo
     | ProjectsRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -869,6 +883,9 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ChangeCheckpoints
     | RollbackNatives
     | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionRollbackWorkersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackRuns,
@@ -880,7 +897,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ServicesRepo
     | ProjectsRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
     | DeploymentConfig
@@ -954,6 +970,9 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ExecutorRetirementsRepo
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionRollbackWorkersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

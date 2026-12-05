@@ -462,7 +462,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -519,6 +518,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

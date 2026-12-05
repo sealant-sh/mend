@@ -431,7 +431,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | DopplerRepo
     | ScreensRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -469,6 +468,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

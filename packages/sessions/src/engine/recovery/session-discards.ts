@@ -424,7 +424,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -466,6 +465,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | HarnessLayoutsRepo
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionHistoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
