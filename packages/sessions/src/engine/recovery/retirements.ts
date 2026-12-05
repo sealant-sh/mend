@@ -115,7 +115,7 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { platformShape } from "../provisioning/workspace-create.ts";
-import { ServicesAndPreviews } from "../services-and-previews.ts";
+import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { PlannedRelaunches } from "./planned-relaunches.ts";
@@ -158,7 +158,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
     | RetirementChecks
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -177,7 +177,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     const { capture } = yield* SessionPrincipals;
     const { ACTIVE_STATUSES } = yield* SessionWords;
     const { dotfilesNotPerPerson } = yield* WorkspaceProvisioning;
-    const { restartReplacedServices } = yield* ServicesAndPreviews;
+    const { restartReplacedServices } = yield* PreviewPreparations;
     const { drainThenTerminate } = yield* SessionReconciles;
     const { stoppedReplacing, pickUpReplaced } = yield* PlannedRelaunches;
     const { replacing, stoppedDuringReplacement } = yield* LaunchRegistry;
@@ -592,7 +592,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
     | RetirementChecks
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -686,7 +686,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           ExecutorLayouts.layer,
           SessionReconciles.layer,
           PlannedRelaunches.layer,
-          ServicesAndPreviews.layer,
+          PreviewPreparations.layer,
           RetirementChecks.layer,
         ),
       ),

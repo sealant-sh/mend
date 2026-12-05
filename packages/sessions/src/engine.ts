@@ -105,7 +105,9 @@ import { ServiceAttempts } from "./engine/service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "./engine/service-starts/service-plan-runs.ts";
 import { ServiceStops } from "./engine/service-starts/service-stops.ts";
 import { SessionEngine } from "./engine/service.ts";
-import { ServicesAndPreviews } from "./engine/services-and-previews.ts";
+import { PreviewPreparations } from "./engine/services-and-previews/preview-preparations.ts";
+import { PreviewStarts } from "./engine/services-and-previews/preview-starts.ts";
+import { SessionShells } from "./engine/services-and-previews/session-shells.ts";
 import { SessionProvisioning } from "./engine/session-provisioning.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { ServicePlanRegistry } from "./engine/workspace-services/service-plan-registry.ts";
@@ -250,7 +252,9 @@ const make: Effect.Effect<
   | SessionRollbacks
   | ChangeCheckpoints
   | WorktreeGitActions
-  | ServicesAndPreviews
+  | SessionShells
+  | PreviewPreparations
+  | PreviewStarts
   | ExternalAgentObserver
   | CaptureReaper
   | RetirementChecks
@@ -338,17 +342,9 @@ const make: Effect.Effect<
     pullWorktree: pullWorktreeAsOwner,
     writeWorktreeFile,
   } = yield* WorktreeGitActions;
-  const {
-    openShell,
-    wakeScreen,
-    renameShell,
-    terminalClient,
-    personTyped,
-    serviceDeclarations,
-    stopIdlePreview,
-    ensurePreviewRunning,
-    preparePreview,
-  } = yield* ServicesAndPreviews;
+  const { openShell, wakeScreen, renameShell, terminalClient, personTyped } = yield* SessionShells;
+  const { serviceDeclarations, stopIdlePreview, preparePreview } = yield* PreviewPreparations;
+  const { ensurePreviewRunning } = yield* PreviewStarts;
   const { observeExternalAgents } = yield* ExternalAgentObserver;
   const { captureReaper } = yield* CaptureReaper;
   const { preReleaseMemory, steersPerPerson, workspaceRetirement } = yield* RetirementChecks;
@@ -659,7 +655,9 @@ export const SessionEngineNoDeps: Layer.Layer<
   | SessionRollbacks
   | ChangeCheckpoints
   | WorktreeGitActions
-  | ServicesAndPreviews
+  | SessionShells
+  | PreviewPreparations
+  | PreviewStarts
   | ExternalAgentObserver
   | CaptureReaper
   | RetirementChecks
@@ -708,7 +706,9 @@ export const SessionEngineLive: Layer.Layer<
           SessionRollbacks.layer,
           ChangeCheckpoints.layer,
           WorktreeGitActions.layer,
-          ServicesAndPreviews.layer,
+          SessionShells.layer,
+          PreviewPreparations.layer,
+          PreviewStarts.layer,
           ExternalAgentObserver.layer,
           CaptureReaper.layer,
           RetirementChecks.layer,

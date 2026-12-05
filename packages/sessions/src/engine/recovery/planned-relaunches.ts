@@ -104,7 +104,7 @@ import {
   withoutPickup,
 } from "../recovery.ts";
 import { isLaunchUnderWay } from "../refusals.ts";
-import { ServicesAndPreviews } from "../services-and-previews.ts";
+import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What PlannedRelaunches offers the rest of the engine. */
@@ -140,7 +140,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionReconciles
     | CaptureHarvests
     | SessionLaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -157,7 +157,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     const { capture } = yield* SessionPrincipals;
     const { forkSelectionFor, agentIsLive } = yield* ConversationState;
     const { oneLaunch, resumeSession, launchInternalBody } = yield* SessionLaunches;
-    const { restartReplacedServices } = yield* ServicesAndPreviews;
+    const { restartReplacedServices } = yield* PreviewPreparations;
     const { stoppedDuringReplacement, updatePlan, replacing, relaunching, endPlannedLaunch } =
       yield* LaunchRegistry;
     const { stopUnderWay } = yield* SessionGates;
@@ -511,7 +511,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionReconciles
     | CaptureHarvests
     | SessionLaunches
-    | ServicesAndPreviews
+    | PreviewPreparations
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
@@ -603,7 +603,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
           SessionReconciles.layer,
           CaptureHarvests.layer,
           SessionLaunches.layer,
-          ServicesAndPreviews.layer,
+          PreviewPreparations.layer,
         ),
       ),
     ),
