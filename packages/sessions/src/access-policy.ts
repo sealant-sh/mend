@@ -47,36 +47,6 @@ export interface AccessPolicySource {
   readonly forSession: (sessionId: SessionId) => Effect.Effect<WorktreeAccessPolicy>;
 }
 
-/**
- * The one place Mend's enforcement points read a session's worktree policy: the Git signer and
- * the MCP dispatcher's Executor tools. The server provides `AccessPoliciesFromDatabase`, which
- * reads the worktree's pin less the organization's revocations. It has no default: a process
- * that builds an enforcement point and names no source does not compile. As a reference it read
- * Standard when nobody provided it, so a process that forgot the database granted read-write Git
- * and Executor tools to a Restricted worktree, and an owner's revocations stopped applying.
- */
-export class AccessPolicies extends Context.Service<AccessPolicies, AccessPolicySource>()(
-  "@mend/sessions/AccessPolicies",
-) {}
-
-/** What a launch reads of a project's stored policy and its organization's revocations. */
-export interface AccessPolicyStoreShape {
-  readonly projectPolicy: (
-    projectId: Parameters<AccessPoliciesRepo["Service"]["projectPolicy"]>[0],
-  ) => Effect.Effect<ProjectAccessPolicy>;
-  readonly revocationsForProject: (
-    projectId: Parameters<AccessPoliciesRepo["Service"]["revocationsForProject"]>[0],
-  ) => Effect.Effect<ReadonlyArray<AccessRevocation>>;
-}
-
-/**
- * The stored policies a launch reads: `AccessPoliciesFromDatabase` on a server. Like
- * `AccessPolicies`, it has no default, so no launch runs on a policy nobody chose.
- */
-export class AccessPolicyStore extends Context.Service<AccessPolicyStore, AccessPolicyStoreShape>()(
-  "@mend/sessions/AccessPolicyStore",
-) {}
-
 /** Every session reads Standard: a world with no stored policies (a test's). */
 export const STANDARD_POLICY_SOURCE: AccessPolicySource = {
   forSession: () => Effect.succeed(STANDARD_ACCESS_POLICY),
@@ -89,14 +59,100 @@ export const STANDARD_POLICY_STORE: AccessPolicyStoreShape = {
 };
 
 /**
- * Standard for every session and project, with nothing revoked: what every install had before
- * Access policies. For a world with no stored policies (a test's); a server reads its database.
+ * The one place Mend's enforcement points read a session's worktree policy: the Git signer and
+ * the MCP dispatcher's Executor tools. The server provides `AccessPolicies.layer`, which
+ * reads the worktree's pin less the organization's revocations. It has no default: a process
+ * that builds an enforcement point and names no source does not compile. As a reference it read
+ * Standard when nobody provided it, so a process that forgot the database granted read-write Git
+ * and Executor tools to a Restricted worktree, and an owner's revocations stopped applying.
  */
-export const AccessPoliciesStandard: Layer.Layer<AccessPolicies | AccessPolicyStore> =
-  Layer.mergeAll(
-    Layer.succeed(AccessPolicies, STANDARD_POLICY_SOURCE),
-    Layer.succeed(AccessPolicyStore, STANDARD_POLICY_STORE),
+export class AccessPolicies extends Context.Service<AccessPolicies, AccessPolicySource>()(
+  "@mend/sessions/AccessPolicies",
+) {
+  /** Standard for every session: a world with no stored policies (a test's). */
+  static readonly layerStandard: Layer.Layer<AccessPolicies> = Layer.succeed(
+    AccessPolicies,
+    STANDARD_POLICY_SOURCE,
   );
+
+  /** A session reads its worktree's pin less the organization's revocations. */
+  static readonly layer: Layer.Layer<
+    AccessPolicies,
+    never,
+    AccessPoliciesRepo | WorktreesRepo | SessionsRepo
+  > = Layer.effect(
+    AccessPolicies,
+    Effect.gen(function* () {
+      const repo = yield* AccessPoliciesRepo;
+      const sessions = yield* SessionsRepo;
+      const worktrees = yield* WorktreesRepo;
+      return {
+        forSession: (sessionId: SessionId) =>
+          Effect.gen(function* () {
+            const session = yield* sessions.byId(sessionId);
+            const worktree = yield* worktrees.byId(session.worktreeId);
+            const revocations = yield* repo.revocationsForProject(worktree.projectId);
+            const rules = effectiveAccessPolicyRules(
+              pinOrStandard(worktree.accessPolicy),
+              revocations,
+            );
+            return {
+              gitTransport: rules.gitTransport,
+              allowExecutorTools: rules.allowExecutorTools,
+            };
+          }).pipe(
+            // A session or worktree that cannot be read gets nothing it might not be allowed:
+            // the signer signs nothing and Executor tools stay closed.
+            Effect.catch(() =>
+              Effect.succeed<WorktreeAccessPolicy>({
+                gitTransport: "disabled",
+                allowExecutorTools: false,
+              }),
+            ),
+          ),
+      };
+    }),
+  );
+}
+
+/** What a launch reads of a project's stored policy and its organization's revocations. */
+export interface AccessPolicyStoreShape {
+  readonly projectPolicy: (
+    projectId: Parameters<AccessPoliciesRepo["Service"]["projectPolicy"]>[0],
+  ) => Effect.Effect<ProjectAccessPolicy>;
+  readonly revocationsForProject: (
+    projectId: Parameters<AccessPoliciesRepo["Service"]["revocationsForProject"]>[0],
+  ) => Effect.Effect<ReadonlyArray<AccessRevocation>>;
+}
+
+/**
+ * The stored policies a launch reads: `AccessPolicyStore.layer` on a server. Like
+ * `AccessPolicies`, it has no default, so no launch runs on a policy nobody chose.
+ */
+export class AccessPolicyStore extends Context.Service<AccessPolicyStore, AccessPolicyStoreShape>()(
+  "@mend/sessions/AccessPolicyStore",
+) {
+  /** Every project holds Standard and nothing is revoked: a world with no stored policies. */
+  static readonly layerStandard: Layer.Layer<AccessPolicyStore> = Layer.succeed(
+    AccessPolicyStore,
+    STANDARD_POLICY_STORE,
+  );
+
+  /** A launch reads the project's own copy of its policy, and its organization's revocations. */
+  static readonly layer: Layer.Layer<AccessPolicyStore, never, AccessPoliciesRepo> = Layer.effect(
+    AccessPolicyStore,
+    Effect.gen(function* () {
+      const repo = yield* AccessPoliciesRepo;
+      return {
+        projectPolicy: (projectId) =>
+          repo
+            .projectPolicy(projectId)
+            .pipe(Effect.map((policy) => policy ?? STANDARD_PROJECT_ACCESS_POLICY)),
+        revocationsForProject: (projectId) => repo.revocationsForProject(projectId),
+      };
+    }),
+  );
+}
 
 /** A worktree's pin, or Standard for a worktree from before Access policies. */
 export const pinOrStandard = (
@@ -403,60 +459,3 @@ export const accessPolicyAdmissionRefusal = (input: {
   }
   return null;
 };
-
-/**
- * The database-backed policies: a session reads its worktree's pin less the organization's
- * revocations, and a launch reads the project's own copy. What the server provides.
- */
-export const AccessPoliciesFromDatabase: Layer.Layer<
-  AccessPolicies | AccessPolicyStore,
-  never,
-  AccessPoliciesRepo | WorktreesRepo | SessionsRepo
-> = Layer.mergeAll(
-  Layer.effect(
-    AccessPolicyStore,
-    Effect.gen(function* () {
-      const repo = yield* AccessPoliciesRepo;
-      return {
-        projectPolicy: (projectId) =>
-          repo
-            .projectPolicy(projectId)
-            .pipe(Effect.map((policy) => policy ?? STANDARD_PROJECT_ACCESS_POLICY)),
-        revocationsForProject: (projectId) => repo.revocationsForProject(projectId),
-      };
-    }),
-  ),
-  Layer.effect(
-    AccessPolicies,
-    Effect.gen(function* () {
-      const repo = yield* AccessPoliciesRepo;
-      const sessions = yield* SessionsRepo;
-      const worktrees = yield* WorktreesRepo;
-      return {
-        forSession: (sessionId: SessionId) =>
-          Effect.gen(function* () {
-            const session = yield* sessions.byId(sessionId);
-            const worktree = yield* worktrees.byId(session.worktreeId);
-            const revocations = yield* repo.revocationsForProject(worktree.projectId);
-            const rules = effectiveAccessPolicyRules(
-              pinOrStandard(worktree.accessPolicy),
-              revocations,
-            );
-            return {
-              gitTransport: rules.gitTransport,
-              allowExecutorTools: rules.allowExecutorTools,
-            };
-          }).pipe(
-            // A session or worktree that cannot be read gets nothing it might not be allowed:
-            // the signer signs nothing and Executor tools stay closed.
-            Effect.catch(() =>
-              Effect.succeed<WorktreeAccessPolicy>({
-                gitTransport: "disabled",
-                allowExecutorTools: false,
-              }),
-            ),
-          ),
-      };
-    }),
-  ),
-);

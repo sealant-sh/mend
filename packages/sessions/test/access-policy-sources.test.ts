@@ -5,12 +5,8 @@ import { Effect, Layer, Option } from "effect";
 import { describe, expect, expectTypeOf } from "vitest";
 
 import { AccessPolicyEnforcement } from "../src/access-policy-enforcement.ts";
-import {
-  AccessPolicies,
-  AccessPoliciesFromDatabase,
-  AccessPoliciesStandard,
-  AccessPolicyStore,
-} from "../src/access-policy.ts";
+import { AccessPoliciesLayer, AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
+import { AccessPolicies, AccessPolicyStore } from "../src/access-policy.ts";
 import type { SessionEngineLayer } from "../src/engine.ts";
 import type { MendMcp } from "../src/mend-mcp/server.ts";
 
@@ -39,8 +35,8 @@ describe("where Mend's enforcement points read a session's Access policy", () =>
     expectTypeOf<
       Extract<Layer.Services<typeof MendMcp.layerWithoutScreens>, Sources>
     >().toEqualTypeOf<AccessPolicies>();
-    expectTypeOf<Layer.Success<typeof AccessPoliciesFromDatabase>>().toEqualTypeOf<Sources>();
-    expectTypeOf<Layer.Success<typeof AccessPoliciesStandard>>().toEqualTypeOf<Sources>();
+    expectTypeOf<Layer.Success<typeof AccessPoliciesLayer>>().toEqualTypeOf<Sources>();
+    expectTypeOf<Layer.Success<typeof AccessPoliciesStandardLayer>>().toEqualTypeOf<Sources>();
   });
 
   it.effect(
@@ -54,7 +50,7 @@ describe("where Mend's enforcement points read a session's Access policy", () =>
         });
       }).pipe(
         Effect.provide(
-          AccessPoliciesFromDatabase.pipe(
+          AccessPoliciesLayer.pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.mock(SessionsRepo, {

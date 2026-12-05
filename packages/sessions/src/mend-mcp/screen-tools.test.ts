@@ -17,7 +17,7 @@ import { Effect, Layer, Schema } from "effect";
 import { McpSchema } from "effect/ai";
 import { describe, expect, it } from "vitest";
 
-import { AccessPoliciesStandard } from "../access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../access-policy-layers.ts";
 import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { ScreenStartError } from "../screen/screen-host.ts";
 import { type ScreenCallAnswer, Screens, type ScreenState } from "../screen/screens.ts";
@@ -146,7 +146,7 @@ const serve = (
     Layer.provide(screens),
     Layer.provide(users),
     Layer.provide(Layer.mock(ExecutorCallRelay)({})),
-    Layer.provide(AccessPoliciesStandard),
+    Layer.provide(AccessPoliciesStandardLayer),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
   );
   return Effect.runPromise(

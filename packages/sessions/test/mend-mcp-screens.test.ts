@@ -19,7 +19,7 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { AccessPoliciesStandard } from "../src/access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
 import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import { ForwardAdapter } from "../src/forward.ts";
 import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
@@ -81,7 +81,7 @@ const appLayer = Layer.mergeAll(
     Layer.provide(registry),
     Layer.provide(Layer.mock(ProofCaptures)({})),
     Layer.provide(Layer.mock(ExecutorCallRelay)({})),
-    Layer.provide(AccessPoliciesStandard),
+    Layer.provide(AccessPoliciesStandardLayer),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
     Layer.provideMerge(screens),
     Layer.provide(UsersRepo.layer),

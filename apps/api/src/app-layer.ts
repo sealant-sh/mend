@@ -245,7 +245,7 @@ import {
   ProtocolHost,
   ProtocolTurns,
   type AccessPolicies,
-  AccessPoliciesFromDatabase,
+  AccessPoliciesLayer,
   LaunchExecutorSocketsLayer,
   AccessPolicyEnforcement,
   McpAppRequests,
@@ -1027,7 +1027,7 @@ const WorkerLayer = Layer.mergeAll(
  * binds them for every launch, on the registry the session channel answers from.
  */
 const DataLayer = Layer.mergeAll(
-  AccessPoliciesFromDatabase,
+  AccessPoliciesLayer,
   LaunchExecutorSocketsLayer.pipe(
     Layer.provide(Layer.merge(SessionChannelRegistryLayer, BlobStoreConfig.layer)),
   ),

@@ -22,7 +22,7 @@ import { ConfigProvider, Duration, Effect, Layer, Redacted, Schema } from "effec
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { AccessPoliciesStandard } from "../src/access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
 import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import {
   agentProcessRefOf,
@@ -85,7 +85,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),
       Layer.provide(Layer.mock(ExecutorCallRelay)({})),
-      Layer.provide(AccessPoliciesStandard),
+      Layer.provide(AccessPoliciesStandardLayer),
       Layer.provide(Layer.mock(Screens)({})),
       Layer.provide(Layer.mock(UsersRepo)({})),
     ),

@@ -5,11 +5,8 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import * as Context from "effect/Context";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import {
-  AccessPolicies,
-  AccessPoliciesStandard,
-  STANDARD_ACCESS_POLICY,
-} from "../access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../access-policy-layers.ts";
+import { AccessPolicies, STANDARD_ACCESS_POLICY } from "../access-policy.ts";
 import type { SessionEngineLayer } from "../engine.ts";
 import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { Screens } from "../screen/screens.ts";
@@ -109,7 +106,7 @@ describe("Mend's MCP server", () => {
             Layer.provide(Layer.mock(ExecutorCallRelay)({})),
             Layer.provide(SessionChannelRegistry.layer),
             Layer.provide(Layer.succeed(Greetings, { to: (name) => `Hello ${name}` })),
-            Layer.provide(AccessPoliciesStandard),
+            Layer.provide(AccessPoliciesStandardLayer),
             Layer.provide(
               Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") }),
             ),

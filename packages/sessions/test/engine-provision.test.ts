@@ -33,7 +33,7 @@ import {
 } from "@mend/domain/workbench";
 import { SealantPlatformError, PersonLayoutPlatform } from "@mend/sealant";
 import {
-  AccessPoliciesStandard,
+  AccessPoliciesStandardLayer,
   CaptureRuntime,
   HarnessStateNotFoundError,
   PreviewUrls,
@@ -1100,7 +1100,7 @@ describe("SessionEngine", () => {
     const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
       Layer.provide(
         Layer.mergeAll(
-          AccessPoliciesStandard,
+          AccessPoliciesStandardLayer,
           Layer.mock(RemovalFencesRepo, {
             admit: () => Effect.succeed(SessionAdmissionId.make("adm-1")),
             renewAdmission: () => Effect.void,
