@@ -28,7 +28,7 @@ import {
   foldSecretFileOutcomes,
 } from "../../secret-files.ts";
 import { WorkspaceFileError } from "../../workspace-files.ts";
-import { Executors } from "../executors.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
@@ -59,7 +59,7 @@ export const makeSecretFilesDelivery = Effect.gen(function* () {
 
   const { noteLaunchWords } = yield* SessionWords;
 
-  const { mintPickup, execAsPerson, pickups } = yield* Executors;
+  const { mintPickup, execAsPerson, pickups } = yield* ExecutorPickups;
 
   /**
    * Before the harness home relocation runs over a home a secret file was delivered into: a

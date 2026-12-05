@@ -114,11 +114,15 @@ import type { SessionSocketHost } from "../session-socket.ts";
 import type { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { workspaceMissing, CaptureEvidence } from "./capture.ts";
+import { workspaceMissing } from "./capture.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { SessionGates } from "./capture/session-gates.ts";
 import { ConversationState } from "./conversation-state.ts";
-import { CaptureDrains } from "./drains.ts";
+import { ProcessWatch } from "./drains/process-watch.ts";
+import { SessionReconciles } from "./drains/session-reconciles.ts";
 import { SteererLogin, SessionTurnRefusedError, LegacyBenchReadOnlyError } from "./errors.ts";
-import { type PersonExec, Executors } from "./executors.ts";
+import { type PersonExec } from "./executors.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
 import { SessionLaunches } from "./launches.ts";
 import { launchEndWords } from "./launches/fresh-launch.ts";
 import { promptArgv, agentLaunch, type LaunchPlan } from "./launches/launch-plan.ts";
@@ -172,12 +176,13 @@ type ConversationsRequirementsNoDeps =
   | ProjectsRepo
   | HarnessLayoutConfig
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | ExecutorIdentity
+  | SessionGates
+  | ExecutorLayouts
   | WorkspaceProvisioning
   | ConversationState
   | WorkspaceServices
-  | CaptureDrains
+  | ProcessWatch
   | SessionLaunches;
 /** The infrastructure the composition root provides. */
 type ConversationsRequirements =
@@ -273,15 +278,11 @@ const build = Effect.gen(function* () {
 
   const harnessLayoutConfig = yield* HarnessLayoutConfig;
   const { capture, owned } = yield* SessionPrincipals;
-  const {
-    executorLaunchIdOf,
-    stopUnderWay,
-    stoppedDuringLaunch,
-    conversationStarting,
-    launchGate,
-  } = yield* CaptureEvidence;
+  const { executorLaunchIdOf } = yield* ExecutorIdentity;
+  const { stopUnderWay, stoppedDuringLaunch, conversationStarting, launchGate } =
+    yield* SessionGates;
   const { layoutSteps, requireReplacementSender, retirementRefusalFor, turnsBeingQueued } =
-    yield* Executors;
+    yield* ExecutorLayouts;
   const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceProvisioning;
   const {
     steeringRefusalOf,
@@ -293,7 +294,7 @@ const build = Effect.gen(function* () {
     retainedWorkspaceAvailable,
   } = yield* ConversationState;
   const { deliverTerminalTurns } = yield* WorkspaceServices;
-  const { settleSession } = yield* CaptureDrains;
+  const { settleSession } = yield* ProcessWatch;
   const { detached, launchProtocol, launchInRetainedWorkspace, launchInternal } =
     yield* SessionLaunches;
 
@@ -908,12 +909,14 @@ export class Conversations extends Context.Service<Conversations, Effect.Success
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          ExecutorIdentity.layer,
+          SessionGates.layer,
+          ExecutorLayouts.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          ProcessWatch.layer,
+          SessionReconciles.layer,
           SessionLaunches.layer,
         ),
       ),

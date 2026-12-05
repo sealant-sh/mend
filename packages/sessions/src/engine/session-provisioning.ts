@@ -103,7 +103,11 @@ import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import { makeWorktreeGitGate } from "../worktree-git.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
 import { WorktreeBaseConflictError, HarnessLayoutNotAppliedError } from "./errors.ts";
-import { type AcceptedStart, worktreeIdentityFor, Executors } from "./executors.ts";
+import { type AcceptedStart, worktreeIdentityFor } from "./executors.ts";
+import { Checkpoints } from "./executors/checkpoints.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { SessionRunWrites } from "./executors/session-runs.ts";
+import { WorktreeCreation } from "./executors/worktree-creation.ts";
 import { HotPool } from "./hot-pool.ts";
 import { SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
@@ -143,7 +147,10 @@ type SessionProvisioningRequirementsNoDeps =
   | HarnessLayoutsRepo
   | PersonLayoutPlatform
   | SessionPrincipals
-  | Executors
+  | SessionRunWrites
+  | WorktreeCreation
+  | Checkpoints
+  | ExecutorLayouts
   | WorkspaceProvisioning
   | SessionLaunches
   | HotPool;
@@ -258,15 +265,10 @@ const build = Effect.gen(function* () {
 
   const personPlatform = yield* PersonLayoutPlatform;
   const { capture, newWorktreeRuntime, owned } = yield* SessionPrincipals;
-  const {
-    settleRunsOfSettled,
-    completeWorktreeCreation,
-    createWorktreeIn,
-    tryCheckpoint,
-    layoutSteps,
-    createSessionRun,
-    conversationSteps,
-  } = yield* Executors;
+  const { settleRunsOfSettled, createSessionRun } = yield* SessionRunWrites;
+  const { completeWorktreeCreation, createWorktreeIn } = yield* WorktreeCreation;
+  const { tryCheckpoint } = yield* Checkpoints;
+  const { layoutSteps, conversationSteps } = yield* ExecutorLayouts;
   const { peopleLiveIn } = yield* WorkspaceProvisioning;
   const { detached, forkSupervision } = yield* SessionLaunches;
   const { claimHotSession, requestHotReconcile } = yield* HotPool;
@@ -913,7 +915,10 @@ export class SessionProvisioning extends Context.Service<
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          Executors.layer,
+          SessionRunWrites.layer,
+          WorktreeCreation.layer,
+          Checkpoints.layer,
+          ExecutorLayouts.layer,
           WorkspaceProvisioning.layer,
           SessionLaunches.layer,
           HotPool.layer,

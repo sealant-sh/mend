@@ -21,8 +21,13 @@ import {
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { personSavedPathOf, personMemoryInPlace } from "../../person-deliveries.ts";
 import { WorkspaceFileError } from "../../workspace-files.ts";
-import { CHECKPOINT_FLUSH_TIMEOUT, CaptureEvidence } from "../capture.ts";
-import { Executors } from "../executors.ts";
+import { CHECKPOINT_FLUSH_TIMEOUT } from "../capture.ts";
+import { AgentMemoryMarks } from "../capture/agent-memory-marks.ts";
+import { CaptureObservations } from "../capture/capture-observations.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { AgentMemoryReads } from "../executors/agent-memory-reads.ts";
+import { CapturedHomes } from "../executors/captured-homes.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
@@ -83,17 +88,14 @@ export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
 
     const { capture } = yield* SessionPrincipals;
 
-    const { nodelessImages, workspaceFinalFlushed, observeCaptureFlush, memoryHandovers } =
-      yield* CaptureEvidence;
+    const { nodelessImages, memoryHandovers } = yield* AgentMemoryMarks;
+    const { workspaceFinalFlushed } = yield* ExecutorIdentity;
+    const { observeCaptureFlush } = yield* CaptureObservations;
 
-    const {
-      execAsPerson,
-      recordedHomeOf,
-      latestExecutorOf,
-      inOneReadPass,
-      agentMemoryFromCapture,
-      creditAgentMemory,
-    } = yield* Executors;
+    const { execAsPerson } = yield* ExecutorPickups;
+    const { recordedHomeOf, latestExecutorOf, agentMemoryFromCapture, creditAgentMemory } =
+      yield* AgentMemoryReads;
+    const { inOneReadPass } = yield* CapturedHomes;
 
     /**
      * The owner's agent memory for the project (`agent-memory.ts`, docs/adr/0009), into the

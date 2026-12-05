@@ -41,8 +41,14 @@ import type { ServiceHost } from "../service-host.ts";
 import { SessionRepository } from "../session-repository.ts";
 import { SessionSocketHost } from "../session-socket.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { standbyLaunchIdOf, CaptureEvidence } from "./capture.ts";
-import { Executors } from "./executors.ts";
+import { standbyLaunchIdOf } from "./capture.ts";
+import { CaptureObservations } from "./capture/capture-observations.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { LaunchRegistry } from "./capture/launch-registry.ts";
+import { CaptureLaunchSetup } from "./capture/launch-setup.ts";
+import { SessionGates } from "./capture/session-gates.ts";
+import { WorkspaceLookups } from "./capture/workspace-lookups.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionPrincipals } from "./principals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -72,8 +78,13 @@ type StandbysRequirementsNoDeps =
   | WorktreesRepo
   | SessionRepository
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors;
+  | CaptureLaunchSetup
+  | SessionGates
+  | CaptureObservations
+  | ExecutorIdentity
+  | WorkspaceLookups
+  | LaunchRegistry
+  | ExecutorWiring;
 /** The infrastructure the composition root provides. */
 type StandbysRequirements =
   | SealantClient
@@ -140,17 +151,13 @@ const build = Effect.gen(function* () {
 
   const sessionRepo = yield* SessionRepository;
   const { capture } = yield* SessionPrincipals;
-  const {
-    restoredCaptureOf,
-    stoppedDuringLaunch,
-    pauseBetweenStandbyAsks,
-    standbyPlaceholderOf,
-    readClaimedStandby,
-    awaitTerminated,
-    lookupWorkspace,
-    standbyLogins,
-  } = yield* CaptureEvidence;
-  const { bindExecutorScope } = yield* Executors;
+  const { restoredCaptureOf } = yield* CaptureLaunchSetup;
+  const { stoppedDuringLaunch } = yield* SessionGates;
+  const { pauseBetweenStandbyAsks, readClaimedStandby } = yield* CaptureObservations;
+  const { standbyPlaceholderOf } = yield* ExecutorIdentity;
+  const { awaitTerminated, lookupWorkspace } = yield* WorkspaceLookups;
+  const { standbyLogins } = yield* LaunchRegistry;
+  const { bindExecutorScope } = yield* ExecutorWiring;
 
   /**
    * Try to adopt a claimed hot workspace for the session that owns its id. Null means the
@@ -496,6 +503,17 @@ export class Standbys extends Context.Service<Standbys, Effect.Success<typeof bu
   static readonly layerNoDeps: Layer.Layer<Standbys, never, StandbysRequirementsNoDeps> =
     Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<Standbys, never, StandbysRequirements> = this.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CaptureEvidence.layer, Executors.layer)),
+    Layer.provide(
+      Layer.mergeAll(
+        SessionPrincipals.layer,
+        CaptureLaunchSetup.layer,
+        SessionGates.layer,
+        CaptureObservations.layer,
+        ExecutorIdentity.layer,
+        WorkspaceLookups.layer,
+        LaunchRegistry.layer,
+        ExecutorWiring.layer,
+      ),
+    ),
   );
 }

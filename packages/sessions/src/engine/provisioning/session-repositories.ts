@@ -35,7 +35,7 @@ import {
 } from "../../session-repositories.ts";
 import { startFromBase } from "../../session-repository.ts";
 import { RepositoryAddError } from "../errors.ts";
-import { Executors } from "../executors.ts";
+import { WorktreeCreation } from "../executors/worktree-creation.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { WorkspaceFiles } from "./workspace-files.ts";
 
@@ -86,7 +86,7 @@ export const makeSessionRepositoryLinks = (deps: SessionRepositoryLinksDeps) =>
 
     const { detach } = yield* SessionPrincipals;
 
-    const { createWorktreeIn } = yield* Executors;
+    const { createWorktreeIn } = yield* WorktreeCreation;
 
     // ─── Repositories in a session (docs/adr/0011) ─────────────────────────────────────────
 

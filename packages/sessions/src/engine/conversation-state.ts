@@ -106,9 +106,16 @@ import type { ResourceStatusReads } from "../resources/status-reads.ts";
 import type { ServiceHost } from "../service-host.ts";
 import { SessionRepository } from "../session-repository.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { workspaceIsLive, CaptureEvidence } from "./capture.ts";
+import { workspaceIsLive } from "./capture.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { LaunchRegistry } from "./capture/launch-registry.ts";
+import { SessionGates } from "./capture/session-gates.ts";
 import { SteererLogin } from "./errors.ts";
-import { type TurnEnd, Executors } from "./executors.ts";
+import { type TurnEnd } from "./executors.ts";
+import { CapturedHomes } from "./executors/captured-homes.ts";
+import { Checkpoints } from "./executors/checkpoints.ts";
+import { Harvests } from "./executors/harvests.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import { type TakenAhead } from "./provisioning/conversation-start.ts";
@@ -160,8 +167,13 @@ type ConversationStateRequirementsNoDeps =
   | HarnessLayoutsRepo
   | PersonLayoutPlatform
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | ExecutorIdentity
+  | SessionGates
+  | LaunchRegistry
+  | ExecutorLayouts
+  | Checkpoints
+  | CapturedHomes
+  | Harvests
   | WorkspaceProvisioning;
 /** The infrastructure the composition root provides. */
 type ConversationStateRequirements =
@@ -271,18 +283,13 @@ const build = Effect.gen(function* () {
 
   const personPlatform = yield* PersonLayoutPlatform;
   const { owned, capture } = yield* SessionPrincipals;
-  const { executorLaunchIdOf, workspaceFinalFlushed, launchGate, creatingExecutors } =
-    yield* CaptureEvidence;
-  const {
-    layoutSteps,
-    tryCheckpoint,
-    takeWorktreeSnapshot,
-    capturedHomeOf,
-    turnsBeingQueued,
-    flushBeforeHarvest,
-    inOneReadPass,
-    capturedTranscriptIn,
-  } = yield* Executors;
+  const { executorLaunchIdOf, workspaceFinalFlushed } = yield* ExecutorIdentity;
+  const { launchGate } = yield* SessionGates;
+  const { creatingExecutors } = yield* LaunchRegistry;
+  const { layoutSteps, turnsBeingQueued } = yield* ExecutorLayouts;
+  const { tryCheckpoint, takeWorktreeSnapshot } = yield* Checkpoints;
+  const { capturedHomeOf, inOneReadPass, capturedTranscriptIn } = yield* CapturedHomes;
+  const { flushBeforeHarvest } = yield* Harvests;
   const { peopleLiveIn, takeConversation } = yield* WorkspaceProvisioning;
 
   /** One re-POST of the logins of the person an agent process runs as (`relogin`). */
@@ -1193,8 +1200,13 @@ export class ConversationState extends Context.Service<
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          ExecutorIdentity.layer,
+          SessionGates.layer,
+          LaunchRegistry.layer,
+          ExecutorLayouts.layer,
+          Checkpoints.layer,
+          CapturedHomes.layer,
+          Harvests.layer,
           WorkspaceProvisioning.layer,
         ),
       ),

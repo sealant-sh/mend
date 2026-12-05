@@ -110,8 +110,12 @@ import { mergeSkillLibraries } from "../skills.ts";
 import type { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { standbyLaunchIdOf, workspaceIsLive, CaptureEvidence } from "./capture.ts";
-import { Executors } from "./executors.ts";
+import { standbyLaunchIdOf, workspaceIsLive } from "./capture.ts";
+import { LaunchRegistry } from "./capture/launch-registry.ts";
+import { CaptureLaunchSetup } from "./capture/launch-setup.ts";
+import { Checkpoints } from "./executors/checkpoints.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
@@ -163,8 +167,11 @@ type HotPoolRequirementsNoDeps =
   | SessionRepository
   | HarnessLayoutsRepo
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | LaunchRegistry
+  | CaptureLaunchSetup
+  | ExecutorLayouts
+  | ExecutorWiring
+  | Checkpoints
   | WorkspaceProvisioning
   | Standbys
   | SessionLaunches;
@@ -295,8 +302,11 @@ const build = Effect.gen(function* () {
   // reads one row here and runs as before.
   const harnessLayouts = yield* HarnessLayoutsRepo;
   const { newWorktreeRuntime, capture } = yield* SessionPrincipals;
-  const { standbyLogins, selectedOnlyOf, ensureCaptureZero } = yield* CaptureEvidence;
-  const { layoutSteps, WORKSPACE_TTL_SECONDS, tryCheckpoint, bindExecutorScope } = yield* Executors;
+  const { standbyLogins } = yield* LaunchRegistry;
+  const { selectedOnlyOf, ensureCaptureZero } = yield* CaptureLaunchSetup;
+  const { layoutSteps } = yield* ExecutorLayouts;
+  const { WORKSPACE_TTL_SECONDS, bindExecutorScope } = yield* ExecutorWiring;
+  const { tryCheckpoint } = yield* Checkpoints;
   const {
     declaredMountsOf,
     resolveLinkedProjects,
@@ -1155,8 +1165,11 @@ export class HotPool extends Context.Service<HotPool, Effect.Success<typeof buil
     Layer.provide(
       Layer.mergeAll(
         SessionPrincipals.layer,
-        CaptureEvidence.layer,
-        Executors.layer,
+        LaunchRegistry.layer,
+        CaptureLaunchSetup.layer,
+        ExecutorLayouts.layer,
+        ExecutorWiring.layer,
+        Checkpoints.layer,
         WorkspaceProvisioning.layer,
         Standbys.layer,
         SessionLaunches.layer,

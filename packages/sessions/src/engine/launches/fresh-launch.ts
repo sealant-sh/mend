@@ -93,11 +93,25 @@ import {
   RelaunchPlan,
   readRelaunchPlan,
   pickupOwedBy,
-  CaptureEvidence,
 } from "../capture.ts";
-import { CLAIMED_STANDBY_NEVER_RAN, CaptureDrains } from "../drains.ts";
+import { DrainRegistry } from "../capture/drain-registry.ts";
+import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
+import { LaunchRegistry } from "../capture/launch-registry.ts";
+import { CaptureLaunchSetup } from "../capture/launch-setup.ts";
+import { SessionGates } from "../capture/session-gates.ts";
+import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
+import { WorktreeLeases } from "../capture/worktree-leases.ts";
+import { CLAIMED_STANDBY_NEVER_RAN } from "../drains.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { LegacyBenchReadOnlyError } from "../errors.ts";
-import { neverShared, Executors } from "../executors.ts";
+import { neverShared } from "../executors.ts";
+import { CaptureHarvests } from "../executors/capture-harvests.ts";
+import { CapturedHomes } from "../executors/captured-homes.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { SessionRunWrites } from "../executors/session-runs.ts";
+import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { setupSkippedWords } from "../provisioning/executor-prep.ts";
@@ -313,36 +327,22 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       clearStaleStartSummary,
     } = yield* SessionWords;
 
-    const {
-      workspaceState,
-      noteExecutorResource,
-      creatingExecutors,
-      selectedOnlyOf,
-      relaunching,
-      stopUnderWay,
-      stoppedDuringLaunch,
-      awaitWorktreeHolder,
-      enterJoin,
-      leaseHolderWorkspace,
-      leaveJoin,
-      ensureCaptureZero,
-      restoredCaptureOf,
-      standbyLogins,
-      installDependenciesIfNeeded,
-      refuseIfStoppedDuringLaunch,
-      endPlannedLaunch,
-    } = yield* CaptureEvidence;
+    const { workspaceState } = yield* WorkspaceLookups;
+    const { noteExecutorResource } = yield* ExecutorEndWrites;
+    const { creatingExecutors, relaunching, standbyLogins, endPlannedLaunch } =
+      yield* LaunchRegistry;
+    const { selectedOnlyOf, ensureCaptureZero, restoredCaptureOf, installDependenciesIfNeeded } =
+      yield* CaptureLaunchSetup;
+    const { stopUnderWay, stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
+    const { awaitWorktreeHolder, leaseHolderWorkspace } = yield* WorktreeLeases;
+    const { enterJoin, leaveJoin } = yield* DrainRegistry;
 
-    const {
-      requireReplacementSender,
-      settleRunsOfSettled,
-      harnessStateFor,
-      layoutSteps,
-      opencodeLaunchSnapshot,
-      createSessionRun,
-      bindConversationProcess,
-      renewWorkspaceLease,
-    } = yield* Executors;
+    const { requireReplacementSender, layoutSteps, bindConversationProcess } =
+      yield* ExecutorLayouts;
+    const { settleRunsOfSettled, createSessionRun } = yield* SessionRunWrites;
+    const { harnessStateFor } = yield* CaptureHarvests;
+    const { opencodeLaunchSnapshot } = yield* CapturedHomes;
+    const { renewWorkspaceLease } = yield* ExecutorWiring;
 
     const {
       headHoldsPeople,
@@ -388,14 +388,9 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
 
     const { closeProcessPty } = yield* WorkspaceServices;
 
-    const {
-      settleSession,
-      stopWorkspaceIfUnleased,
-      endBrokenStart,
-      finishIfRecorded,
-      stopWorkspaceQuietly,
-      watchProcess,
-    } = yield* CaptureDrains;
+    const { settleSession, endBrokenStart, watchProcess } = yield* ProcessWatch;
+    const { stopWorkspaceIfUnleased, stopWorkspaceQuietly } = yield* SessionReconciles;
+    const { finishIfRecorded } = yield* AgentEnds;
 
     const launchBody = Effect.fnUntraced(function* (
       sessionId: SessionId,

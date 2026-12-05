@@ -38,9 +38,15 @@ import {
 } from "../../mend-mcp/sign-ins.ts";
 import { type SessionSocketApi } from "../../session-socket.ts";
 import { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { CaptureEvidence } from "../capture.ts";
+import { CaptureApis } from "../capture/capture-apis.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { ServiceNotFoundError } from "../errors.ts";
-import { neverShared, Executors } from "../executors.ts";
+import { neverShared } from "../executors.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
+import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
+import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WORKSPACE_STOP, ServiceStarts } from "../service-starts.ts";
@@ -93,10 +99,14 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
 
     const { launchLoginOfWorkspace } = yield* SessionWords;
 
-    const { executorLaunchIdOf, captureApiFor, screenPasswords } = yield* CaptureEvidence;
+    const { executorLaunchIdOf } = yield* ExecutorIdentity;
+    const { captureApiFor } = yield* CaptureApis;
+    const { screenPasswords } = yield* LaunchRegistry;
 
-    const { layoutSteps, redeemPickup, readServiceView, bindTransportToOrigin, bridgeContexts } =
-      yield* Executors;
+    const { layoutSteps } = yield* ExecutorLayouts;
+    const { redeemPickup } = yield* ExecutorPickups;
+    const { readServiceView } = yield* ServiceLifecycles;
+    const { bindTransportToOrigin, bridgeContexts } = yield* ExecutorWiring;
 
     const {
       keepMcpSignIn,

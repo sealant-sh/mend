@@ -147,17 +147,22 @@ import { writeWorktreeFileOnHost } from "../worktree-file-write.ts";
 import { changeWorktreeBranch } from "../worktree-git.ts";
 import { pullWorktree } from "../worktree-pull.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { withEnvArgv, CaptureEvidence } from "./capture.ts";
+import { withEnvArgv } from "./capture.ts";
+import { CaptureObservations } from "./capture/capture-observations.ts";
+import { DrainRegistry } from "./capture/drain-registry.ts";
+import { EvidenceFences } from "./capture/evidence-fences.ts";
+import { ExecutorEndWrites } from "./capture/executor-end-writes.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { LeaseHolderFlushes } from "./capture/lease-holder-flushes.ts";
+import { WorkspaceLookups } from "./capture/workspace-lookups.ts";
+import { WorktreeLeases } from "./capture/worktree-leases.ts";
 import { Conversations } from "./conversations.ts";
-import { CaptureDrains } from "./drains.ts";
+import { ProcessWatch } from "./drains/process-watch.ts";
+import { SessionReconciles } from "./drains/session-reconciles.ts";
 import { CapturesBehindError } from "./errors.ts";
-import {
-  type PersonExec,
-  sourcedOf,
-  rollbackRefused,
-  neverShared,
-  Executors,
-} from "./executors.ts";
+import { type PersonExec, sourcedOf, rollbackRefused, neverShared } from "./executors.ts";
+import { Checkpoints } from "./executors/checkpoints.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
 import { SessionLaunches } from "./launches.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
@@ -198,11 +203,19 @@ type DeliveriesRequirementsNoDeps =
   | HarnessLayoutsRepo
   | PersonLayoutPlatform
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | ExecutorIdentity
+  | LeaseHolderFlushes
+  | ExecutorEndWrites
+  | WorktreeLeases
+  | DrainRegistry
+  | WorkspaceLookups
+  | CaptureObservations
+  | EvidenceFences
+  | ExecutorLayouts
+  | Checkpoints
   | WorkspaceProvisioning
   | WorkspaceServices
-  | CaptureDrains
+  | ProcessWatch
   | ServiceStarts
   | SessionLaunches
   | SessionProvisioning
@@ -321,30 +334,30 @@ const build = Effect.gen(function* () {
 
   const personPlatform = yield* PersonLayoutPlatform;
   const { capture, owned } = yield* SessionPrincipals;
-  const {
-    executorLaunchIdOf,
-    flushLeaseHolder,
-    revokeExecutorTokens,
-    releaseLeaseOfWorkspace,
-    adjustHold,
-    lookupWorkspace,
-    observeCaptureFlush,
-    stopOptionsFor,
-  } = yield* CaptureEvidence;
+  const { executorLaunchIdOf } = yield* ExecutorIdentity;
+  const { flushLeaseHolder } = yield* LeaseHolderFlushes;
+  const { revokeExecutorTokens } = yield* ExecutorEndWrites;
+  const { releaseLeaseOfWorkspace } = yield* WorktreeLeases;
+  const { adjustHold } = yield* DrainRegistry;
+  const { lookupWorkspace } = yield* WorkspaceLookups;
+  const { observeCaptureFlush } = yield* CaptureObservations;
+  const { stopOptionsFor } = yield* EvidenceFences;
   const {
     layoutSteps,
-    withCheckpointWriter,
-    takeWorktreeSnapshot,
-    refreshChangeHead,
-    takeCheckpoint,
     turnsBeingQueued,
     retirementRefusalFor,
-    takeWorktreeCheckpoint,
     requireSharedLoginHolder,
     executorLayoutOf,
     conversationSteps,
     bindConversationProcess,
-  } = yield* Executors;
+  } = yield* ExecutorLayouts;
+  const {
+    withCheckpointWriter,
+    takeWorktreeSnapshot,
+    refreshChangeHead,
+    takeCheckpoint,
+    takeWorktreeCheckpoint,
+  } = yield* Checkpoints;
   const {
     workspaceForSupportingProcess,
     writeWorkspaceFiles,
@@ -357,7 +370,7 @@ const build = Effect.gen(function* () {
     personalMcpFor,
   } = yield* WorkspaceProvisioning;
   const { closeProcessPty } = yield* WorkspaceServices;
-  const { reapWorkspaceProcesses } = yield* CaptureDrains;
+  const { reapWorkspaceProcesses } = yield* ProcessWatch;
   const { stopService, restartService } = yield* ServiceStarts;
   const { oneLaunch, awaitStopSettled, executorStopping } = yield* SessionLaunches;
   const { withWorktreeGit } = yield* SessionProvisioning;
@@ -1623,11 +1636,20 @@ export class Deliveries extends Context.Service<Deliveries, Effect.Success<typeo
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          ExecutorIdentity.layer,
+          LeaseHolderFlushes.layer,
+          ExecutorEndWrites.layer,
+          WorktreeLeases.layer,
+          DrainRegistry.layer,
+          WorkspaceLookups.layer,
+          CaptureObservations.layer,
+          EvidenceFences.layer,
+          ExecutorLayouts.layer,
+          Checkpoints.layer,
           WorkspaceProvisioning.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          ProcessWatch.layer,
+          SessionReconciles.layer,
           ServiceStarts.layer,
           SessionLaunches.layer,
           SessionProvisioning.layer,

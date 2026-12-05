@@ -24,7 +24,9 @@ import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { workspaceScriptStaging, SESSION_SOCKET_MOUNT_PATH } from "../../session-socket.ts";
 import { withEnvArgv } from "../capture.ts";
 import { SessionLaunchSetupError } from "../errors.ts";
-import { Executors } from "../executors.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
+import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SETUP_SKIPPED_PREFIX, SessionWords } from "../session-words.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
@@ -53,7 +55,9 @@ export const makeExecutorPrep = Effect.gen(function* () {
 
   const { remoteSshResetLine, resourceEnvOf } = yield* SessionWords;
 
-  const { layoutSteps, discardPickup, forkMigration } = yield* Executors;
+  const { layoutSteps } = yield* ExecutorLayouts;
+  const { discardPickup } = yield* ExecutorPickups;
+  const { forkMigration } = yield* PreReleaseMigration;
 
   /**
    * Read the harness's files on a fresh executor once, in the background, while the rest of

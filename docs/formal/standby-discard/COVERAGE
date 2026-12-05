@@ -378,7 +378,21 @@
 # files logs what it skips, and string defects carry an Error. No hot-pool, claim, retire, drain,
 # discard, stop or session-process call is added, removed or reordered, so no action changes. Full
 # tlx run at b858be2def: every row as expected.
-sync b858be2def7a3cce6edb4104ce37467fcb1e1132
+# 5a69e2d7523fcb72f525f74e71871560316d5707 (SLNT-1533): capture.ts, drains.ts and recovery.ts
+# split into small services under capture/, drains/ and recovery/ (paths above), each function body
+# moved verbatim. Every removed line of runtime code reappears in the new files, ignoring
+# whitespace. The new code is wiring: each service yields the pieces it uses; SessionReconcileLink
+# (a Deferred SessionReconciles binds while its layer builds) lets a process's end reach
+# reconcileSession without a cyclic layer; RecoveryBootLayer runs resume() and then the boot sweep
+# and the background sweeps in main's order, statement for statement. No hot-pool, claim, retire,
+# drain, discard, stop or session-process call is added, removed or reordered, so no action
+# changes. Full tlx run at 5a69e2d752, eight workers: every row as expected (`code` 129,386,795
+# states, 131 s).
+# 3d46c9afec (SLNT-1533): each split service's composite layer is wrapped in memoizedLayer
+# (Layer.suspend), so the graph builds its provide tree once; no function body changes, so no
+# action changes. Full tlx run at 3d46c9afec, eight workers: every row as expected (`code`
+# 129,386,795 states, 119 s).
+sync 3d46c9afecab4540b84f01b175b340aa1ed2dc4f
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
@@ -402,6 +416,37 @@ path packages/sessions/src/engine/launches/socket-api.ts
 path packages/sessions/src/engine/launches/stop.ts
 path packages/sessions/src/engine/launches/supervision.ts
 path packages/sessions/src/engine/recovery.ts
+path packages/sessions/src/engine/capture/agent-memory-marks.ts
+path packages/sessions/src/engine/capture/capture-apis.ts
+path packages/sessions/src/engine/capture/capture-observations.ts
+path packages/sessions/src/engine/capture/deferred-work.ts
+path packages/sessions/src/engine/capture/drain-registry.ts
+path packages/sessions/src/engine/capture/evidence-fences.ts
+path packages/sessions/src/engine/capture/executor-end-writes.ts
+path packages/sessions/src/engine/capture/executor-identity.ts
+path packages/sessions/src/engine/capture/launch-registry.ts
+path packages/sessions/src/engine/capture/launch-setup.ts
+path packages/sessions/src/engine/capture/lease-holder-flushes.ts
+path packages/sessions/src/engine/capture/session-gates.ts
+path packages/sessions/src/engine/capture/workspace-lookups.ts
+path packages/sessions/src/engine/capture/worktree-leases.ts
+path packages/sessions/src/engine/drains/agent-ends.ts
+path packages/sessions/src/engine/drains/drain-passes.ts
+path packages/sessions/src/engine/drains/process-watch.ts
+path packages/sessions/src/engine/drains/reconcile-link.ts
+path packages/sessions/src/engine/drains/session-reconciles.ts
+path packages/sessions/src/engine/drains/workspace-termination.ts
+path packages/sessions/src/engine/recovery/access-wind-down.ts
+path packages/sessions/src/engine/recovery/boot-repairs.ts
+path packages/sessions/src/engine/recovery/boot-resume.ts
+path packages/sessions/src/engine/recovery/boot.ts
+path packages/sessions/src/engine/recovery/capture-reaper.ts
+path packages/sessions/src/engine/recovery/capture-status-reads.ts
+path packages/sessions/src/engine/recovery/external-agents.ts
+path packages/sessions/src/engine/recovery/planned-relaunches.ts
+path packages/sessions/src/engine/recovery/retirement-checks.ts
+path packages/sessions/src/engine/recovery/retirements.ts
+path packages/sessions/src/engine/recovery/session-discards.ts
 path packages/sessions/src/engine/standbys.ts
 path packages/sessions/src/engine/session-scope-registry.ts
 path packages/sessions/src/launch-gate.ts

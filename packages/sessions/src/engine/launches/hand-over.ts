@@ -36,10 +36,13 @@ import {
   type RehydrateProtocolProcessInput,
   ProtocolHost,
 } from "../../protocol-host.ts";
-import { CaptureEvidence } from "../capture.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { ConversationState } from "../conversation-state.ts";
-import { CaptureDrains } from "../drains.ts";
-import { Executors } from "../executors.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
+import { Checkpoints } from "../executors/checkpoints.ts";
+import { ExecutorEnds } from "../executors/executor-ends.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import {
@@ -110,15 +113,11 @@ export const makeHandOvers = (deps: HandOversDeps) =>
 
     const { noteLaunchWords } = yield* SessionWords;
 
-    const { executorLaunchIdOf } = yield* CaptureEvidence;
+    const { executorLaunchIdOf } = yield* ExecutorIdentity;
 
-    const {
-      refreshChangeHead,
-      requireReplacementSender,
-      layoutSteps,
-      endOwnership,
-      memoryLimitHitOf,
-    } = yield* Executors;
+    const { refreshChangeHead } = yield* Checkpoints;
+    const { requireReplacementSender, layoutSteps } = yield* ExecutorLayouts;
+    const { endOwnership, memoryLimitHitOf } = yield* ExecutorEnds;
 
     const { claudePlanFileFor } = yield* WorkspaceProvisioning;
 
@@ -138,7 +137,8 @@ export const makeHandOvers = (deps: HandOversDeps) =>
 
     const { closeProcessPty, restoreNotesOf, launchLoginOfProcess } = yield* WorkspaceServices;
 
-    const { reconcileSession, endAgentProcess, finishAgentProcess } = yield* CaptureDrains;
+    const { reconcileSession } = yield* SessionReconciles;
+    const { endAgentProcess, finishAgentProcess } = yield* AgentEnds;
 
     /**
      * Shared steering for an agent process that runs as a person (docs/adr/0016, decision 6):

@@ -72,10 +72,32 @@ import { type SessionSocketApi, SessionSocketHost } from "../session-socket.ts";
 import { WorkspaceCaller } from "../workspace-caller.ts";
 import { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { CaptureEvidence } from "./capture.ts";
+import { CaptureApis } from "./capture/capture-apis.ts";
+import { DeferredWork } from "./capture/deferred-work.ts";
+import { DrainRegistry } from "./capture/drain-registry.ts";
+import { ExecutorEndWrites } from "./capture/executor-end-writes.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { LaunchRegistry } from "./capture/launch-registry.ts";
+import { CaptureLaunchSetup } from "./capture/launch-setup.ts";
+import { SessionGates } from "./capture/session-gates.ts";
+import { WorkspaceLookups } from "./capture/workspace-lookups.ts";
+import { WorktreeLeases } from "./capture/worktree-leases.ts";
 import { ConversationState } from "./conversation-state.ts";
-import { CaptureDrains } from "./drains.ts";
-import { Executors } from "./executors.ts";
+import { AgentEnds } from "./drains/agent-ends.ts";
+import { ProcessWatch } from "./drains/process-watch.ts";
+import { SessionReconciles } from "./drains/session-reconciles.ts";
+import { WorkspaceTermination } from "./drains/workspace-termination.ts";
+import { AgentMemoryReads } from "./executors/agent-memory-reads.ts";
+import { CaptureHarvests } from "./executors/capture-harvests.ts";
+import { CapturedHomes } from "./executors/captured-homes.ts";
+import { Checkpoints } from "./executors/checkpoints.ts";
+import { ExecutorEnds } from "./executors/executor-ends.ts";
+import { Harvests } from "./executors/harvests.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ExecutorPickups } from "./executors/pickups.ts";
+import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
+import { SessionRunWrites } from "./executors/session-runs.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { makeExecutorCreates } from "./launches/executor-create.ts";
 import { makeFreshLaunches } from "./launches/fresh-launch.ts";
 import { makeGating } from "./launches/gate.ts";
@@ -130,13 +152,35 @@ type SessionLaunchesRequirementsNoDeps =
   | PersonLayoutPlatform
   | SessionPrincipals
   | SessionWords
-  | CaptureEvidence
-  | Executors
+  | SessionGates
+  | ExecutorIdentity
+  | DrainRegistry
+  | WorkspaceLookups
+  | LaunchRegistry
+  | DeferredWork
+  | CaptureApis
+  | ExecutorEndWrites
+  | CaptureLaunchSetup
+  | WorktreeLeases
+  | SessionRunWrites
+  | Checkpoints
+  | ExecutorEnds
+  | ExecutorLayouts
+  | ExecutorPickups
+  | ServiceLifecycles
+  | ExecutorWiring
+  | CapturedHomes
+  | AgentMemoryReads
+  | CaptureHarvests
+  | Harvests
   | WorkspaceProvisioning
   | Standbys
   | ConversationState
   | WorkspaceServices
-  | CaptureDrains
+  | ProcessWatch
+  | AgentEnds
+  | SessionReconciles
+  | WorkspaceTermination
   | ServiceStarts;
 
 /** The infrastructure the composition root provides. */
@@ -348,13 +392,35 @@ export class SessionLaunches extends Context.Service<
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionWords.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          SessionGates.layer,
+          ExecutorIdentity.layer,
+          DrainRegistry.layer,
+          WorkspaceLookups.layer,
+          LaunchRegistry.layer,
+          DeferredWork.layer,
+          CaptureApis.layer,
+          ExecutorEndWrites.layer,
+          CaptureLaunchSetup.layer,
+          WorktreeLeases.layer,
+          SessionRunWrites.layer,
+          Checkpoints.layer,
+          ExecutorEnds.layer,
+          ExecutorLayouts.layer,
+          ExecutorPickups.layer,
+          ServiceLifecycles.layer,
+          ExecutorWiring.layer,
+          CapturedHomes.layer,
+          AgentMemoryReads.layer,
+          CaptureHarvests.layer,
+          Harvests.layer,
           WorkspaceProvisioning.layer,
           Standbys.layer,
           ConversationState.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          ProcessWatch.layer,
+          AgentEnds.layer,
+          SessionReconciles.layer,
+          WorkspaceTermination.layer,
           ServiceStarts.layer,
         ),
       ),

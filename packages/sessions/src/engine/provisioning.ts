@@ -70,8 +70,17 @@ import { type ScreenUser } from "../screen/script.ts";
 import type { ServiceHost } from "../service-host.ts";
 import type { SessionRepository } from "../session-repository.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { CaptureEvidence } from "./capture.ts";
-import { Executors } from "./executors.ts";
+import { AgentMemoryMarks } from "./capture/agent-memory-marks.ts";
+import { CaptureObservations } from "./capture/capture-observations.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { CaptureLaunchSetup } from "./capture/launch-setup.ts";
+import { AgentMemoryReads } from "./executors/agent-memory-reads.ts";
+import { CapturedHomes } from "./executors/captured-homes.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ExecutorPickups } from "./executors/pickups.ts";
+import { PreReleaseMigration } from "./executors/pre-release-migration.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
+import { WorktreeCreation } from "./executors/worktree-creation.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { makeAgentMemoryDelivery } from "./provisioning/agent-memory-delivery.ts";
 import { makeConversationCarries } from "./provisioning/conversation-carry.ts";
@@ -133,8 +142,17 @@ type WorkspaceProvisioningRequirementsNoDeps =
   | PersonLayoutPlatform
   | SessionPrincipals
   | SessionWords
-  | CaptureEvidence
-  | Executors;
+  | ExecutorIdentity
+  | CaptureLaunchSetup
+  | AgentMemoryMarks
+  | CaptureObservations
+  | ExecutorPickups
+  | ExecutorLayouts
+  | ExecutorWiring
+  | WorktreeCreation
+  | PreReleaseMigration
+  | CapturedHomes
+  | AgentMemoryReads;
 
 /** The infrastructure the composition root provides. */
 type WorkspaceProvisioningRequirements =
@@ -441,8 +459,17 @@ export class WorkspaceProvisioning extends Context.Service<
       Layer.mergeAll(
         SessionPrincipals.layer,
         SessionWords.layer,
-        CaptureEvidence.layer,
-        Executors.layer,
+        ExecutorIdentity.layer,
+        CaptureLaunchSetup.layer,
+        AgentMemoryMarks.layer,
+        CaptureObservations.layer,
+        ExecutorPickups.layer,
+        ExecutorLayouts.layer,
+        ExecutorWiring.layer,
+        WorktreeCreation.layer,
+        PreReleaseMigration.layer,
+        CapturedHomes.layer,
+        AgentMemoryReads.layer,
       ),
     ),
   );

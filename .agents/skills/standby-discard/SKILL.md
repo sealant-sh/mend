@@ -32,11 +32,13 @@ services; its covered functions now live in `packages/sessions/src/engine/` (`st
 `drainHotWorkspace`, `adoptClaimedWorkspace`, `replanClaimedStandby`; `hot-pool.ts`: the pool,
 `claimHotSession`; `launches/fresh-launch.ts`: `launchSession` (`launchInternalBody`);
 `launches/stop.ts`: `stop`; the rest of `launches/` (the service `launches.ts` composes) is covered
-too; `drains.ts`: `discardStandbyNeverClaimed`, `settleSession`; `capture.ts`: `readClaimedStandby`,
-`enterJoin`, `leaseHolderWorkspace`, `captureApiFor`; `recovery.ts`: `resume` and the capture
-reaper), and a session's launch and Stop marks live in `session-scope-registry.ts` and
-`launch-gate.ts`. Read every hunk inside a function the record lists. The step is done when you can
-name, for each such hunk, the model action it changes, or say why it changes none. If no covered
+too; `drains/`: `discardStandbyNeverClaimed` (`workspace-termination.ts`), `settleSession`
+(`process-watch.ts`); `capture/`: `readClaimedStandby` (`capture-observations.ts`), `enterJoin`
+(`drain-registry.ts`), `leaseHolderWorkspace` (`worktree-leases.ts`), `captureApiFor`
+(`capture-apis.ts`); `recovery/`: `resume` (`boot-resume.ts`) and the capture reaper
+(`capture-reaper.ts`)), and a session's launch and Stop marks live in `session-scope-registry.ts`
+and `launch-gate.ts`. Read every hunk inside a function the record lists. The step is done when you
+can name, for each such hunk, the model action it changes, or say why it changes none. If no covered
 function changed, the model still describes the code and you are done.
 
 ## 2. Run the check
@@ -148,7 +150,7 @@ guards allow it, and the value it acts on was read where and when the code reads
 | `JEnter`, `JLook`                                                  | `launchSession`'s join: `enterJoin` (`workspaceHolds`), `leaseHolderWorkspace`'s look at the holder's `captureDrain`, then the joined process's row                                                                                                   |
 | `Stop`, `AgentStarts`                                              | `stop`'s `stoppedDuringLaunch` mark (`SessionScopeRegistry`) and its drain of the session's executor; a stopped launch's `launchCancelled()` in `replanClaimedStandby` and `launchSession`, and `refuseIfStoppedDuringLaunch` before the agent starts |
 | `Settle`, `Resume`, `Restart`                                      | `settleSession`; a person's resume or wake running `launchSession`; a process restart (`resume()`, then the boot sweep)                                                                                                                               |
-| (relied on, not modelled)                                          | `standbyApiFor` and `captureApiFor` (`packages/sessions/src/capture-channel/standby.ts`, `engine/capture.ts`): a workspace with no session under its id uploads nothing, which is why discarding an unclaimed standby loses nothing                   |
+| (relied on, not modelled)                                          | `standbyApiFor` and `captureApiFor` (`packages/sessions/src/capture-channel/standby.ts`, `engine/capture/capture-apis.ts`): a workspace with no session under its id uploads nothing, which is why discarding an unclaimed standby loses nothing      |
 
 **Sync commit: `aa029659e3`** (2026-11-13), the SLNT-823 fix on the branch of mend#1628, on top of
 `origin/main` at `a37a2600f0`. Once that pull request merges, its squash commit on `main` stands for

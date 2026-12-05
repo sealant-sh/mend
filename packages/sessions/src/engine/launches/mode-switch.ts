@@ -25,11 +25,13 @@ import { Effect, Duration, Cause, Exit, Clock } from "effect";
 import { readHarnessStateManifest } from "../../harness-state.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
 import { type AgentHookOutcome } from "../../session-socket.ts";
-import { CaptureEvidence } from "../capture.ts";
+import { SessionGates } from "../capture/session-gates.ts";
 import { type SwitchStep, ConversationState } from "../conversation-state.ts";
-import { CaptureDrains } from "../drains.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { LegacyBenchReadOnlyError, ModeSwitchUnsupportedError } from "../errors.ts";
-import { Executors } from "../executors.ts";
+import { ExecutorEnds } from "../executors/executor-ends.ts";
+import { Harvests } from "../executors/harvests.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type TakenAhead, TakenAheadRef } from "../provisioning/conversation-start.ts";
 import { ModeSwitchFailedError, launchUnderWayError } from "../refusals.ts";
@@ -127,9 +129,10 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
 
     const { noteLaunchWords } = yield* SessionWords;
 
-    const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* CaptureEvidence;
+    const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
 
-    const { endOwnership, flushBeforeHarvest, tryHarvest, harvestOrFail } = yield* Executors;
+    const { endOwnership } = yield* ExecutorEnds;
+    const { flushBeforeHarvest, tryHarvest, harvestOrFail } = yield* Harvests;
 
     const { letGoForSwitch, probeConversation, sharedConversationIn, backfillNativeHistory } =
       yield* ConversationState;
@@ -148,7 +151,8 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       agentWaitChanges,
     } = yield* WorkspaceServices;
 
-    const { reconcileSession, endAgentProcess } = yield* CaptureDrains;
+    const { reconcileSession } = yield* SessionReconciles;
+    const { endAgentProcess } = yield* AgentEnds;
 
     /**
      * Cross-mode pickup: one live agent process at a time, the provider

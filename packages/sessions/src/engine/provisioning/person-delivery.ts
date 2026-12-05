@@ -29,8 +29,11 @@ import {
   personRecordsExec,
 } from "../../person-deliveries.ts";
 import { OPENCODE_PRE_RELEASE_REFUSAL } from "../../pre-release.ts";
-import { CaptureEvidence } from "../capture.ts";
-import { type PersonExec, neverShared, Executors } from "../executors.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { type PersonExec, neverShared } from "../executors.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
+import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type EngineRefusal, LaunchRefusedError, LaunchStepFailedError } from "../refusals.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
@@ -93,9 +96,11 @@ export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
 
     const { remoteSshResetLine, noteLaunchWords } = yield* SessionWords;
 
-    const { executorLaunchIdOf } = yield* CaptureEvidence;
+    const { executorLaunchIdOf } = yield* ExecutorIdentity;
 
-    const { layoutSteps, execAsPerson, opencodeFromSharedHome } = yield* Executors;
+    const { layoutSteps } = yield* ExecutorLayouts;
+    const { execAsPerson } = yield* ExecutorPickups;
+    const { opencodeFromSharedHome } = yield* PreReleaseMigration;
 
     /**
      * Decision 8a: the in-app logins a person made inside opencode, deleted from their own
