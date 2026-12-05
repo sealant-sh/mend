@@ -309,6 +309,593 @@ interface Queued {
   readonly waiters: Array<Deferred.Deferred<void>>;
 }
 
+/** What the reporter's status and reply builders read: its repos, Slack, its clock and its queue. */
+interface SlackPostsContext {
+  readonly threads: SlackThreadsRepo["Service"];
+  readonly slack: SlackApi["Service"];
+  readonly reads: WorktreeReads["Service"];
+  readonly resourceStatus: ResourceStatusReads["Service"];
+  readonly previewReads: SlackPreviewReads["Service"];
+  readonly changes: WorktreeChangesRepo["Service"];
+  readonly proofDeliveries: SlackProofDeliveriesRepo["Service"];
+  readonly conversationItems: ConversationItemsRepo["Service"];
+  readonly executor: ExecutorCallsRepo["Service"];
+  readonly passes: ChangePassesRepo["Service"];
+  readonly tours: ChangeToursRepo["Service"];
+  readonly comments: ReviewCommentsRepo["Service"];
+  readonly now: () => number;
+  readonly fresh: (at: Date | null) => boolean;
+  readonly previewReadFailures: Map<string, number>;
+  readonly queued: Map<SessionId, Queued>;
+  readonly lookAgainIn: (sessionId: SessionId, delayMs: number, recount: boolean) => Effect.Effect<void>;
+}
+
+/** The status message of a session's thread: its counts, previews, edits, reaction and claim. */
+const makeSlackStatusPosts = (ctx: SlackPostsContext) => {
+  const { threads, slack, reads, resourceStatus, previewReads, changes, now, previewReadFailures, lookAgainIn } = ctx;
+  /** Files, additions and deletions of the change against its base; null when unreadable. */
+  const countsOf = (session: Session, change: Change) =>
+    reads.changedFiles(session.projectId, session.worktreeId, change.baseSha).pipe(
+      Effect.map(
+        ({ value }): ChangeCounts => ({
+          files: value.length,
+          additions: value.reduce((total, file) => total + file.additions, 0),
+          deletions: value.reduce((total, file) => total + file.deletions, 0),
+        }),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("slack reporter: the change could not be read").pipe(
+          Effect.annotateLogs({ sessionId: session.id, cause: error._tag }),
+          Effect.as(null),
+        ),
+      ),
+    );
+
+  const previewsOf = (session: Session, receipt: SlackStatusReceipt) =>
+    previewReads.forWorktree(session.worktreeId).pipe(
+      Effect.tap(() => Effect.sync(() => previewReadFailures.delete(session.id))),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const failures = (previewReadFailures.get(session.id) ?? 0) + 1;
+          previewReadFailures.set(session.id, failures);
+          yield* Effect.logWarning("slack reporter: previews not read").pipe(
+            Effect.annotateLogs({ sessionId: session.id, cause: error.cause, failures }),
+          );
+          yield* lookAgainIn(
+            session.id,
+            Math.min(PREVIEW_READ_RETRY_MS * 2 ** (failures - 1), PREVIEW_READ_RETRY_MAX_MS),
+            false,
+          );
+          return receipt.previews;
+        }),
+      ),
+    );
+
+  const sendEdit = (
+    token: string,
+    thread: SlackThreadSession,
+    statusTs: string,
+    message: SlackMessage,
+  ): Effect.Effect<EditFailure | null> =>
+    slack.update(token, { channel: thread.channelId, ts: statusTs, ...message }).pipe(
+      Effect.as(null),
+      Effect.catch((error) =>
+        Effect.logWarning("slack reporter: chat.update failed").pipe(
+          Effect.annotateLogs({
+            method: error.method,
+            code: error.code,
+            sessionId: thread.sessionId,
+          }),
+          Effect.as(updateRefusalOf(error)),
+        ),
+      ),
+      Effect.timeoutOrElse({
+        duration: STATUS_EDIT_DEADLINE_MS,
+        orElse: () =>
+          Effect.logWarning("slack reporter: chat.update not answered in time").pipe(
+            Effect.annotateLogs({ sessionId: thread.sessionId }),
+            Effect.as<EditFailure>({ _tag: "Unanswered" }),
+          ),
+      }),
+    );
+
+  const moveReaction = Effect.fnUntraced(function* (
+    token: string,
+    thread: SlackThreadSession,
+    state: SlackSessionState,
+  ) {
+    const was = reactionFor(thread.reportedState ?? "starting");
+    const is = reactionFor(state);
+    if (was === is) return;
+    if (!(yield* threads.ownsRequestReaction(thread.sessionId))) return;
+    const at = { channel: thread.channelId, timestamp: thread.requestTs };
+    if (is !== null) {
+      yield* quietly("reactions.add", slack.reactionsAdd(token, { ...at, name: is }));
+    }
+    if (was !== null) {
+      yield* quietly("reactions.remove", slack.reactionsRemove(token, { ...at, name: was }));
+    }
+  });
+
+  const claim = (
+    thread: SlackThreadSession,
+    state: SlackSessionState,
+    receipt: SlackStatusReceipt,
+  ) =>
+    threads.claimStatus(
+      thread.sessionId,
+      { state: thread.reportedState, status: thread.reportedStatus },
+      { state, status: storedReceipt(receipt) },
+    );
+
+  const editWait = (
+    receipt: SlackStatusReceipt,
+    from: SlackSessionState | null,
+    to: SlackSessionState,
+    base: SlackStatusKey,
+  ) => {
+    const at = now();
+    const { editedAt, holdUntil, shown } = receipt;
+    const running = from !== null && !isSettledState(from) && !isSettledState(to);
+    const previewsOnly = from === to && shown._tag === "Rendered" && shown.base === base;
+    return Math.max(
+      holdUntil === null ? 0 : holdUntil - at,
+      editedAt !== null && running ? editedAt + STATUS_EDIT_EVERY_MS - at : 0,
+      editedAt !== null && previewsOnly ? editedAt + STATUS_PREVIEW_EVERY_MS - at : 0,
+    );
+  };
+
+  /**
+   * Edit the status message and move the reaction, once across workers. Only the session the
+   * request last started takes its reaction: a switch reuses the request.
+   */
+  const moveStatus = Effect.fnUntraced(function* (
+    token: string,
+    look: Look,
+    receipt: SlackStatusReceipt,
+    recount: boolean,
+    message: SlackMessage,
+    rendering: Omit<StatusRendering, "key">,
+  ) {
+    const { thread, session, state } = look;
+    if (thread.statusTs === null) return;
+    const key = statusKey(message);
+    if (showsRendering(receipt.shown, key, message.text)) {
+      if (state === thread.reportedState) return;
+      if (yield* claim(thread, state, receipt)) yield* moveReaction(token, thread, state);
+      return;
+    }
+    const wait = editWait(receipt, thread.reportedState, state, rendering.base);
+    if (wait > 0) return yield* lookAgainIn(session.id, wait, recount);
+    const claimed: SlackStatusReceipt = {
+      ...editedReceipt({ ...rendering, key }, now()),
+      ...(receipt.reply === undefined ? {} : { reply: receipt.reply }),
+    };
+    if (!(yield* claim(thread, state, claimed))) return;
+    const failure = yield* sendEdit(token, thread, thread.statusTs, message);
+    if (failure !== null) {
+      const after = receiptAfter(receipt, failure, now());
+      yield* threads.claimStatus(
+        session.id,
+        { state, status: storedReceipt(claimed) },
+        { state, status: storedReceipt(after) },
+      );
+      if (after.holdUntil !== null) {
+        yield* lookAgainIn(session.id, after.holdUntil - now(), recount);
+      }
+    }
+    yield* moveReaction(token, thread, state);
+  });
+
+  /**
+   * Keep the status message and the reaction on the observed state. A null `projectName` is a
+   * channel thread whose project is private now: the message says so and names nothing. Nothing
+   * moves the state back to `starting` (`statusMayMove`): a launch that failed keeps `failed`,
+   * and the rest of the message still follows what changes.
+   */
+  const reportStatus = Effect.fnUntraced(function* (
+    install: SealedSlackInstall,
+    token: string,
+    observed: Look,
+    recount: boolean,
+    projectName: string | null,
+    previews: WorktreePreviews,
+  ) {
+    const { thread } = observed;
+    if (thread.statusTs === null) return;
+    const receipt = receiptOf(thread.reportedStatus);
+    const look: Look = {
+      ...observed,
+      state:
+        thread.reportedState === null || statusMayMove(thread.reportedState, observed.state)
+          ? observed.state
+          : thread.reportedState,
+    };
+    const { session, state } = look;
+    if (receipt.shown._tag === "Gone") {
+      if (state !== thread.reportedState && (yield* claim(thread, state, receipt))) {
+        yield* moveReaction(token, thread, state);
+      }
+      return;
+    }
+    if (projectName === null) {
+      const message = privateProjectStatusMessage();
+      return yield* moveStatus(token, look, receipt, recount, message, {
+        base: statusKey(message),
+        previews: NO_PREVIEWS,
+        counts: receipt.counts,
+      });
+    }
+    const change = isSettledState(state) ? look.change : null;
+    const counts =
+      change !== null && countsMayHaveMoved(recount, receipt, thread.reportedState)
+        ? ((yield* countsOf(session, change)) ?? receipt.counts)
+        : receipt.counts;
+    const status = {
+      project: projectName,
+      source: thread.projectSource,
+      harness: session.harness,
+      branch: session.branch,
+      state,
+      recorded: session.sealantRunId !== null,
+      agent: look.agent,
+      change: change === null ? null : counts,
+      url: sessionUrl(install.webOrigin, session.id),
+      // Offered until the first turn completes, which also moves the line, so the button
+      // leaves with the edit that says so. The runner checks again on a click.
+      switchSession: switchOffered(state, look.turns) ? session.id : null,
+      landing: landingStatusLines({ landings: look.landings, latestTurn: null }),
+      summary: session.summary,
+      capture: captureStatusLine(session),
+      resourceStatusLines: (yield* resourceStatus.forWorktree(
+        session.projectId,
+        session.worktreeId,
+      )).map((each) => each.statusLine),
+    };
+    yield* moveStatus(
+      token,
+      look,
+      receipt,
+      recount,
+      statusMessage({ ...status, previews: NO_PREVIEWS }),
+      {
+        base: statusKey(statusMessage({ ...status, previews: NO_PREVIEWS })),
+        previews,
+        counts,
+      },
+    );
+  });
+
+  return { countsOf, previewsOf, sendEdit, moveReaction, claim, editWait, moveStatus, reportStatus };
+};
+
+/** The replies a session's thread carries: turns, requests, reviews, diffs and a reply preview. */
+const makeSlackReplyPosts = (
+  ctx: SlackPostsContext,
+  status: ReturnType<typeof makeSlackStatusPosts>,
+) => {
+  const { threads, slack, reads, proofDeliveries, conversationItems, executor, passes, tours, comments, now, fresh, queued, lookAgainIn } = ctx;
+  const { sendEdit, claim } = status;
+  /** Post a reply once, whichever worker gets there first. */
+  const postOnce = (
+    token: string,
+    thread: SlackThreadSession,
+    key: string,
+    messages: Effect.Effect<ReadonlyArray<SlackMessage>>,
+    previews: WorktreePreviews = NO_PREVIEWS,
+  ) =>
+    Effect.gen(function* () {
+      if (!(yield* threads.claimPost(thread.sessionId, key))) return;
+      for (const message of yield* messages) {
+        const carriesOffer = message.blocks.some(
+          (block) =>
+            block.type === "actions" &&
+            block.elements.some((element) => element.action_id === SLACK_ACTIONS.landChange),
+        );
+        const rendered = carriesOffer ? replyWithPreviews(message, previews) : message;
+        const posted = yield* quietly(
+          "chat.postMessage",
+          slack.postMessage(token, {
+            channel: thread.channelId,
+            threadTs: thread.threadTs,
+            text: rendered.text,
+            blocks: rendered.blocks,
+          }),
+        );
+        if (carriesOffer && posted !== null) {
+          const current = yield* threads.forSession(thread.sessionId);
+          if (current !== null && current.reportedState !== null) {
+            const receipt = receiptOf(current.reportedStatus);
+            const renderingKey = statusKey(rendered);
+            const reply = Schema.decodeUnknownSync(SlackReplyReceipt)({
+              ts: posted.ts,
+              base: message,
+              edit: editedReceipt(
+                { key: renderingKey, base: statusKey(message), previews, counts: null },
+                now(),
+              ),
+            });
+            yield* claim(current, current.reportedState, { ...receipt, reply });
+          }
+        }
+      }
+    });
+
+  /** Each file's diff against the base, for a thread that shows diffs. */
+  const diffsOf = (session: Session, change: Change, url: string) =>
+    Effect.gen(function* () {
+      const files = yield* reads.changedFiles(
+        session.projectId,
+        session.worktreeId,
+        change.baseSha,
+      );
+      if (files.value.length === 0) return [];
+      const diff = yield* reads.diffWorktree(
+        session.projectId,
+        session.worktreeId,
+        change.baseSha,
+      );
+      const byPath = splitDiff(diff.value);
+      return diffMessages(
+        files.value.map((file) => ({ ...file, diff: byPath.get(file.path) ?? null })),
+        url,
+      );
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("slack reporter: the diff could not be read").pipe(
+          Effect.annotateLogs({ sessionId: session.id, cause: error._tag }),
+          Effect.as([]),
+        ),
+      ),
+    );
+
+  /**
+   * The end-of-session reply: the tour's summary where agent messages are shown, then what the
+   * review pass drafted. A summary is posted once per composed tour (its id and when its pass
+   * finished), so a reply for a pass that finished after it does not repeat it.
+   */
+  const reviewReply = (
+    thread: SlackThreadSession,
+    change: Change,
+    review: ReviewMoment,
+    showSummary: boolean,
+    webOrigin: string,
+    offer: LandOffer | null,
+    previews: WorktreePreviews,
+  ) =>
+    Effect.gen(function* () {
+      const tour =
+        showSummary && review.tourAt !== null ? yield* tours.byChange(change.id) : null;
+      const summary =
+        tour !== null &&
+        review.tourAt !== null &&
+        tour.createdAt >= thread.createdAt &&
+        (yield* threads.claimPost(
+          thread.sessionId,
+          `summary:${tour.id}:${review.tourAt.getTime()}`,
+        ))
+          ? { summary: tour.summary, approach: tour.approach }
+          : null;
+      const drafts = review.drafted
+        ? yield* comments.listForChange(change.id).pipe(
+            Effect.map((list) => {
+              const drafted = list.filter(
+                (comment) => comment.authorKind === "mend" && comment.state === "draft",
+              );
+              return {
+                drafts: drafted.length,
+                suggestions: drafted.filter((comment) => comment.kind === "suggestion").length,
+              };
+            }),
+          )
+        : null;
+      // The offer rides this reply when it is due now; claimed like a reply of its own.
+      const offered =
+        offer !== null && (yield* threads.claimPost(thread.sessionId, offerKey(offer)))
+          ? { offer, ownerSlackUserId: thread.slackUserId }
+          : null;
+      const message = reviewMessage({
+        summary,
+        drafts,
+        url: changeUrl(webOrigin, change.id),
+        offer: offered,
+        previews: offered === null ? previews : NO_PREVIEWS,
+      });
+      return message === null ? [] : [message];
+    });
+
+  /** The replies this look has that the last one did not: what is news. */
+  const reportReplies = Effect.fnUntraced(function* (
+    install: SealedSlackInstall,
+    token: string,
+    look: Look,
+    before: Seen,
+    previews: WorktreePreviews,
+  ) {
+    const { thread, session } = look;
+    const shown = disclosureFor(install.settings, thread.external);
+    const url = sessionUrl(install.webOrigin, session.id);
+
+    // The agent's first message, when it is a plan: its text, or its todo list as a checklist.
+    const opening = look.opening;
+    if (
+      !before.opening &&
+      opening !== undefined &&
+      opening !== null &&
+      opening.kind === "plan" &&
+      shown.agentMessages &&
+      fresh(opening.updatedAt)
+    ) {
+      const plan = planText(opening);
+      if (plan !== null) {
+        yield* postOnce(token, thread, "plan", Effect.succeed([agentMessage(plan, url)]));
+      }
+    }
+
+    // Each turn that ended since the last look: its closing message.
+    for (const turn of look.turns) {
+      if (turn.status !== "completed" || before.endedTurns.has(turn.id)) continue;
+      if (!fresh(turn.endedAt)) continue;
+      if (shown.agentMessages) {
+        const closing = closingOf(yield* conversationItems.turnMessages(turn.id));
+        if (closing !== null && closing.text !== null) {
+          yield* postOnce(
+            token,
+            thread,
+            `turn:${turn.id}`,
+            Effect.succeed([agentMessage(closing.text, url)]),
+          );
+        }
+      }
+    }
+
+    // The diff, once: the first time the session settles with a change, not on every turn.
+    if (shown.diffs && look.change !== null && isSettledState(look.state) && !before.settled) {
+      const diffs = yield* diffsOf(session, look.change, url);
+      if (diffs.length > 0) yield* postOnce(token, thread, "diff", Effect.succeed(diffs));
+    }
+
+    // Questions and approvals opened since the last look.
+    for (const request of look.pending) {
+      if (before.requests.has(request.id) || !fresh(request.createdAt)) continue;
+      const message =
+        request.kind === "user-input"
+          ? questionMessage({
+              ownerSlackUserId: thread.slackUserId,
+              questions: request.questions ?? [],
+              showText: shown.agentMessages,
+              url,
+            })
+          : approvalMessage({
+              kind: request.kind,
+              title: request.title,
+              showText: shown.agentMessages,
+              url,
+            });
+      yield* postOnce(token, thread, `request:${request.id}`, Effect.succeed([message]));
+    }
+
+    for (const call of look.executorPending) {
+      if (before.requests.has(call.id) || !fresh(call.createdAt)) continue;
+      yield* postOnce(
+        token,
+        thread,
+        `executor:${call.id}`,
+        Effect.succeed([
+          approvalMessage({
+            kind: "tool-permission",
+            title: `${call.service} · ${call.tool} · as ${call.asMember ? "Mend's member" : "the linked person"}`,
+            showText: shown.agentMessages,
+            url,
+          }),
+        ]),
+      );
+    }
+
+    // The worker's durable release follows the closing reply, including turns without captures.
+    if (shown.agentMessages && !thread.external) {
+      for (const turn of look.turns) {
+        if (turn.status === "queued" || turn.status === "running" || !fresh(turn.endedAt))
+          continue;
+        if (turn.status === "completed" && look.change !== null && turn.landing === null) {
+          yield* lookAgainIn(session.id, 1_000, true);
+          continue;
+        }
+        const offer =
+          look.change === null
+            ? null
+            : landOfferOf({ sessionId: session.id, turn, landings: look.landings });
+        const preview =
+          previews._tag === "Shown"
+            ? previews.previews.find(
+                (notice) =>
+                  notice.openable && !notice.facts.some((fact) => fact._tag === "Stopped"),
+              )
+            : undefined;
+        yield* proofDeliveries.readyTurn(session.id, turn.id, {
+          projectId: session.projectId,
+          changeId: look.change?.id ?? null,
+          url,
+          previewUrl:
+            previews._tag === "Shown" && preview !== undefined
+              ? previewUrl(previews.appUrl, preview.id)
+              : null,
+          push: offer === null ? null : { sessionId: session.id, updates: offer.updates },
+        });
+      }
+    }
+
+    // Completed review passes remain their own event; turn controls never ride that reply.
+    const review = look.review;
+    const change = look.change;
+    if (
+      review !== null &&
+      change !== null &&
+      review.key !== before.review &&
+      fresh(review.finishedAt)
+    ) {
+      yield* postOnce(
+        token,
+        thread,
+        review.key,
+        reviewReply(
+          thread,
+          change,
+          review,
+          shown.agentMessages,
+          install.webOrigin,
+          null,
+          NO_PREVIEWS,
+        ),
+        previews,
+      );
+    }
+  });
+
+  /** The latest landing reply shares the status writer's queue and compare-and-set receipt. */
+  const reportReplyPreview = Effect.fnUntraced(function* (
+    token: string,
+    observedThread: SlackThreadSession,
+    previews: WorktreePreviews,
+  ) {
+    if (receiptOf(observedThread.reportedStatus).reply === undefined) return;
+    const sessionId = observedThread.sessionId;
+    const thread = yield* threads.forSession(sessionId);
+    if (thread === null || thread.reportedState === null) return;
+    const receipt = receiptOf(thread.reportedStatus);
+    const reply = receipt.reply;
+    if (reply === undefined || reply.edit.shown._tag === "Gone") return;
+    const message = replyWithPreviews(reply.base, previews);
+    const key = statusKey(message);
+    if (showsRendering(reply.edit.shown, key, message.text)) return;
+    const wait = Math.max(
+      (reply.edit.holdUntil ?? 0) - now(),
+      (reply.edit.editedAt ?? 0) + STATUS_PREVIEW_EVERY_MS - now(),
+    );
+    if (wait > 0) return yield* lookAgainIn(sessionId, wait, false);
+    const edit = editedReceipt(
+      { key, base: statusKey(reply.base), previews, counts: null },
+      now(),
+    );
+    const claimed = { ...receipt, reply: { ...reply, edit } };
+    if (!(yield* claim(thread, thread.reportedState, claimed))) return;
+    const failure = yield* sendEdit(token, thread, reply.ts, message);
+    if (failure === null) return;
+    const after = receiptAfter(reply.edit, failure, now());
+    yield* threads.claimStatus(
+      sessionId,
+      { state: thread.reportedState, status: storedReceipt(claimed) },
+      {
+        state: thread.reportedState,
+        status: storedReceipt({ ...receipt, reply: { ...reply, edit: after } }),
+      },
+    );
+    if (after.holdUntil !== null) yield* lookAgainIn(sessionId, after.holdUntil - now(), false);
+  });
+
+  return { postOnce, diffsOf, reviewReply, reportReplies, reportReplyPreview };
+};
+
 export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
   Effect.gen(function* () {
     const resourceStatus = yield* ResourceStatusReads;
@@ -471,555 +1058,28 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
       } satisfies Look;
     });
 
-    /** Files, additions and deletions of the change against its base; null when unreadable. */
-    const countsOf = (session: Session, change: Change) =>
-      reads.changedFiles(session.projectId, session.worktreeId, change.baseSha).pipe(
-        Effect.map(
-          ({ value }): ChangeCounts => ({
-            files: value.length,
-            additions: value.reduce((total, file) => total + file.additions, 0),
-            deletions: value.reduce((total, file) => total + file.deletions, 0),
-          }),
-        ),
-        Effect.catch((error) =>
-          Effect.logWarning("slack reporter: the change could not be read").pipe(
-            Effect.annotateLogs({ sessionId: session.id, cause: error._tag }),
-            Effect.as(null),
-          ),
-        ),
-      );
-
-    const previewsOf = (session: Session, receipt: SlackStatusReceipt) =>
-      previewReads.forWorktree(session.worktreeId).pipe(
-        Effect.tap(() => Effect.sync(() => previewReadFailures.delete(session.id))),
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            const failures = (previewReadFailures.get(session.id) ?? 0) + 1;
-            previewReadFailures.set(session.id, failures);
-            yield* Effect.logWarning("slack reporter: previews not read").pipe(
-              Effect.annotateLogs({ sessionId: session.id, cause: error.cause, failures }),
-            );
-            yield* lookAgainIn(
-              session.id,
-              Math.min(PREVIEW_READ_RETRY_MS * 2 ** (failures - 1), PREVIEW_READ_RETRY_MAX_MS),
-              false,
-            );
-            return receipt.previews;
-          }),
-        ),
-      );
-
-    const sendEdit = (
-      token: string,
-      thread: SlackThreadSession,
-      statusTs: string,
-      message: SlackMessage,
-    ): Effect.Effect<EditFailure | null> =>
-      slack.update(token, { channel: thread.channelId, ts: statusTs, ...message }).pipe(
-        Effect.as(null),
-        Effect.catch((error) =>
-          Effect.logWarning("slack reporter: chat.update failed").pipe(
-            Effect.annotateLogs({
-              method: error.method,
-              code: error.code,
-              sessionId: thread.sessionId,
-            }),
-            Effect.as(updateRefusalOf(error)),
-          ),
-        ),
-        Effect.timeoutOrElse({
-          duration: STATUS_EDIT_DEADLINE_MS,
-          orElse: () =>
-            Effect.logWarning("slack reporter: chat.update not answered in time").pipe(
-              Effect.annotateLogs({ sessionId: thread.sessionId }),
-              Effect.as<EditFailure>({ _tag: "Unanswered" }),
-            ),
-        }),
-      );
-
-    const moveReaction = Effect.fnUntraced(function* (
-      token: string,
-      thread: SlackThreadSession,
-      state: SlackSessionState,
-    ) {
-      const was = reactionFor(thread.reportedState ?? "starting");
-      const is = reactionFor(state);
-      if (was === is) return;
-      if (!(yield* threads.ownsRequestReaction(thread.sessionId))) return;
-      const at = { channel: thread.channelId, timestamp: thread.requestTs };
-      if (is !== null) {
-        yield* quietly("reactions.add", slack.reactionsAdd(token, { ...at, name: is }));
-      }
-      if (was !== null) {
-        yield* quietly("reactions.remove", slack.reactionsRemove(token, { ...at, name: was }));
-      }
-    });
-
-    const claim = (
-      thread: SlackThreadSession,
-      state: SlackSessionState,
-      receipt: SlackStatusReceipt,
-    ) =>
-      threads.claimStatus(
-        thread.sessionId,
-        { state: thread.reportedState, status: thread.reportedStatus },
-        { state, status: storedReceipt(receipt) },
-      );
-
-    const editWait = (
-      receipt: SlackStatusReceipt,
-      from: SlackSessionState | null,
-      to: SlackSessionState,
-      base: SlackStatusKey,
-    ) => {
-      const at = now();
-      const { editedAt, holdUntil, shown } = receipt;
-      const running = from !== null && !isSettledState(from) && !isSettledState(to);
-      const previewsOnly = from === to && shown._tag === "Rendered" && shown.base === base;
-      return Math.max(
-        holdUntil === null ? 0 : holdUntil - at,
-        editedAt !== null && running ? editedAt + STATUS_EDIT_EVERY_MS - at : 0,
-        editedAt !== null && previewsOnly ? editedAt + STATUS_PREVIEW_EVERY_MS - at : 0,
-      );
+    const ctx: SlackPostsContext = {
+      threads,
+      slack,
+      reads,
+      resourceStatus,
+      previewReads,
+      changes,
+      proofDeliveries,
+      conversationItems,
+      executor,
+      passes,
+      tours,
+      comments,
+      now,
+      fresh,
+      previewReadFailures,
+      queued,
+      lookAgainIn,
     };
-
-    /**
-     * Edit the status message and move the reaction, once across workers. Only the session the
-     * request last started takes its reaction: a switch reuses the request.
-     */
-    const moveStatus = Effect.fnUntraced(function* (
-      token: string,
-      look: Look,
-      receipt: SlackStatusReceipt,
-      recount: boolean,
-      message: SlackMessage,
-      rendering: Omit<StatusRendering, "key">,
-    ) {
-      const { thread, session, state } = look;
-      if (thread.statusTs === null) return;
-      const key = statusKey(message);
-      if (showsRendering(receipt.shown, key, message.text)) {
-        if (state === thread.reportedState) return;
-        if (yield* claim(thread, state, receipt)) yield* moveReaction(token, thread, state);
-        return;
-      }
-      const wait = editWait(receipt, thread.reportedState, state, rendering.base);
-      if (wait > 0) return yield* lookAgainIn(session.id, wait, recount);
-      const claimed: SlackStatusReceipt = {
-        ...editedReceipt({ ...rendering, key }, now()),
-        ...(receipt.reply === undefined ? {} : { reply: receipt.reply }),
-      };
-      if (!(yield* claim(thread, state, claimed))) return;
-      const failure = yield* sendEdit(token, thread, thread.statusTs, message);
-      if (failure !== null) {
-        const after = receiptAfter(receipt, failure, now());
-        yield* threads.claimStatus(
-          session.id,
-          { state, status: storedReceipt(claimed) },
-          { state, status: storedReceipt(after) },
-        );
-        if (after.holdUntil !== null) {
-          yield* lookAgainIn(session.id, after.holdUntil - now(), recount);
-        }
-      }
-      yield* moveReaction(token, thread, state);
-    });
-
-    /**
-     * Keep the status message and the reaction on the observed state. A null `projectName` is a
-     * channel thread whose project is private now: the message says so and names nothing. Nothing
-     * moves the state back to `starting` (`statusMayMove`): a launch that failed keeps `failed`,
-     * and the rest of the message still follows what changes.
-     */
-    const reportStatus = Effect.fnUntraced(function* (
-      install: SealedSlackInstall,
-      token: string,
-      observed: Look,
-      recount: boolean,
-      projectName: string | null,
-      previews: WorktreePreviews,
-    ) {
-      const { thread } = observed;
-      if (thread.statusTs === null) return;
-      const receipt = receiptOf(thread.reportedStatus);
-      const look: Look = {
-        ...observed,
-        state:
-          thread.reportedState === null || statusMayMove(thread.reportedState, observed.state)
-            ? observed.state
-            : thread.reportedState,
-      };
-      const { session, state } = look;
-      if (receipt.shown._tag === "Gone") {
-        if (state !== thread.reportedState && (yield* claim(thread, state, receipt))) {
-          yield* moveReaction(token, thread, state);
-        }
-        return;
-      }
-      if (projectName === null) {
-        const message = privateProjectStatusMessage();
-        return yield* moveStatus(token, look, receipt, recount, message, {
-          base: statusKey(message),
-          previews: NO_PREVIEWS,
-          counts: receipt.counts,
-        });
-      }
-      const change = isSettledState(state) ? look.change : null;
-      const counts =
-        change !== null && countsMayHaveMoved(recount, receipt, thread.reportedState)
-          ? ((yield* countsOf(session, change)) ?? receipt.counts)
-          : receipt.counts;
-      const status = {
-        project: projectName,
-        source: thread.projectSource,
-        harness: session.harness,
-        branch: session.branch,
-        state,
-        recorded: session.sealantRunId !== null,
-        agent: look.agent,
-        change: change === null ? null : counts,
-        url: sessionUrl(install.webOrigin, session.id),
-        // Offered until the first turn completes, which also moves the line, so the button
-        // leaves with the edit that says so. The runner checks again on a click.
-        switchSession: switchOffered(state, look.turns) ? session.id : null,
-        landing: landingStatusLines({ landings: look.landings, latestTurn: null }),
-        summary: session.summary,
-        capture: captureStatusLine(session),
-        resourceStatusLines: (yield* resourceStatus.forWorktree(
-          session.projectId,
-          session.worktreeId,
-        )).map((each) => each.statusLine),
-      };
-      yield* moveStatus(
-        token,
-        look,
-        receipt,
-        recount,
-        statusMessage({ ...status, previews: NO_PREVIEWS }),
-        {
-          base: statusKey(statusMessage({ ...status, previews: NO_PREVIEWS })),
-          previews,
-          counts,
-        },
-      );
-    });
-
-    /** Post a reply once, whichever worker gets there first. */
-    const postOnce = (
-      token: string,
-      thread: SlackThreadSession,
-      key: string,
-      messages: Effect.Effect<ReadonlyArray<SlackMessage>>,
-      previews: WorktreePreviews = NO_PREVIEWS,
-    ) =>
-      Effect.gen(function* () {
-        if (!(yield* threads.claimPost(thread.sessionId, key))) return;
-        for (const message of yield* messages) {
-          const carriesOffer = message.blocks.some(
-            (block) =>
-              block.type === "actions" &&
-              block.elements.some((element) => element.action_id === SLACK_ACTIONS.landChange),
-          );
-          const rendered = carriesOffer ? replyWithPreviews(message, previews) : message;
-          const posted = yield* quietly(
-            "chat.postMessage",
-            slack.postMessage(token, {
-              channel: thread.channelId,
-              threadTs: thread.threadTs,
-              text: rendered.text,
-              blocks: rendered.blocks,
-            }),
-          );
-          if (carriesOffer && posted !== null) {
-            const current = yield* threads.forSession(thread.sessionId);
-            if (current !== null && current.reportedState !== null) {
-              const receipt = receiptOf(current.reportedStatus);
-              const renderingKey = statusKey(rendered);
-              const reply = Schema.decodeUnknownSync(SlackReplyReceipt)({
-                ts: posted.ts,
-                base: message,
-                edit: editedReceipt(
-                  { key: renderingKey, base: statusKey(message), previews, counts: null },
-                  now(),
-                ),
-              });
-              yield* claim(current, current.reportedState, { ...receipt, reply });
-            }
-          }
-        }
-      });
-
-    /** Each file's diff against the base, for a thread that shows diffs. */
-    const diffsOf = (session: Session, change: Change, url: string) =>
-      Effect.gen(function* () {
-        const files = yield* reads.changedFiles(
-          session.projectId,
-          session.worktreeId,
-          change.baseSha,
-        );
-        if (files.value.length === 0) return [];
-        const diff = yield* reads.diffWorktree(
-          session.projectId,
-          session.worktreeId,
-          change.baseSha,
-        );
-        const byPath = splitDiff(diff.value);
-        return diffMessages(
-          files.value.map((file) => ({ ...file, diff: byPath.get(file.path) ?? null })),
-          url,
-        );
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("slack reporter: the diff could not be read").pipe(
-            Effect.annotateLogs({ sessionId: session.id, cause: error._tag }),
-            Effect.as([]),
-          ),
-        ),
-      );
-
-    /**
-     * The end-of-session reply: the tour's summary where agent messages are shown, then what the
-     * review pass drafted. A summary is posted once per composed tour (its id and when its pass
-     * finished), so a reply for a pass that finished after it does not repeat it.
-     */
-    const reviewReply = (
-      thread: SlackThreadSession,
-      change: Change,
-      review: ReviewMoment,
-      showSummary: boolean,
-      webOrigin: string,
-      offer: LandOffer | null,
-      previews: WorktreePreviews,
-    ) =>
-      Effect.gen(function* () {
-        const tour =
-          showSummary && review.tourAt !== null ? yield* tours.byChange(change.id) : null;
-        const summary =
-          tour !== null &&
-          review.tourAt !== null &&
-          tour.createdAt >= thread.createdAt &&
-          (yield* threads.claimPost(
-            thread.sessionId,
-            `summary:${tour.id}:${review.tourAt.getTime()}`,
-          ))
-            ? { summary: tour.summary, approach: tour.approach }
-            : null;
-        const drafts = review.drafted
-          ? yield* comments.listForChange(change.id).pipe(
-              Effect.map((list) => {
-                const drafted = list.filter(
-                  (comment) => comment.authorKind === "mend" && comment.state === "draft",
-                );
-                return {
-                  drafts: drafted.length,
-                  suggestions: drafted.filter((comment) => comment.kind === "suggestion").length,
-                };
-              }),
-            )
-          : null;
-        // The offer rides this reply when it is due now; claimed like a reply of its own.
-        const offered =
-          offer !== null && (yield* threads.claimPost(thread.sessionId, offerKey(offer)))
-            ? { offer, ownerSlackUserId: thread.slackUserId }
-            : null;
-        const message = reviewMessage({
-          summary,
-          drafts,
-          url: changeUrl(webOrigin, change.id),
-          offer: offered,
-          previews: offered === null ? previews : NO_PREVIEWS,
-        });
-        return message === null ? [] : [message];
-      });
-
-    /** The replies this look has that the last one did not: what is news. */
-    const reportReplies = Effect.fnUntraced(function* (
-      install: SealedSlackInstall,
-      token: string,
-      look: Look,
-      before: Seen,
-      previews: WorktreePreviews,
-    ) {
-      const { thread, session } = look;
-      const shown = disclosureFor(install.settings, thread.external);
-      const url = sessionUrl(install.webOrigin, session.id);
-
-      // The agent's first message, when it is a plan: its text, or its todo list as a checklist.
-      const opening = look.opening;
-      if (
-        !before.opening &&
-        opening !== undefined &&
-        opening !== null &&
-        opening.kind === "plan" &&
-        shown.agentMessages &&
-        fresh(opening.updatedAt)
-      ) {
-        const plan = planText(opening);
-        if (plan !== null) {
-          yield* postOnce(token, thread, "plan", Effect.succeed([agentMessage(plan, url)]));
-        }
-      }
-
-      // Each turn that ended since the last look: its closing message.
-      for (const turn of look.turns) {
-        if (turn.status !== "completed" || before.endedTurns.has(turn.id)) continue;
-        if (!fresh(turn.endedAt)) continue;
-        if (shown.agentMessages) {
-          const closing = closingOf(yield* conversationItems.turnMessages(turn.id));
-          if (closing !== null && closing.text !== null) {
-            yield* postOnce(
-              token,
-              thread,
-              `turn:${turn.id}`,
-              Effect.succeed([agentMessage(closing.text, url)]),
-            );
-          }
-        }
-      }
-
-      // The diff, once: the first time the session settles with a change, not on every turn.
-      if (shown.diffs && look.change !== null && isSettledState(look.state) && !before.settled) {
-        const diffs = yield* diffsOf(session, look.change, url);
-        if (diffs.length > 0) yield* postOnce(token, thread, "diff", Effect.succeed(diffs));
-      }
-
-      // Questions and approvals opened since the last look.
-      for (const request of look.pending) {
-        if (before.requests.has(request.id) || !fresh(request.createdAt)) continue;
-        const message =
-          request.kind === "user-input"
-            ? questionMessage({
-                ownerSlackUserId: thread.slackUserId,
-                questions: request.questions ?? [],
-                showText: shown.agentMessages,
-                url,
-              })
-            : approvalMessage({
-                kind: request.kind,
-                title: request.title,
-                showText: shown.agentMessages,
-                url,
-              });
-        yield* postOnce(token, thread, `request:${request.id}`, Effect.succeed([message]));
-      }
-
-      for (const call of look.executorPending) {
-        if (before.requests.has(call.id) || !fresh(call.createdAt)) continue;
-        yield* postOnce(
-          token,
-          thread,
-          `executor:${call.id}`,
-          Effect.succeed([
-            approvalMessage({
-              kind: "tool-permission",
-              title: `${call.service} · ${call.tool} · as ${call.asMember ? "Mend's member" : "the linked person"}`,
-              showText: shown.agentMessages,
-              url,
-            }),
-          ]),
-        );
-      }
-
-      // The worker's durable release follows the closing reply, including turns without captures.
-      if (shown.agentMessages && !thread.external) {
-        for (const turn of look.turns) {
-          if (turn.status === "queued" || turn.status === "running" || !fresh(turn.endedAt))
-            continue;
-          if (turn.status === "completed" && look.change !== null && turn.landing === null) {
-            yield* lookAgainIn(session.id, 1_000, true);
-            continue;
-          }
-          const offer =
-            look.change === null
-              ? null
-              : landOfferOf({ sessionId: session.id, turn, landings: look.landings });
-          const preview =
-            previews._tag === "Shown"
-              ? previews.previews.find(
-                  (notice) =>
-                    notice.openable && !notice.facts.some((fact) => fact._tag === "Stopped"),
-                )
-              : undefined;
-          yield* proofDeliveries.readyTurn(session.id, turn.id, {
-            projectId: session.projectId,
-            changeId: look.change?.id ?? null,
-            url,
-            previewUrl:
-              previews._tag === "Shown" && preview !== undefined
-                ? previewUrl(previews.appUrl, preview.id)
-                : null,
-            push: offer === null ? null : { sessionId: session.id, updates: offer.updates },
-          });
-        }
-      }
-
-      // Completed review passes remain their own event; turn controls never ride that reply.
-      const review = look.review;
-      const change = look.change;
-      if (
-        review !== null &&
-        change !== null &&
-        review.key !== before.review &&
-        fresh(review.finishedAt)
-      ) {
-        yield* postOnce(
-          token,
-          thread,
-          review.key,
-          reviewReply(
-            thread,
-            change,
-            review,
-            shown.agentMessages,
-            install.webOrigin,
-            null,
-            NO_PREVIEWS,
-          ),
-          previews,
-        );
-      }
-    });
-
-    /** The latest landing reply shares the status writer's queue and compare-and-set receipt. */
-    const reportReplyPreview = Effect.fnUntraced(function* (
-      token: string,
-      observedThread: SlackThreadSession,
-      previews: WorktreePreviews,
-    ) {
-      if (receiptOf(observedThread.reportedStatus).reply === undefined) return;
-      const sessionId = observedThread.sessionId;
-      const thread = yield* threads.forSession(sessionId);
-      if (thread === null || thread.reportedState === null) return;
-      const receipt = receiptOf(thread.reportedStatus);
-      const reply = receipt.reply;
-      if (reply === undefined || reply.edit.shown._tag === "Gone") return;
-      const message = replyWithPreviews(reply.base, previews);
-      const key = statusKey(message);
-      if (showsRendering(reply.edit.shown, key, message.text)) return;
-      const wait = Math.max(
-        (reply.edit.holdUntil ?? 0) - now(),
-        (reply.edit.editedAt ?? 0) + STATUS_PREVIEW_EVERY_MS - now(),
-      );
-      if (wait > 0) return yield* lookAgainIn(sessionId, wait, false);
-      const edit = editedReceipt(
-        { key, base: statusKey(reply.base), previews, counts: null },
-        now(),
-      );
-      const claimed = { ...receipt, reply: { ...reply, edit } };
-      if (!(yield* claim(thread, thread.reportedState, claimed))) return;
-      const failure = yield* sendEdit(token, thread, reply.ts, message);
-      if (failure === null) return;
-      const after = receiptAfter(reply.edit, failure, now());
-      yield* threads.claimStatus(
-        sessionId,
-        { state: thread.reportedState, status: storedReceipt(claimed) },
-        {
-          state: thread.reportedState,
-          status: storedReceipt({ ...receipt, reply: { ...reply, edit: after } }),
-        },
-      );
-      if (after.holdUntil !== null) yield* lookAgainIn(sessionId, after.holdUntil - now(), false);
-    });
+    const status = makeSlackStatusPosts(ctx);
+    const { previewsOf, reportStatus } = status;
+    const { reportReplies, reportReplyPreview } = makeSlackReplyPosts(ctx, status);
 
     /** Look at a session again and bring its thread up to date. */
     const look = Effect.fn("SlackReporter.look")(function* (
