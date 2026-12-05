@@ -20,19 +20,19 @@ const exceptions = new Map([
     "The retention trigger reads every project state to refuse content writes after removal.",
   ],
   [
-    "packages/db/src/repos/capture-store.ts:claim:e6e99d48",
+    "packages/db/src/repos/capture-store/capture-chains.ts:claim:e6e99d48",
     "Lease admission explicitly checks permanent removal marks.",
   ],
   [
-    "packages/db/src/repos/capture-store.ts:publishObservedSummary:e03803ea",
+    "packages/db/src/repos/capture-store/capture-summaries.ts:publishObservedSummary:e03803ea",
     "A removed project is read to refuse it a published summary.",
   ],
   [
-    "packages/db/src/repos/capture-store.ts:uploadAdmitted:f316d0a6",
+    "packages/db/src/repos/capture-store/capture-upload-authority.ts:uploadAdmitted:f316d0a6",
     "A removed project is read to refuse it new upload URLs.",
   ],
   [
-    "packages/db/src/repos/capture-store.ts:condemnForPurge:3935d85e",
+    "packages/db/src/repos/capture-store/capture-retention.ts:condemnForPurge:3935d85e",
     "Only a removed project's purge mark authorizes the condemnation.",
   ],
   [
@@ -52,23 +52,23 @@ const exceptions = new Map([
     "Removal ends the member's shared control on the organization's sessions in every project state.",
   ],
   [
-    "packages/db/src/repos/projects.ts:removedById:b685272a",
+    "packages/db/src/repos/projects/projects.ts:removedById:b685272a",
     "Removed metadata is an explicit recovery read.",
   ],
   [
-    "packages/db/src/repos/projects.ts:removedForOrganization:2fb7923f",
+    "packages/db/src/repos/projects/projects.ts:removedForOrganization:2fb7923f",
     "Removed metadata is an explicit recovery read.",
   ],
   [
-    "packages/db/src/repos/projects.ts:storeClaimed:a538c2ed",
+    "packages/db/src/repos/projects/projects.ts:storeClaimed:a538c2ed",
     "Every state reserves its store directory.",
   ],
   [
-    "packages/db/src/repos/projects.ts:confirm:6e3f79ca",
+    "packages/db/src/repos/projects/projects.ts:confirm:6e3f79ca",
     "An uncertain commit must not delete a registered store in any state.",
   ],
   [
-    "packages/db/src/repos/projects.ts:setCreatedBy:b4ed897b",
+    "packages/db/src/repos/projects/projects.ts:setCreatedBy:b4ed897b",
     "An owner takes over a departed member's project in every state, removed ones included.",
   ],
   [
