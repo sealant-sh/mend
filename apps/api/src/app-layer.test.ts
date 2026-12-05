@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { PgClient } from "@effect/sql-pg";
 import { postgresTestConfig } from "@mend/db/testing";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
-import { Cause, Effect, Exit, Layer, Redacted, Scope } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { freePort } from "../test/support/free-port.ts";
@@ -42,34 +42,44 @@ const scratchInstance = Effect.acquireRelease(
       MEND_HOME: home,
       MEND_STORE_ROOT: path.join(home, "store"),
       MEND_RUN_DIR: path.join(home, "run"),
-      MEND_MODE: "all",
       PORT: "0",
       BETTER_AUTH_SECRET: "the-root-build-test-secret-0123456789abcdef",
       // The capture store's executors reach Mend over the network channel.
       MEND_SESSION_ENDPOINT_LISTEN: `127.0.0.1:${channel}`,
       MEND_SESSION_ENDPOINT_URL: `http://127.0.0.1:${channel}`,
     };
-    const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, env);
-    return { name, home, previous };
+    return { name, home, env };
   }),
-  ({ name, home, previous }) =>
+  ({ name, home }) =>
     Effect.gen(function* () {
-      for (const [key, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
       fs.rmSync(home, { recursive: true, force: true });
       yield* admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).pipe(Effect.orDie);
     }),
 );
 
+/** This process's environment with `overrides` on top, as the root's `ConfigProvider` reads it. */
+const environmentWith = (overrides: Record<string, string>) =>
+  ConfigProvider.layer(
+    ConfigProvider.fromEnv({
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          ),
+        ),
+        ...overrides,
+      },
+    }),
+  );
+
 /** Build `MainLayer` as MEND_MODE=`mode` launches it, then close it: why it did not, or null. */
-const buildAndClose = (mode: MendMode) =>
+const buildAndClose = (mode: MendMode, env: Record<string, string>) =>
   Effect.gen(function* () {
-    process.env["MEND_MODE"] = mode;
     const scope = yield* Scope.make();
-    const built = yield* Layer.buildWithScope(MainLayer, scope).pipe(Effect.exit);
+    const built = yield* Layer.buildWithScope(
+      MainLayer.pipe(Layer.provide(environmentWith({ ...env, MEND_MODE: mode }))),
+      scope,
+    ).pipe(Effect.exit);
     const closed = yield* Scope.close(scope, Exit.void).pipe(
       Effect.timeout("30 seconds"),
       Effect.exit,
@@ -84,10 +94,10 @@ describe.skipIf(postgres.skip)("the composition root", () => {
     "builds and closes in every mode",
     () =>
       Effect.gen(function* () {
-        yield* scratchInstance;
+        const { env } = yield* scratchInstance;
         for (const mode of ["all", "api", "worker"] as const) {
           // The cause, when one does not build, says which layer refused and why.
-          expect(yield* buildAndClose(mode)).toBeNull();
+          expect(yield* buildAndClose(mode, env)).toBeNull();
         }
       }),
     120_000,

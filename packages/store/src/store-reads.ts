@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Clock, Effect, Fiber, Layer, type Scope } from "effect";
 import * as Context from "effect/Context";
 
+import { closeFdQuietly, fstatFd, readFd } from "./fs-async.ts";
 import { git, gitCapped, gitCappedBytes, GitError, gitHead } from "./git.ts";
 import { RawReadError, type OpenRawFile } from "./raw-file.ts";
 import {
@@ -220,7 +221,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
         const env = { GIT_INDEX_FILE: tmpIndex };
         yield* git(["add", "-A"], worktreePath, env);
         return yield* git(["write-tree"], worktreePath, env);
-      }).pipe(Effect.ensuring(Effect.sync(() => fs.rmSync(tmpIndex, { force: true }))));
+      }).pipe(Effect.ensuring(Effect.promise(() => fs.promises.rm(tmpIndex, { force: true }))));
       const expectedTree = yield* git(["rev-parse", `${commit}^{tree}`], worktreePath);
       return currentTree === expectedTree;
     });
@@ -471,18 +472,18 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
       maxBytes: number,
     ) {
       if (!isWorktreeRelativePath(relative)) return null;
-      return yield* Effect.try({
-        try: (): FileRead | null => {
-          const root = fs.realpathSync(worktreePath);
-          const file = openContained(root, relative);
+      return yield* Effect.tryPromise({
+        try: async (): Promise<FileRead | null> => {
+          const root = await fs.promises.realpath(worktreePath);
+          const file = await openContained(root, relative);
           if (file === null) return null;
           const handle = file.fd;
           try {
             // The descriptor, not the path: what was opened is what is checked and read.
-            const stat = fs.fstatSync(handle);
-            if (!stat.isFile() || !descriptorInside(file, root)) return null;
+            const stat = await fstatFd(handle);
+            if (!stat.isFile() || !(await descriptorInside(file, root))) return null;
             const buffer = Buffer.alloc(Math.min(maxBytes, stat.size));
-            const read = fs.readSync(handle, buffer, 0, buffer.byteLength, 0);
+            const read = await readFd(handle, buffer, 0, buffer.byteLength, 0);
             const bytes = new Uint8Array(buffer.subarray(0, read));
             return {
               bytes,
@@ -491,7 +492,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
               binary: binaryOf(bytes),
             };
           } finally {
-            fs.closeSync(handle);
+            await closeFdQuietly(handle);
           }
         },
         catch: (error) =>

@@ -203,30 +203,32 @@ const makeUserBridge = (socketPath: string, clock: Clock.Clock) => {
    * 2026-08-30). `unlink` needs no stat, so it succeeds there; any residue is left for
    * `listen` to report loudly rather than being guessed at here.
    */
-  const removeSocketFile = (): void => {
-    try {
-      fs.unlinkSync(socketPath);
-    } catch {
+  const removeSocketFile = (): Promise<void> =>
+    fs.promises.unlink(socketPath).catch(() => {
       // ENOENT (nothing there) or an unlink the filesystem refuses — bind decides next.
-    }
-  };
+    });
+  /**
+   * The socket file's removals, one after another: a detach's removal still under way must
+   * never land after the next attach has bound its socket at the same path.
+   */
+  let socketFile: Promise<void> = Promise.resolve();
 
-  const teardown = (): void => {
+  const teardown = (): Promise<void> => {
     client = null;
     since = null;
     for (const request of queue) failRequest(request);
     queue = [];
     server?.close();
     server = null;
-    removeSocketFile();
+    socketFile = socketFile.then(removeSocketFile);
+    return socketFile;
   };
 
   const attach = async (incoming: AgentBridgeClient): Promise<AgentBridgeHandle> => {
     // One signer per account; the newest share wins (a laptop reconnecting after a network
     // change must not be locked out by its own ghost).
-    teardown();
-    fs.mkdirSync(bridgeDir, { recursive: true, mode: 0o700 });
-    removeSocketFile();
+    await teardown();
+    await fs.promises.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
     const bridgeServer = net.createServer(handleConnection);
     await new Promise<void>((resolve, reject) => {
       bridgeServer.once("error", reject);
@@ -235,7 +237,7 @@ const makeUserBridge = (socketPath: string, clock: Clock.Clock) => {
         resolve();
       });
     });
-    fs.chmodSync(socketPath, 0o600);
+    await fs.promises.chmod(socketPath, 0o600);
     server = bridgeServer;
     client = incoming;
     since = new Date(clock.currentTimeMillisUnsafe());
@@ -259,7 +261,7 @@ const makeUserBridge = (socketPath: string, clock: Clock.Clock) => {
       detach: () => {
         // Only the attached client may tear the bridge down — a replaced ghost's late close
         // must not kill its successor.
-        if (client === incoming) teardown();
+        if (client === incoming) void teardown();
       },
     };
   };
@@ -290,7 +292,9 @@ export const AgentBridgeLive: Layer.Layer<AgentBridge, never, MendKeysConfig> = 
     const clock = yield* Clock.Clock;
     const bridgesRoot = path.join(config.root, "_bridge");
     // The one shared socket from before per-account bridges; nothing serves it any more.
-    yield* Effect.sync(() => fs.rmSync(path.join(bridgesRoot, "agent.sock"), { force: true }));
+    yield* Effect.promise(() =>
+      fs.promises.rm(path.join(bridgesRoot, "agent.sock"), { force: true }),
+    );
     const bridges = new Map<string, ReturnType<typeof makeUserBridge>>();
 
     const socketPath = (userId: string): string => path.join(bridgesRoot, bridgeSocketName(userId));

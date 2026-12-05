@@ -1,4 +1,4 @@
-import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import * as http from "node:http";
 import type * as net from "node:net";
 import * as path from "node:path";
@@ -11,7 +11,7 @@ import type {
   SessionRepository,
 } from "@mend/domain/workbench";
 import { DeploymentConfig, StoreConfig } from "@mend/store";
-import { Effect, Layer } from "effect";
+import { Config, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import type { SessionCaptureApi } from "./capture-channel.ts";
@@ -258,8 +258,12 @@ export class SessionSocketHost extends Context.Service<
  * from the configured store root — not from the home directory — so `MEND_STORE_ROOT`
  * (and the Kubernetes claim mount) moves the run dirs with the store.
  */
-export const sessionRunRoot = (storeRoot: string): string =>
-  process.env["MEND_RUN_DIR"] ?? path.join(storeRoot, "_run", "sessions");
+export const sessionRunRoot = (storeRoot: string): Effect.Effect<string, Config.ConfigError> =>
+  Effect.gen(function* () {
+    return yield* Config.String("MEND_RUN_DIR").pipe(
+      Config.withDefault(path.join(storeRoot, "_run", "sessions")),
+    );
+  });
 
 /** In-container path of the mount — the helper hardcodes it. */
 export const SESSION_SOCKET_MOUNT_PATH = "/run/mend";
@@ -1038,12 +1042,14 @@ interface ActiveSocket {
 }
 
 /** Stage the helper, the shim and the browser wrapper into `<dir>/bin` (idempotent, in place). */
-const stageScripts = (dir: string): void => {
-  fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "bin", "mend"), HELPER_SCRIPT, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, "bin", "mend-git-ssh"), GIT_SSH_SHIM_SCRIPT, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, "bin", "chromium"), CHROMIUM_WRAPPER_SCRIPT, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, "bin", "mend-pi-mcp.mjs"), PI_MCP_EXTENSION, { mode: 0o644 });
+const stageScripts = async (dir: string): Promise<void> => {
+  await fsp.mkdir(path.join(dir, "bin"), { recursive: true });
+  await Promise.all([
+    fsp.writeFile(path.join(dir, "bin", "mend"), HELPER_SCRIPT, { mode: 0o755 }),
+    fsp.writeFile(path.join(dir, "bin", "mend-git-ssh"), GIT_SSH_SHIM_SCRIPT, { mode: 0o755 }),
+    fsp.writeFile(path.join(dir, "bin", "chromium"), CHROMIUM_WRAPPER_SCRIPT, { mode: 0o755 }),
+    fsp.writeFile(path.join(dir, "bin", "mend-pi-mcp.mjs"), PI_MCP_EXTENSION, { mode: 0o644 }),
+  ]);
 };
 
 const encoded = (script: string) => gzipSync(Buffer.from(script)).toString("base64");
@@ -1100,7 +1106,7 @@ export const workspaceScriptStaging = (
 
 export const SessionSocketHostLive: Layer.Layer<
   SessionSocketHost,
-  never,
+  Config.ConfigError,
   StoreConfig | DeploymentConfig | SessionChannelRegistry
 > = Layer.effect(
   SessionSocketHost,
@@ -1109,17 +1115,17 @@ export const SessionSocketHostLive: Layer.Layer<
     const deployment = yield* DeploymentConfig;
     const registry = yield* SessionChannelRegistry;
     const runtime = yield* makeChannelRuntime;
-    const runRoot = sessionRunRoot(storeConfig.root);
+    const runRoot = yield* sessionRunRoot(storeConfig.root);
     const active = new Map<SessionId, ActiveSocket>();
 
-    const stopSync = (sessionId: SessionId): void => {
+    const closeSocket = (sessionId: SessionId): Promise<void> => {
       const entry = active.get(sessionId);
       if (entry !== undefined) {
         active.delete(sessionId);
         entry.server.close();
       }
       registry.unregister(sessionId);
-      fs.rmSync(path.join(runRoot, sessionId), { recursive: true, force: true });
+      return fsp.rm(path.join(runRoot, sessionId), { recursive: true, force: true });
     };
 
     // Shutdown: close every socket or the process cannot exit gracefully.
@@ -1151,8 +1157,8 @@ export const SessionSocketHostLive: Layer.Layer<
       // listener the workspace ends up using.
       registry.register(sessionId, api);
       yield* Effect.promise(async () => {
-        stageScripts(dir);
-        fs.rmSync(socketPath, { force: true });
+        await stageScripts(dir);
+        await fsp.rm(socketPath, { force: true });
         if (deployment.mode === "kubernetes") {
           // No socket on a shared RWX claim: the helper finds none and uses the endpoint.
           return;
@@ -1183,14 +1189,14 @@ export const SessionSocketHostLive: Layer.Layer<
           });
         });
         // The workspace user must reach the socket through the bind mount.
-        fs.chmodSync(socketPath, 0o766);
+        await fsp.chmod(socketPath, 0o766);
         active.set(sessionId, { server });
       });
       return dir;
     });
 
     const stop = Effect.fnUntraced(function* (sessionId: SessionId) {
-      yield* Effect.sync(() => stopSync(sessionId));
+      yield* Effect.promise(() => closeSocket(sessionId));
       const mcp = registry.mcp();
       if (mcp !== undefined) yield* mcp.endSession(sessionId);
     });

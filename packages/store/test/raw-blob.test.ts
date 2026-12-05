@@ -9,6 +9,7 @@ import { Duration, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import {
+  ChildEnvironment,
   DEFAULT_RAW_CACHE_LIMITS,
   parseImmutableTree,
   RawBlobCache,
@@ -24,7 +25,8 @@ import { rawCacheOwner } from "../src/raw-blob-cache.ts";
 let root: string;
 let repository: string;
 let trace: string;
-let realPath: string;
+/** The environment the cache's git runs start from: a tracing git first on PATH. */
+let childEnv: Record<string, string> = {};
 const git = (...args: string[]) =>
   execFileSync("git", args, {
     cwd: repository,
@@ -63,7 +65,6 @@ beforeEach(() => {
   git("add", ".");
   // A git first on PATH that traces every run and never finishes unpacking a blob named in
   // MEND_TEST_SLOW_BLOBS: how a test holds an unpack open.
-  realPath = process.env["PATH"] ?? "";
   trace = join(root, "git-trace");
   const shim = join(root, "bin");
   fs.mkdirSync(shim);
@@ -82,17 +83,22 @@ beforeEach(() => {
     { mode: 0o755 },
   );
   fs.writeFileSync(trace, "");
-  process.env["PATH"] = `${shim}${delimiter}${realPath}`;
+  childEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    ),
+    PATH: `${shim}${delimiter}${process.env["PATH"] ?? ""}`,
+  };
 });
 afterEach(() => {
-  process.env["PATH"] = realPath;
-  delete process.env["MEND_TEST_SLOW_BLOBS"];
   fs.rmSync(root, { recursive: true, force: true });
 });
 const commands = () => fs.readFileSync(trace, "utf8").split("\n").filter(Boolean);
 const unpacks = () => commands().filter((line) => line.startsWith("cat-file blob")).length;
 const slow = (...names: string[]) => {
-  process.env["MEND_TEST_SLOW_BLOBS"] = names.map((name) => git("hash-object", name)).join(" ");
+  childEnv["MEND_TEST_SLOW_BLOBS"] = names.map((name) => git("hash-object", name)).join(" ");
 };
 type Limits = typeof DEFAULT_RAW_CACHE_LIMITS;
 const cacheLayer = (limits: Partial<Limits> = {}) =>
@@ -101,7 +107,12 @@ const cacheLayer = (limits: Partial<Limits> = {}) =>
     Layer.provide(Layer.succeed(RawCacheLimits, { ...DEFAULT_RAW_CACHE_LIMITS, ...limits })),
   );
 const run = <A, E>(body: Effect.Effect<A, E, RawBlobCache>, limits: Partial<Limits> = {}) =>
-  Effect.runPromise(body.pipe(Effect.provide(cacheLayer(limits))));
+  Effect.runPromise(
+    body.pipe(
+      Effect.provide(cacheLayer(limits)),
+      Effect.provideService(ChildEnvironment, childEnv),
+    ),
+  );
 const rawRoot = () => join(root, "_cache/raw");
 /** Every file under the raw cache, whichever process's directory holds it. */
 const cachedFiles = (): ReadonlyArray<string> =>
@@ -372,7 +383,12 @@ it("closes promptly while one preparation unpacks and another waits for its slot
     ),
   );
   for (const name of ["big1.bin", "big2.bin"])
-    Effect.runFork(read(tree, name).pipe(Effect.provide(context)));
+    Effect.runFork(
+      read(tree, name).pipe(
+        Effect.provide(context),
+        Effect.provideService(ChildEnvironment, childEnv),
+      ),
+    );
   await new Promise((resolve) => setTimeout(resolve, 300));
   await Effect.runPromise(promptly(Scope.close(scope, Exit.void)));
   expect(fs.readdirSync(rawRoot())).toEqual([]);
@@ -427,7 +443,7 @@ const instance = (boot: string, host: string) =>
   `${boot}-${host}-${randomBytes(6).toString("hex")}`;
 
 it("removes at start what a crashed process left on this kernel, and keeps a live one's", async () => {
-  const owner = rawCacheOwner();
+  const owner = await rawCacheOwner();
   const crashed = leftBehind(instance(owner.boot, owner.host), "dead");
   const earlierBoot = leftBehind(instance("1".repeat(8), owner.host), "none");
   const otherHost = leftBehind(instance("1".repeat(8), "f".repeat(8)), "none");

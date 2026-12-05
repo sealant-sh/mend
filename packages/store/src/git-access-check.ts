@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from "node:util";
 import { redactUrlCredentials } from "@mend/domain/workbench";
 import { Clock, Effect, Option } from "effect";
 
+import { callbackWithChildEnvironment } from "./child-environment.ts";
 import { MendKeys, sshTransportArgs, type KeygenError } from "./git-auth.ts";
 import { git } from "./git.ts";
 import { refuseRemoteCredentials } from "./remote-credentials.ts";
@@ -166,12 +167,15 @@ export const readGitHubGreeting = (
 const runSsh = (
   args: ReadonlyArray<string>,
 ): Effect.Effect<{ readonly output: string; readonly exitCode: number | null }> =>
-  Effect.callback((resume) => {
+  callbackWithChildEnvironment<
+    { readonly output: string; readonly exitCode: number | null },
+    never
+  >((resume, base) => {
     const child = execFile(
       "ssh",
       [...args],
       // The Mend key is the only identity on the command line; no agent stands beside it.
-      { env: { ...process.env, SSH_AUTH_SOCK: "" } },
+      { env: { ...base, SSH_AUTH_SOCK: "" } },
       (error, stdout, stderr) => {
         const output = `${stdout}\n${stderr}`;
         if (error === null) {

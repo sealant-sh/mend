@@ -1,7 +1,5 @@
-import * as fs from "node:fs";
-
 import { ProjectsRepo, ReferencesRepo } from "@mend/db";
-import { logRemoteCredentialFindings, remoteCredentialFindings } from "@mend/store";
+import { logRemoteCredentialFindings, pathExists, remoteCredentialFindings } from "@mend/store";
 import { logFailure } from "@mend/telemetry";
 import { Effect, Layer } from "effect";
 
@@ -14,24 +12,28 @@ interface CheckedRepository {
 
 /** One repository's findings, logged with their commands; its name when Mend refuses it. */
 const check = (repository: CheckedRepository) =>
-  fs.existsSync(repository.gitDir)
-    ? remoteCredentialFindings(repository.gitDir).pipe(
-        Effect.tap((findings) =>
-          findings.length === 0
-            ? Effect.void
-            : logRemoteCredentialFindings(`${repository.kind} ${repository.name}`, findings),
-        ),
-        Effect.map((findings) => (findings.length === 0 ? [] : [repository.name])),
-        Effect.catch((error) =>
-          Effect.logWarning(
-            `store: could not read the git config of ${repository.kind} ${repository.name}`,
-          ).pipe(
-            Effect.annotateLogs({ [repository.kind]: repository.name, reason: error.stderr }),
-            Effect.as([]),
-          ),
-        ),
-      )
-    : Effect.succeed([]);
+  Effect.flatMap(
+    Effect.promise(() => pathExists(repository.gitDir)),
+    (present) =>
+      present
+        ? remoteCredentialFindings(repository.gitDir).pipe(
+            Effect.tap((findings) =>
+              findings.length === 0
+                ? Effect.void
+                : logRemoteCredentialFindings(`${repository.kind} ${repository.name}`, findings),
+            ),
+            Effect.map((findings) => (findings.length === 0 ? [] : [repository.name])),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `store: could not read the git config of ${repository.kind} ${repository.name}`,
+              ).pipe(
+                Effect.annotateLogs({ [repository.kind]: repository.name, reason: error.stderr }),
+                Effect.as([]),
+              ),
+            ),
+          )
+        : Effect.succeed([]),
+  );
 
 /**
  * Name, at each start, every project and reference whose git config keeps Mend from running git

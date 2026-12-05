@@ -128,10 +128,10 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       };
 
       /** Throws when `entry` is missing. A configured root reached through a link is fine. */
-      const linkFreeBelowRoot = (entry: string) =>
-        fs.realpathSync(entry) ===
+      const linkFreeBelowRoot = async (entry: string): Promise<boolean> =>
+        (await fs.promises.realpath(entry)) ===
         path.join(
-          fs.realpathSync(config.root),
+          await fs.promises.realpath(config.root),
           path.relative(path.resolve(config.root), path.resolve(entry)),
         );
 
@@ -143,14 +143,14 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         const storePath = path.join(projectDir, "repo.git");
         let claimed = false;
         const attempt = Effect.gen(function* () {
-          yield* Effect.try({
-            try: () => {
+          yield* Effect.tryPromise({
+            try: async () => {
               if (directory === "." || directory === ".." || path.basename(directory) !== directory)
                 throw new Error("Invalid store directory");
-              fs.mkdirSync(config.root, { recursive: true });
-              fs.mkdirSync(projectDir);
+              await fs.promises.mkdir(config.root, { recursive: true });
+              await fs.promises.mkdir(projectDir);
               claimed = true;
-              fs.writeFileSync(path.join(projectDir, UNSETTLED_REPOSITORY_MARKER), "", {
+              await fs.promises.writeFile(path.join(projectDir, UNSETTLED_REPOSITORY_MARKER), "", {
                 flag: "wx",
               });
             },
@@ -231,14 +231,17 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
           Effect.onExit((exit) =>
             Exit.isSuccess(exit) || !claimed
               ? Effect.void
-              : Effect.sync(() => fs.rmSync(projectDir, { recursive: true, force: true })),
+              : Effect.promise(() => fs.promises.rm(projectDir, { recursive: true, force: true })),
           ),
         );
       });
 
       const settleCreatedRepository = Effect.fnUntraced(function* (storePath: string) {
         const marker = path.join(path.dirname(storePath), UNSETTLED_REPOSITORY_MARKER);
-        yield* Effect.try(() => fs.rmSync(marker, { force: true })).pipe(
+        yield* Effect.tryPromise({
+          try: () => fs.promises.rm(marker, { force: true }),
+          catch: (error) => error,
+        }).pipe(
           Effect.catch((error) =>
             Effect.logWarning("store: a created repository's marker was not removed").pipe(
               Effect.annotateLogs({ marker, error: String(error) }),
@@ -248,9 +251,14 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       });
 
       const unsettledRepositories = Effect.fnUntraced(function* () {
-        const entries = yield* Effect.try(() =>
-          fs.existsSync(config.root) ? fs.readdirSync(config.root) : [],
-        ).pipe(
+        const entries = yield* Effect.tryPromise({
+          try: () =>
+            fs.promises.readdir(config.root).catch((error: unknown) => {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+              throw error;
+            }),
+          catch: (error) => error,
+        }).pipe(
           Effect.catch((error) =>
             Effect.as(
               Effect.logWarning("store: the store root could not be listed").pipe(
@@ -263,7 +271,19 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         const unsettled: Array<UnsettledRepository> = [];
         for (const entry of entries) {
           const marker = path.join(config.root, entry, UNSETTLED_REPOSITORY_MARKER);
-          const stat = yield* Effect.try(() => fs.statSync(marker, { throwIfNoEntry: false })).pipe(
+          const stat = yield* Effect.tryPromise({
+            try: () =>
+              fs.promises.stat(marker).catch((error: unknown) => {
+                if (
+                  error instanceof Error &&
+                  "code" in error &&
+                  (error.code === "ENOENT" || error.code === "ENOTDIR")
+                )
+                  return undefined;
+                throw error;
+              }),
+            catch: (error) => error,
+          }).pipe(
             Effect.catch((error) =>
               Effect.logWarning("store: an unsettled marker could not be read").pipe(
                 Effect.annotateLogs({ marker, error: String(error) }),
@@ -289,7 +309,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         const projectDir = path.join(config.root, directory);
         const storePath = path.join(projectDir, "repo.git");
         const attempt = Effect.gen(function* () {
-          yield* Effect.sync(() => fs.mkdirSync(config.root, { recursive: true }));
+          yield* Effect.promise(() => fs.promises.mkdir(config.root, { recursive: true }));
           const env = yield* gitRemoteEnvironment(remoteEnv, {
             direction: "clone",
             remote: source,
@@ -315,11 +335,10 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
           // Refused, died or interrupted there: nothing would remove that clone after.
           yield* refuseUnsupportedRepository(storePath).pipe(
             Effect.onError(() =>
-              Effect.sync(() => {
-                fs.rmSync(storePath, { recursive: true, force: true });
-                if (fs.existsSync(projectDir) && fs.readdirSync(projectDir).length === 0) {
-                  fs.rmdirSync(projectDir);
-                }
+              Effect.promise(async () => {
+                await fs.promises.rm(storePath, { recursive: true, force: true });
+                const left = await fs.promises.readdir(projectDir).catch(() => null);
+                if (left !== null && left.length === 0) await fs.promises.rmdir(projectDir);
               }),
             ),
           );
@@ -415,20 +434,24 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         storePath: string,
         directories: ReadonlyArray<string>,
       ) {
-        const problem = yield* Effect.sync(() => {
+        const problem = yield* Effect.promise(async () => {
           const parent = path.dirname(storePath);
           if (!withinStore(parent))
             return `The kept repository is at ${storePath}, outside the store root ${config.root} Mend runs with now. Run Mend with the store root it was adopted under to restore it.`;
           try {
-            if (!linkFreeBelowRoot(storePath))
+            if (!(await linkFreeBelowRoot(storePath)))
               return "The kept repository uses a symbolic link. Its identity needs recovery.";
-            if (!fs.statSync(storePath).isDirectory()) return "The kept repository is missing.";
+            if (!(await fs.promises.stat(storePath)).isDirectory())
+              return "The kept repository is missing.";
             for (const directory of directories) {
               const base = path.join(parent, "worktrees");
               const checkout = path.resolve(base, directory);
               if (!checkout.startsWith(`${base}${path.sep}`))
                 return "A kept worktree path is outside its project.";
-              if (!linkFreeBelowRoot(checkout) || !fs.statSync(checkout).isDirectory())
+              if (
+                !(await linkFreeBelowRoot(checkout)) ||
+                !(await fs.promises.stat(checkout)).isDirectory()
+              )
                 return `The kept worktree ${directory} is missing.`;
             }
             return null;
@@ -451,7 +474,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         if (!withinStore(parent)) return null;
         return yield* Effect.promise(async () => {
           try {
-            if (!linkFreeBelowRoot(parent)) return null;
+            if (!(await linkFreeBelowRoot(parent))) return null;
             const seen = new Set<string>();
             let total = 0;
             let pending = [parent];
@@ -483,17 +506,22 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       const removeProjectStore = Effect.fn("StoreRepositories.removeProjectStore")(function* (
         storePath: string,
       ) {
-        return yield* Effect.sync(() => {
-          const parent = path.dirname(storePath);
-          if (!withinStore(parent)) return { leftover: parent, outsideRoot: config.root };
-          if (confirmedAbsent(parent)) return { leftover: null };
-          try {
-            if (!linkFreeBelowRoot(parent)) return { leftover: parent };
-          } catch {
-            return { leftover: parent };
-          }
-          return rmBestEffort(parent);
-        });
+        return yield* Effect.promise(
+          async (): Promise<{
+            readonly leftover: string | null;
+            readonly outsideRoot?: string;
+          }> => {
+            const parent = path.dirname(storePath);
+            if (!withinStore(parent)) return { leftover: parent, outsideRoot: config.root };
+            if (await confirmedAbsent(parent)) return { leftover: null };
+            try {
+              if (!(await linkFreeBelowRoot(parent))) return { leftover: parent };
+            } catch {
+              return { leftover: parent };
+            }
+            return rmBestEffort(parent);
+          },
+        );
       });
 
       return StoreRepositories.of({

@@ -9,6 +9,7 @@ import {
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import { lstatIfExists, pathExists } from "./fs-async.ts";
 import { StoreConfig } from "./store.ts";
 
 /** A folder operation refused or failed; the message says which rule or what happened. */
@@ -89,13 +90,13 @@ export const FolderStoreLive: Layer.Layer<FolderStore, never, StoreConfig> = Lay
         for (const segment of path.relative(root, path.dirname(target)).split(path.sep)) {
           if (segment === "") continue;
           current = path.join(current, segment);
-          const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+          const stat = yield* Effect.promise(() => lstatIfExists(current));
           if (stat === undefined) break;
           if (!stat.isDirectory() || stat.isSymbolicLink()) {
             return yield* failure(`${filePath} passes through something that is not a directory`);
           }
         }
-        const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+        const existing = yield* Effect.promise(() => lstatIfExists(target));
         if (existing !== undefined && !existing.isFile()) {
           return yield* failure(`${filePath} exists and is not a regular file`);
         }
@@ -104,8 +105,8 @@ export const FolderStoreLive: Layer.Layer<FolderStore, never, StoreConfig> = Lay
 
     const create = Effect.fn("FolderStore.create")(function* (directory: string) {
       const root = rootOf(directory);
-      yield* Effect.try({
-        try: () => fs.mkdirSync(root, { recursive: true }),
+      yield* Effect.tryPromise({
+        try: () => fs.promises.mkdir(root, { recursive: true }),
         catch: (cause) => failure(`could not create the folder: ${String(cause)}`),
       });
       return root;
@@ -136,18 +137,18 @@ export const FolderStoreLive: Layer.Layer<FolderStore, never, StoreConfig> = Lay
         }
       }
       if (!options.merge) {
-        yield* Effect.sync(() => {
-          for (const entry of fs.readdirSync(root)) {
-            fs.rmSync(path.join(root, entry), { recursive: true, force: true });
+        yield* Effect.promise(async () => {
+          for (const entry of await fs.promises.readdir(root)) {
+            await fs.promises.rm(path.join(root, entry), { recursive: true, force: true });
           }
         });
       }
       for (const file of decoded) {
         const target = yield* targetOf(root, file.path);
-        yield* Effect.try({
-          try: () => {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.writeFileSync(target, file.contents);
+        yield* Effect.tryPromise({
+          try: async () => {
+            await fs.promises.mkdir(path.dirname(target), { recursive: true });
+            await fs.promises.writeFile(target, file.contents);
           },
           catch: (cause) => failure(`could not write ${file.path}: ${String(cause)}`),
         });
@@ -156,38 +157,41 @@ export const FolderStoreLive: Layer.Layer<FolderStore, never, StoreConfig> = Lay
 
     const deleteFile = Effect.fnUntraced(function* (directory: string, filePath: string) {
       const target = yield* targetOf(rootOf(directory), filePath);
-      yield* Effect.sync(() => fs.rmSync(target, { force: true }));
+      yield* Effect.promise(() => fs.promises.rm(target, { force: true }));
     });
 
     const list = Effect.fnUntraced(function* (directory: string, limit: number) {
       const root = rootOf(directory);
-      return yield* Effect.sync((): FolderListing => {
+      return yield* Effect.promise(async (): Promise<FolderListing> => {
         const files: Array<FolderFile> = [];
         let truncated = false;
-        const walk = (relative: string): void => {
-          const entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true });
+        const walk = async (relative: string): Promise<void> => {
+          const entries = await fs.promises.readdir(path.join(root, relative), {
+            withFileTypes: true,
+          });
           for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
             if (truncated) return;
             const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
-            if (entry.isDirectory()) walk(child);
+            if (entry.isDirectory()) await walk(child);
             else if (entry.isFile()) {
               if (files.length >= limit) {
                 truncated = true;
                 return;
               }
-              files.push(
-                new FolderFile({ path: child, bytes: fs.statSync(path.join(root, child)).size }),
-              );
+              const { size } = await fs.promises.stat(path.join(root, child));
+              files.push(new FolderFile({ path: child, bytes: size }));
             }
           }
         };
-        if (fs.existsSync(root)) walk("");
+        if (await pathExists(root)) await walk("");
         return { files, truncated };
       });
     });
 
     const remove = Effect.fn("FolderStore.remove")(function* (directory: string) {
-      yield* Effect.sync(() => fs.rmSync(rootOf(directory), { recursive: true, force: true }));
+      yield* Effect.promise(() =>
+        fs.promises.rm(rootOf(directory), { recursive: true, force: true }),
+      );
     });
 
     return { create, write, deleteFile, list, remove };

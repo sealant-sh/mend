@@ -25,13 +25,16 @@ export const makeStoreGit = () => {
   const MEND_EXCLUDES = ["node_modules/", ".pnpm-store/", ".npm/", "__pycache__/", ".venv/"];
 
   const ensureExcludes = (storePath: string) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
       const file = path.join(storePath, "info", "exclude");
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      const current = await fs.promises.readFile(file, "utf8").catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+        throw error;
+      });
       const missing = MEND_EXCLUDES.filter((entry) => !current.includes(entry));
       if (missing.length > 0) {
-        fs.appendFileSync(
+        await fs.promises.appendFile(
           file,
           `\n# mend: dependency stores are not review content\n${missing.join("\n")}\n`,
         );
@@ -56,7 +59,7 @@ export const makeStoreGit = () => {
     );
     if (current === "group") return;
     yield* git(["config", "core.sharedRepository", "group"], storePath);
-    yield* Effect.sync(() => shareTree(storePath));
+    yield* Effect.promise(() => shareTree(storePath));
   });
 
   const headSha = Effect.fnUntraced(function* (dir: string) {

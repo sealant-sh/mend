@@ -1,10 +1,11 @@
 import {
+  envRecordConfig,
   FORMAT_DIR_OBJECTS,
   FORMAT_DIR_PACKS,
   MAX_SECTION_FORMAT,
   type SectionFormat,
 } from "@mend/store";
-import { Effect, Layer } from "effect";
+import { type Config, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 // ─── Policy ─────────────────────────────────────────────────────────────────
@@ -249,7 +250,18 @@ export const resolveCaptureUploadPolicy = (
   };
 };
 
-export const CaptureUploadPolicyLive: Layer.Layer<CaptureUploadPolicy> = Layer.effect(
-  CaptureUploadPolicy,
-  Effect.sync(() => resolveCaptureUploadPolicy(process.env)),
-);
+/** `MEND_CAPTURE_*`, read through the current `ConfigProvider`. */
+export const CaptureUploadPolicyLive: Layer.Layer<CaptureUploadPolicy, Config.ConfigError> =
+  Layer.effect(
+    CaptureUploadPolicy,
+    Effect.gen(function* () {
+      const env = yield* envRecordConfig([
+        "MEND_CAPTURE_MULTIPART_THRESHOLD",
+        "MEND_CAPTURE_MULTIPART_PART_SIZE",
+        "MEND_CAPTURE_BYTE_QUOTA_FLOOR",
+        "MEND_CAPTURE_REQUIRE_SIZES",
+        "MEND_CAPTURE_MANIFEST_FORMAT",
+      ]);
+      return resolveCaptureUploadPolicy(env);
+    }),
+  );

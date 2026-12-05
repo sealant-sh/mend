@@ -47,6 +47,7 @@ import {
   memorySeals,
   shipHarnessCapture,
   until,
+  untilAdvancing,
 } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
 import { engineServices } from "./engine/engine-services.ts";
@@ -1252,6 +1253,14 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
         const events = yield* watchedList<string>();
         const kinds: CaptureFlushKind[] = [];
         const ptyStates = new Map<string, InteractiveSessionStatus>();
+        // The watcher's reads of its PTY: the first is its lookup as it starts, before its first
+        // 2 s sleep.
+        let ptyReads = 0;
+        const readPty = ptyStates.get.bind(ptyStates);
+        ptyStates.get = (id) => {
+          ptyReads += 1;
+          return readPty(id);
+        };
         const memory = makeMemoryCaptureStore();
         const observed = yield* observedWorld;
         const firstLook = yield* Deferred.make<void>();
@@ -1305,6 +1314,16 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
                 exitCode: 143,
                 outputHighWater: 0n,
               });
+              // The watcher has started and taken its first sleep: its lookup came first, and
+              // what it does between the two may read files, which takes real time.
+              yield* TestClock.withLive(
+                Effect.gen(function* () {
+                  for (let turn = 0; turn < 500 && ptyReads === 0; turn++) {
+                    yield* Effect.sleep(Duration.millis(10));
+                  }
+                  yield* Effect.sleep(Duration.millis(50));
+                }),
+              );
               // The watcher's next look at the PTY (every 2 s) finds the harness gone.
               yield* TestClock.adjust(1999);
               expect(firstLookAt).toBeNull();
@@ -1320,7 +1339,7 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               );
               if (statusAnswers) {
                 // The executor's status says its final flush completed: that is the end reading.
-                yield* observed.untilChanged(
+                yield* untilAdvancing(
                   () => world.sessions.get(session.id)?.settledAt != null,
                   "the settle on the executor's word",
                 );
@@ -1334,11 +1353,11 @@ describe("SessionEngine lifecycle after a final flush (e2e run 4, 2026-09-27)", 
               }
               // The owner's stop, while the watcher may still be looking.
               yield* engine.launches.stop(session.id);
-              yield* events.untilChanged(
+              yield* untilAdvancing(
                 () => events.items.includes("workspace-1"),
                 "the workspace stop",
               );
-              yield* observed.untilChanged(() => {
+              yield* untilAdvancing(() => {
                 const current = world.sessions.get(session.id);
                 return current?.settledAt != null && current.captureDrain === null;
               }, "the settle");

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -16,6 +15,7 @@ import {
   type SkillsVacate,
   type SkillsVacateOutcome,
 } from "./skills.ts";
+import { spawnCaptured } from "./spawn-captured.ts";
 import { shellQuote } from "./workspace-files.ts";
 
 /**
@@ -254,10 +254,10 @@ export const materializePiProfile = (
           piProfileKeptDir(new Date(clock.currentTimeMillisUnsafe())),
           plan,
         );
-        const prepared = spawnSync(command ?? "sh", args, { encoding: "utf8" });
-        const outcomes = parseSkillsVacateOutcomes(prepared.stdout ?? "");
+        const prepared = await spawnCaptured(command ?? "sh", args);
+        const outcomes = parseSkillsVacateOutcomes(prepared.stdout);
         if (prepared.status !== 0) {
-          throw new Error(`could not clear ${PI_PROFILE_HOME_DIR}: ${prepared.stderr ?? ""}`);
+          throw new Error(`could not clear ${PI_PROFILE_HOME_DIR}: ${prepared.stderr}`);
         }
         if (plan === null) return outcomes;
         // As the workspace writer does (`workspace-files.ts`): directories 0755, files 0644.

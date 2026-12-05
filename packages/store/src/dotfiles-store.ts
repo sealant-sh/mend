@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import { callbackWithChildEnvironment } from "./child-environment.ts";
+import { pathExists } from "./fs-async.ts";
 import { git } from "./git.ts";
 import { StoreConfig } from "./store.ts";
 
@@ -90,11 +92,11 @@ const gitBuffer = (
   args: ReadonlyArray<string>,
   env: Record<string, string>,
 ): Effect.Effect<Buffer, DotfilesStoreError> =>
-  Effect.callback((resume) => {
+  callbackWithChildEnvironment<Buffer, DotfilesStoreError>((resume, base) => {
     const child = execFile(
       "git",
       [...args],
-      { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } },
+      { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: { ...base, ...env } },
       (error, stdout, stderr) => {
         if (error === null) {
           resume(Effect.succeed(stdout));
@@ -113,7 +115,7 @@ const gitBuffer = (
   });
 
 const hasSnapshot = (dir: string): Effect.Effect<boolean> =>
-  Effect.sync(() => fs.existsSync(dir)).pipe(
+  Effect.promise(() => pathExists(dir)).pipe(
     Effect.flatMap((exists) =>
       exists
         ? git(["rev-parse", "--verify", "HEAD"], dir, { GIT_DIR: dir }).pipe(
@@ -219,47 +221,52 @@ export const DotfilesStoreLive: Layer.Layer<DotfilesStore, never, StoreConfig> =
         }
       }
 
-      yield* Effect.sync(() => fs.mkdirSync(path.dirname(dir), { recursive: true }));
-      if (!fs.existsSync(dir)) {
+      yield* Effect.promise(() => fs.promises.mkdir(path.dirname(dir), { recursive: true }));
+      if (!(yield* Effect.promise(() => pathExists(dir)))) {
         yield* git(["init", "--bare", dir], config.root).pipe(
           Effect.mapError(toStoreError("initializing the dotfiles store")),
         );
       }
 
-      const workTree = fs.mkdtempSync(path.join(os.tmpdir(), "mend-dotfiles-store-"));
-      const cleanup = Effect.sync(() => {
-        fs.rmSync(workTree, { recursive: true, force: true });
-      });
-      return yield* Effect.gen(function* () {
-        const env = { GIT_DIR: dir, GIT_WORK_TREE: workTree };
-        const existing = yield* hasSnapshot(dir);
-        if (options.merge && existing) {
-          yield* git(["checkout", "HEAD", "--", "."], workTree, env).pipe(
-            Effect.mapError(toStoreError("materializing the current snapshot")),
-          );
-        }
-        for (const file of decoded) {
-          const target = path.join(workTree, file.path);
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.writeFileSync(target, file.contents);
-          if (file.mode !== undefined && /^[0-7]{3,4}$/.test(file.mode)) {
-            fs.chmodSync(target, Number.parseInt(file.mode, 8));
-          }
-        }
-        yield* git(["add", "-A"], workTree, env).pipe(
-          Effect.mapError(toStoreError("staging the snapshot")),
-        );
-        const status = yield* git(["status", "--porcelain"], workTree, env).pipe(
-          Effect.mapError(toStoreError("checking the snapshot")),
-        );
-        if (existing && status === "") {
-          return yield* summarize(dir);
-        }
-        yield* git(["commit", "-m", `sync from ${options.source}`], workTree, env).pipe(
-          Effect.mapError(toStoreError("committing the snapshot")),
-        );
-        return yield* summarize(dir);
-      }).pipe(Effect.ensuring(cleanup));
+      // The scratch work tree is removed on every exit: success, failure, defect or interruption.
+      return yield* Effect.acquireUseRelease(
+        Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-dotfiles-store-"))),
+        (workTree) =>
+          Effect.gen(function* () {
+            const env = { GIT_DIR: dir, GIT_WORK_TREE: workTree };
+            const existing = yield* hasSnapshot(dir);
+            if (options.merge && existing) {
+              yield* git(["checkout", "HEAD", "--", "."], workTree, env).pipe(
+                Effect.mapError(toStoreError("materializing the current snapshot")),
+              );
+            }
+            yield* Effect.promise(async () => {
+              for (const file of decoded) {
+                const target = path.join(workTree, file.path);
+                await fs.promises.mkdir(path.dirname(target), { recursive: true });
+                await fs.promises.writeFile(target, file.contents);
+                if (file.mode !== undefined && /^[0-7]{3,4}$/.test(file.mode)) {
+                  await fs.promises.chmod(target, Number.parseInt(file.mode, 8));
+                }
+              }
+            });
+            yield* git(["add", "-A"], workTree, env).pipe(
+              Effect.mapError(toStoreError("staging the snapshot")),
+            );
+            const status = yield* git(["status", "--porcelain"], workTree, env).pipe(
+              Effect.mapError(toStoreError("checking the snapshot")),
+            );
+            if (existing && status === "") {
+              return yield* summarize(dir);
+            }
+            yield* git(["commit", "-m", `sync from ${options.source}`], workTree, env).pipe(
+              Effect.mapError(toStoreError("committing the snapshot")),
+            );
+            return yield* summarize(dir);
+          }),
+        (workTree) =>
+          Effect.promise(() => fs.promises.rm(workTree, { recursive: true, force: true })),
+      );
     });
 
     const current = Effect.fnUntraced(function* (userId: string) {
@@ -280,9 +287,7 @@ export const DotfilesStoreLive: Layer.Layer<DotfilesStore, never, StoreConfig> =
 
     const clear = Effect.fnUntraced(function* (userId: string) {
       const dir = yield* repoDir(userId);
-      yield* Effect.sync(() => {
-        fs.rmSync(dir, { recursive: true, force: true });
-      });
+      yield* Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true }));
     });
 
     return { snapshot, current, archive, clear };

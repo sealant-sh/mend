@@ -7,7 +7,7 @@ import * as path from "node:path";
 
 import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { BlobStoreConfig, presignedObjectOrigin } from "@mend/store";
+import { BlobStoreConfig, pathExists, presignedObjectOrigin } from "@mend/store";
 import { Config, Effect, Layer, Option, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -694,9 +694,9 @@ const makeExecutorSockets = (
     ): Promise<ReadonlyArray<string>> => {
       const capturePath = path.join(dir, CAPTURE_SOCKET_NAME);
       const sessionPath = path.join(dir, SESSION_SOCKET_NAME);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.rmSync(capturePath, { force: true });
-      fs.rmSync(sessionPath, { force: true });
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.rm(capturePath, { force: true });
+      await fs.promises.rm(sessionPath, { force: true });
       const servers: Array<{ readonly server: net.Server; readonly path: string }> = [
         { server: captureServer(binding.scope, binding.launchId), path: capturePath },
         ...(binding.mode === "recover"
@@ -707,12 +707,12 @@ const makeExecutorSockets = (
         for (const entry of servers) {
           await listen(entry.server, entry.path);
           // The executor's user reaches the sockets through its volume subpath; nothing there runs.
-          fs.chmodSync(entry.path, 0o666);
+          await fs.promises.chmod(entry.path, 0o666);
         }
       } catch (cause) {
         for (const entry of servers) {
           entry.server.close();
-          fs.rmSync(entry.path, { force: true });
+          await fs.promises.rm(entry.path, { force: true });
         }
         throw cause;
       }
@@ -734,7 +734,7 @@ const makeExecutorSockets = (
         // A re-bind closes what the scope served first, tunnels included: a scope that turns to
         // recovery keeps no session connection open.
         try: () =>
-          inTurn(binding.scope, () => {
+          inTurn(binding.scope, async () => {
             // Asked again as it stands (a claim, a restart's sweep): left serving, its connections
             // kept.
             const current = bindings.get(binding.scope);
@@ -743,14 +743,12 @@ const makeExecutorSockets = (
               current !== undefined &&
               current.launchId === binding.launchId &&
               current.mode === binding.mode &&
-              fs.existsSync(path.join(dir, CAPTURE_SOCKET_NAME))
+              (await pathExists(path.join(dir, CAPTURE_SOCKET_NAME)))
             ) {
-              return Promise.resolve(
-                [
-                  CAPTURE_SOCKET_NAME,
-                  ...(binding.mode === "recover" ? [] : [SESSION_SOCKET_NAME]),
-                ].map((name) => path.join(dir, name)),
-              );
+              return [
+                CAPTURE_SOCKET_NAME,
+                ...(binding.mode === "recover" ? [] : [SESSION_SOCKET_NAME]),
+              ].map((name) => path.join(dir, name));
             }
             close(binding.scope);
             return bindIn(dir, binding);
@@ -768,8 +766,8 @@ const makeExecutorSockets = (
         inTurn(scope, async () => {
           close(scope);
           bindings.delete(scope);
-          fs.rmSync(path.join(root, scope, CAPTURE_SOCKET_NAME), { force: true });
-          fs.rmSync(path.join(root, scope, SESSION_SOCKET_NAME), { force: true });
+          await fs.promises.rm(path.join(root, scope, CAPTURE_SOCKET_NAME), { force: true });
+          await fs.promises.rm(path.join(root, scope, SESSION_SOCKET_NAME), { force: true });
         }),
       );
     });

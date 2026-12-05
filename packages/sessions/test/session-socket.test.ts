@@ -6,8 +6,7 @@ import * as path from "node:path";
 import { SessionId } from "@mend/domain";
 import { SessionSocketHost, SessionSocketHostLive, makeFrameFeed, frame } from "@mend/sessions";
 import { DeploymentConfigColocated, StoreConfig } from "@mend/store";
-import { Layer } from "effect";
-import { Effect } from "effect";
+import { ConfigProvider, Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CHROMIUM_WRAPPER_SCRIPT } from "../src/screen/chromium.ts";
@@ -20,15 +19,10 @@ import type { SessionSocketApi } from "../src/session-socket.ts";
  */
 
 let root: string;
-let previousRunDir: string | undefined;
 beforeEach(() => {
-  previousRunDir = process.env["MEND_RUN_DIR"];
   root = mkdtempSync(path.join(os.tmpdir(), "mend-socket-"));
-  process.env["MEND_RUN_DIR"] = path.join(root, "run");
 });
 afterEach(() => {
-  if (previousRunDir === undefined) delete process.env["MEND_RUN_DIR"];
-  else process.env["MEND_RUN_DIR"] = previousRunDir;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -38,6 +32,11 @@ const socketHostLayer = () =>
     // The socket is the co-located store's transport: capture mode binds none (docs/adr/0016).
     Layer.provide(DeploymentConfigColocated),
     Layer.provide(SessionChannelRegistryLive),
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({ env: { MEND_RUN_DIR: path.join(root, "run") } }),
+      ),
+    ),
   );
 
 const SESSION = SessionId.make("sess-socket-1");

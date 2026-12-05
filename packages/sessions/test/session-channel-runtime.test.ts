@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { SessionId } from "@mend/domain";
 import { DeploymentConfigColocated, StoreConfig } from "@mend/store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
-import { Context, Deferred, Effect, Exit, Layer, Logger, Scope } from "effect";
+import { ConfigProvider, Context, Deferred, Effect, Exit, Layer, Logger, Scope } from "effect";
 
 import { SessionChannelRegistryLive } from "../src/session-channel.ts";
 import {
@@ -78,23 +78,18 @@ const hostLayer = (root: string, lines: Array<string>) =>
     Layer.provide(SessionChannelRegistryLive),
     Layer.provide(Layer.succeed(Installed, "the listener's layer")),
     Layer.provide(Logger.layer([Logger.make((entry) => lines.push(Logger.formatJson.log(entry)))])),
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({ env: { MEND_RUN_DIR: path.join(root, "run") } }),
+      ),
+    ),
   );
 
 const withRunDir = <A, E, R>(use: (root: string) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const root = mkdtempSync(path.join(os.tmpdir(), "mend-channel-runtime-"));
-      const previous = process.env["MEND_RUN_DIR"];
-      process.env["MEND_RUN_DIR"] = path.join(root, "run");
-      return { root, previous };
-    }),
-    ({ root }) => use(root),
-    ({ root, previous }) =>
-      Effect.sync(() => {
-        if (previous === undefined) delete process.env["MEND_RUN_DIR"];
-        else process.env["MEND_RUN_DIR"] = previous;
-        rmSync(root, { recursive: true, force: true });
-      }),
+    Effect.sync(() => mkdtempSync(path.join(os.tmpdir(), "mend-channel-runtime-"))),
+    use,
+    (root) => Effect.sync(() => rmSync(root, { recursive: true, force: true })),
   );
 
 describe("the session channel's runtime", () => {

@@ -1,9 +1,8 @@
 import * as crypto from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { Sha, WorktreeId } from "@mend/domain";
-import { git, packIdxKeyOf, sha256Hex } from "@mend/store";
+import { git, packIdxKeyOf, readBytes, sha256Hex, withDirectory } from "@mend/store";
 import { Effect } from "effect";
 
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
@@ -171,25 +170,24 @@ export const makeCapturedCheckpoints = (
       if (objectFormat !== "sha1" && objectFormat !== "sha256")
         return yield* gitFailure("", "retain-history", "Unsupported Git object format.");
       const staging = path.join(ready.cache.path, "objects", `history-pack-${crypto.randomUUID()}`);
-      fs.mkdirSync(staging, { recursive: true });
-      const retained = yield* Effect.gen(function* () {
-        const name = yield* git(
-          ["pack-objects", "-q", "--revs", path.join(staging, "p")],
-          ready.cache.path,
-          undefined,
-          undefined,
-          `${input.checkpointSha}\n${input.gitHead}\n${input.reviewBase.sha}\n`,
-        );
-        const pack = new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`)));
-        const idx = new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.idx`)));
-        return yield* putPack(
-          ready.cache.path,
-          `${derivedPackPrefix(input.projectId)}${sha256Hex(pack)}`,
-          pack,
-          idx,
-        );
-      }).pipe(
-        Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
+      const retained = yield* withDirectory(staging, () =>
+        Effect.gen(function* () {
+          const name = yield* git(
+            ["pack-objects", "-q", "--revs", path.join(staging, "p")],
+            ready.cache.path,
+            undefined,
+            undefined,
+            `${input.checkpointSha}\n${input.gitHead}\n${input.reviewBase.sha}\n`,
+          );
+          const pack = yield* readBytes(path.join(staging, `p-${name}.pack`));
+          const idx = yield* readBytes(path.join(staging, `p-${name}.idx`));
+          return yield* putPack(
+            ready.cache.path,
+            `${derivedPackPrefix(input.projectId)}${sha256Hex(pack)}`,
+            pack,
+            idx,
+          );
+        }),
       );
       yield* refs
         .set(input.projectId, `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha, null)
@@ -220,18 +218,17 @@ export const makeCapturedCheckpoints = (
         ready.cache.path,
       );
       const staging = path.join(ready.cache.path, "objects", `restore-pack-${crypto.randomUUID()}`);
-      fs.mkdirSync(staging, { recursive: true });
-      return yield* Effect.gen(function* () {
-        const name = yield* git(
-          ["pack-objects", "-q", path.join(staging, "p")],
-          ready.cache.path,
-          undefined,
-          undefined,
-          `${objects}\n`,
-        );
-        return new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`)));
-      }).pipe(
-        Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
+      return yield* withDirectory(staging, () =>
+        Effect.gen(function* () {
+          const name = yield* git(
+            ["pack-objects", "-q", path.join(staging, "p")],
+            ready.cache.path,
+            undefined,
+            undefined,
+            `${objects}\n`,
+          );
+          return yield* readBytes(path.join(staging, `p-${name}.pack`));
+        }),
       );
     });
 

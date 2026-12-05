@@ -26,8 +26,19 @@ import {
 import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
 import type { WorkspaceForward } from "@sealant/sdk";
 import { ForwardDialError } from "@sealant/sdk";
-import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  Clock,
+  type Config,
+  ConfigProvider,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Scope,
+} from "effect";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { echo, fakeForward } from "./forward-fixture.ts";
 
@@ -47,11 +58,9 @@ const closedWith = (socket: net.Socket) =>
  * proving accept → dial → pump end to end without a workspace.
  */
 
-let previousMin: string | undefined;
-let previousMax: string | undefined;
+/** The host port range each test's ServiceHost reads, picked fresh before each test. */
+let servicePorts: { readonly min: number; readonly max: number } = { min: 43100, max: 43999 };
 beforeEach(async () => {
-  previousMin = process.env["MEND_SERVICE_PORT_MIN"];
-  previousMax = process.env["MEND_SERVICE_PORT_MAX"];
   const reservation = net.createServer();
   try {
     reservation.listen(0, "127.0.0.1");
@@ -59,8 +68,7 @@ beforeEach(async () => {
     const address = reservation.address();
     if (address === null || typeof address === "string") throw new Error("no reserved test port");
     // Start at a kernel-selected port, with room for the real allocator to handle contention.
-    process.env["MEND_SERVICE_PORT_MIN"] = String(address.port);
-    process.env["MEND_SERVICE_PORT_MAX"] = String(Math.min(address.port + 99, 65535));
+    servicePorts = { min: address.port, max: Math.min(address.port + 99, 65535) };
   } finally {
     if (reservation.listening) {
       const closed = once(reservation, "close");
@@ -69,12 +77,20 @@ beforeEach(async () => {
     }
   }
 });
-afterEach(() => {
-  if (previousMin === undefined) delete process.env["MEND_SERVICE_PORT_MIN"];
-  else process.env["MEND_SERVICE_PORT_MIN"] = previousMin;
-  if (previousMax === undefined) delete process.env["MEND_SERVICE_PORT_MAX"];
-  else process.env["MEND_SERVICE_PORT_MAX"] = previousMax;
-});
+
+/** `MEND_SERVICE_PORT_*` for the layer being built: the range this test picked. */
+const servicePortsConfig = Layer.unwrap(
+  Effect.sync(() =>
+    ConfigProvider.layer(
+      ConfigProvider.fromEnv({
+        env: {
+          MEND_SERVICE_PORT_MIN: String(servicePorts.min),
+          MEND_SERVICE_PORT_MAX: String(servicePorts.max),
+        },
+      }),
+    ),
+  ),
+);
 
 /** One forward target in it, each forward opened by `open`. */
 const targetOf = (
@@ -122,7 +138,10 @@ const observationsStubLayer = Layer.succeed(ServiceObservationsRepo, {
 });
 
 /** ServiceHost over the real forward adapter; a test provides the platform and the repositories. */
-const ServiceHostOverAdapter = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
+const ServiceHostOverAdapter = ServiceHostLive.pipe(
+  Layer.provide(ForwardAdapterLive),
+  Layer.provide(servicePortsConfig),
+);
 
 const TestLayer = ServiceHostOverAdapter.pipe(
   Layer.provide(sealantFakeLayer),
@@ -727,7 +746,7 @@ for (const correction of [
             }).pipe(Effect.andThen(Effect.never)),
         })),
       ).pipe(Layer.provide(forwardsStubLayer));
-      const layer: Layer.Layer<ServiceHost> = ServiceHostOverAdapter.pipe(
+      const layer: Layer.Layer<ServiceHost, Config.ConfigError> = ServiceHostOverAdapter.pipe(
         Layer.provide(sealantFakeLayer),
         Layer.provide(Layer.mergeAll(recordingForwards, observationsStubLayer)),
       );
@@ -784,7 +803,7 @@ effectIt.effect("stopping a service releases its port and cancels future Clock p
           }),
       })),
     ).pipe(Layer.provide(forwardsStubLayer));
-    const layer: Layer.Layer<ServiceHost> = ServiceHostOverAdapter.pipe(
+    const layer: Layer.Layer<ServiceHost, Config.ConfigError> = ServiceHostOverAdapter.pipe(
       Layer.provide(sealantFakeLayer),
       Layer.provide(Layer.mergeAll(recordingForwards, observationsStubLayer)),
     );
@@ -819,7 +838,7 @@ effectIt.effect("a later Clock pass closes a missing forward while an older pass
           }),
       })),
     ).pipe(Layer.provide(forwardsStubLayer));
-    const layer: Layer.Layer<ServiceHost> = ServiceHostOverAdapter.pipe(
+    const layer: Layer.Layer<ServiceHost, Config.ConfigError> = ServiceHostOverAdapter.pipe(
       Layer.provide(sealantFakeLayer),
       Layer.provide(Layer.mergeAll(heldForwards, observationsStubLayer)),
     );
@@ -856,7 +875,7 @@ effectIt.effect(
             ),
         })),
       ).pipe(Layer.provide(forwardsStubLayer));
-      const layer: Layer.Layer<ServiceHost> = ServiceHostOverAdapter.pipe(
+      const layer: Layer.Layer<ServiceHost, Config.ConfigError> = ServiceHostOverAdapter.pipe(
         Layer.provide(sealantFakeLayer),
         Layer.provide(Layer.mergeAll(heldForwards, observationsStubLayer)),
       );
@@ -911,7 +930,7 @@ for (const lagMillis of [5_000, 25_000]) {
             }).pipe(Effect.andThen(Effect.never)),
         })),
       ).pipe(Layer.provide(forwardsStubLayer));
-      const layer: Layer.Layer<ServiceHost> = ServiceHostOverAdapter.pipe(
+      const layer: Layer.Layer<ServiceHost, Config.ConfigError> = ServiceHostOverAdapter.pipe(
         Layer.provide(sealantFakeLayer),
         Layer.provide(Layer.mergeAll(recordingForwards, observationsStubLayer)),
       );

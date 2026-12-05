@@ -7,7 +7,7 @@ import { WorktreeRangeDiff } from "@mend/api-contracts";
 import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
-import { StoreConfig, StoreServicesLayer } from "@mend/store";
+import { ChildEnvironment, StoreConfig, StoreServicesLayer } from "@mend/store";
 import { testStore } from "@mend/store/test-store";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Fiber, Layer, Schema, type Scope } from "effect";
@@ -78,14 +78,15 @@ const repository = (held: Held) =>
         ].join("\n"),
         { mode: 0o755 },
       );
-      const hostPath = process.env["PATH"];
-      process.env["PATH"] = `${shims}${path.delimiter}${hostPath ?? ""}`;
-      return { dir, root, listingFifo, heldFifo, pids, ends, base, top, hostPath };
+      // The store's git runs start from this environment (`ChildEnvironment`): the shims first.
+      const environment = {
+        ...process.env,
+        PATH: `${shims}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      };
+      return { dir, root, listingFifo, heldFifo, pids, ends, base, top, environment };
     }),
-    ({ dir, pids, hostPath }) =>
+    ({ dir, pids }) =>
       Effect.sync(() => {
-        if (hostPath === undefined) delete process.env["PATH"];
-        else process.env["PATH"] = hostPath;
         for (const pid of recordedPids(pids)) {
           try {
             process.kill(pid, "SIGKILL");
@@ -155,7 +156,8 @@ const drive = (
   sequence: (heldFifo: string, pids: string) => Effect.Effect<void, never, Scope.Scope>,
 ) =>
   Effect.gen(function* () {
-    const { root, listingFifo, heldFifo, pids, ends, base, top } = yield* repository(held);
+    const { root, listingFifo, heldFifo, pids, ends, base, top, environment } =
+      yield* repository(held);
     const testClock = yield* Clock.clockWith(Effect.succeed);
     const sleeping = new Set<symbol>();
     const counted: Clock.Clock = {
@@ -183,9 +185,19 @@ const drive = (
               checkpoints: { listForWorktree: () => Effect.succeed(chain) },
               reads: {
                 diffFileFactsBounded: (_project, _worktree, a, b, options) =>
-                  store.diffFileFactsBounded(root, a, b, options).pipe(Effect.map(stamped)),
+                  store
+                    .diffFileFactsBounded(root, a, b, options)
+                    .pipe(
+                      Effect.map(stamped),
+                      Effect.provideService(ChildEnvironment, environment),
+                    ),
                 diffRange: (_project, _worktree, a, b, options) =>
-                  store.diffRange(root, a, b, options).pipe(Effect.map(stamped)),
+                  store
+                    .diffRange(root, a, b, options)
+                    .pipe(
+                      Effect.map(stamped),
+                      Effect.provideService(ChildEnvironment, environment),
+                    ),
               },
             },
           },

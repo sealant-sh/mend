@@ -423,7 +423,7 @@ const REVIEW_PASS_WORK = { localConcurrency: 3 } as const;
 // ─── Data: Postgres, migrated before anything reads it ─────────────────────
 // A Boat server's instance settings start on an environment Boat runs, and only an x86_64 one
 // starts with the agent's screen on (`builtInSettingsFor`).
-const BuiltInSettingsLive: Layer.Layer<never> = Layer.effect(
+const BuiltInSettingsLive: Layer.Layer<never, Config.ConfigError> = Layer.effect(
   BuiltInSettings,
   Effect.gen(function* () {
     const deployment = yield* DeploymentConfig;
@@ -556,20 +556,22 @@ const DatabaseLayer: Layer.Layer<
 // same layer reference, provided once at the root).
 const StoreLive = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
 // The per-user dotfiles store shares the same root (bare git repos under _dotfiles/).
-const DotfilesStoreLayer: Layer.Layer<DotfilesStore> = DotfilesStoreLive.pipe(
+const DotfilesStoreLayer: Layer.Layer<DotfilesStore, Config.ConfigError> = DotfilesStoreLive.pipe(
   Layer.provide(StoreConfig.layer),
 );
 // Organization folders share it too (_organizations/<id>/folders/).
-const FolderStoreLayer: Layer.Layer<FolderStore> = FolderStoreLive.pipe(
+const FolderStoreLayer: Layer.Layer<FolderStore, Config.ConfigError> = FolderStoreLive.pipe(
   Layer.provide(StoreConfig.layer),
 );
-const KeysLive: Layer.Layer<MendKeys> = MendKeysLive.pipe(Layer.provide(MendKeysConfigLive));
+const KeysLive: Layer.Layer<MendKeys, Config.ConfigError> = MendKeysLive.pipe(
+  Layer.provide(MendKeysConfigLive),
+);
 // Project secrets are sealed at rest with a key beside the deploy key (secrets.key, 0600).
-const SecretCipherLayer: Layer.Layer<SecretCipher> = SecretCipherLive.pipe(
+const SecretCipherLayer: Layer.Layer<SecretCipher, Config.ConfigError> = SecretCipherLive.pipe(
   Layer.provide(MendKeysConfigLive),
 );
 // One bridge instance: the WS route attaches signers, the API and engine ask it.
-const BridgeLive: Layer.Layer<AgentBridge> = AgentBridgeLive.pipe(
+const BridgeLive: Layer.Layer<AgentBridge, Config.ConfigError> = AgentBridgeLive.pipe(
   Layer.provide(MendKeysConfigLive),
 );
 const ServiceHostLayer = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
@@ -700,7 +702,7 @@ const CaptureStoreLayer: Layer.Layer<
   | CaptureUploadAuthorityRepo
   | CaptureRetentionRepo
   | StoreRefsRepo,
-  never,
+  Config.ConfigError,
   StoreServices | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
@@ -794,6 +796,8 @@ const ServerLive = Layer.unwrap(
       // Who may watch a screen, and which viewers are open: one for the routes and the socket.
       Layer.provide(ScreenRtcLive),
       Layer.provide(ScreenWatchLive),
+      // The machine view reads the host's user namespaces as the session engine does.
+      Layer.provide(WorkspaceHostUserNamespacesLive),
       Layer.provide(NodeHttpServer.layer(createServer, { port })),
     );
     const served = servePreviews(router, {
@@ -1242,7 +1246,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     : SessionRepositoryLocalLive.pipe(Layer.provide(StoreLive));
   // Only the API serves raw file reads: it keeps its own unpack cache under the store root, and
   // a worker-only process keeps none, so no two processes share one.
-  const rawBlobCache: Layer.Layer<RawBlobCache> =
+  const rawBlobCache: Layer.Layer<RawBlobCache, Config.ConfigError> =
     mode === "worker" ? RawBlobCacheOff : RawBlobCacheLive.pipe(Layer.provide(StoreConfig.layer));
   const capturedReads = WorktreeReadsCapturedLive.pipe(
     Layer.provide(captureStore),

@@ -186,7 +186,7 @@ const isolatedPacks = <A, E>(
 ): Effect.Effect<A, E | { readonly _tag: "IsolationError"; readonly detail: string }> =>
   Effect.acquireUseRelease(
     Effect.gen(function* () {
-      const linkPacks = (repo: string) => {
+      const linkPacks = async (repo: string) => {
         const linked = new Set<string>();
         for (const key of packKeys) {
           const digest = digestOfKey(key);
@@ -194,17 +194,20 @@ const isolatedPacks = <A, E>(
           if (linked.has(digest)) continue;
           linked.add(digest);
           for (const ext of ["pack", "idx"]) {
-            fs.symlinkSync(
+            await fs.promises.symlink(
               path.join(cachePath, "objects", "pack", `pack-${digest}.${ext}`),
               path.join(repo, "objects", "pack", `pack-${digest}.${ext}`),
             );
           }
         }
       };
-      const repo = yield* Effect.try({
-        try: () => fs.mkdtempSync(path.join(os.tmpdir(), "mend-verify-")),
+      const repo = yield* Effect.tryPromise({
+        try: () => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-verify-")),
         catch: isolation,
       });
+      const removeRepo = Effect.promise(() =>
+        fs.promises.rm(repo, { recursive: true, force: true }),
+      );
       // A reftable section's packs are read in a reftable repository (cross-repo decision 24,
       // sealantd review 9 #1), made by git itself: a git too old for the backend makes nothing,
       // and nothing is verified.
@@ -214,39 +217,38 @@ const isolatedPacks = <A, E>(
           os.tmpdir(),
         ).pipe(
           Effect.mapError(isolation),
-          Effect.onError(() =>
-            Effect.sync(() => fs.rmSync(repo, { recursive: true, force: true })),
-          ),
+          Effect.onError(() => removeRepo),
         );
       }
-      return yield* Effect.try({
-        try: () => {
+      return yield* Effect.tryPromise({
+        try: async () => {
           if (refFormat === "files") {
             for (const dir of ["objects/pack", "objects/info", "refs"]) {
-              fs.mkdirSync(path.join(repo, dir), { recursive: true });
+              await fs.promises.mkdir(path.join(repo, dir), { recursive: true });
             }
-            fs.writeFileSync(path.join(repo, "HEAD"), "ref: refs/heads/main\n");
+            await fs.promises.writeFile(path.join(repo, "HEAD"), "ref: refs/heads/main\n");
             // A SHA-256 section's packs are read in a SHA-256 repository (review 2026-09-28 (8)
             // #10).
-            fs.writeFileSync(
+            await fs.promises.writeFile(
               path.join(repo, "config"),
               format === "sha1"
                 ? "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
                 : `[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = ${format}\n`,
             );
           }
-          fs.mkdirSync(path.join(repo, "objects", "pack"), { recursive: true });
-          linkPacks(repo);
+          await fs.promises.mkdir(path.join(repo, "objects", "pack"), { recursive: true });
+          await linkPacks(repo);
           return repo;
         },
-        catch: (cause) => {
-          fs.rmSync(repo, { recursive: true, force: true });
-          return isolation(cause);
-        },
-      });
+        catch: isolation,
+      }).pipe(
+        // Not handed to `use` yet, so no release runs: removed here on any failure, defect or
+        // interruption.
+        Effect.onError(() => removeRepo),
+      );
     }),
     use,
-    (repo) => Effect.sync(() => fs.rmSync(repo, { recursive: true, force: true })),
+    (repo) => Effect.promise(() => fs.promises.rm(repo, { recursive: true, force: true })),
   );
 
 /** Which of `shas` the repository at `repo` holds (`cat-file --batch-check`). */

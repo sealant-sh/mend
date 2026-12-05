@@ -27,6 +27,7 @@ import {
   StoreConfig,
   captureKeys,
   landedRefOf,
+  ChildEnvironment,
   packIdxKeyOf,
   runnerCachePathOf,
   StoreServicesLayer,
@@ -75,21 +76,17 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
     GIT_TERMINAL_PROMPT: "0",
     LC_ALL: "C",
   };
-  const saved = new Map<string, string | undefined>();
-  for (const key of new Set([
-    ...Object.keys(settings),
-    ...Object.keys(process.env).filter((name) => name.startsWith("GIT_")),
-  ])) {
-    saved.set(key, process.env[key]);
-    delete process.env[key];
-  }
-  Object.assign(process.env, settings);
-  const gitEnv = { ...process.env };
+  // Every git here, the fixture's and the code's under test (`ChildEnvironment`), starts from
+  // this process's environment without its own GIT_ settings, then these.
+  const gitEnv: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !name.startsWith("GIT_") && !Object.hasOwn(settings, name),
+      ),
+    ),
+    ...settings,
+  };
   const close = () => {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
     fs.rmSync(root, { recursive: true, force: true });
   };
   const git = (cwd: string, args: ReadonlyArray<string>, input?: string, env?: NodeJS.ProcessEnv) =>
@@ -443,7 +440,7 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
         | CaptureRetentionRepo
         | Landing
       >,
-    ) => effect.pipe(Effect.provide(serviceLayer));
+    ) => effect.pipe(Effect.provide(serviceLayer), Effect.provideService(ChildEnvironment, gitEnv));
     const upload = (snapshot: CapturedSnapshot) =>
       provide(
         Effect.gen(function* () {

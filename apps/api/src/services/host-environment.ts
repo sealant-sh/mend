@@ -3,7 +3,7 @@ import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 
-import { Effect, Layer } from "effect";
+import { Config, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 export interface HostToolSuggestion {
@@ -94,10 +94,7 @@ const exists = async (target: string): Promise<boolean> => {
  * never opens a file: only known executable names and known config paths are probed.
  */
 export const scanHostEnvironment = async (
-  input: HostEnvironmentScanInput = {
-    homeDirectory: homedir(),
-    pathDirectories: (process.env["PATH"] ?? "").split(delimiter).filter((part) => part !== ""),
-  },
+  input: HostEnvironmentScanInput,
 ): Promise<HostEnvironmentSuggestions> => {
   const executableDirectories = [
     ...new Set([
@@ -133,6 +130,15 @@ export const scanHostEnvironment = async (
   return { tools, configs };
 };
 
-export const HostEnvironmentLive: Layer.Layer<HostEnvironment> = Layer.succeed(HostEnvironment, {
-  scan: () => Effect.promise(() => scanHostEnvironment()),
-});
+/** Scans this host's home directory and the server's own `PATH`, read through `Config`. */
+export const HostEnvironmentLive: Layer.Layer<HostEnvironment, Config.ConfigError> = Layer.effect(
+  HostEnvironment,
+  Effect.gen(function* () {
+    const searchPath = yield* Config.String("PATH").pipe(Config.withDefault(""));
+    const input: HostEnvironmentScanInput = {
+      homeDirectory: homedir(),
+      pathDirectories: searchPath.split(delimiter).filter((part) => part !== ""),
+    };
+    return HostEnvironment.of({ scan: () => Effect.promise(() => scanHostEnvironment(input)) });
+  }),
+);

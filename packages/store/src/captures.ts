@@ -10,6 +10,7 @@ import { Clock, Effect, Exit, Result, Schema, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
 import { BlobNotFoundError, BlobStore, BlobStoreError, isValidBlobKey } from "./blob-store.ts";
+import { closeFdQuietly, fchmodFd, openFd, pathExists, writeAllFd } from "./fs-async.ts";
 import { git, type GitError, gitHostFaultWords, gitRejectsContent } from "./git.ts";
 import { PACK_VERIFY_WORKERS, verifyPackOnWorker } from "./pack-verify-pool.ts";
 
@@ -1607,12 +1608,12 @@ export const materialize = (
     // Dir packs are fetched before anything is written, as the content packs are.
     const dirs = yield* makeDirReader(section);
     const root = Buffer.from(path.resolve(targetDir));
-    const io = <A>(at: Buffer, thunk: () => A) =>
-      Effect.try({
-        try: thunk,
+    const io = <A>(at: Buffer, run: () => Promise<A>) =>
+      Effect.tryPromise({
+        try: run,
         catch: (cause) => new MaterializeError({ at: at.toString("utf8"), cause }),
       });
-    yield* io(root, () => fs.mkdirSync(root, { recursive: true }));
+    yield* io(root, () => fs.promises.mkdir(root, { recursive: true }));
 
     const stats = { dirs: 0, files: 0, symlinks: 0, hardlinks: 0, bytes: 0 };
     const dirTimes: Array<{ readonly at: Buffer; readonly mtime: number }> = [];
@@ -1624,17 +1625,20 @@ export const materialize = (
 
     const writeFile = (at: Buffer, entry: DirEntry, key: string) =>
       Effect.gen(function* () {
-        const fd = yield* io(at, () => fs.openSync(at, "w"));
         let written = 0;
-        const body = Effect.gen(function* () {
-          for (const hash of entry.chunks ?? []) {
-            const chunk = yield* source.chunk(hash);
-            yield* io(at, () => fs.writeSync(fd, chunk));
-            written += chunk.byteLength;
-          }
-          yield* io(at, () => fs.fchmodSync(fd, entry.mode & 0o7777));
-        });
-        yield* body.pipe(Effect.ensuring(Effect.sync(() => fs.closeSync(fd))));
+        yield* Effect.acquireUseRelease(
+          io(at, () => openFd(at, "w")),
+          (fd) =>
+            Effect.gen(function* () {
+              for (const hash of entry.chunks ?? []) {
+                const chunk = yield* source.chunk(hash);
+                yield* io(at, () => writeAllFd(fd, chunk));
+                written += chunk.byteLength;
+              }
+              yield* io(at, () => fchmodFd(fd, entry.mode & 0o7777));
+            }),
+          (fd) => Effect.promise(() => closeFdQuietly(fd)),
+        );
         if (written !== entry.size) {
           return yield* new CaptureFormatError({
             key,
@@ -1642,7 +1646,7 @@ export const materialize = (
           });
         }
         const mtime = secondsOf(mtimeNanos(entry.mtime));
-        yield* io(at, () => fs.utimesSync(at, mtime, mtime));
+        yield* io(at, () => fs.promises.utimes(at, mtime, mtime));
         stats.files += 1;
         stats.bytes += written;
       });
@@ -1662,8 +1666,8 @@ export const materialize = (
             reason: `hardlink target escapes: ${target}`,
           });
         }
-        if (!fs.existsSync(canonical)) return false;
-        yield* io(at, () => fs.linkSync(canonical, at));
+        if (!(yield* Effect.promise(() => pathExists(canonical)))) return false;
+        yield* io(at, () => fs.promises.link(canonical, at));
         stats.hardlinks += 1;
         return true;
       });
@@ -1693,10 +1697,10 @@ export const materialize = (
                   reason: `${entry.name}: dir without child`,
                 });
               }
-              yield* io(at, () => fs.mkdirSync(at, { mode }));
+              yield* io(at, () => fs.promises.mkdir(at, { mode }));
               stats.dirs += 1;
               yield* walk(child, at);
-              yield* io(at, () => fs.chmodSync(at, mode));
+              yield* io(at, () => fs.promises.chmod(at, mode));
               dirTimes.push({ at, mtime: secondsOf(mtimeNanos(entry.mtime)) });
               break;
             }
@@ -1713,9 +1717,9 @@ export const materialize = (
                 });
               }
               const mtime = secondsOf(mtimeNanos(entry.mtime));
-              yield* io(at, () => {
-                fs.symlinkSync(target, at);
-                fs.lutimesSync(at, mtime, mtime);
+              yield* io(at, async () => {
+                await fs.promises.symlink(target, at);
+                await fs.promises.lutimes(at, mtime, mtime);
               });
               stats.symlinks += 1;
               break;
@@ -1753,7 +1757,9 @@ export const materialize = (
       }
     }
     // Post-order: every directory after everything beneath it.
-    for (const { at, mtime } of dirTimes) yield* io(at, () => fs.utimesSync(at, mtime, mtime));
+    for (const { at, mtime } of dirTimes) {
+      yield* io(at, () => fs.promises.utimes(at, mtime, mtime));
+    }
     return stats;
   });
 
@@ -3662,7 +3668,7 @@ const storedGitPackProblem = (
     const readAtMs = yield* Clock.currentTimeMillis;
     const stream = yield* store.getStream(key);
     return yield* Effect.acquireUseRelease(
-      Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "mend-seal-pack-"))),
+      Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-seal-pack-"))),
       (dir) =>
         Effect.gen(function* () {
           const packPath = path.join(dir, "pack.pack");
@@ -3703,7 +3709,7 @@ const storedGitPackProblem = (
             ),
           );
         }),
-      (dir) => Effect.sync(() => fs.rmSync(dir, { recursive: true, force: true })),
+      (dir) => Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true })),
     );
   });
 

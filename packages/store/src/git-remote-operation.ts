@@ -16,6 +16,8 @@ import { join, resolve as resolvePath } from "node:path";
 
 import { Effect, Schema, type Scope } from "effect";
 
+import { ChildEnvironment } from "./child-environment.ts";
+
 /** The caller's final Git configuration overrides and actual repository, when there is one. */
 export interface GitRemoteContext {
   readonly env: Readonly<Record<string, string>>;
@@ -132,7 +134,7 @@ export const resolveGitRemote = Effect.fnUntraced(function* (
   }
   if (operation.direction === "clone") return (yield* resolveGitClone(operation)).urls;
   const cwd = operation.repositoryPath ?? "/";
-  const env = { ...process.env, ...operation.env };
+  const env = { ...(yield* ChildEnvironment), ...operation.env };
   if (operation.direction === "read") {
     const answer = yield* gitRead(
       ["ls-remote", "--get-url", operation.remote],
@@ -291,7 +293,7 @@ const copyTemplate = async (source: string, destination: string): Promise<void> 
 const resolveGitClone = Effect.fnUntraced(function* (
   operation: Extract<GitRemoteOperation, { readonly direction: "clone" }>,
 ): Effect.fn.Return<GitRemoteResolution, GitRemoteResolutionError, Scope.Scope> {
-  const env = { ...process.env, ...operation.env };
+  const env = { ...(yield* ChildEnvironment), ...operation.env };
   if (CLONE_LOCATION_OVERRIDES.some((name) => env[name] !== undefined))
     return yield* failed("clone-context");
   return yield* Effect.acquireUseRelease(

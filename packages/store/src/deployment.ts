@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 
 import { SessionRuntime, SessionRuntimeOffer } from "@mend/domain";
-import { Effect, Layer, Schema } from "effect";
+import { type Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
+
+import { envRecordConfig } from "./paths.ts";
 
 /**
  * How this Mend instance is deployed — the one fact that decides where transient things may
@@ -278,12 +280,60 @@ export const resolveDeploymentConfig = (
   };
 };
 
-export const DeploymentConfigLive: Layer.Layer<DeploymentConfig> = Layer.effect(
+const DEPLOYMENT_ENV_KEYS = [
+  "MEND_SESSION_RUNTIME",
+  "MEND_SESSION_RUNTIMES",
+  "MEND_DEPLOYMENT_MODE",
+  "MEND_SESSION_STORE",
+  "MEND_SESSION_ENDPOINT_LISTEN",
+  "MEND_SESSION_ENDPOINT_URL",
+  "MEND_SESSION_ENDPOINT_TLS_CERT",
+  "MEND_SESSION_ENDPOINT_TLS_KEY",
+  "MEND_EXECUTOR_NETWORK",
+  "MEND_SESSION_ENDPOINT_CA_FILE",
+  "MEND_BLOB_STORE_CA_FILE",
+] as const satisfies ReadonlyArray<keyof DeploymentEnvLike>;
+
+/** A CA bundle the environment names, read without blocking: its text, or why it could not be. */
+const readCaFile = (
+  file: string | undefined,
+): Effect.Effect<readonly [string, { readonly text: string } | { readonly error: unknown }]> => {
+  const trimmed = file?.trim() ?? "";
+  return Effect.promise(() =>
+    fsp.readFile(trimmed, "utf8").then(
+      (text) => [trimmed, { text }] as const,
+      (error: unknown) => [trimmed, { error }] as const,
+    ),
+  );
+};
+
+/**
+ * The deployment variables, read through the current `ConfigProvider`, and the CA bundles they
+ * name, read once at startup without blocking. Malformed values stop the server (they always have).
+ */
+export const DeploymentConfigLive: Layer.Layer<DeploymentConfig, Config.ConfigError> = Layer.effect(
   DeploymentConfig,
-  Effect.sync(() => ({
-    ...resolveDeploymentConfig(process.env),
-    executorTransport: resolveExecutorTransport(process.env, (file) => readFileSync(file, "utf8")),
-  })),
+  Effect.gen(function* () {
+    const env = yield* envRecordConfig(DEPLOYMENT_ENV_KEYS);
+    const caFiles = new Map(
+      yield* Effect.forEach(
+        [env.MEND_SESSION_ENDPOINT_CA_FILE, env.MEND_BLOB_STORE_CA_FILE].filter(
+          (file) => file !== undefined && file.trim() !== "",
+        ),
+        readCaFile,
+        { concurrency: "unbounded" },
+      ),
+    );
+    return {
+      ...resolveDeploymentConfig(env),
+      executorTransport: resolveExecutorTransport(env, (file) => {
+        const read = caFiles.get(file);
+        if (read === undefined) throw new Error(`${file} was not read`);
+        if ("error" in read) throw read.error;
+        return read.text;
+      }),
+    };
+  }),
 );
 
 export const DeploymentConfigLocal: Layer.Layer<DeploymentConfig> = Layer.succeed(

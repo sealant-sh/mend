@@ -23,6 +23,7 @@ import {
   type GitObjectFormat,
   verifyGitPack,
 } from "./captures.ts";
+import { pathExists } from "./fs-async.ts";
 import { git, GitError, gitExitUnexplained, gitHostFaultWords, gitRejectsContent } from "./git.ts";
 import {
   type BundleEmptyError,
@@ -369,10 +370,15 @@ export const renderHead = (head: string): Buffer =>
     : Buffer.from(`${head}\n`);
 
 /** Replace `name` in `dir` whole: a reader sees the old bytes or the new, never a part. */
-const replaceFile = (dir: string, name: string, bytes: string | Uint8Array) => {
+const replaceFile = async (dir: string, name: string, bytes: string | Uint8Array) => {
   const tmp = path.join(dir, `${name}.${process.pid}.${crypto.randomUUID()}`);
-  fs.writeFileSync(tmp, bytes);
-  fs.renameSync(tmp, path.join(dir, name));
+  try {
+    await fs.promises.writeFile(tmp, bytes);
+    await fs.promises.rename(tmp, path.join(dir, name));
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true });
+    throw error;
+  }
 };
 
 // ─── Live ───────────────────────────────────────────────────────────────────
@@ -389,8 +395,8 @@ export const GitOpsRunnerLive: Layer.Layer<
     const blobs = yield* BlobStore;
     const locks = yield* makeKeyedLocks<string>();
 
-    const cacheIo = <A>(projectId: string, thunk: () => A) =>
-      Effect.try({ try: thunk, catch: (cause) => new RunnerCacheError({ projectId, cause }) });
+    const cacheIo = <A>(projectId: string, run: () => Promise<A>) =>
+      Effect.tryPromise({ try: run, catch: (cause) => new RunnerCacheError({ projectId, cause }) });
 
     /** Fetch pack + idx into a temp dir, verify both ways, then move them under objects/pack. */
     const installPack = (projectId: string, cache: string, key: string, format: GitObjectFormat) =>
@@ -402,12 +408,15 @@ export const GitOpsRunnerLive: Layer.Layer<
         const packDir = path.join(cache, "objects", "pack");
         const finalPack = path.join(packDir, `pack-${digest}.pack`);
         const finalIdx = path.join(packDir, `pack-${digest}.idx`);
-        if (fs.existsSync(finalPack) && fs.existsSync(finalIdx)) return false;
+        if (
+          yield* Effect.promise(async () => (await pathExists(finalPack)) && pathExists(finalIdx))
+        )
+          return false;
         const staging = path.join(cache, "objects", `incoming-${crypto.randomUUID()}`);
         const stagedPack = path.join(staging, `pack-${digest}.pack`);
         const stagedIdx = path.join(staging, `pack-${digest}.idx`);
         const attempt = Effect.gen(function* () {
-          yield* cacheIo(projectId, () => fs.mkdirSync(staging, { recursive: true }));
+          yield* cacheIo(projectId, () => fs.promises.mkdir(staging, { recursive: true }));
           // When the read began: what a proof about these bytes is dated from.
           const readAtMs = yield* Clock.currentTimeMillis;
           const stream = yield* blobs.getStream(key);
@@ -436,7 +445,7 @@ export const GitOpsRunnerLive: Layer.Layer<
             });
           }
           const idx = yield* blobs.get(packIdxKeyOf(key));
-          yield* cacheIo(projectId, () => fs.writeFileSync(stagedIdx, idx));
+          yield* cacheIo(projectId, () => fs.promises.writeFile(stagedIdx, idx));
           // `index-pack --verify` rejecting the bytes is about the pack; one the host could
           // not finish (killed, out of disk or memory) concluded nothing about it.
           yield* verifyGitPack(stagedPack, format).pipe(
@@ -456,34 +465,43 @@ export const GitOpsRunnerLive: Layer.Layer<
           // seal's read-back need not copy it down again (`storedCaptureProblem`).
           rememberContentVerified(blobs, key, readAtMs);
           rememberGitPackVerified(blobs, key, sha256Hex(idx), format, readAtMs);
-          yield* cacheIo(projectId, () => {
-            fs.mkdirSync(packDir, { recursive: true });
-            fs.renameSync(stagedIdx, finalIdx);
-            fs.renameSync(stagedPack, finalPack);
+          yield* cacheIo(projectId, async () => {
+            await fs.promises.mkdir(packDir, { recursive: true });
+            await fs.promises.rename(stagedIdx, finalIdx);
+            await fs.promises.rename(stagedPack, finalPack);
           });
           return true;
         });
         return yield* attempt.pipe(
-          Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
+          Effect.ensuring(
+            Effect.promise(() => fs.promises.rm(staging, { recursive: true, force: true })),
+          ),
         );
       });
 
     const pruneCaches = (keep: string) =>
-      Effect.sync(() => {
+      Effect.promise(async () => {
         const root = runnerCacheRootOf(config.root);
-        if (!fs.existsSync(root)) return;
-        const projects = fs
-          .readdirSync(root, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && entry.name !== keep)
-          .map((entry) => {
-            const marker = path.join(root, entry.name, LAST_USED);
-            const at = fs.existsSync(marker) ? fs.statSync(marker).mtimeMs : 0;
-            return { name: entry.name, at };
-          })
-          .toSorted((a, b) => a.at - b.at);
+        if (!(await pathExists(root))) return;
+        const projects = (
+          await Promise.all(
+            (
+              await fs.promises.readdir(root, { withFileTypes: true })
+            )
+              .filter((entry) => entry.isDirectory() && entry.name !== keep)
+              .map(async (entry) => {
+                const marker = path.join(root, entry.name, LAST_USED);
+                const at = await fs.promises.stat(marker).then(
+                  (stat) => stat.mtimeMs,
+                  () => 0,
+                );
+                return { name: entry.name, at };
+              }),
+          )
+        ).toSorted((a, b) => a.at - b.at);
         const excess = projects.length + 1 - RUNNER_CACHE_PROJECTS;
         for (const stale of projects.slice(0, Math.max(0, excess))) {
-          fs.rmSync(path.join(root, stale.name), { recursive: true, force: true });
+          await fs.promises.rm(path.join(root, stale.name), { recursive: true, force: true });
         }
       });
 
@@ -499,8 +517,8 @@ export const GitOpsRunnerLive: Layer.Layer<
       const cache = runnerCachePathOf(config.root, projectId, format);
       return yield* locks.withLock(projectId)(
         Effect.gen(function* () {
-          if (!fs.existsSync(path.join(cache, "HEAD"))) {
-            yield* cacheIo(projectId, () => fs.mkdirSync(cache, { recursive: true }));
+          if (!(yield* Effect.promise(() => pathExists(path.join(cache, "HEAD"))))) {
+            yield* cacheIo(projectId, () => fs.promises.mkdir(cache, { recursive: true }));
             yield* git(["init", "-q", "--bare", `--object-format=${format}`], cache);
           }
           for (const key of [...manifest.sections.git.packs, ...(input.extraPacks ?? [])]) {
@@ -517,11 +535,11 @@ export const GitOpsRunnerLive: Layer.Layer<
           // Reads run beside this, outside the lock, so each file is replaced whole by a
           // rename. HEAD written in place is empty for a moment: git then finds no repository
           // here and `git diff` compares two missing files ("Could not access", SLNT-1264).
-          yield* cacheIo(projectId, () => {
-            replaceFile(cache, "packed-refs", renderPackedRefs(refs, format));
-            replaceFile(cache, "HEAD", renderHead(head));
+          yield* cacheIo(projectId, async () => {
+            await replaceFile(cache, "packed-refs", renderPackedRefs(refs, format));
+            await replaceFile(cache, "HEAD", renderHead(head));
             const marker = path.join(path.dirname(cache), LAST_USED);
-            fs.writeFileSync(marker, "");
+            await fs.promises.writeFile(marker, "");
           });
           yield* pruneCaches(projectId);
           return { projectId, path: cache, refs, head } satisfies RunnerCache;
@@ -722,7 +740,7 @@ export const GitOpsRunnerLive: Layer.Layer<
     /** A self-contained pack of one commit object the runner wrote. */
     const packCommit = Effect.fnUntraced(function* (cache: RunnerCache, commit: Sha) {
       const staging = path.join(cache.path, "objects", `derived-${crypto.randomUUID()}`);
-      yield* cacheIo(cache.projectId, () => fs.mkdirSync(staging, { recursive: true }));
+      yield* cacheIo(cache.projectId, () => fs.promises.mkdir(staging, { recursive: true }));
       const attempt = Effect.gen(function* () {
         // Only the commit object: its tree and parent are already in the cache's packs, and a
         // reader installs every pack the manifest lists before this one.
@@ -735,17 +753,21 @@ export const GitOpsRunnerLive: Layer.Layer<
         );
         const pack = yield* cacheIo(
           cache.projectId,
-          () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`))),
+          async () =>
+            new Uint8Array(await fs.promises.readFile(path.join(staging, `p-${name}.pack`))),
         );
         const idx = yield* cacheIo(
           cache.projectId,
-          () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.idx`))),
+          async () =>
+            new Uint8Array(await fs.promises.readFile(path.join(staging, `p-${name}.idx`))),
         );
         const packSha256 = crypto.createHash("sha256").update(pack).digest("hex");
         return { sha: commit, packSha256, pack, idx } satisfies DerivedCommit;
       });
       return yield* attempt.pipe(
-        Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
+        Effect.ensuring(
+          Effect.promise(() => fs.promises.rm(staging, { recursive: true, force: true })),
+        ),
       );
     });
 

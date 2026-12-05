@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
-import { StoreServicesLayer } from "@mend/store";
+import { ChildEnvironment, StoreServicesLayer } from "@mend/store";
 import { testStore, type StoreShape } from "@mend/store/test-store";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
@@ -50,15 +50,12 @@ describe("Store.createRepository", () => {
         });
         const config = path.join(root, "reject-ref.gitconfig");
         fs.writeFileSync(config, `[core]\n hooksPath = ${hooks}\n`);
-        const previous = process.env["GIT_CONFIG_GLOBAL"];
-        process.env["GIT_CONFIG_GLOBAL"] = config;
-        try {
-          const repo = yield* store.createRepository("hooked-host", firstCommit);
-          expect(yield* git(repo.storePath, "rev-parse", "main")).toBe(repo.headSha);
-        } finally {
-          if (previous === undefined) delete process.env["GIT_CONFIG_GLOBAL"];
-          else process.env["GIT_CONFIG_GLOBAL"] = previous;
-        }
+        const repo = yield* store
+          .createRepository("hooked-host", firstCommit)
+          .pipe(
+            Effect.provideService(ChildEnvironment, { ...process.env, GIT_CONFIG_GLOBAL: config }),
+          );
+        expect(yield* git(repo.storePath, "rev-parse", "main")).toBe(repo.headSha);
       }),
     ));
   it("creates a private-ready bare SHA-1 repository with the person's root README commit on main and no origin", async () =>
@@ -69,9 +66,8 @@ describe("Store.createRepository", () => {
           config,
           "[init]\n defaultBranch = trunk\n defaultObjectFormat = sha256\n[user]\n name = Host\n email = host@example.com\n[commit]\n gpgSign = true\n",
         );
-        const previous = process.env["GIT_CONFIG_GLOBAL"];
-        process.env["GIT_CONFIG_GLOBAL"] = config;
-        try {
+        // The host's own git config, as every store git run would see it.
+        yield* Effect.gen(function* () {
           const repo = yield* store.createRepository("project-id", firstCommit);
           expect(repo.defaultBranch).toBe("main");
           expect(yield* git(repo.storePath, "rev-parse", "HEAD")).toBe(repo.headSha);
@@ -95,10 +91,9 @@ describe("Store.createRepository", () => {
           );
           expect(yield* git(wt.path, "rev-parse", "HEAD")).toBe(repo.headSha);
           expect(fs.readFileSync(path.join(wt.path, "README.md"), "utf8")).toBe(firstCommit.readme);
-        } finally {
-          if (previous === undefined) delete process.env["GIT_CONFIG_GLOBAL"];
-          else process.env["GIT_CONFIG_GLOBAL"] = previous;
-        }
+        }).pipe(
+          Effect.provideService(ChildEnvironment, { ...process.env, GIT_CONFIG_GLOBAL: config }),
+        );
       }),
     ));
   it("holds a created repository unsettled until its project is registered", async () =>

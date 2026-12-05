@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -7,6 +6,7 @@ import type { SkillWithFiles } from "@mend/domain/workbench";
 import { validateSkillFilePath, validateSkillName } from "@mend/domain/workbench";
 import { Clock, Effect, Schema } from "effect";
 
+import { spawnCaptured } from "./spawn-captured.ts";
 import { shellQuote } from "./workspace-files.ts";
 
 /**
@@ -401,25 +401,21 @@ export const materializeSkills = (
         for (const directory of plan.directories) {
           await fs.mkdir(path.join(harnessHomePath, directory), { recursive: true });
         }
-        const vacated = spawnSync(
-          process.execPath,
-          [
-            "-e",
-            SKILLS_VACATE_PROGRAM,
-            harnessHomePath,
-            skillsKeptDir(new Date(clock.currentTimeMillisUnsafe())),
-            JSON.stringify(plan.vacate),
-          ],
-          { encoding: "utf8" },
-        );
-        const outcomes = parseSkillsVacateOutcomes(vacated.stdout ?? "");
+        const vacated = await spawnCaptured(process.execPath, [
+          "-e",
+          SKILLS_VACATE_PROGRAM,
+          harnessHomePath,
+          skillsKeptDir(new Date(clock.currentTimeMillisUnsafe())),
+          JSON.stringify(plan.vacate),
+        ]);
+        const outcomes = parseSkillsVacateOutcomes(vacated.stdout);
         if (vacated.status !== 0) {
           throw new Error(
             `could not clear ${
               outcomes
                 .filter((outcome) => outcome.outcome === "error")
                 .map((outcome) => `${outcome.dir} (${outcome.detail ?? "error"})`)
-                .join(", ") || `the skills directories (${vacated.stderr ?? ""})`
+                .join(", ") || `the skills directories (${vacated.stderr})`
             }`,
           );
         }

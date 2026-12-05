@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { StoreServicesLayer } from "@mend/store";
+import { ChildEnvironment, StoreServicesLayer } from "@mend/store";
 import { Effect, Layer, Ref, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -311,7 +311,8 @@ describe("GitOpsRunner", () => {
       git: gitSection([packed.key], { "refs/heads/main": mainSha }, "refs/heads/main"),
     }).manifest;
     const expected = sh(repo, ["diff", "--find-renames", baseSha, mainSha]);
-    const reads = 120;
+    // Each ensure yields between its file operations, so only a few run per hundred reads.
+    const reads = 480;
     const result = await run(
       Effect.gen(function* () {
         yield* upload(packed.objects);
@@ -335,7 +336,7 @@ describe("GitOpsRunner", () => {
       }),
     );
     // The sibling really ran beside the reads; otherwise this proves nothing.
-    expect(result.ensures).toBeGreaterThan(reads / 4);
+    expect(result.ensures).toBeGreaterThan(10);
     const failures = result.diffs.flatMap((diff) =>
       Result.isFailure(diff)
         ? [diff.failure._tag === "GitError" ? diff.failure.stderr.trim() : diff.failure._tag]
@@ -663,7 +664,7 @@ describe("GitOpsRunner", () => {
       ].join("\n"),
       { mode: 0o755 },
     );
-    const realPath = process.env["PATH"] ?? "";
+    const shimmed = { ...process.env, PATH: `${wrapper}:${process.env["PATH"] ?? ""}` };
     const ensure = Effect.gen(function* () {
       yield* upload(good.objects);
       const runner = yield* GitOpsRunner;
@@ -676,17 +677,11 @@ describe("GitOpsRunner", () => {
     try {
       for (const fault of ["kill", "enospc"]) {
         fs.writeFileSync(path.join(wrapper, fault), "");
-        process.env["PATH"] = `${wrapper}:${realPath}`;
-        try {
-          outcomes.push(await run(ensure));
-        } finally {
-          process.env["PATH"] = realPath;
-        }
+        outcomes.push(await run(ensure.pipe(Effect.provideService(ChildEnvironment, shimmed))));
         expect(fs.existsSync(path.join(wrapper, fault))).toBe(false);
       }
       outcomes.push(await run(ensure));
     } finally {
-      process.env["PATH"] = realPath;
       fs.rmSync(wrapper, { recursive: true, force: true });
     }
     // Before: `RunnerPackError` both times — which Mend records as a `failed` capture.

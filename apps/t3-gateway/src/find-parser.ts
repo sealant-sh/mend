@@ -3,6 +3,7 @@ import { Worker } from "node:worker_threads";
 
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberSet from "effect/FiberSet";
@@ -81,7 +82,8 @@ type Answer = (exit: Exit.Exit<ReadonlyArray<string>, unknown>) => void;
 
 /** Idle in the pool, taken by a parse, waiting for that parse's answer, or gone for good. */
 type PooledState =
-  | { readonly _tag: "idle"; readonly timer: ReturnType<typeof setTimeout> }
+  /** `cancel` stops its idle timeout: a fiber on the layer's clock, ended with its scope. */
+  | { readonly _tag: "idle"; cancel: () => void }
   | { readonly _tag: "taken" }
   | { readonly _tag: "waiting"; readonly answer: Answer }
   | { readonly _tag: "gone" };
@@ -109,7 +111,7 @@ export const FindParserLive: Layer.Layer<FindParser> = Layer.effect(
         const was = pooled.state;
         pooled.state = gone;
         if (was._tag === "idle") {
-          clearTimeout(was.timer);
+          was.cancel();
           const at = idle.indexOf(pooled);
           if (at !== -1) idle.splice(at, 1);
         } else if (was._tag === "waiting") {
@@ -163,19 +165,32 @@ export const FindParserLive: Layer.Layer<FindParser> = Layer.effect(
     const take = Effect.suspend((): Effect.Effect<PooledWorker> => {
       const available = idle.pop();
       if (available?.state._tag !== "idle") return start;
-      clearTimeout(available.state.timer);
+      available.state.cancel();
       available.state = taken;
       return Effect.succeed(available);
     });
     const putBack = (pooled: PooledWorker) =>
       Effect.sync(() => {
         if (pooled.state._tag !== "taken") return;
-        const timer = setTimeout(() => {
-          runFork(retire(pooled, new Error("find's parse worker idled out")));
-        }, pool.idleMs);
-        timer.unref();
-        pooled.state = { _tag: "idle", timer };
+        const state: PooledState & { readonly _tag: "idle" } = {
+          _tag: "idle",
+          cancel: () => undefined,
+        };
+        pooled.state = state;
         idle.push(pooled);
+        const timeout = runFork(
+          Effect.sleep(Duration.millis(pool.idleMs)).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                if (pooled.state !== state) return Effect.void;
+                // This fiber retires it: there is no timeout left to cancel.
+                state.cancel = () => undefined;
+                return retire(pooled, new Error("find's parse worker idled out"));
+              }),
+            ),
+          ),
+        );
+        state.cancel = () => timeout.interruptUnsafe();
       });
 
     const parse = (request: ParseRequest) =>

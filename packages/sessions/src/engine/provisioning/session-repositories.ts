@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-
 import {
   SessionsRepo,
   OrganizationMembersRepo,
@@ -55,6 +53,7 @@ import {
   type MendKeys,
   type AgentBridge,
   type DeploymentConfig,
+  pathExists,
 } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
@@ -352,7 +351,7 @@ export class SessionRepositoryLinks extends Context.Service<
       }
       // The clone uses the project's clean origin, never its store; a project Mend refuses to run
       // git with (`refuseRemoteCredentials`) is refused here too, for the same reason.
-      if (existsSync(target.storePath)) {
+      if (yield* Effect.promise(() => pathExists(target.storePath))) {
         yield* refuseRemoteCredentials(target.storePath, `project ${target.name}`).pipe(
           Effect.mapError((error) => refuse("store-credentials", error.stderr)),
         );

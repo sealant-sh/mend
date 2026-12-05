@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -15,6 +14,7 @@ import {
 import { Effect, Schema } from "effect";
 
 import { codexDatabaseAsRead } from "./codex-memory.ts";
+import { spawnCaptured } from "./spawn-captured.ts";
 import { shellQuote } from "./workspace-files.ts";
 
 /**
@@ -275,22 +275,18 @@ export const materializeAgentMemory = (
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, file.bytes, { mode: 0o644 });
       }
-      const delivered = spawnSync(
-        process.execPath,
-        [
-          "-e",
-          AGENT_MEMORY_DELIVER_PROGRAM,
-          harnessHomePath,
-          AGENT_MEMORY_INCOMING,
-          plan.kept,
-          plan.list,
-          owner,
-        ],
-        { encoding: "utf8" },
-      );
-      const outcomes = parseAgentMemoryOutcomes(delivered.stdout ?? "");
+      const delivered = await spawnCaptured(process.execPath, [
+        "-e",
+        AGENT_MEMORY_DELIVER_PROGRAM,
+        harnessHomePath,
+        AGENT_MEMORY_INCOMING,
+        plan.kept,
+        plan.list,
+        owner,
+      ]);
+      const outcomes = parseAgentMemoryOutcomes(delivered.stdout);
       if (delivered.status !== 0) {
-        throw new Error(`exit ${delivered.status}: ${delivered.stderr ?? ""}`);
+        throw new Error(`exit ${delivered.status}: ${delivered.stderr}`);
       }
       return outcomes;
     },
@@ -420,10 +416,11 @@ export const mergeTextUnion: MergeText = ({ base, ours, theirs }) =>
     try {
       const write = (name: string, text: string) => fs.writeFile(path.join(dir, name), text);
       await Promise.all([write("ours", ours), write("base", base), write("theirs", theirs)]);
-      const merged = spawnSync("git", ["merge-file", "-p", "--union", "ours", "base", "theirs"], {
-        cwd: dir,
-        encoding: "utf8",
-      });
+      const merged = await spawnCaptured(
+        "git",
+        ["merge-file", "-p", "--union", "ours", "base", "theirs"],
+        { cwd: dir },
+      );
       // Exit status is the number of conflicts; --union leaves none. Anything else: keep both.
       return merged.error === undefined && merged.status !== null && merged.status < 128
         ? merged.stdout

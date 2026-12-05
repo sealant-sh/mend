@@ -10,6 +10,8 @@ import { pipeline } from "node:stream/promises";
 import { Deferred, Duration, Effect, Exit, Layer, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
+import { callbackWithChildEnvironment } from "./child-environment.ts";
+import { closeFdQuietly, openFd } from "./fs-async.ts";
 import {
   parseBlobId,
   type BlobId,
@@ -52,8 +54,8 @@ interface Lookup {
   readonly path: string;
 }
 
-const io = <A>(body: () => A) =>
-  Effect.try({ try: body, catch: () => new RawReadError({ reason: "io" }) });
+const io = <A>(body: () => Promise<A>) =>
+  Effect.tryPromise({ try: body, catch: () => new RawReadError({ reason: "io" }) });
 const isErrno = (error: unknown, code: string) =>
   error instanceof Error && "code" in error && error.code === code;
 const validPath = (path: string) =>
@@ -76,11 +78,11 @@ const deadline =
 
 const lookupBlob = (input: Lookup): Effect.Effect<Blob, RawReadError> =>
   Effect.gen(function* () {
-    const output = yield* Effect.callback<string, RawReadError>((resume) => {
+    const output = yield* callbackWithChildEnvironment<string, RawReadError>((resume, env) => {
       const child = execFile(
         "git",
         ["--literal-pathspecs", "ls-tree", "-l", "-z", input.tree, "--", input.path],
-        { cwd: input.repository, maxBuffer: 16 * 1024, encoding: "utf8" },
+        { cwd: input.repository, maxBuffer: 16 * 1024, encoding: "utf8", env },
         (error, stdout) =>
           resume(
             error === null
@@ -111,11 +113,12 @@ const lookupBlob = (input: Lookup): Effect.Effect<Blob, RawReadError> =>
 
 /** Stream into `file` and verify; stderr never enters an error or trace. */
 const unpack = (repository: string, blob: Blob, file: string): Effect.Effect<void, RawReadError> =>
-  Effect.callback<void, RawReadError>((resume) => {
+  callbackWithChildEnvironment<void, RawReadError>((resume, env) => {
     const controller = new AbortController();
     const write = async (signal: AbortSignal) => {
       const child = spawn("git", ["cat-file", "blob", blob.oid], {
         cwd: repository,
+        env,
         stdio: ["ignore", "pipe", "ignore"],
         signal,
       });
@@ -177,30 +180,33 @@ const unpack = (repository: string, blob: Blob, file: string): Effect.Effect<voi
 interface Pending {
   readonly state: "waiting" | "unpacking";
   readonly size: number;
+  /** This preparation's own file: a later one of the same blob never reuses the name. */
+  readonly file: string;
   readonly done: Deferred.Deferred<void, RawReadError>;
 }
 type Waiting = Pending & { readonly state: "waiting" };
-type Entry = Pending | { readonly state: "ready"; readonly size: number };
+type Entry = Pending | { readonly state: "ready"; readonly size: number; readonly file: string };
 
 const shortHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 8);
-const firstLine = (...files: ReadonlyArray<string>) =>
-  files
-    .map((file) => {
-      try {
-        return fs.readFileSync(file, "utf8").trim();
-      } catch {
-        return "";
-      }
-    })
-    .find((line) => line !== "") ?? "";
+const firstLine = async (...files: ReadonlyArray<string>): Promise<string> => {
+  for (const file of files) {
+    const line = (await fs.promises.readFile(file, "utf8").catch(() => "")).trim();
+    if (line !== "") return line;
+  }
+  return "";
+};
 /** No boot id to read (macOS): a beacon is probed only from the same host name. */
 const UNKNOWN_BOOT = "00000000";
 /** The kernel boot and the machine a directory's process ran on, hashed into its name. */
-export const rawCacheOwner = () => {
-  const boot = firstLine("/proc/sys/kernel/random/boot_id");
+export const rawCacheOwner = async (): Promise<{
+  readonly boot: string;
+  readonly host: string;
+}> => {
+  const boot = await firstLine("/proc/sys/kernel/random/boot_id");
+  const machine = await firstLine("/etc/machine-id", "/var/lib/dbus/machine-id");
   return {
     boot: boot === "" ? UNKNOWN_BOOT : shortHash(boot),
-    host: shortHash(`${hostname()}\0${firstLine("/etc/machine-id", "/var/lib/dbus/machine-id")}`),
+    host: shortHash(`${hostname()}\0${machine}`),
   };
 };
 const INSTANCE = /^([a-f0-9]{8})-([a-f0-9]{8})-[a-f0-9]{12}(?:\.sock)?$/;
@@ -212,24 +218,21 @@ const INSTANCE = /^([a-f0-9]{8})-([a-f0-9]{8})-[a-f0-9]{12}(?:\.sock)?$/;
 const probe = (socket: string) =>
   Effect.callback<"live" | "dead" | "unknown">((resume) => {
     const client = connect(socket);
-    const timer = setTimeout(() => {
-      client.destroy();
-      resume(Effect.succeed("unknown"));
-    }, 1000);
     client.once("connect", () => {
-      clearTimeout(timer);
       client.destroy();
       resume(Effect.succeed("live"));
     });
     client.once("error", (error) => {
-      clearTimeout(timer);
       resume(Effect.succeed(isErrno(error, "ECONNREFUSED") ? "dead" : "unknown"));
     });
-    return Effect.sync(() => {
-      clearTimeout(timer);
-      client.destroy();
-    });
-  });
+    return Effect.sync(() => client.destroy());
+  }).pipe(
+    // A beacon that neither accepts nor refuses within a second proves nothing.
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(1),
+      orElse: () => Effect.succeed("unknown" as const),
+    }),
+  );
 
 const listen = (socket: string) =>
   Effect.callback<Server | null>((resume) => {
@@ -251,10 +254,10 @@ const listen = (socket: string) =>
  * A directory of another machine, or one whose beacon answers or cannot be probed, is left alone.
  * Machines that share one store must have distinct host names or machine ids.
  */
-const sweep = (parent: string, own: string, owner: ReturnType<typeof rawCacheOwner>) =>
+const sweep = (parent: string, own: string, owner: Awaited<ReturnType<typeof rawCacheOwner>>) =>
   Effect.gen(function* () {
     const names = new Set(
-      (yield* io(() => fs.readdirSync(parent)))
+      (yield* io(() => fs.promises.readdir(parent)))
         .map((name) => name.replace(/\.sock$/, ""))
         .filter((name) => name !== own && INSTANCE.test(name)),
     );
@@ -272,7 +275,7 @@ const sweep = (parent: string, own: string, owner: ReturnType<typeof rawCacheOwn
       yield* Effect.tryPromise(() =>
         fs.promises.rm(join(parent, name), { recursive: true, force: true }),
       );
-      yield* io(() => fs.rmSync(join(parent, `${name}.sock`), { force: true }));
+      yield* io(() => fs.promises.rm(join(parent, `${name}.sock`), { force: true }));
     }
     if (kept > 0)
       yield* Effect.logInfo("raw cache: directories of other processes left in place").pipe(
@@ -305,24 +308,24 @@ const makeRawBlobCache = (
   Effect.gen(function* () {
     const lifetime = yield* Scope.Scope;
     const limits = yield* RawCacheLimits;
-    const owner = rawCacheOwner();
+    const owner = yield* Effect.promise(rawCacheOwner);
     const own = `${owner.boot}-${owner.host}-${randomBytes(6).toString("hex")}`;
     const directory = join(parent, own);
-    yield* io(() => fs.mkdirSync(parent, { recursive: true, mode: 0o700 }));
+    yield* io(() => fs.promises.mkdir(parent, { recursive: true, mode: 0o700 }));
     // The beacon is bound before the directory exists, so no sweep sees the directory unowned.
     const beacon = join(parent, `${own}.sock`);
     const server = yield* listen(beacon);
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
+      Effect.promise(async () => {
         server?.close();
-        fs.rmSync(beacon, { force: true });
+        await fs.promises.rm(beacon, { force: true });
       }),
     );
     if (server === null)
       yield* Effect.logWarning(
         "raw cache: no liveness beacon · a crash leaves this process's directory in place",
       );
-    yield* io(() => fs.mkdirSync(directory, { mode: 0o700 }));
+    yield* io(() => fs.promises.mkdir(directory, { mode: 0o700 }));
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => fs.promises.rm(directory, { recursive: true, force: true })),
     );
@@ -335,7 +338,16 @@ const makeRawBlobCache = (
     const readers = new Map<string, number>();
     const paths = new Map<string, Blob>();
     let used = 0;
-    const fileOf = (key: string) => join(directory, key);
+    /** Each preparation's file is new: a removal still under way never meets a later one's. */
+    let preparations = 0;
+    const fileOf = (key: string) => join(directory, `${key}.${(preparations += 1)}`);
+    /** Removes evicted files. Their accounting is already gone; their names are never reused. */
+    const removeFiles = (files: ReadonlyArray<string>) =>
+      files.length === 0
+        ? Effect.void
+        : io(() => Promise.all(files.map((file) => fs.promises.rm(file, { force: true })))).pipe(
+            Effect.asVoid,
+          );
     const recall = (target: RawBlobTarget) => {
       const key = pathKey(target);
       const blob = paths.get(key);
@@ -349,30 +361,37 @@ const makeRawBlobCache = (
         paths.delete(key);
       }
     };
-    const drop = (key: string, entry: Entry) => {
-      entries.delete(key);
-      if (entry.state !== "waiting") used -= entry.size;
-      fs.rmSync(fileOf(key), { force: true });
+    /** Forgets an entry at once; its file is the caller's to remove (`removeFiles`). */
+    const drop = (key: string, entry: Entry): string => {
+      if (entries.get(key) === entry) {
+        entries.delete(key);
+        if (entry.state !== "waiting") used -= entry.size;
+      }
+      return entry.file;
     };
     /** Evicts idle files, oldest use first, until `size` fits; then reserves it. */
     const reserve = (key: string, entry: Waiting) =>
-      Effect.flatMap(
-        io(() => {
-          let files = [...entries.values()].filter((other) => other.state !== "waiting").length;
-          const fits = () => used + entry.size <= limits.totalBytes && files < limits.entries;
-          for (const [other, held] of entries) {
-            if (fits()) break;
-            if (held.state !== "ready" || readers.has(other)) continue;
-            drop(other, held);
-            files--;
-          }
-          if (!fits()) return false;
+      Effect.suspend(() => {
+        let files = [...entries.values()].filter((other) => other.state !== "waiting").length;
+        const fits = () => used + entry.size <= limits.totalBytes && files < limits.entries;
+        const evicted: Array<string> = [];
+        for (const [other, held] of entries) {
+          if (fits()) break;
+          if (held.state !== "ready" || readers.has(other)) continue;
+          evicted.push(drop(other, held));
+          files--;
+        }
+        const reserved = fits();
+        if (reserved) {
           entries.set(key, { ...entry, state: "unpacking" });
           used += entry.size;
-          return true;
-        }),
-        (reserved) => (reserved ? Effect.void : Effect.fail(new RawReadError({ reason: "full" }))),
-      );
+        }
+        return removeFiles(evicted).pipe(
+          Effect.andThen(
+            reserved ? Effect.void : Effect.fail(new RawReadError({ reason: "full" })),
+          ),
+        );
+      });
     const unpackOnce = (repository: string, blob: Blob, key: string) =>
       Effect.suspend(() => {
         const existing = entries.get(key);
@@ -384,13 +403,14 @@ const makeRawBlobCache = (
         const entry: Waiting = {
           state: "waiting",
           size: blob.size,
+          file: fileOf(key),
           done: Deferred.makeUnsafe<void, RawReadError>(),
         };
         entries.set(key, entry);
         const job = (blob.size > limits.largeBytes ? large : small).withPermits(1)(
           reserve(key, entry).pipe(
             Effect.andThen(
-              unpack(repository, blob, fileOf(key)).pipe(
+              unpack(repository, blob, entry.file).pipe(
                 deadline(limits.gitMillis + (blob.size / limits.unpackBytesPerSecond) * 1000),
               ),
             ),
@@ -398,10 +418,13 @@ const makeRawBlobCache = (
         );
         return job.pipe(
           Effect.onExit((exit) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               const current = entries.get(key) ?? entry;
-              if (Exit.isSuccess(exit)) touch(entries, key, { state: "ready", size: blob.size });
-              else drop(key, current);
+              if (Exit.isSuccess(exit)) {
+                touch(entries, key, { state: "ready", size: blob.size, file: entry.file });
+                return Effect.void;
+              }
+              return removeFiles([drop(key, current)]).pipe(Effect.ignore);
             }).pipe(Effect.andThen(Deferred.done(entry.done, exit))),
           ),
           Effect.forkIn(lifetime),
@@ -423,29 +446,46 @@ const makeRawBlobCache = (
         yield* unpackOnce(source.repository, blob, blobKey(target.project, blob.oid));
       });
     /** A reader holds its file against eviction from open until its scope closes. */
+    const unlease = (key: string) => {
+      const left = (readers.get(key) ?? 1) - 1;
+      if (left > 0) readers.set(key, left);
+      else readers.delete(key);
+    };
+    /**
+     * A reader holds its file against eviction from open until its scope closes. The hold is taken
+     * before the open is asked for, so no eviction runs between the two.
+     */
     const lease = (key: string, entry: Entry) =>
       Effect.acquireRelease(
-        io(() => {
-          let fd: number;
-          try {
-            fd = fs.openSync(fileOf(key), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-          } catch (error) {
-            if (!isErrno(error, "ENOENT")) throw error;
-            drop(key, entry);
-            return null;
-          }
+        Effect.suspend(() => {
           readers.set(key, (readers.get(key) ?? 0) + 1);
           touch(entries, key, entry);
-          return fd;
+          return io(() =>
+            openFd(entry.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW).catch(
+              (error: unknown) => {
+                if (!isErrno(error, "ENOENT")) throw error;
+                return null;
+              },
+            ),
+          ).pipe(
+            Effect.onError(() => Effect.sync(() => unlease(key))),
+            Effect.tap((fd) =>
+              fd === null
+                ? Effect.sync(() => {
+                    unlease(key);
+                    drop(key, entry);
+                  })
+                : Effect.void,
+            ),
+          );
         }),
         (fd) =>
-          Effect.sync(() => {
-            if (fd === null) return;
-            fs.closeSync(fd);
-            const left = (readers.get(key) ?? 1) - 1;
-            if (left > 0) readers.set(key, left);
-            else readers.delete(key);
-          }),
+          fd === null
+            ? Effect.void
+            : Effect.promise(async () => {
+                await closeFdQuietly(fd);
+                unlease(key);
+              }),
       );
     const open: RawBlobCache["Service"]["open"] = (target) =>
       Effect.gen(function* () {

@@ -677,13 +677,27 @@ describe("the session's screen (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
+          // Each launch starts its session's screen beside the agent by itself (ADR 0020, D7):
+          // that start ends before this test stops one, or it would start the screen again.
+          const screenLive = (sessionId: Session["id"]) =>
+            until(
+              () =>
+                Effect.sync(() =>
+                  screenRows(world).some(
+                    (row) => row.sessionId === sessionId && row.sealantSessionId !== null,
+                  ),
+                ),
+              "the screen the launch starts",
+            );
           yield* launchActions.launch(first.id, ["claude"]);
+          yield* screenLive(first.id);
           const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
           yield* launchActions.launch(second.id, ["claude"]);
+          yield* screenLive(second.id);
           const one = yield* terminalActions.startScreen(first.id);
           const two = yield* terminalActions.startScreen(second.id);
           expect(two.workspaceId).toBe(one.workspaceId);
