@@ -17,7 +17,7 @@ import { makePersonHub } from "../src/hub.ts";
 import { MendClient, MendClientLive } from "../src/mend-client.ts";
 import type { MendProject } from "../src/mend-workbench.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { openGatewayState } from "../src/state.ts";
+import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
 import { testBearerSession, unreachableMend } from "./support/stubs.ts";
 
@@ -132,7 +132,7 @@ const fixture = Effect.gen(function* () {
   const hub = yield* makePersonHub({
     mend,
     viewer: testBearerSession.mendUser,
-    state,
+    ...hubStateOf(state),
     parser: inlineFindParser,
     tokens: {
       current: () => testBearerSession.deviceToken,

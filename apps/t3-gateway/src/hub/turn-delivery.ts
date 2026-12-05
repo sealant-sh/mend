@@ -47,30 +47,8 @@ export const makeTurnDelivery = (
     PublishAll &
     Refresh &
     QueueKeeping,
-) => {
-  const {
-    adoptedTurns,
-    conversations,
-    evidence,
-    hubScope,
-    images,
-    keepQueue,
-    keeper,
-    locked,
-    mend,
-    publishAll,
-    queueOf,
-    readItemsAfter,
-    refreshConversation,
-    rememberIds,
-    requestRefresh,
-    sentImages,
-    sessionIdOf,
-    sourceOf,
-    state,
-    timings,
-    unrecorded,
-  } = h;
+) => { const {
+    adoptedTurns, conversations, evidence, hubScope, images, keepQueue, keeper, locked, mend, publishAll, queueOf, readItemsAfter, refreshConversation, rememberIds, requestRefresh, sentImages, sessionIdOf, sourceOf, timings, unrecorded, authState, threadState, imageState } = h;
   /** The message is its Mend turn, by the id `POST /turns` answered; it keeps the client's ids. */
   const adopt = (sessionId: string, entry: Queueing.QueueEntry, answer: MendTurn) =>
     Effect.gen(function* () {
@@ -88,7 +66,7 @@ export const makeTurnDelivery = (
       };
       rememberIds(ids);
       // The ids first: until they are kept, the message stays kept as being sent (593-R2-2).
-      const recorded = yield* state.recordTurnIds(ids, yield* Clock.currentTimeMillis).pipe(
+      const recorded = yield* threadState.recordTurnIds(ids, yield* Clock.currentTimeMillis).pipe(
         Effect.as(true),
         Effect.catch((error) =>
           Effect.logError("t3 gateway could not record a turn's ids", {
@@ -140,7 +118,7 @@ export const makeTurnDelivery = (
     readonly token: string;
   }) =>
     Effect.gen(function* () {
-      const threads = yield* referencedContextThreads(entry, state.environmentId).pipe(
+      const threads = yield* referencedContextThreads(entry, authState.environmentId).pipe(
         Effect.mapError(
           (error) => new ThreadCommandRefused({ reason: error.message, authorization: false }),
         ),
@@ -209,7 +187,7 @@ export const makeTurnDelivery = (
       });
       return yield* compileMessageContext(
         { text, context: entry.context },
-        state.environmentId,
+        authState.environmentId,
         (thread) => contextTranscriptOf(entry.token, thread),
       ).pipe(
         Effect.mapError(
@@ -248,7 +226,7 @@ export const makeTurnDelivery = (
           const kept =
             keeper === null
               ? null
-              : yield* state.imageBytes(keeper.id, imageId).pipe(Effect.orElseSucceed(() => null));
+              : yield* imageState.imageBytes(keeper.id, imageId).pipe(Effect.orElseSucceed(() => null));
           if (kept === null || keeper === null) {
             return yield* new MendCommandRefused({
               operation: "POST /api/sessions/:id/images",
@@ -261,7 +239,7 @@ export const makeTurnDelivery = (
           if (processId !== null) {
             const next: ImagePlacement = { sessionId, processId, path: placed.path };
             images.set(imageId, { ...kept.image, placement: next });
-            yield* state.recordImagePlacement(keeper.id, imageId, next).pipe(
+            yield* imageState.recordImagePlacement(keeper.id, imageId, next).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("t3 gateway could not record where Mend placed an image", {
                   cause: error.message,
@@ -283,7 +261,7 @@ export const makeTurnDelivery = (
       if (placed.length === 0 || keeper === null) return Effect.void;
       const sent = placed.map(({ imageId, path }): SentImage => ({ imageId, path }));
       sentImages.set(messageId, sent);
-      return state.recordSentImages(keeper.id, messageId, sent).pipe(
+      return imageState.recordSentImages(keeper.id, messageId, sent).pipe(
         Effect.catch((error) =>
           Effect.logWarning("t3 gateway could not record a message's images", {
             cause: error.message,

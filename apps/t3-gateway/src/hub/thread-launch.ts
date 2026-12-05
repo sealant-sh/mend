@@ -51,33 +51,8 @@ export const makeLaunches = (
     Preparations &
     NextChoices &
     ImageStore,
-) => {
-  const {
-    authorizeContext,
-    bindUploadedImages,
-    conversations,
-    ensureLoaded,
-    isKnownThread,
-    launchReadiness,
-    launched,
-    launcher,
-    locked,
-    mend,
-    opening,
-    projectReadOrder,
-    projects,
-    provisionalThreads,
-    publishAll,
-    publishShell,
-    queueOf,
-    rememberThread,
-    requestRefresh,
-    selectionRefusal,
-    sessionOfThread,
-    setups,
-    startPreparation,
-    state,
-  } = h;
+) => { const {
+    authorizeContext, bindUploadedImages, conversations, ensureLoaded, isKnownThread, launchReadiness, launched, launcher, locked, mend, opening, projectReadOrder, projects, provisionalThreads, publishAll, publishShell, queueOf, rememberThread, requestRefresh, selectionRefusal, sessionOfThread, setups, startPreparation, threadState } = h;
   /**
    * Launch commands and client thread ids under way, so a retry sent while the first runs is not
    * a second thread, and two launches never take one thread id.
@@ -273,7 +248,7 @@ export const makeLaunches = (
         commandId: request.commandId,
         options: request.options,
       };
-      yield* state
+      yield* threadState
         .recordThread(request.session.mendUser.id, thread, yield* Clock.currentTimeMillis)
         .pipe(
           Effect.catch((error) =>

@@ -7,7 +7,7 @@ import { AuthSessionId } from "@mend/t3-contracts";
 import { Effect, Option } from "effect";
 
 import { GRANTED_SCOPES } from "../src/auth.ts";
-import { openGatewayState } from "../src/state.ts";
+import { openGatewayState } from "./support/gateway-state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { testBearerSession } from "./support/stubs.ts";
 

@@ -1,3 +1,9 @@
+import { GatewayAuthState } from "../state-auth.ts";
+import { GatewayImageState } from "../state-images.ts";
+import { GatewayThreadState } from "../state-threads.ts";
+import { GatewayChoiceState } from "../state-choices.ts";
+import { GatewayQueueState } from "../state-queues.ts";
+import { type GatewayStateServices } from "../state-layer.ts";
 import { detachTrace, inOwnTrace, logFailureByName } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -15,7 +21,7 @@ import { gateDeviceCalls } from "../device-gate.ts";
 import { FindParser } from "../find-parser.ts";
 import { MendClient } from "../mend-client.ts";
 import * as Queueing from "../queue.ts";
-import { type BearerSession, GatewayState } from "../state.ts";
+import { type BearerSession } from "../state.ts";
 import type { PersonHub, PersonTokens } from "./api.ts";
 import {
   HUB_IDLE_TTL,
@@ -45,12 +51,16 @@ export class Projections extends Context.Service<
 export const ProjectionsLive: Layer.Layer<
   Projections,
   never,
-  MendClient | GatewayState | GatewayConfig | FindParser | Socket.WebSocketConstructor
+  MendClient | GatewayStateServices | GatewayConfig | FindParser | Socket.WebSocketConstructor
 > = Layer.effect(
   Projections,
   Effect.gen(function* () {
     const mend = yield* MendClient;
-    const state = yield* GatewayState;
+    const stateAuth = yield* GatewayAuthState;
+    const stateThread = yield* GatewayThreadState;
+    const stateQueue = yield* GatewayQueueState;
+    const stateImage = yield* GatewayImageState;
+    const stateChoice = yield* GatewayChoiceState;
     const config = yield* GatewayConfig;
     const parser = yield* FindParser;
     const webSocket = yield* Socket.WebSocketConstructor;
@@ -99,7 +109,7 @@ export const ProjectionsLive: Layer.Layer<
             // refusal closes sockets and can tear the hub down, interrupting whoever found it
             // (its event stream or device check): written after, the revocation was lost.
             return Effect.flatMap(Clock.currentTimeMillis, (now) =>
-              state.revokeSessionsForDevice(token, now),
+              stateAuth.revokeSessionsForDevice(token, now),
             ).pipe(
               Effect.catch((error) =>
                 Effect.logError("t3 gateway could not revoke a refused device's bearers", {
@@ -178,7 +188,11 @@ export const ProjectionsLive: Layer.Layer<
               // Every call the hub makes with a device token goes through the gate.
               mend: gateDeviceCalls(mend, tokens.refuse),
               viewer: viewers.get(userId) ?? null,
-              state,
+              authState: stateAuth,
+              threadState: stateThread,
+              queueState: stateQueue,
+              imageState: stateImage,
+              choiceState: stateChoice,
               tokens,
               parser,
               retain: retainFor(userId),
@@ -232,7 +246,7 @@ export const ProjectionsLive: Layer.Layer<
      * on its way (`retain`). Mend not answering yet is tried again; nothing kept is lost meanwhile.
      */
     const restoreQueues = Effect.gen(function* () {
-      const senders = yield* state.peopleWithQueuedMessages();
+      const senders = yield* stateQueue.peopleWithQueuedMessages();
       const people = new Set(senders.map(know));
       yield* Effect.forEach(
         people,
@@ -262,7 +276,7 @@ export const ProjectionsLive: Layer.Layer<
     );
     // Dropped drafts of everyone, before any hub holds its images in memory; a hub then looks
     // after its own person's every hour.
-    yield* state.pruneImages((yield* Clock.currentTimeMillis) - UNSENT_IMAGE_TTL_MS, null).pipe(
+    yield* stateImage.pruneImages((yield* Clock.currentTimeMillis) - UNSENT_IMAGE_TTL_MS, null).pipe(
       Effect.catch((error) =>
         Effect.logWarning("t3 gateway could not let go of unsent images", {
           cause: error.message,
@@ -283,7 +297,7 @@ export const ProjectionsLive: Layer.Layer<
      * ticket.
      */
     const reconcileDevices = Effect.gen(function* () {
-      const sessions = yield* state.liveSessions(yield* Clock.currentTimeMillis);
+      const sessions = yield* stateQueue.liveSessions(yield* Clock.currentTimeMillis);
       const devices = new Map(sessions.map((session) => [session.deviceToken, session] as const));
       yield* Effect.forEach(
         devices.values(),

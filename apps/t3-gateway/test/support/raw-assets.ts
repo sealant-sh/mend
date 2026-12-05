@@ -1,3 +1,6 @@
+import {
+  gatewayStateLayerOf,
+} from "./gateway-state.ts";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -22,12 +25,8 @@ import { GatewayCorsLive } from "../../src/http.ts";
 import { Projections, type PersonHub } from "../../src/hub.ts";
 import { MendClient, MendClientLive } from "../../src/mend-client.ts";
 import { makeGatewayRpcHandlers } from "../../src/rpc.ts";
-import {
-  GatewayState,
-  type GatewayStateError,
-  openGatewayState,
-  type StoredImage,
-} from "../../src/state.ts";
+import { type GatewayStateError, type StoredImage } from "../../src/state.ts";
+import {  openGatewayState } from "./gateway-state.ts";
 import { emptyHub, testBearerSession } from "./stubs.ts";
 
 export const ROOT = "/var/lib/mend/store/project-1/worktrees/wt-session-1";
@@ -361,7 +360,7 @@ export const withAssetHarness = <A, E, R>(
           Layer.provideMerge(GatewayAuthLive),
           Layer.provideMerge(projections),
           Layer.provideMerge(mend),
-          Layer.provideMerge(Layer.succeed(GatewayState, state)),
+          Layer.provideMerge(gatewayStateLayerOf(state)),
           Layer.provideMerge(Layer.succeed(GatewayEnvironment, environment)),
           Layer.provideMerge(Layer.succeed(AssetLimits, { ...DEFAULT_ASSET_LIMITS, ...limits })),
         ),

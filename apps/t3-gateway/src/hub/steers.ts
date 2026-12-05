@@ -40,38 +40,12 @@ export const makeSteers = (
     PublishAll &
     QueueKeeping &
     TurnDelivery,
-) => {
-  const {
-    cells,
-    archived,
-    changeKept,
-    conversations,
-    holdDispatchUntilLaterRead,
-    hubScope,
-    invocationOf,
-    keepSentImages,
-    keepUntilKept,
-    locked,
-    mend,
-    nativeHistories,
-    placeImages,
-    publishAll,
-    queueOf,
-    queues,
-    releaseOnLaterRead,
-    requestRefresh,
-    sentChange,
-    sentSteers,
-    sourceOf,
-    state,
-    steerWorkers,
-    timings,
-    tokens,
-  } = h;
+) => { const {
+    cells, archived, changeKept, conversations, holdDispatchUntilLaterRead, hubScope, invocationOf, keepSentImages, keepUntilKept, locked, mend, nativeHistories, placeImages, publishAll, queueOf, queues, releaseOnLaterRead, requestRefresh, sentChange, sentSteers, sourceOf, steerWorkers, timings, tokens, authState } = h;
   const currentSteer = (sessionId: string, clientSteerId: string) =>
     queueOf(sessionId).steers.find((record) => record.clientSteerId === clientSteerId);
   const tokenOfSender = (sender: string): Effect.Effect<string | null> =>
-    state.findSessionById(AuthSessionId.make(sender)).pipe(
+    authState.findSessionById(AuthSessionId.make(sender)).pipe(
       Effect.map((found) =>
         Option.isSome(found) && found.value.revokedAt === null ? found.value.deviceToken : null,
       ),

@@ -9,8 +9,7 @@ import type { HubBase } from "./context.ts";
  * has shown yet.
  */
 export const makeKeptThreads = (h: HubBase) =>
-  Effect.gen(function* () {
-    const { launcher, state } = h;
+  Effect.gen(function* () { const { launcher, threadState } = h;
     /** Session id → how many reads of it from Mend were applied: fresh evidence for a retry. */
     const evidence = new Map<string, number>();
     const sawSession = (sessionId: string) =>
@@ -26,7 +25,7 @@ export const makeKeptThreads = (h: HubBase) =>
       known.messageIds.set(ids.turnId, ids.messageId);
       turnIds.set(ids.sessionId, known);
     };
-    for (const ids of yield* state
+    for (const ids of yield* threadState
       .listTurnIds()
       .pipe(
         Effect.catch((error) =>
@@ -50,7 +49,7 @@ export const makeKeptThreads = (h: HubBase) =>
     for (const thread of yield* (
       launcher === null
         ? Effect.succeed<ReadonlyArray<LaunchedThread>>([])
-        : state.listThreads(launcher)
+        : threadState.listThreads(launcher)
     ).pipe(
       Effect.catch((error) =>
         Effect.logError("t3 gateway could not read its thread map", {
@@ -70,7 +69,7 @@ export const makeKeptThreads = (h: HubBase) =>
     const removing = new Set<string>(
       launcher === null
         ? []
-        : yield* state.listRemovals(launcher).pipe(
+        : yield* threadState.listRemovals(launcher).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its pending removals", {
                 cause: error.message,
@@ -85,7 +84,7 @@ export const makeKeptThreads = (h: HubBase) =>
         : Effect.forEach(
             sessionIds,
             (sessionId) =>
-              state.dropRemoval(launcher, sessionId).pipe(
+              threadState.dropRemoval(launcher, sessionId).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("t3 gateway could not forget a finished removal", {
                     cause: error.message,

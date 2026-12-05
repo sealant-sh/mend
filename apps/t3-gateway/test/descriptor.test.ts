@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Schema from "effect/Schema";
 
-import { GatewayState, openGatewayState } from "../src/state.ts";
+import { gatewayState, openGatewayState } from "./support/gateway-state.ts";
 import { SERVER_VERSION } from "../src/version.ts";
 import { orchestrationProtocolCompatibilityError } from "./support/compatibility.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
@@ -39,7 +39,7 @@ describe("GET /.well-known/t3/environment", () => {
         const viaClient = yield* client.metadata.descriptor();
         assert.deepStrictEqual(viaClient, descriptor);
 
-        const state = yield* GatewayState;
+        const state = yield* gatewayState;
         assert.strictEqual(descriptor.environmentId, state.environmentId);
       }).pipe(Effect.provide(gatewayTestLayer(mend.url)));
     }),

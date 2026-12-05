@@ -12,8 +12,7 @@ import type { KeptQueues } from "./kept-queues.ts";
  * request or last saw, and each project's actions.
  */
 export const makeKeptChoices = (h: HubBase & KeptQueues) =>
-  Effect.gen(function* () {
-    const { keepQueue, keeper, queues, sentSteers, state } = h;
+  Effect.gen(function* () { const { keepQueue, keeper, queues, sentSteers, threadState, imageState, choiceState } = h;
     /**
      * The person's images (`images.ts`), without their bytes: by id, and by the message that
      * carries them. Bytes are read from the state file only to place an image in Mend or to serve
@@ -21,7 +20,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
      */
     const images = new Map<string, StoredImage>();
     if (keeper !== null) {
-      for (const image of yield* state.listImages(keeper.id).pipe(
+      for (const image of yield* imageState.listImages(keeper.id).pipe(
         Effect.catch((error) =>
           Effect.logError("t3 gateway could not read its kept images", {
             cause: error.message,
@@ -35,7 +34,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const sentImages = new Map<string, ReadonlyArray<SentImage>>(
       keeper === null
         ? []
-        : yield* state.listSentImages(keeper.id).pipe(
+        : yield* imageState.listSentImages(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read which images its messages carried", {
                 cause: error.message,
@@ -72,7 +71,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const nextModes = new Map<string, "bypass" | "ask">(
       keeper === null
         ? []
-        : yield* state.listNextModes(keeper.id).pipe(
+        : yield* choiceState.listNextModes(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its next-start modes", {
                 cause: error.message,
@@ -84,7 +83,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const archived = new Map<string, string>(
       keeper === null
         ? []
-        : yield* state.listArchived(keeper.id).pipe(
+        : yield* threadState.listArchived(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its archive", {
                 cause: error.message,
@@ -96,7 +95,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const lifecycles = new Map<string, ThreadLifecycle>(
       keeper === null
         ? []
-        : yield* state.listLifecycles(keeper.id).pipe(
+        : yield* threadState.listLifecycles(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its settled, snoozed and pinned threads", {
                 cause: error.message,
@@ -105,13 +104,13 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
           ),
     );
     const pullRequestLinks = new Map(
-      keeper === null ? [] : yield* state.listPullRequestLinks(keeper.id).pipe(Effect.orDie),
+      keeper === null ? [] : yield* threadState.listPullRequestLinks(keeper.id).pipe(Effect.orDie),
     );
     /** Session id → when the person last saw its thread (`thread_visits`). */
     const visited = new Map<string, string>(
       keeper === null
         ? []
-        : yield* state.listVisited(keeper.id).pipe(
+        : yield* threadState.listVisited(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read when threads were last seen", {
                 cause: error.message,
@@ -123,7 +122,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const nextEfforts = new Map<string, string>(
       keeper === null
         ? []
-        : yield* state.listNextEfforts(keeper.id).pipe(
+        : yield* choiceState.listNextEfforts(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its next-start efforts", {
                 cause: error.message,
@@ -134,7 +133,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const nextSpeeds = new Map<string, "standard" | "fast">(
       keeper === null
         ? []
-        : yield* state.listNextSpeeds(keeper.id).pipe(
+        : yield* choiceState.listNextSpeeds(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its service tiers", {
                 cause: error.message,
@@ -145,7 +144,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const nextModels = new Map<string, string>(
       keeper === null
         ? []
-        : yield* state.listNextModels(keeper.id).pipe(
+        : yield* choiceState.listNextModels(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its next-start models", {
                 cause: error.message,
@@ -156,7 +155,7 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
     const projectScripts = new Map<string, ReadonlyArray<ProjectScript>>(
       keeper === null
         ? []
-        : yield* state.listProjectScripts(keeper.id).pipe(
+        : yield* choiceState.listProjectScripts(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its project actions", {
                 cause: error.message,

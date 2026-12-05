@@ -13,7 +13,7 @@ import { NO_LIFECYCLE } from "../src/lifecycle.ts";
 import { MendTurnSteer, type MendTurn } from "../src/mend-workbench.ts";
 import { emptyQueue, newEntry, storedOf } from "../src/queue.ts";
 import { type ThreadSource, utc } from "../src/shell.ts";
-import { openGatewayState } from "../src/state.ts";
+import { openGatewayState } from "./support/gateway-state.ts";
 import { shownOf, steerStep, type SteerRecord } from "../src/steering.ts";
 import { threadProjectionOf } from "../src/thread-projection.ts";
 import { afterAll, assert, describe, it } from "./support/effect-vitest.ts";

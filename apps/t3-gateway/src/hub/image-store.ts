@@ -25,8 +25,7 @@ import { refused, TOO_MANY_IMAGE_BYTES } from "./refusals.ts";
  * The person's images: kept with their bytes, served, deleted, and bound to the message that
  * carries them.
  */
-export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState & NextChoices) => {
-  const { images, keeper, locked, selectionRefusal, sessionIdOf, state } = h;
+export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState & NextChoices) => { const { images, keeper, locked, selectionRefusal, sessionIdOf, imageState } = h;
   const imageOf = (imageId: string): MessageImage | null => {
     const image = images.get(imageId);
     return image === undefined ? null : messageImageOf(image);
@@ -62,7 +61,7 @@ export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState
           mimeType,
         });
       }
-      yield* state.saveImages(keeper.id, kept, yield* Clock.currentTimeMillis).pipe(
+      yield* imageState.saveImages(keeper.id, kept, yield* Clock.currentTimeMillis).pipe(
         Effect.mapError(
           () =>
             new ThreadCommandRefused({
@@ -111,7 +110,7 @@ export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState
     locked(
       Effect.gen(function* () {
         if (keeper === null || images.get(imageId)?.threadId !== "") return;
-        yield* state.deleteUploadedImage(keeper.id, imageId).pipe(
+        yield* imageState.deleteUploadedImage(keeper.id, imageId).pipe(
           Effect.mapError(
             () =>
               new ThreadCommandRefused({
@@ -140,7 +139,7 @@ export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState
         return image?.threadId === "" ? [{ ...image, threadId, messageId, position }] : [];
       });
       if (pending.length === 0) return;
-      yield* state.claimImages(keeper.id, pending).pipe(
+      yield* imageState.claimImages(keeper.id, pending).pipe(
         Effect.mapError(
           () =>
             new ThreadCommandRefused({

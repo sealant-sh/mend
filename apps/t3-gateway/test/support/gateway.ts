@@ -23,7 +23,7 @@ import {
   MendClientFetchLive,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
-import { GatewayStateLive } from "../../src/state.ts";
+import { GatewayStateLive } from "../../src/state-layer.ts";
 import { WebSocketTicketsLive } from "../../src/tickets.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */

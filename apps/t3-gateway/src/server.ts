@@ -1,3 +1,4 @@
+import { type GatewayStateServices, GatewayStateLive } from "./state-layer.ts";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -24,7 +25,7 @@ import { GatewayRoutesLive } from "./http.ts";
 import { ProjectionsLive } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
 import { MendClient, MendClientLive } from "./mend-client.ts";
-import { GatewayState, type GatewayStateError, GatewayStateLive } from "./state.ts";
+import type { GatewayStateError } from "./state.ts";
 import { WebSocketTickets, WebSocketTicketsLive } from "./tickets.ts";
 
 /** Mend over fetch. Its own client, so nothing else's `HttpClient` can redirect Mend calls. */
@@ -85,7 +86,7 @@ type GatewayRootServices =
   | WebSocketTickets
   | GatewayEnvironment
   | MendClient
-  | GatewayState
+  | GatewayStateServices
   | RpcSerialization.RpcSerialization
   | Socket.WebSocketConstructor;
 

@@ -55,38 +55,8 @@ export const makeQueueCommands = (
     NextChoices &
     AuthorizedSends &
     ThreadViews,
-) => {
-  const {
-    cells,
-    archived,
-    asPerson,
-    awaitSteer,
-    changeKept,
-    claimSteer,
-    contextTranscriptOf,
-    conversations,
-    ensureLoaded,
-    locked,
-    mend,
-    nativeHistories,
-    planningOf,
-    publishAll,
-    queueOf,
-    readForRun,
-    replaySteer,
-    requestRefresh,
-    selectionRefusal,
-    sendTurn,
-    sentSteers,
-    sessionIdOf,
-    sourceOf,
-    state,
-    steerableBy,
-    stopPreparing,
-    stoppedTurns,
-    threadSnapshot,
-    viewOf,
-  } = h;
+) => { const {
+    cells, archived, asPerson, awaitSteer, changeKept, claimSteer, contextTranscriptOf, conversations, ensureLoaded, locked, mend, nativeHistories, planningOf, publishAll, queueOf, readForRun, replaySteer, requestRefresh, selectionRefusal, sendTurn, sentSteers, sessionIdOf, sourceOf, steerableBy, stopPreparing, stoppedTurns, threadSnapshot, viewOf, authState } = h;
   const promote: ThreadCommands["promote"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;
@@ -346,7 +316,7 @@ export const makeQueueCommands = (
           ? {
               answers: yield* compileQuestionAnswers(
                 command.response.answers,
-                state.environmentId,
+                authState.environmentId,
                 (thread) => contextTranscriptOf(command.session.deviceToken, thread),
               ).pipe(
                 Effect.mapError(

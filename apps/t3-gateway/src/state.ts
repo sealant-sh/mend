@@ -14,38 +14,21 @@ import {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectScript,
   ProviderModelPreferences,
-  ThreadPullRequestLink,
 } from "@mend/t3-contracts";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
 import { GatewayConfig } from "./config.ts";
 import { MendTurnSteer } from "./mend-workbench.ts";
-import { MessageContextReceipt, rememberMessageContexts } from "./message-context.ts";
 import {
   NO_MODEL_PREFERENCES,
   type KeptModelPreferences,
   type ModelPreferences,
 } from "./model-preferences.ts";
-import {
-  NO_PERSON_CONFIGURATION,
-  PersonConfiguration,
-  type KeptPersonConfiguration,
-} from "./person-settings.ts";
-import {
-  emptyPlanning,
-  ThreadPlanningState,
-  type PlanImplementation,
-  type PlanningAdmission,
-} from "./planning.ts";
-import type { EntryState, StoredEntry, StoredQueue } from "./queue.ts";
-import type { SentSteer, SteerRecord } from "./steering.ts";
 
 /**
  * The gateway's own state (ADR 0012, "State"): one `node:sqlite` file it owns. Mend's records stay
@@ -199,316 +182,6 @@ export class GatewayStateError extends Schema.TaggedError<GatewayStateError>()(
   }
 }
 
-export class GatewayState extends Context.Service<
-  GatewayState,
-  {
-    /** Generated once, on the first start, and kept: a client keys its saved environment by it. */
-    readonly environmentId: EnvironmentId;
-    readonly insertSession: (session: BearerSession) => Effect.Effect<void, GatewayStateError>;
-    readonly findSession: (
-      tokenHash: string,
-    ) => Effect.Effect<Option.Option<BearerSession>, GatewayStateError>;
-    /** The session a WebSocket ticket was issued for. */
-    readonly findSessionById: (
-      sessionId: AuthSessionId,
-    ) => Effect.Effect<Option.Option<BearerSession>, GatewayStateError>;
-    readonly revokeSession: (
-      sessionId: AuthSessionId,
-      at: number,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Revokes every bearer standing for a Mend device token Mend refused. */
-    readonly revokeSessionsForDevice: (
-      deviceToken: string,
-      at: number,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Records the t3code ids of a turn the gateway sent. */
-    readonly recordTurnIds: (ids: TurnIds, at: number) => Effect.Effect<void, GatewayStateError>;
-    /** Every turn the gateway sent, with its t3code ids. */
-    readonly listTurnIds: () => Effect.Effect<ReadonlyArray<TurnIds>, GatewayStateError>;
-    /**
-     * Records a thread a person launched from t3code; a second record of its command keeps the
-     * first.
-     */
-    readonly recordThread: (
-      mendUserId: string,
-      thread: LaunchedThread,
-      at: number,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Every thread a person launched from t3code whose session was not seen removed. */
-    readonly listThreads: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyArray<LaunchedThread>, GatewayStateError>;
-    /** Durable PR links, including their last observed host state, per person and thread. */
-    readonly listPullRequestLinks: (
-      mendUserId: string,
-    ) => Effect.Effect<
-      ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>>,
-      GatewayStateError
-    >;
-    /** Writes links and a command receipt atomically. */
-    readonly savePullRequestLinks: (
-      mendUserId: string,
-      sessionId: string,
-      links: ReadonlyArray<ThreadPullRequestLink>,
-      receipt?: LifecycleReceipt,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /**
-     * Forgets a thread a person deleted: its client id, when they launched it, and the receipts of
-     * their commands for it.
-     */
-    readonly forgetThread: (
-      mendUserId: string,
-      sessionId: string,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /**
-     * Keeps a session a person deleted that Mend keeps until its workspace has stopped, so it stays
-     * hidden from them across a restart.
-     */
-    readonly keepRemoval: (
-      mendUserId: string,
-      sessionId: string,
-      at: number,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** The sessions a person deleted that Mend had not removed when last read. */
-    readonly listRemovals: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyArray<string>, GatewayStateError>;
-    /** Forgets a pending removal once Mend no longer lists the session. */
-    readonly dropRemoval: (
-      mendUserId: string,
-      sessionId: string,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Original composer inputs, scoped to the person who dispatched them. */
-    readonly listMessageContexts: (
-      actorId: string,
-    ) => Effect.Effect<
-      ReadonlyMap<string, ReadonlyArray<MessageContextReceipt>>,
-      GatewayStateError
-    >;
-    /** Decoded actor/session planning metadata. Invalid JSON refuses dependent commands. */
-    readonly listThreadPlanning: (
-      actorId: string,
-    ) => Effect.Effect<ReadonlyMap<string, ThreadPlanningState>, GatewayStateError>;
-    /** Preference and command receipt commit together. */
-    readonly setThreadInteractionMode: (
-      actorId: string,
-      sessionId: string,
-      mode: InteractionMode,
-      receipt: LifecycleReceipt,
-    ) => Effect.Effect<ThreadPlanningState, GatewayStateError>;
-    /** Keeps the queue and its admission/reference atomically; empty unheld queues are removed. */
-    readonly saveQueue: (
-      mendUserId: string,
-      sessionId: string,
-      queue: StoredQueue,
-      /** Settled steers to keep, by client steer id; null forgets one. */
-      sent?: ReadonlyMap<string, SentSteer | null>,
-      planning?: {
-        readonly admission: PlanningAdmission;
-        readonly implementation: PlanImplementation | null;
-      },
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Every settled steer kept for a person, by session (`steering.ts`, `SentSteer`). */
-    readonly listSentSteers: (
-      mendUserId: string,
-    ) => Effect.Effect<
-      ReadonlyArray<{ readonly sessionId: string; readonly steer: SentSteer }>,
-      GatewayStateError
-    >;
-    /**
-     * Every queue kept for a person, by session, with the device tokens of the senders whose
-     * bearer is still live (a sender missing from `senders` is no longer paired).
-     */
-    readonly loadQueues: (mendUserId: string) => Effect.Effect<
-      ReadonlyArray<{
-        readonly sessionId: string;
-        readonly queue: StoredQueue;
-        readonly senders: ReadonlyMap<string, string>;
-      }>,
-      GatewayStateError
-    >;
-    /**
-     * Reserves `count` sequences at or above `from`, from one high-water mark for the whole
-     * gateway, and answers where they start: every sequence a hub stamps comes from a reservation,
-     * so none is stamped twice across hubs, people and restarts, and a client resuming after a
-     * sequence from another hub is never answered by replay. The mark starts at the clock (in
-     * milliseconds), above any sequence a gateway gave before it kept one: those counted from 0.
-     */
-    readonly reserveSequences: (
-      from: number,
-      count: number,
-    ) => Effect.Effect<number, GatewayStateError>;
-    /** Keeps a person's images for a message, bytes and all, until the message is sent and after. */
-    readonly saveImages: (
-      mendUserId: string,
-      images: ReadonlyArray<StoredImage & { readonly bytes: Uint8Array }>,
-      at: number,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Binds completed signed uploads to their first thread without copying the stored bytes. */
-    readonly claimImages: (
-      mendUserId: string,
-      images: ReadonlyArray<Pick<StoredImage, "id" | "threadId" | "messageId" | "position">>,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Deletes only an unclaimed upload owned by this person; sent/queued images are retained. */
-    readonly deleteUploadedImage: (
-      mendUserId: string,
-      imageId: string,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Every image a person attached, without its bytes. */
-    readonly listImages: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyArray<StoredImage>, GatewayStateError>;
-    /** One of a person's images, with its bytes, or null when it is not theirs or is gone. */
-    readonly imageBytes: (
-      mendUserId: string,
-      imageId: string,
-    ) => Effect.Effect<
-      { readonly image: StoredImage; readonly bytes: Uint8Array } | null,
-      GatewayStateError
-    >;
-    /** Records where Mend placed one of a person's images. */
-    readonly recordImagePlacement: (
-      mendUserId: string,
-      imageId: string,
-      placement: ImagePlacement,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Records the images a message carried when Mend took its turn, in order. */
-    readonly recordSentImages: (
-      mendUserId: string,
-      messageId: string,
-      images: ReadonlyArray<SentImage>,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Message id → the images it carried when sent, for each of a person's sent messages. */
-    readonly listSentImages: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<SentImage>>, GatewayStateError>;
-    /**
-     * Lets go of images older than `before` that no sent message carried and no kept message
-     * carries (a draft the client dropped), a person's or everyone's, and answers which.
-     */
-    readonly pruneImages: (
-      before: number,
-      mendUserId: string | null,
-    ) => Effect.Effect<ReadonlyArray<string>, GatewayStateError>;
-    /** The permission mode a person chose for a session's next launch; null clears it. */
-    readonly setNextMode: (
-      mendUserId: string,
-      sessionId: string,
-      mode: "bypass" | "ask" | null,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Every next-launch mode a person chose, by session. */
-    readonly listNextModes: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, "bypass" | "ask">, GatewayStateError>;
-    /** Archives a person's thread at `at` (ISO), or, for null, takes it out of their archive. */
-    readonly setArchived: (
-      mendUserId: string,
-      sessionId: string,
-      at: string | null,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Session id → when the person archived it. */
-    readonly listArchived: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, string>, GatewayStateError>;
-    /**
-     * Keeps a person's settle, snooze, pin and order of a thread, or, for null, lets go of all; with
-     * a receipt, keeps the command that changed them in the same transaction, so neither is kept
-     * without the other.
-     */
-    readonly setLifecycle: (
-      mendUserId: string,
-      sessionId: string,
-      lifecycle: ThreadLifecycle | null,
-      receipt?: LifecycleReceipt,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Keeps how a person's settle, snooze, pin or order command was answered, by its id. */
-    readonly keepLifecycleReceipt: (
-      mendUserId: string,
-      receipt: LifecycleReceipt,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** How a person's settle, snooze, pin or order command was answered, if it was. */
-    readonly lifecycleReceipt: (
-      mendUserId: string,
-      commandId: string,
-    ) => Effect.Effect<Option.Option<LifecycleReceipt>, GatewayStateError>;
-    /** Session id → the person's settle, snooze, pin and order of its thread. */
-    readonly listLifecycles: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, ThreadLifecycle>, GatewayStateError>;
-    /** Keeps when a person last saw a thread (ISO), or, for null, lets go of it. */
-    readonly setVisited: (
-      mendUserId: string,
-      sessionId: string,
-      at: string | null,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Session id → when the person last saw its thread. */
-    readonly listVisited: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, string>, GatewayStateError>;
-    /**
-     * The model and reasoning effort a person chose for a session's next launch, written together:
-     * an absent field stays as it is, null clears it.
-     */
-    readonly setNextChoices: (
-      mendUserId: string,
-      sessionId: string,
-      choices: NextChoices,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Every next-launch effort a person chose, by session. */
-    readonly listNextEfforts: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, string>, GatewayStateError>;
-    /** Each person's service tier for the next new turn, independent of queued turns. */
-    readonly listNextSpeeds: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, "standard" | "fast">, GatewayStateError>;
-    /** A person's model favorites, hidden models and model order; unset until a client sets them. */
-    readonly modelPreferences: (
-      mendUserId: string,
-    ) => Effect.Effect<KeptModelPreferences, GatewayStateError>;
-    /**
-     * Replaces a person's model preferences with `change` of the kept ones and counts the write,
-     * read and written in one step, so two clients' changes never lose one another. Answers what
-     * was kept.
-     */
-    readonly updateModelPreferences: <E>(
-      mendUserId: string,
-      change: (current: ModelPreferences) => Result.Result<ModelPreferences, E>,
-    ) => Effect.Effect<KeptModelPreferences, GatewayStateError | E>;
-    /** Client preferences and shortcuts, scoped to the paired person. */
-    readonly personConfiguration: (
-      mendUserId: string,
-    ) => Effect.Effect<KeptPersonConfiguration, GatewayStateError>;
-    /** Reads and replaces one person's configuration synchronously, so concurrent clients do not lose edits. */
-    readonly updatePersonConfiguration: <E>(
-      mendUserId: string,
-      change: (current: PersonConfiguration) => Result.Result<PersonConfiguration, E>,
-    ) => Effect.Effect<KeptPersonConfiguration, GatewayStateError | E>;
-    /** Every next-launch model a person chose, by session. */
-    readonly listNextModels: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, string>, GatewayStateError>;
-    /** Keeps the project actions a person saved for a project, or, for null, lets go of them. */
-    readonly setProjectScripts: (
-      mendUserId: string,
-      projectId: string,
-      scripts: ReadonlyArray<ProjectScript> | null,
-    ) => Effect.Effect<void, GatewayStateError>;
-    /** Project id → the project actions the person saved for it. */
-    readonly listProjectScripts: (
-      mendUserId: string,
-    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<ProjectScript>>, GatewayStateError>;
-    /** Every bearer neither revoked nor expired at `now`: what a start checks with Mend. */
-    readonly liveSessions: (
-      now: number,
-    ) => Effect.Effect<ReadonlyArray<BearerSession>, GatewayStateError>;
-    /** The people who have a message kept that can still reach Mend: their hubs start with the gateway. */
-    readonly peopleWithQueuedMessages: () => Effect.Effect<
-      ReadonlyArray<BearerSession>,
-      GatewayStateError
-    >;
-  }
->()("@mend/t3-gateway/GatewayState") {}
 
 // ─── Schema ──────────────────────────────────────────────────────────────────
 
@@ -550,7 +223,7 @@ export class GatewayState extends Context.Service<
  * order commands was answered, by command id, kept as t3code keeps its command receipts and let go
  * of with the thread.
  */
-const MIGRATIONS: ReadonlyArray<string> = [
+export const MIGRATIONS: ReadonlyArray<string> = [
   `
   CREATE TABLE meta (
     key TEXT PRIMARY KEY,
@@ -879,12 +552,12 @@ const MIGRATIONS: ReadonlyArray<string> = [
 ];
 
 /** The gateway's sequence high-water mark in `meta` (`reserveSequences`). */
-const SEQUENCE_HIGH = "sequence_high";
+export const SEQUENCE_HIGH = "sequence_high";
 
-const UserVersionRow = Schema.Struct({ user_version: Schema.Number });
-const MetaRow = Schema.Struct({ value: Schema.String });
-const Scopes = Schema.fromJsonString(Schema.Array(AuthEnvironmentScope));
-const SessionRow = Schema.Struct({
+export const UserVersionRow = Schema.Struct({ user_version: Schema.Number });
+export const MetaRow = Schema.Struct({ value: Schema.String });
+export const Scopes = Schema.fromJsonString(Schema.Array(AuthEnvironmentScope));
+export const SessionRow = Schema.Struct({
   session_id: AuthSessionId,
   token_hash: Schema.String,
   device_token: Schema.String,
@@ -900,27 +573,27 @@ const SessionRow = Schema.Struct({
   expires_at: Schema.Number,
   revoked_at: Schema.NullOr(Schema.Number),
 });
-const decodeSessionRow = Schema.decodeUnknownEffect(SessionRow);
-const TurnIdsRow = Schema.Struct({
+export const decodeSessionRow = Schema.decodeUnknownEffect(SessionRow);
+export const TurnIdsRow = Schema.Struct({
   session_id: Schema.String,
   turn_id: Schema.String,
   run_id: Schema.String,
   message_id: Schema.String,
 });
-const decodeTurnIdsRows = Schema.decodeUnknownEffect(Schema.Array(TurnIdsRow));
-const encodeScopes = Schema.encodeSync(Scopes);
-const LaunchOptionsJson = Schema.fromJsonString(ThreadLaunchOptions);
-const encodeLaunchOptions = Schema.encodeSync(LaunchOptionsJson);
-const ThreadRow = Schema.Struct({
+export const decodeTurnIdsRows = Schema.decodeUnknownEffect(Schema.Array(TurnIdsRow));
+export const encodeScopes = Schema.encodeSync(Scopes);
+export const LaunchOptionsJson = Schema.fromJsonString(ThreadLaunchOptions);
+export const encodeLaunchOptions = Schema.encodeSync(LaunchOptionsJson);
+export const ThreadRow = Schema.Struct({
   thread_id: Schema.String,
   mend_session_id: Schema.String,
   command_id: Schema.String,
   launch_options: LaunchOptionsJson,
 });
-const decodeThreadRows = Schema.decodeUnknownEffect(Schema.Array(ThreadRow));
-const RemovalRow = Schema.Struct({ mend_session_id: Schema.String });
-const decodeRemovalRows = Schema.decodeUnknownEffect(Schema.Array(RemovalRow));
-const StoredSteer = Schema.Struct({
+export const decodeThreadRows = Schema.decodeUnknownEffect(Schema.Array(ThreadRow));
+export const RemovalRow = Schema.Struct({ mend_session_id: Schema.String });
+export const decodeRemovalRows = Schema.decodeUnknownEffect(Schema.Array(RemovalRow));
+export const StoredSteer = Schema.Struct({
   historyPosition: Schema.optionalKey(Schema.NullOr(HistoryPosition)),
   selection: Schema.optionalKey(Schema.NullOr(TurnSelection)),
   clientSteerId: Schema.String.check(Schema.isUUID()),
@@ -973,7 +646,7 @@ const StoredSteer = Schema.Struct({
     }),
   ]),
 });
-const SentSteerRecord = Schema.Struct({
+export const SentSteerRecord = Schema.Struct({
   selection: Schema.optionalKey(Schema.NullOr(TurnSelection)),
   clientSteerId: Schema.String,
   messageId: Schema.String,
@@ -997,7 +670,7 @@ const SentSteerRecord = Schema.Struct({
   ]),
   withdrawnTurnId: Schema.optionalKey(Schema.String),
 });
-const decodeSentSteerRows = Schema.decodeUnknownEffect(
+export const decodeSentSteerRows = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
       mend_session_id: Schema.String,
@@ -1005,7 +678,7 @@ const decodeSentSteerRows = Schema.decodeUnknownEffect(
     }),
   ),
 );
-const decodeSteerRows = Schema.decodeUnknownEffect(
+export const decodeSteerRows = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
       mend_session_id: Schema.String,
@@ -1015,7 +688,7 @@ const decodeSteerRows = Schema.decodeUnknownEffect(
   ),
 );
 
-const QueueSelection = Schema.Struct({
+export const QueueSelection = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   selection: Schema.NullOr(TurnSelection),
   historyHeld: Schema.Boolean,
@@ -1029,7 +702,7 @@ const QueueSelection = Schema.Struct({
     }),
   ),
 });
-const queueSelectionOf = (value: unknown) => {
+export const queueSelectionOf = (value: unknown) => {
   const modern = Schema.decodeUnknownResult(QueueSelection)(value);
   if (Result.isSuccess(modern)) return modern.success;
   const legacy = Schema.decodeUnknownResult(TurnSelection)(value);
@@ -1039,7 +712,7 @@ const queueSelectionOf = (value: unknown) => {
     historyHeld: true,
   };
 };
-const QueuedRow = Schema.Struct({
+export const QueuedRow = Schema.Struct({
   selection: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
   mend_session_id: Schema.String,
   run_id: Schema.String,
@@ -1058,29 +731,29 @@ const QueuedRow = Schema.Struct({
   /** The sender's device token while their bearer is live; null once revoked or gone. */
   device_token: Schema.NullOr(Schema.String),
 });
-const decodeQueuedRows = Schema.decodeUnknownEffect(Schema.Array(QueuedRow));
-const HoldRow = Schema.Struct({ mend_session_id: Schema.String });
-const decodeHoldRows = Schema.decodeUnknownEffect(Schema.Array(HoldRow));
-const PreparationRow = Schema.Struct({
+export const decodeQueuedRows = Schema.decodeUnknownEffect(Schema.Array(QueuedRow));
+export const HoldRow = Schema.Struct({ mend_session_id: Schema.String });
+export const decodeHoldRows = Schema.decodeUnknownEffect(Schema.Array(HoldRow));
+export const PreparationRow = Schema.Struct({
   mend_session_id: Schema.String,
   status: Schema.Literals(["running", "failed", "cancelled"]),
   setup_process_id: Schema.NullOr(Schema.String),
 });
-const decodePreparationRows = Schema.decodeUnknownEffect(Schema.Array(PreparationRow));
-const ProjectScriptsRow = Schema.Struct({
+export const decodePreparationRows = Schema.decodeUnknownEffect(Schema.Array(PreparationRow));
+export const ProjectScriptsRow = Schema.Struct({
   mend_project_id: Schema.String,
   scripts: Schema.fromJsonString(Schema.Array(ProjectScript)),
 });
-const decodeProjectScriptsRows = Schema.decodeUnknownEffect(Schema.Array(ProjectScriptsRow));
-const encodeProjectScripts = Schema.encodeEffect(
+export const decodeProjectScriptsRows = Schema.decodeUnknownEffect(Schema.Array(ProjectScriptsRow));
+export const encodeProjectScripts = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(ProjectScript)),
 );
-const decodeSessionRows = Schema.decodeUnknownEffect(Schema.Array(SessionRow));
-const encodeImageIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const encodeWorkspacePreparation = Schema.encodeSync(
+export const decodeSessionRows = Schema.decodeUnknownEffect(Schema.Array(SessionRow));
+export const encodeImageIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+export const encodeWorkspacePreparation = Schema.encodeSync(
   Schema.fromJsonString(OrchestrationV2ThreadLaunchWorkspaceStrategy),
 );
-const ImageRow = Schema.Struct({
+export const ImageRow = Schema.Struct({
   image_id: Schema.String,
   thread_id: Schema.String,
   message_id: Schema.String,
@@ -1092,29 +765,29 @@ const ImageRow = Schema.Struct({
   placed_process_id: Schema.NullOr(Schema.String),
   mend_path: Schema.NullOr(Schema.String),
 });
-const decodeImageRows = Schema.decodeUnknownEffect(Schema.Array(ImageRow));
-const ModeRow = Schema.Struct({
+export const decodeImageRows = Schema.decodeUnknownEffect(Schema.Array(ImageRow));
+export const ModeRow = Schema.Struct({
   mend_session_id: Schema.String,
   permission_mode: Schema.Literals(["bypass", "ask"]),
 });
-const decodeModeRows = Schema.decodeUnknownEffect(Schema.Array(ModeRow));
-const ArchivedRow = Schema.Struct({ mend_session_id: Schema.String, archived_at: Schema.String });
-const decodeArchivedRows = Schema.decodeUnknownEffect(Schema.Array(ArchivedRow));
-const VisitedRow = Schema.Struct({
+export const decodeModeRows = Schema.decodeUnknownEffect(Schema.Array(ModeRow));
+export const ArchivedRow = Schema.Struct({ mend_session_id: Schema.String, archived_at: Schema.String });
+export const decodeArchivedRows = Schema.decodeUnknownEffect(Schema.Array(ArchivedRow));
+export const VisitedRow = Schema.Struct({
   mend_session_id: Schema.String,
   last_visited_at: Schema.String,
 });
-const decodeVisitedRows = Schema.decodeUnknownEffect(Schema.Array(VisitedRow));
-const EffortRow = Schema.Struct({ mend_session_id: Schema.String, effort: Schema.String });
-const decodeEffortRows = Schema.decodeUnknownEffect(Schema.Array(EffortRow));
-const SpeedRow = Schema.Struct({
+export const decodeVisitedRows = Schema.decodeUnknownEffect(Schema.Array(VisitedRow));
+export const EffortRow = Schema.Struct({ mend_session_id: Schema.String, effort: Schema.String });
+export const decodeEffortRows = Schema.decodeUnknownEffect(Schema.Array(EffortRow));
+export const SpeedRow = Schema.Struct({
   mend_session_id: Schema.String,
   speed: Schema.Literals(["standard", "fast"]),
 });
-const decodeSpeedRows = Schema.decodeUnknownEffect(Schema.Array(SpeedRow));
-const ModelRow = Schema.Struct({ mend_session_id: Schema.String, model: Schema.String });
-const decodeModelRows = Schema.decodeUnknownEffect(Schema.Array(ModelRow));
-const LifecycleRow = Schema.Struct({
+export const decodeSpeedRows = Schema.decodeUnknownEffect(Schema.Array(SpeedRow));
+export const ModelRow = Schema.Struct({ mend_session_id: Schema.String, model: Schema.String });
+export const decodeModelRows = Schema.decodeUnknownEffect(Schema.Array(ModelRow));
+export const LifecycleRow = Schema.Struct({
   mend_session_id: Schema.String,
   settled_override: Schema.NullOr(Schema.Literals(["settled", "active"])),
   settled_at: Schema.NullOr(Schema.String),
@@ -1127,8 +800,8 @@ const LifecycleRow = Schema.Struct({
   auto_settle_disabled_at: Schema.NullOr(Schema.String),
   last_snooze_wake_at: Schema.NullOr(Schema.String),
 });
-const decodeLifecycleRows = Schema.decodeUnknownEffect(Schema.Array(LifecycleRow));
-const LifecycleReceiptRow = Schema.Union([
+export const decodeLifecycleRows = Schema.decodeUnknownEffect(Schema.Array(LifecycleRow));
+export const LifecycleReceiptRow = Schema.Union([
   Schema.Struct({
     command_id: Schema.String,
     mend_session_id: Schema.String,
@@ -1142,21 +815,21 @@ const LifecycleReceiptRow = Schema.Union([
     refusal: Schema.String,
   }),
 ]);
-const decodeLifecycleReceiptRow = Schema.decodeUnknownEffect(LifecycleReceiptRow);
-const ModelPreferencesRow = Schema.Struct({
+export const decodeLifecycleReceiptRow = Schema.decodeUnknownEffect(LifecycleReceiptRow);
+export const ModelPreferencesRow = Schema.Struct({
   favorites: Schema.NullOr(Schema.fromJsonString(ModelFavorites)),
   provider_model_preferences: Schema.NullOr(Schema.fromJsonString(ProviderModelPreferences)),
 });
-const decodeModelPreferencesRow = Schema.decodeUnknownResult(ModelPreferencesRow);
-const decodeModelPreferencesVersion = Schema.decodeUnknownSync(
+export const decodeModelPreferencesRow = Schema.decodeUnknownResult(ModelPreferencesRow);
+export const decodeModelPreferencesVersion = Schema.decodeUnknownSync(
   Schema.Struct({ version: Schema.Number }),
 );
-const encodeModelPreferencesRow = Schema.encodeSync(ModelPreferencesRow);
-interface ModelPreferencesRead {
+export const encodeModelPreferencesRow = Schema.encodeSync(ModelPreferencesRow);
+export interface ModelPreferencesRead {
   readonly version: number;
   readonly kept: Result.Result<ModelPreferences, Schema.SchemaError>;
 }
-const keptOrNone = (
+export const keptOrNone = (
   mendUserId: string,
   { version, kept }: ModelPreferencesRead,
 ): Effect.Effect<KeptModelPreferences> =>
@@ -1166,9 +839,9 @@ const keptOrNone = (
         mendUserId,
         cause: kept.failure,
       }).pipe(Effect.as({ version, preferences: NO_MODEL_PREFERENCES }));
-const ImageBytesRow = Schema.Struct({ ...ImageRow.fields, bytes: Schema.Uint8Array });
-const decodeImageBytesRow = Schema.decodeUnknownEffect(ImageBytesRow);
-const storedImageOf = (row: typeof ImageRow.Type): StoredImage => ({
+export const ImageBytesRow = Schema.Struct({ ...ImageRow.fields, bytes: Schema.Uint8Array });
+export const decodeImageBytesRow = Schema.decodeUnknownEffect(ImageBytesRow);
+export const storedImageOf = (row: typeof ImageRow.Type): StoredImage => ({
   id: row.image_id,
   threadId: row.thread_id,
   messageId: row.message_id,
@@ -1181,16 +854,16 @@ const storedImageOf = (row: typeof ImageRow.Type): StoredImage => ({
       ? null
       : { sessionId: row.placed_session_id, processId: row.placed_process_id, path: row.mend_path },
 });
-const SentImageRow = Schema.Struct({
+export const SentImageRow = Schema.Struct({
   message_id: Schema.String,
   image_id: Schema.String,
   mend_path: Schema.String,
 });
-const decodeSentImageRows = Schema.decodeUnknownEffect(Schema.Array(SentImageRow));
-const ImageIdRow = Schema.Struct({ image_id: Schema.String });
-const decodeImageIdRows = Schema.decodeUnknownEffect(Schema.Array(ImageIdRow));
+export const decodeSentImageRows = Schema.decodeUnknownEffect(Schema.Array(SentImageRow));
+export const ImageIdRow = Schema.Struct({ image_id: Schema.String });
+export const decodeImageIdRows = Schema.decodeUnknownEffect(Schema.Array(ImageIdRow));
 
-const toBearerSession = (decoded: typeof SessionRow.Type): BearerSession => ({
+export const toBearerSession = (decoded: typeof SessionRow.Type): BearerSession => ({
   sessionId: decoded.session_id,
   tokenHash: decoded.token_hash,
   deviceToken: decoded.device_token,
@@ -1211,7 +884,7 @@ const toBearerSession = (decoded: typeof SessionRow.Type): BearerSession => ({
   revokedAt: decoded.revoked_at,
 });
 
-const migrate = (database: DatabaseSync): void => {
+export const migrate = (database: DatabaseSync): void => {
   const row = Schema.decodeUnknownSync(UserVersionRow)(
     database.prepare("PRAGMA user_version").get(),
   );
@@ -1230,7 +903,7 @@ const migrate = (database: DatabaseSync): void => {
   }
 };
 
-const ensureEnvironmentId = (database: DatabaseSync): string => {
+export const ensureEnvironmentId = (database: DatabaseSync): string => {
   database
     .prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('environment_id', ?)")
     .run(randomUUID());
@@ -1245,7 +918,7 @@ const ensureEnvironmentId = (database: DatabaseSync): string => {
  * `-shm` beside it (SQLite creates those with the database file's mode). An existing directory is
  * left as it is: `MEND_T3_GATEWAY_STATE_PATH` may name a directory others use.
  */
-const restrictStateFile = (path: string): void => {
+export const restrictStateFile = (path: string): void => {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
   for (const file of [path, `${path}-wal`, `${path}-shm`]) {
@@ -1253,18 +926,39 @@ const restrictStateFile = (path: string): void => {
   }
 };
 
-const contextPrefix = (actorId: string) => `message-context:${encodeURIComponent(actorId)}:`;
-const contextKey = (actorId: string, sessionId: string) =>
+export const contextPrefix = (actorId: string) => `message-context:${encodeURIComponent(actorId)}:`;
+export const contextKey = (actorId: string, sessionId: string) =>
   `${contextPrefix(actorId)}${encodeURIComponent(sessionId)}`;
 
-const planningPrefix = (actorId: string) => `planning:v1:${encodeURIComponent(actorId)}:`;
-const planningKey = (actorId: string, sessionId: string) =>
+export const planningPrefix = (actorId: string) => `planning:v1:${encodeURIComponent(actorId)}:`;
+export const planningKey = (actorId: string, sessionId: string) =>
   `${planningPrefix(actorId)}${encodeURIComponent(sessionId)}`;
 
+/**
+ * The state file, open and migrated: the one SQLite handle every state service reads and writes,
+ * with the steps they share. Closed with the scope that opened it.
+ */
+export interface GatewayDatabaseShape {
+  readonly database: DatabaseSync;
+  /** Generated once, on the first start, and kept: a client keys its saved environment by it. */
+  readonly environmentId: EnvironmentId;
+  readonly run: <A>(operation: string, f: () => A) => Effect.Effect<A, GatewayStateError>;
+  readonly transaction: <A>(operation: string, f: () => A) => Effect.Effect<A, GatewayStateError>;
+  readonly decoded: <A>(
+    operation: string,
+    decode: (rows: unknown) => Effect.Effect<A, Schema.SchemaError>,
+  ) => (rows: unknown) => Effect.Effect<A, GatewayStateError>;
+  readonly writeLifecycleReceipt: (mendUserId: string, receipt: LifecycleReceipt) => void;
+}
+
+export class GatewayDatabase extends Context.Service<GatewayDatabase, GatewayDatabaseShape>()(
+  "@mend/t3-gateway/GatewayDatabase",
+) {}
+
 /** Opens (or creates) the state file at `path`, migrated, and closes it with the scope. */
-export const openGatewayState = (
+export const openGatewayDatabase = (
   path: string,
-): Effect.Effect<GatewayState["Service"], GatewayStateError, Scope.Scope> =>
+): Effect.Effect<GatewayDatabaseShape, GatewayStateError, Scope.Scope> =>
   Effect.gen(function* () {
     const database = yield* Effect.acquireRelease(
       Effect.try({
@@ -1286,10 +980,8 @@ export const openGatewayState = (
       },
       catch: (cause) => new GatewayStateError({ operation: "migrate", cause }),
     });
-
     const run = <A>(operation: string, f: () => A): Effect.Effect<A, GatewayStateError> =>
       Effect.try({ try: f, catch: (cause) => new GatewayStateError({ operation, cause }) });
-
     const transaction = <A>(operation: string, f: () => A) =>
       run(operation, () => {
         database.exec("BEGIN");
@@ -1302,776 +994,10 @@ export const openGatewayState = (
           throw error;
         }
       });
-
-    const insertSession = (session: BearerSession) =>
-      run("insertSession", () => {
-        database
-          .prepare(
-            `INSERT INTO bearer_sessions (
-               session_id, token_hash, device_token, mend_user_id, mend_user_name, mend_user_email,
-               mend_device_id, scopes, client_label, client_device_type, client_os, issued_at,
-               expires_at, revoked_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            session.sessionId,
-            session.tokenHash,
-            session.deviceToken,
-            session.mendUser.id,
-            session.mendUser.name,
-            session.mendUser.email,
-            session.mendDeviceId,
-            encodeScopes(session.scopes),
-            session.client.label,
-            session.client.deviceType,
-            session.client.os,
-            session.issuedAt,
-            session.expiresAt,
-            session.revokedAt,
-          );
-      });
-
-    const findOne = (operation: string, query: string, key: string) =>
-      run(operation, () => database.prepare(query).get(key)).pipe(
-        Effect.flatMap((row) =>
-          row === undefined
-            ? Effect.succeed(Option.none<BearerSession>())
-            : decodeSessionRow(row).pipe(
-                Effect.mapError((cause) => new GatewayStateError({ operation, cause })),
-                Effect.map((decoded) => Option.some(toBearerSession(decoded))),
-              ),
-        ),
-      );
-
-    const findSession = (tokenHash: string) =>
-      findOne("findSession", "SELECT * FROM bearer_sessions WHERE token_hash = ?", tokenHash);
-
-    const findSessionById = (sessionId: AuthSessionId) =>
-      findOne("findSessionById", "SELECT * FROM bearer_sessions WHERE session_id = ?", sessionId);
-
-    const revokeSession = (sessionId: AuthSessionId, at: number) =>
-      run("revokeSession", () => {
-        database
-          .prepare(
-            "UPDATE bearer_sessions SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL",
-          )
-          .run(at, sessionId);
-      });
-
-    const revokeSessionsForDevice = (deviceToken: string, at: number) =>
-      run("revokeSessionsForDevice", () => {
-        database
-          .prepare(
-            "UPDATE bearer_sessions SET revoked_at = ? WHERE device_token = ? AND revoked_at IS NULL",
-          )
-          .run(at, deviceToken);
-      });
-    const recordTurnIds = (ids: TurnIds, at: number) =>
-      run("recordTurnIds", () => {
-        database.exec("BEGIN");
-        try {
-          database
-            .prepare(
-              `INSERT OR IGNORE INTO run_ids (run_id, mend_session_id, mend_turn_id, created_at)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(ids.runId, ids.sessionId, ids.turnId, at);
-          database
-            .prepare(
-              `INSERT OR IGNORE INTO message_ids (message_id, mend_session_id, mend_ref, created_at)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(ids.messageId, ids.sessionId, ids.turnId, at);
-          database.exec("COMMIT");
-        } catch (error) {
-          database.exec("ROLLBACK");
-          throw error;
-        }
-      });
-
-    const listTurnIds = () =>
-      run("listTurnIds", () =>
-        database
-          .prepare(
-            `SELECT r.mend_session_id AS session_id, r.mend_turn_id AS turn_id, r.run_id AS run_id,
-                    m.message_id AS message_id
-               FROM run_ids r
-               JOIN message_ids m ON m.mend_session_id = r.mend_session_id AND m.mend_ref = r.mend_turn_id`,
-          )
-          .all(),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeTurnIdsRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listTurnIds", cause })),
-          ),
-        ),
-        Effect.map((rows) =>
-          rows.map(
-            (row): TurnIds => ({
-              sessionId: row.session_id,
-              turnId: row.turn_id,
-              runId: row.run_id,
-              messageId: row.message_id,
-            }),
-          ),
-        ),
-      );
-
-    const recordThread = (mendUserId: string, thread: LaunchedThread, at: number) =>
-      run("recordThread", () => {
-        database
-          .prepare(
-            `INSERT OR IGNORE INTO thread_ids
-               (mend_user_id, thread_id, mend_session_id, command_id, launch_options, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            mendUserId,
-            thread.threadId,
-            thread.sessionId,
-            thread.commandId,
-            encodeLaunchOptions(thread.options),
-            at,
-          );
-      });
-
-    const listThreads = (mendUserId: string) =>
-      run("listThreads", () =>
-        database
-          .prepare(
-            `SELECT thread_id, mend_session_id, command_id, launch_options FROM thread_ids
-              WHERE mend_user_id = ? ORDER BY created_at`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeThreadRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listThreads", cause })),
-          ),
-        ),
-        Effect.map((rows) =>
-          rows.map(
-            (row): LaunchedThread => ({
-              threadId: row.thread_id,
-              sessionId: row.mend_session_id,
-              commandId: row.command_id,
-              options: row.launch_options,
-            }),
-          ),
-        ),
-      );
-
-    const forgetThread = (mendUserId: string, sessionId: string) =>
-      transaction("forgetThread", () => {
-        database.prepare("DELETE FROM meta WHERE key = ?").run(planningKey(mendUserId, sessionId));
-        database.prepare("DELETE FROM meta WHERE key = ?").run(contextKey(mendUserId, sessionId));
-        for (const table of [
-          "thread_ids",
-          "lifecycle_receipts",
-          "steer_messages",
-          "sent_steers",
-          "thread_pull_requests",
-        ]) {
-          database
-            .prepare(`DELETE FROM ${table} WHERE mend_user_id = ? AND mend_session_id = ?`)
-            .run(mendUserId, sessionId);
-        }
-      });
-
-    const keepRemoval = (mendUserId: string, sessionId: string, at: number) =>
-      run("keepRemoval", () => {
-        database
-          .prepare(
-            `INSERT OR IGNORE INTO pending_removals (mend_user_id, mend_session_id, deleted_at)
-             VALUES (?, ?, ?)`,
-          )
-          .run(mendUserId, sessionId, at);
-      });
-
-    const listRemovals = (mendUserId: string) =>
-      run("listRemovals", () =>
-        database
-          .prepare("SELECT mend_session_id FROM pending_removals WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeRemovalRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listRemovals", cause })),
-          ),
-        ),
-        Effect.map((rows) => rows.map((row) => row.mend_session_id)),
-      );
-
-    const dropRemoval = (mendUserId: string, sessionId: string) =>
-      run("dropRemoval", () => {
-        database
-          .prepare("DELETE FROM pending_removals WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-      });
-
-    const decodeContexts = Schema.decodeUnknownSync(
-      Schema.fromJsonString(Schema.Array(MessageContextReceipt)),
-    );
-    const listMessageContexts = (actorId: string) =>
-      run("listMessageContexts", (): ReadonlyMap<string, ReadonlyArray<MessageContextReceipt>> => {
-        const prefix = contextPrefix(actorId);
-        return new Map(
-          database
-            .prepare("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?")
-            .all(prefix.length, prefix)
-            .map((row) => {
-              const key = Schema.decodeUnknownSync(Schema.String)(row["key"]);
-              return [decodeURIComponent(key.slice(prefix.length)), decodeContexts(row["value"])];
-            }),
-        );
-      });
-    const decodePlanning = Schema.decodeUnknownSync(Schema.fromJsonString(ThreadPlanningState));
-    const readPlanning = (actorId: string, sessionId: string): ThreadPlanningState => {
-      const row = database
-        .prepare("SELECT value FROM meta WHERE key = ?")
-        .get(planningKey(actorId, sessionId));
-      if (row !== undefined) return decodePlanning(row["value"]);
-      const launch = database
-        .prepare(
-          "SELECT launch_options FROM thread_ids WHERE mend_user_id = ? AND mend_session_id = ?",
-        )
-        .get(actorId, sessionId);
-      const options =
-        launch === undefined
-          ? null
-          : Schema.decodeUnknownSync(LaunchOptionsJson)(launch["launch_options"]);
-      return { ...emptyPlanning(), interactionMode: options?.interactionMode ?? "default" };
-    };
-    const writePlanning = (actorId: string, sessionId: string, value: ThreadPlanningState) => {
-      database
-        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
-        .run(planningKey(actorId, sessionId), JSON.stringify(value));
-    };
-    const listThreadPlanning = (actorId: string) =>
-      run("listThreadPlanning", (): ReadonlyMap<string, ThreadPlanningState> => {
-        const prefix = planningPrefix(actorId);
-        return new Map(
-          database
-            .prepare("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?")
-            .all(prefix.length, prefix)
-            .map((row) => {
-              if (typeof row["key"] !== "string") throw new Error("Invalid planning key");
-              return [
-                decodeURIComponent(row["key"].slice(prefix.length)),
-                decodePlanning(row["value"]),
-              ];
-            }),
-        );
-      });
-    const setThreadInteractionMode = (
-      actorId: string,
-      sessionId: string,
-      mode: InteractionMode,
-      receipt: LifecycleReceipt,
-    ) =>
-      transaction("setThreadInteractionMode", () => {
-        const next = { ...readPlanning(actorId, sessionId), interactionMode: mode };
-        writePlanning(actorId, sessionId, next);
-        writeLifecycleReceipt(actorId, receipt);
-        return next;
-      });
-
-    const saveQueue = (
-      mendUserId: string,
-      sessionId: string,
-      queue: StoredQueue,
-      sent: ReadonlyMap<string, SentSteer | null> = new Map(),
-      planning?: {
-        readonly admission: PlanningAdmission;
-        readonly implementation: PlanImplementation | null;
-      },
-    ) =>
-      transaction("saveQueue", () => {
-        const contextRow = database
-          .prepare("SELECT value FROM meta WHERE key = ?")
-          .get(contextKey(mendUserId, sessionId));
-        const contexts = rememberMessageContexts(
-          contextRow === undefined ? [] : decodeContexts(contextRow["value"]),
-          queue.entries,
-        );
-        if (contexts.length > 0)
-          database
-            .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
-            .run(contextKey(mendUserId, sessionId), JSON.stringify(contexts));
-        if (planning !== undefined) {
-          const target = readPlanning(mendUserId, sessionId);
-          writePlanning(mendUserId, sessionId, {
-            ...target,
-            admissions: [
-              ...target.admissions.filter((a) => a.messageId !== planning.admission.messageId),
-              planning.admission,
-            ],
-          });
-          const ref = planning.implementation;
-          if (ref !== null) {
-            const source = readPlanning(mendUserId, ref.source.sessionId);
-            writePlanning(mendUserId, ref.source.sessionId, {
-              ...source,
-              implementations: [
-                ...source.implementations.filter(
-                  (kept) => kept.targetSessionId !== sessionId || kept.messageId !== ref.messageId,
-                ),
-                ref,
-              ],
-            });
-          }
-        }
-        database
-          .prepare("DELETE FROM queued_messages WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-        database
-          .prepare("DELETE FROM queue_holds WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-        database
-          .prepare("DELETE FROM queue_preparations WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-        const insert = database.prepare(
-          `INSERT INTO queued_messages (
-             mend_user_id, mend_session_id, position, run_id, message_id, text, requested_at,
-             sender_session_id, state, error, launches, image_ids, workspace_preparation,
-             preparation_failed, selection
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        );
-        queue.entries.forEach((entry, position) => {
-          insert.run(
-            mendUserId,
-            sessionId,
-            position,
-            entry.runId,
-            entry.messageId,
-            entry.text,
-            entry.requestedAt,
-            entry.sender,
-            entry.state,
-            entry.error,
-            entry.launches,
-            encodeImageIds(entry.imageIds),
-            entry.workspacePreparation === null
-              ? null
-              : encodeWorkspacePreparation(entry.workspacePreparation),
-            entry.preparationFailed ? 1 : 0,
-            Schema.encodeSync(Schema.fromJsonString(QueueSelection))({
-              selection: entry.selection ?? null,
-              context: entry.context,
-              post: entry.post ?? null,
-              historyHeld: entry.historyHeld ?? false,
-            }),
-          );
-        });
-        database
-          .prepare("DELETE FROM steer_messages WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-        const insertSteer = database.prepare(
-          "INSERT INTO steer_messages (mend_user_id, mend_session_id, client_steer_id, sender_session_id, record) VALUES (?, ?, ?, ?, ?)",
-        );
-        for (const steer of queue.steers ?? []) {
-          insertSteer.run(
-            mendUserId,
-            sessionId,
-            steer.clientSteerId,
-            steer.sender,
-            JSON.stringify(steer),
-          );
-        }
-        const keepSent = database.prepare(
-          "INSERT OR REPLACE INTO sent_steers (mend_user_id, mend_session_id, client_steer_id, record) VALUES (?, ?, ?, ?)",
-        );
-        const forgetSent = database.prepare(
-          "DELETE FROM sent_steers WHERE mend_user_id = ? AND mend_session_id = ? AND client_steer_id = ?",
-        );
-        for (const [clientSteerId, steer] of sent) {
-          if (steer === null) forgetSent.run(mendUserId, sessionId, clientSteerId);
-          else keepSent.run(mendUserId, sessionId, clientSteerId, JSON.stringify(steer));
-        }
-        if (queue.held) {
-          database
-            .prepare("INSERT INTO queue_holds (mend_user_id, mend_session_id) VALUES (?, ?)")
-            .run(mendUserId, sessionId);
-        }
-        if (queue.preparation !== null) {
-          database
-            .prepare(
-              `INSERT INTO queue_preparations (mend_user_id, mend_session_id, status, setup_process_id)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(mendUserId, sessionId, queue.preparation.status, queue.preparation.setupProcessId);
-        }
-      });
-
     const decoded =
       <A>(operation: string, decode: (rows: unknown) => Effect.Effect<A, Schema.SchemaError>) =>
       (rows: unknown) =>
         decode(rows).pipe(Effect.mapError((cause) => new GatewayStateError({ operation, cause })));
-
-    const loadQueues = (mendUserId: string) =>
-      Effect.gen(function* () {
-        const rows = yield* run("loadQueues", () =>
-          database
-            .prepare(
-              `SELECT q.mend_session_id, q.run_id, q.message_id, q.text, q.requested_at,
-                      q.sender_session_id, q.state, q.error, q.launches, q.image_ids,
-                      q.workspace_preparation, q.preparation_failed, q.selection,
-                      CASE WHEN b.revoked_at IS NULL THEN b.device_token END AS device_token
-                 FROM queued_messages q
-                 LEFT JOIN bearer_sessions b ON b.session_id = q.sender_session_id
-                WHERE q.mend_user_id = ?
-                ORDER BY q.mend_session_id, q.position`,
-            )
-            .all(mendUserId),
-        ).pipe(Effect.flatMap(decoded("loadQueues", decodeQueuedRows)));
-        const steerRows = yield* run("loadQueues", () =>
-          database
-            .prepare(
-              `SELECT s.mend_session_id, s.record,
-                  CASE WHEN b.revoked_at IS NULL THEN b.device_token END AS device_token
-             FROM steer_messages s LEFT JOIN bearer_sessions b ON b.session_id = s.sender_session_id
-            WHERE s.mend_user_id = ?`,
-            )
-            .all(mendUserId),
-        ).pipe(Effect.flatMap(decoded("loadQueues", decodeSteerRows)));
-        const holds = yield* run("loadQueues", () =>
-          database
-            .prepare("SELECT mend_session_id FROM queue_holds WHERE mend_user_id = ?")
-            .all(mendUserId),
-        ).pipe(Effect.flatMap(decoded("loadQueues", decodeHoldRows)));
-        const held = new Set(holds.map((row) => row.mend_session_id));
-        const preparationRows = yield* run("loadQueues", () =>
-          database
-            .prepare(
-              "SELECT mend_session_id, status, setup_process_id FROM queue_preparations WHERE mend_user_id = ?",
-            )
-            .all(mendUserId),
-        ).pipe(Effect.flatMap(decoded("loadQueues", decodePreparationRows)));
-        const preparations = new Map(
-          preparationRows.map(
-            (row) =>
-              [
-                row.mend_session_id,
-                { status: row.status, setupProcessId: row.setup_process_id },
-              ] as const,
-          ),
-        );
-        const bySession = new Map<
-          string,
-          { entries: Array<StoredEntry>; senders: Map<string, string> }
-        >();
-        for (const row of rows) {
-          const fresh: { entries: Array<StoredEntry>; senders: Map<string, string> } = {
-            entries: [],
-            senders: new Map(),
-          };
-          const kept = bySession.get(row.mend_session_id) ?? fresh;
-          const state: EntryState = row.state;
-          kept.entries.push({
-            ...queueSelectionOf(row.selection),
-            runId: row.run_id,
-            messageId: row.message_id,
-            text: row.text,
-            requestedAt: row.requested_at,
-            sender: row.sender_session_id,
-            state,
-            error: row.error,
-            launches: row.launches,
-            imageIds: row.image_ids,
-            workspacePreparation:
-              row.workspace_preparation?.type === "worktree" ? row.workspace_preparation : null,
-            preparationFailed: row.preparation_failed !== 0,
-          });
-          if (row.device_token !== null) kept.senders.set(row.sender_session_id, row.device_token);
-          bySession.set(row.mend_session_id, kept);
-        }
-        for (const sessionId of [...held, ...preparations.keys()]) {
-          if (!bySession.has(sessionId))
-            bySession.set(sessionId, { entries: [], senders: new Map() });
-        }
-        const steers = new Map<string, Array<SteerRecord>>();
-        for (const row of steerRows) {
-          const records = steers.get(row.mend_session_id) ?? [];
-          records.push(row.record);
-          steers.set(row.mend_session_id, records);
-          const kept = bySession.get(row.mend_session_id) ?? {
-            entries: [],
-            senders: new Map<string, string>(),
-          };
-          if (row.device_token !== null) kept.senders.set(row.record.sender, row.device_token);
-          bySession.set(row.mend_session_id, kept);
-        }
-        return Array.from(bySession, ([sessionId, kept]) => ({
-          sessionId,
-          queue: {
-            held: held.has(sessionId),
-            preparation: preparations.get(sessionId) ?? null,
-            entries: kept.entries,
-            steers: steers.get(sessionId) ?? [],
-          },
-          senders: kept.senders,
-        }));
-      });
-
-    const listSentSteers = (mendUserId: string) =>
-      run("listSentSteers", () =>
-        database
-          .prepare("SELECT mend_session_id, record FROM sent_steers WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listSentSteers", decodeSentSteerRows)),
-        Effect.map((rows) =>
-          rows.map((row) => ({ sessionId: row.mend_session_id, steer: row.record })),
-        ),
-      );
-
-    const reserveSequences = (from: number, count: number) =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        run("reserveSequences", () => {
-          database.exec("BEGIN IMMEDIATE");
-          try {
-            const row = database.prepare("SELECT value FROM meta WHERE key = ?").get(SEQUENCE_HIGH);
-            const high =
-              row === undefined ? now : Number(Schema.decodeUnknownSync(MetaRow)(row).value);
-            const start = Math.max(high, from);
-            database
-              .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
-              .run(SEQUENCE_HIGH, String(start + count));
-            database.exec("COMMIT");
-            return start;
-          } catch (error) {
-            database.exec("ROLLBACK");
-            throw error;
-          }
-        }),
-      );
-
-    const saveImages = (
-      mendUserId: string,
-      images: ReadonlyArray<StoredImage & { readonly bytes: Uint8Array }>,
-      at: number,
-    ) =>
-      transaction("saveImages", () => {
-        const insert = database.prepare(
-          `INSERT OR REPLACE INTO images (
-             image_id, mend_user_id, thread_id, message_id, position, name, mime_type, size_bytes,
-             bytes, placed_session_id, placed_process_id, mend_path, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        );
-        for (const image of images) {
-          insert.run(
-            image.id,
-            mendUserId,
-            image.threadId,
-            image.messageId,
-            image.position,
-            image.name,
-            image.mimeType,
-            image.sizeBytes,
-            image.bytes,
-            image.placement?.sessionId ?? null,
-            image.placement?.processId ?? null,
-            image.placement?.path ?? null,
-            at,
-          );
-        }
-      });
-
-    const claimImages: GatewayState["Service"]["claimImages"] = (mendUserId, images) =>
-      transaction("claimImages", () => {
-        const claim = database.prepare(
-          `UPDATE images SET thread_id = ?, message_id = ?, position = ?
-           WHERE mend_user_id = ? AND image_id = ? AND thread_id = ''`,
-        );
-        for (const image of images) {
-          if (
-            claim.run(image.threadId, image.messageId, image.position, mendUserId, image.id)
-              .changes !== 1
-          )
-            throw new Error("The upload is no longer available.");
-        }
-      });
-
-    const deleteUploadedImage = (mendUserId: string, imageId: string) =>
-      run("deleteUploadedImage", () => {
-        database
-          .prepare("DELETE FROM images WHERE mend_user_id = ? AND image_id = ? AND thread_id = ''")
-          .run(mendUserId, imageId);
-      });
-
-    const IMAGE_COLUMNS =
-      "image_id, thread_id, message_id, position, name, mime_type, size_bytes, placed_session_id, placed_process_id, mend_path";
-
-    const listImages = (mendUserId: string) =>
-      run("listImages", () =>
-        database
-          .prepare(
-            `SELECT ${IMAGE_COLUMNS} FROM images WHERE mend_user_id = ? ORDER BY message_id, position`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listImages", decodeImageRows)),
-        Effect.map((rows) => rows.map(storedImageOf)),
-      );
-
-    const imageBytes = (mendUserId: string, imageId: string) =>
-      run("imageBytes", () =>
-        database
-          .prepare(
-            `SELECT ${IMAGE_COLUMNS}, bytes FROM images WHERE mend_user_id = ? AND image_id = ?`,
-          )
-          .get(mendUserId, imageId),
-      ).pipe(
-        Effect.flatMap((row) =>
-          row === undefined
-            ? Effect.succeed(null)
-            : decoded(
-                "imageBytes",
-                decodeImageBytesRow,
-              )(row).pipe(
-                Effect.map((decodedRow) => ({
-                  image: storedImageOf(decodedRow),
-                  bytes: decodedRow.bytes,
-                })),
-              ),
-        ),
-      );
-
-    const recordImagePlacement = (mendUserId: string, imageId: string, placement: ImagePlacement) =>
-      run("recordImagePlacement", () => {
-        database
-          .prepare(
-            `UPDATE images SET placed_session_id = ?, placed_process_id = ?, mend_path = ?
-              WHERE mend_user_id = ? AND image_id = ?`,
-          )
-          .run(placement.sessionId, placement.processId, placement.path, mendUserId, imageId);
-      });
-
-    const recordSentImages = (
-      mendUserId: string,
-      messageId: string,
-      images: ReadonlyArray<SentImage>,
-    ) =>
-      transaction("recordSentImages", () => {
-        database
-          .prepare("DELETE FROM sent_images WHERE mend_user_id = ? AND message_id = ?")
-          .run(mendUserId, messageId);
-        const insert = database.prepare(
-          `INSERT INTO sent_images (mend_user_id, message_id, position, image_id, mend_path)
-           VALUES (?, ?, ?, ?, ?)`,
-        );
-        images.forEach((image, position) => {
-          insert.run(mendUserId, messageId, position, image.imageId, image.path);
-        });
-      });
-
-    const listSentImages = (mendUserId: string) =>
-      run("listSentImages", () =>
-        database
-          .prepare(
-            `SELECT message_id, image_id, mend_path FROM sent_images
-              WHERE mend_user_id = ? ORDER BY message_id, position`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listSentImages", decodeSentImageRows)),
-        Effect.map((rows) => {
-          const byMessage = new Map<string, Array<SentImage>>();
-          for (const row of rows) {
-            const sent = byMessage.get(row.message_id) ?? [];
-            sent.push({ imageId: row.image_id, path: row.mend_path });
-            byMessage.set(row.message_id, sent);
-          }
-          const answer: ReadonlyMap<string, ReadonlyArray<SentImage>> = byMessage;
-          return answer;
-        }),
-      );
-
-    const pruneImages = (before: number, mendUserId: string | null) =>
-      run("pruneImages", () =>
-        database
-          .prepare(
-            `DELETE FROM images
-              WHERE created_at < ? AND (? IS NULL OR mend_user_id = ?)
-                AND NOT EXISTS (SELECT 1 FROM sent_images s WHERE s.image_id = images.image_id)
-                AND NOT EXISTS (
-                  SELECT 1 FROM steer_messages s, json_each(s.record, '$.imageIds') j
-                   WHERE s.mend_user_id = images.mend_user_id AND j.value = images.image_id
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM sent_steers s, json_each(s.record, '$.imageIds') j
-                   WHERE s.mend_user_id = images.mend_user_id AND j.value = images.image_id
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM queued_messages q, json_each(q.image_ids) j
-                   WHERE q.mend_user_id = images.mend_user_id AND j.value = images.image_id
-                )
-              RETURNING image_id`,
-          )
-          .all(before, mendUserId, mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("pruneImages", decodeImageIdRows)),
-        Effect.map((rows) => rows.map((row) => row.image_id)),
-      );
-
-    const setNextMode = (mendUserId: string, sessionId: string, mode: "bypass" | "ask" | null) =>
-      run("setNextMode", () => {
-        if (mode === null) {
-          database
-            .prepare("DELETE FROM next_modes WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO next_modes (mend_user_id, mend_session_id, permission_mode) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, mode);
-      });
-
-    const listNextModes = (mendUserId: string) =>
-      run("listNextModes", () =>
-        database
-          .prepare("SELECT mend_session_id, permission_mode FROM next_modes WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listNextModes", decodeModeRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, "bypass" | "ask"> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.permission_mode] as const)),
-        ),
-      );
-
-    const setArchived = (mendUserId: string, sessionId: string, at: string | null) =>
-      run("setArchived", () => {
-        if (at === null) {
-          database
-            .prepare("DELETE FROM archived_threads WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO archived_threads (mend_user_id, mend_session_id, archived_at) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, at);
-      });
-
-    const listArchived = (mendUserId: string) =>
-      run("listArchived", () =>
-        database
-          .prepare(
-            "SELECT mend_session_id, archived_at FROM archived_threads WHERE mend_user_id = ?",
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listArchived", decodeArchivedRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.archived_at] as const)),
-        ),
-      );
-
     const writeLifecycleReceipt = (mendUserId: string, receipt: LifecycleReceipt) => {
       database
         .prepare(
@@ -2088,457 +1014,15 @@ export const openGatewayState = (
         );
     };
 
-    const LinksJson = Schema.fromJsonString(Schema.Array(ThreadPullRequestLink));
-    const encodeLinks = Schema.encodeSync(LinksJson);
-    const decodeLinks = Schema.decodeUnknownEffect(
-      Schema.Array(
-        Schema.Struct({
-          mend_session_id: Schema.String,
-          links: LinksJson,
-        }),
-      ),
-    );
-    const listPullRequestLinks = (mendUserId: string) =>
-      run("listPullRequestLinks", () =>
-        database
-          .prepare("SELECT mend_session_id, links FROM thread_pull_requests WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listPullRequestLinks", decodeLinks)),
-        Effect.map(
-          (rows): ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.links])),
-        ),
-      );
-    const savePullRequestLinks = (
-      mendUserId: string,
-      sessionId: string,
-      links: ReadonlyArray<ThreadPullRequestLink>,
-      receipt?: LifecycleReceipt,
-    ) =>
-      transaction("savePullRequestLinks", () => {
-        if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO thread_pull_requests (mend_user_id, mend_session_id, links) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, encodeLinks(links));
-      });
-
-    const setLifecycle = (
-      mendUserId: string,
-      sessionId: string,
-      lifecycle: ThreadLifecycle | null,
-      receipt?: LifecycleReceipt,
-    ) =>
-      transaction("setLifecycle", () => {
-        if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
-        if (lifecycle === null) {
-          database
-            .prepare("DELETE FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
-        database
-          .prepare(
-            `INSERT OR REPLACE INTO thread_lifecycles
-              (mend_user_id, mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until,
-                snoozed_at, pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at,
-                last_snooze_wake_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            mendUserId,
-            sessionId,
-            lifecycle.settledOverride,
-            lifecycle.settledAt,
-            lifecycle.unsettledAt,
-            lifecycle.snoozedUntil,
-            lifecycle.snoozedAt,
-            lifecycle.pinnedAt,
-            lifecycle.pinOrderKey,
-            lifecycle.activeOrderKey,
-            lifecycle.autoSettleDisabledAt,
-            lifecycle.lastSnoozeWakeAt,
-          );
-      });
-
-    const keepLifecycleReceipt = (mendUserId: string, receipt: LifecycleReceipt) =>
-      run("keepLifecycleReceipt", () => writeLifecycleReceipt(mendUserId, receipt));
-
-    const lifecycleReceipt = (mendUserId: string, commandId: string) =>
-      run("lifecycleReceipt", () =>
-        database
-          .prepare(
-            `SELECT command_id, mend_session_id, sequence, refusal
-              FROM lifecycle_receipts WHERE mend_user_id = ? AND command_id = ?`,
-          )
-          .get(mendUserId, commandId),
-      ).pipe(
-        Effect.flatMap((row) =>
-          row === undefined
-            ? Effect.succeedNone
-            : decodeLifecycleReceiptRow(row).pipe(
-                Effect.mapError(
-                  (cause) => new GatewayStateError({ operation: "lifecycleReceipt", cause }),
-                ),
-                Effect.map(
-                  (receipt): Option.Option<LifecycleReceipt> =>
-                    Option.some({
-                      commandId: receipt.command_id,
-                      sessionId: receipt.mend_session_id,
-                      answer:
-                        receipt.refusal === null
-                          ? { _tag: "Applied", sequence: receipt.sequence }
-                          : { _tag: "Refused", reason: receipt.refusal },
-                    }),
-                ),
-              ),
-        ),
-      );
-
-    const listLifecycles = (mendUserId: string) =>
-      run("listLifecycles", () =>
-        database
-          .prepare(
-            `SELECT mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until, snoozed_at,
-                pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at, last_snooze_wake_at
-              FROM thread_lifecycles WHERE mend_user_id = ?`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listLifecycles", decodeLifecycleRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, ThreadLifecycle> =>
-            new Map(
-              rows.map(
-                (row) =>
-                  [
-                    row.mend_session_id,
-                    {
-                      settledOverride: row.settled_override,
-                      settledAt: row.settled_at,
-                      unsettledAt: row.unsettled_at,
-                      snoozedUntil: row.snoozed_until,
-                      snoozedAt: row.snoozed_at,
-                      pinnedAt: row.pinned_at,
-                      pinOrderKey: row.pin_order_key,
-                      activeOrderKey: row.active_order_key,
-                      autoSettleDisabledAt: row.auto_settle_disabled_at,
-                      lastSnoozeWakeAt: row.last_snooze_wake_at,
-                    },
-                  ] as const,
-              ),
-            ),
-        ),
-      );
-
-    const setVisited = (mendUserId: string, sessionId: string, at: string | null) =>
-      run("setVisited", () => {
-        if (at === null) {
-          database
-            .prepare("DELETE FROM thread_visits WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO thread_visits (mend_user_id, mend_session_id, last_visited_at) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, at);
-      });
-
-    const listVisited = (mendUserId: string) =>
-      run("listVisited", () =>
-        database
-          .prepare(
-            "SELECT mend_session_id, last_visited_at FROM thread_visits WHERE mend_user_id = ?",
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listVisited", decodeVisitedRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.last_visited_at] as const)),
-        ),
-      );
-
-    const setNextChoices = (mendUserId: string, sessionId: string, choices: NextChoices) =>
-      transaction("setNextChoices", () => {
-        const write = (
-          table: "next_models" | "next_efforts" | "next_speeds",
-          column: "model" | "effort" | "speed",
-        ) => {
-          const value = choices[column];
-          if (value === undefined) return;
-          if (value === null) {
-            database
-              .prepare(`DELETE FROM ${table} WHERE mend_user_id = ? AND mend_session_id = ?`)
-              .run(mendUserId, sessionId);
-            return;
-          }
-          database
-            .prepare(
-              `INSERT OR REPLACE INTO ${table} (mend_user_id, mend_session_id, ${column}) VALUES (?, ?, ?)`,
-            )
-            .run(mendUserId, sessionId, value);
-        };
-        write("next_models", "model");
-        write("next_efforts", "effort");
-        write("next_speeds", "speed");
-      });
-
-    const setProjectScripts = (
-      mendUserId: string,
-      projectId: string,
-      scripts: ReadonlyArray<ProjectScript> | null,
-    ) =>
-      Effect.gen(function* () {
-        if (scripts === null) {
-          return yield* run("setProjectScripts", () => {
-            database
-              .prepare("DELETE FROM project_scripts WHERE mend_user_id = ? AND mend_project_id = ?")
-              .run(mendUserId, projectId);
-          });
-        }
-        const encoded = yield* encodeProjectScripts(scripts).pipe(
-          Effect.mapError(
-            (cause) => new GatewayStateError({ operation: "setProjectScripts", cause }),
-          ),
-        );
-        yield* run("setProjectScripts", () => {
-          database
-            .prepare(
-              "INSERT OR REPLACE INTO project_scripts (mend_user_id, mend_project_id, scripts) VALUES (?, ?, ?)",
-            )
-            .run(mendUserId, projectId, encoded);
-        });
-      });
-
-    const listProjectScripts = (mendUserId: string) =>
-      run("listProjectScripts", () =>
-        database
-          .prepare("SELECT mend_project_id, scripts FROM project_scripts WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listProjectScripts", decodeProjectScriptsRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, ReadonlyArray<ProjectScript>> =>
-            new Map(rows.map((row) => [row.mend_project_id, row.scripts] as const)),
-        ),
-      );
-
-    const listNextEfforts = (mendUserId: string) =>
-      run("listNextEfforts", () =>
-        database
-          .prepare("SELECT mend_session_id, effort FROM next_efforts WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listNextEfforts", decodeEffortRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.effort] as const)),
-        ),
-      );
-
-    const listNextSpeeds = (mendUserId: string) =>
-      run("listNextSpeeds", () =>
-        database
-          .prepare("SELECT mend_session_id, speed FROM next_speeds WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listNextSpeeds", decodeSpeedRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, "standard" | "fast"> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.speed] as const)),
-        ),
-      );
-
-    const readModelPreferences = (mendUserId: string): ModelPreferencesRead => {
-      const row = database
-        .prepare(
-          "SELECT favorites, provider_model_preferences, version FROM model_preferences WHERE mend_user_id = ?",
-        )
-        .get(mendUserId);
-      if (row === undefined) return { version: 0, kept: Result.succeed(NO_MODEL_PREFERENCES) };
-      return {
-        version: decodeModelPreferencesVersion(row).version,
-        kept: Result.map(decodeModelPreferencesRow(row), (kept) => ({
-          favorites: kept.favorites,
-          providerModelPreferences: kept.provider_model_preferences,
-        })),
-      };
-    };
-
-    const modelPreferences = (mendUserId: string) =>
-      run("modelPreferences", () => readModelPreferences(mendUserId)).pipe(
-        Effect.flatMap((kept) => keptOrNone(mendUserId, kept)),
-      );
-
-    const updateModelPreferences = <E>(
-      mendUserId: string,
-      change: (current: ModelPreferences) => Result.Result<ModelPreferences, E>,
-    ) =>
-      run("updateModelPreferences", () => {
-        const read = readModelPreferences(mendUserId);
-        const version = read.version + 1;
-        const next = change(Result.getOrElse(read.kept, () => NO_MODEL_PREFERENCES));
-        if (Result.isSuccess(next)) {
-          const row = encodeModelPreferencesRow({
-            favorites: next.success.favorites,
-            provider_model_preferences: next.success.providerModelPreferences,
-          });
-          database
-            .prepare(
-              "INSERT OR REPLACE INTO model_preferences (mend_user_id, favorites, provider_model_preferences, version) VALUES (?, ?, ?, ?)",
-            )
-            .run(mendUserId, row.favorites, row.provider_model_preferences, version);
-        }
-        return { read, version, next };
-      }).pipe(
-        Effect.tap(({ read }) => keptOrNone(mendUserId, read)),
-        Effect.flatMap(({ version, next }) =>
-          Effect.map(Effect.fromResult(next), (preferences) => ({ version, preferences })),
-        ),
-      );
-
-    const decodePersonRow = Schema.decodeUnknownSync(
-      Schema.Struct({
-        version: Schema.Number,
-        configuration: Schema.fromJsonString(PersonConfiguration),
-      }),
-    );
-    const readPersonConfiguration = (mendUserId: string): KeptPersonConfiguration => {
-      const row = database
-        .prepare("SELECT configuration, version FROM person_settings WHERE mend_user_id = ?")
-        .get(mendUserId);
-      return row === undefined
-        ? { version: 0, configuration: NO_PERSON_CONFIGURATION }
-        : decodePersonRow(row);
-    };
-    const personConfiguration = (mendUserId: string) =>
-      run("personConfiguration", () => readPersonConfiguration(mendUserId));
-    const updatePersonConfiguration = <E>(
-      mendUserId: string,
-      change: (current: PersonConfiguration) => Result.Result<PersonConfiguration, E>,
-    ) =>
-      run("updatePersonConfiguration", (): Result.Result<KeptPersonConfiguration, E> => {
-        const current = readPersonConfiguration(mendUserId);
-        const next = change(current.configuration);
-        if (Result.isFailure(next)) return Result.fail(next.failure);
-        const kept = { version: current.version + 1, configuration: next.success };
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO person_settings (mend_user_id, configuration, version) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, JSON.stringify(kept.configuration), kept.version);
-        return Result.succeed(kept);
-      }).pipe(Effect.flatMap(Effect.fromResult));
-
-    const listNextModels = (mendUserId: string) =>
-      run("listNextModels", () =>
-        database
-          .prepare("SELECT mend_session_id, model FROM next_models WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listNextModels", decodeModelRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.model] as const)),
-        ),
-      );
-
-    const liveSessions = (now: number) =>
-      run("liveSessions", () =>
-        database
-          .prepare("SELECT * FROM bearer_sessions WHERE revoked_at IS NULL AND expires_at > ?")
-          .all(now),
-      ).pipe(
-        Effect.flatMap(decoded("liveSessions", decodeSessionRows)),
-        Effect.map((rows) => rows.map(toBearerSession)),
-      );
-
-    const peopleWithQueuedMessages = () =>
-      run("peopleWithQueuedMessages", () =>
-        database
-          .prepare(
-            `SELECT b.* FROM bearer_sessions b
-               JOIN (SELECT DISTINCT q.mend_user_id, q.sender_session_id FROM queued_messages q
-                      WHERE q.state IN ('queued', 'launching')
-                      UNION SELECT s.mend_user_id, s.sender_session_id FROM steer_messages s) p
-                 ON p.sender_session_id = b.session_id AND p.mend_user_id = b.mend_user_id
-              WHERE b.revoked_at IS NULL`,
-          )
-          .all(),
-      ).pipe(
-        Effect.flatMap(decoded("peopleWithQueuedMessages", decodeSessionRows)),
-        Effect.map((rows) => rows.map(toBearerSession)),
-      );
-
-    return {
-      environmentId,
-      listPullRequestLinks,
-      savePullRequestLinks,
-      insertSession,
-      findSession,
-      findSessionById,
-      revokeSession,
-      revokeSessionsForDevice,
-      recordTurnIds,
-      listTurnIds,
-      recordThread,
-      listThreads,
-      forgetThread,
-      keepRemoval,
-      listRemovals,
-      dropRemoval,
-      saveQueue,
-      listThreadPlanning,
-      listMessageContexts,
-      setThreadInteractionMode,
-      loadQueues,
-      listSentSteers,
-      reserveSequences,
-      saveImages,
-      claimImages,
-      deleteUploadedImage,
-      listImages,
-      imageBytes,
-      recordImagePlacement,
-      recordSentImages,
-      listSentImages,
-      pruneImages,
-      setNextMode,
-      listNextModes,
-      setArchived,
-      listArchived,
-      setLifecycle,
-      keepLifecycleReceipt,
-      lifecycleReceipt,
-      listLifecycles,
-      setVisited,
-      listVisited,
-      setNextChoices,
-      listNextEfforts,
-      listNextSpeeds,
-      modelPreferences,
-      updateModelPreferences,
-      personConfiguration,
-      updatePersonConfiguration,
-      listNextModels,
-      setProjectScripts,
-      listProjectScripts,
-      liveSessions,
-      peopleWithQueuedMessages,
-    };
+    return GatewayDatabase.of({ database, environmentId, run, transaction, decoded, writeLifecycleReceipt });
   });
 
 /** The state file at the configured path. */
-export const GatewayStateLive: Layer.Layer<GatewayState, GatewayStateError, GatewayConfig> =
+export const GatewayDatabaseLive: Layer.Layer<GatewayDatabase, GatewayStateError, GatewayConfig> =
   Layer.effect(
-    GatewayState,
+    GatewayDatabase,
     Effect.gen(function* () {
       const config = yield* GatewayConfig;
-      return yield* openGatewayState(config.statePath);
+      return yield* openGatewayDatabase(config.statePath);
     }),
   );

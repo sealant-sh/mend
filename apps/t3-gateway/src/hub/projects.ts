@@ -38,26 +38,8 @@ import { refused, asCommandRefusal, unanswered } from "./refusals.ts";
  */
 export const makeProjectCommands = (
   h: HubBase & KeptThreads & KeptChoices & HubState & PublishAll & Refresh & RefreshLoop,
-) => {
-  const {
-    adoptedTurns,
-    conversations,
-    ensureLoaded,
-    keeper,
-    loadLock,
-    locked,
-    mend,
-    projectReadOrder,
-    projectScripts,
-    projects,
-    publishAll,
-    refreshProject,
-    removed,
-    removing,
-    requestRefresh,
-    state,
-    tokens,
-  } = h;
+) => { const {
+    adoptedTurns, conversations, ensureLoaded, keeper, loadLock, locked, mend, projectReadOrder, projectScripts, projects, publishAll, refreshProject, removed, removing, requestRefresh, tokens, choiceState } = h;
   const createProject = Effect.fn("PersonHub.createProject")(function* (
     session: BearerSession,
     request: ProjectCreationRequest,
@@ -114,7 +96,7 @@ export const makeProjectCommands = (
       if (!(yield* locked(Effect.sync(() => projects.has(projectId))))) {
         return yield* refused(`No project ${projectId} in this environment.`);
       }
-      yield* state.setProjectScripts(keeper.id, projectId, scripts).pipe(
+      yield* choiceState.setProjectScripts(keeper.id, projectId, scripts).pipe(
         Effect.tapError((error) =>
           Effect.logError("t3 gateway could not keep project actions", {
             cause: error.message,

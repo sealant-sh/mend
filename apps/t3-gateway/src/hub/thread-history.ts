@@ -29,26 +29,8 @@ export const makeThreadHistory = (
     PublishAll &
     ConversationReads &
     RefreshLoop,
-) => {
-  const {
-    cells,
-    conversations,
-    ensureLoaded,
-    launched,
-    locked,
-    mend,
-    nativeHistories,
-    projects,
-    publishAll,
-    readNativeHistory,
-    rememberThread,
-    requestRefresh,
-    sessionIdOf,
-    sessionOfThread,
-    sourceOf,
-    state,
-    turnIds,
-  } = h;
+) => { const {
+    cells, conversations, ensureLoaded, launched, locked, mend, nativeHistories, projects, publishAll, readNativeHistory, rememberThread, requestRefresh, sessionIdOf, sessionOfThread, sourceOf, turnIds, threadState } = h;
   const rollback: ThreadCommands["rollback"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;
@@ -230,7 +212,7 @@ export const makeThreadHistory = (
                 interactionMode: selection.interactionMode,
               },
       };
-      yield* state
+      yield* threadState
         .recordThread(command.session.mendUser.id, thread, yield* Clock.currentTimeMillis)
         .pipe(
           Effect.mapError(

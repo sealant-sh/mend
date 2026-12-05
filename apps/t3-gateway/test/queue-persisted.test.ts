@@ -31,7 +31,7 @@ import {
   type SessionView,
   type StoredQueue,
 } from "../src/queue.ts";
-import { openGatewayState } from "../src/state.ts";
+import { openGatewayState } from "./support/gateway-state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";

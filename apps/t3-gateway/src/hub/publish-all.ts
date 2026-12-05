@@ -31,29 +31,8 @@ import type { ThreadSources } from "./thread-sources.ts";
  */
 export const makePublishAll = (
   h: HubBase & KeptQueues & KeptChoices & HubState & ThreadSources & Publishing,
-) => {
-  const {
-    cells,
-    hooks,
-    conversations,
-    extendSequences,
-    hubScope,
-    keepQueues,
-    keeper,
-    lifecycles,
-    locked,
-    nextModes,
-    publishShell,
-    publishThreads,
-    queues,
-    readItemsAfter,
-    retain,
-    shownSteersOf,
-    sourceOf,
-    state,
-    steerWorkers,
-    threadSources,
-  } = h;
+) => { const {
+    cells, hooks, conversations, extendSequences, hubScope, keepQueues, keeper, lifecycles, locked, nextModes, publishShell, publishThreads, queues, readItemsAfter, retain, shownSteersOf, sourceOf, steerWorkers, threadSources, threadState, choiceState } = h;
   /**
    * Keeps each settle and snooze as it stands now: one a later turn or message ended is let go of
    * in the state file too, so it never comes back when that message leaves the queue's history.
@@ -74,7 +53,7 @@ export const makePublishAll = (
           })),
         });
         if (sameLifecycle(kept, now)) return Effect.void;
-        return state.setLifecycle(keeper.id, sessionId, isLifecycleEmpty(now) ? null : now).pipe(
+        return threadState.setLifecycle(keeper.id, sessionId, isLifecycleEmpty(now) ? null : now).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               if (isLifecycleEmpty(now)) lifecycles.delete(sessionId);
@@ -120,7 +99,7 @@ export const makePublishAll = (
     "mode",
     nextModes,
     (agent, mode) => modeOf(agent) === mode,
-    (user, session) => state.setNextMode(user, session, null),
+    (user, session) => choiceState.setNextMode(user, session, null),
   );
   /** Session id → its quiet work, for a thread the sweep would settle but for that work. */
   const quietWork = new Map<string, QuietWork>();
@@ -157,7 +136,7 @@ export const makePublishAll = (
       if (settledAt === null) continue;
       const result = changeLifecycle(source, { kind: "auto-settle", settledAt }, now);
       if (result._tag === "Refused") continue;
-      const kept = yield* state.setLifecycle(keeper.id, sessionId, result.lifecycle).pipe(
+      const kept = yield* threadState.setLifecycle(keeper.id, sessionId, result.lifecycle).pipe(
         Effect.as(true),
         Effect.catch((error) =>
           Effect.logWarning("t3 gateway could not keep a thread it settled on its own", {

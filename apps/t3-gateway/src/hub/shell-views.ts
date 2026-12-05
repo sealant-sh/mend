@@ -34,28 +34,8 @@ export const makeShellViews = (
     RefreshLoop &
     ThreadMarks,
 ) =>
-  Effect.gen(function* () {
-    const {
-      cells,
-      archivedChanges,
-      asPerson,
-      currentArchivedShell,
-      currentShell,
-      ensureLoaded,
-      hubScope,
-      images,
-      keeper,
-      locked,
-      mend,
-      pullRequestLink,
-      readQuietWork,
-      sequencer,
-      sessionIdOf,
-      shellChanges,
-      shellLog,
-      sourceOf,
-      state,
-    } = h;
+  Effect.gen(function* () { const {
+      cells, archivedChanges, asPerson, currentArchivedShell, currentShell, ensureLoaded, hubScope, images, keeper, locked, mend, pullRequestLink, readQuietWork, sequencer, sessionIdOf, shellChanges, shellLog, sourceOf, imageState } = h;
     const refreshPullRequests = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       if (
@@ -142,7 +122,7 @@ export const makeShellViews = (
     // hub looks once it starts and then every hour, and forgets what went.
     if (keeper !== null) {
       const pruneDrafts = Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        state.pruneImages(now - UNSENT_IMAGE_TTL_MS, keeper.id),
+        imageState.pruneImages(now - UNSENT_IMAGE_TTL_MS, keeper.id),
       ).pipe(
         Effect.flatMap((gone) =>
           locked(

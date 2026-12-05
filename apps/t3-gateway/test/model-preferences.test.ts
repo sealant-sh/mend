@@ -35,7 +35,7 @@ import {
 } from "../src/model-preferences.ts";
 import { requiredScopesFor } from "../src/rpc-scopes.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { openGatewayState } from "../src/state.ts";
+import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
@@ -545,7 +545,7 @@ describe("a person hub's settings feed", () => {
       hub = yield* makePersonHub({
         mend: gateDeviceCalls(unreachableMend, () => Effect.void),
         viewer: null,
-        state,
+        ...hubStateOf(state),
         tokens: noTokens,
         parser: inlineFindParser,
       });

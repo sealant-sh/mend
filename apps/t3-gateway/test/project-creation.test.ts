@@ -21,7 +21,7 @@ import { MendClient, MendClientLive, MendNotFound, MendUnavailable } from "../sr
 import type { MendProject, MendSession } from "../src/mend-workbench.ts";
 import { personProjectPaths } from "../src/project-paths.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { openGatewayState } from "../src/state.ts";
+import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { TestClock } from "./support/effect-vitest.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
 import { testBearerSession, unreachableMend } from "./support/stubs.ts";
@@ -159,7 +159,7 @@ const fixture = () =>
         return yield* makePersonHub({
           mend: gateDeviceCalls(calls, () => Effect.void),
           viewer: person,
-          state,
+          ...hubStateOf(state),
           parser: inlineFindParser,
           tokens: {
             current: () => testBearerSession.deviceToken,

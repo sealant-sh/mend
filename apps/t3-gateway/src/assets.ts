@@ -1,3 +1,5 @@
+import { GatewayImageState } from "./state-images.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { IncomingMessage } from "node:http";
 import { posix } from "node:path";
@@ -29,7 +31,7 @@ import { MEND_IMAGE_MAX_BYTES } from "./images.ts";
 import { mcpAppDocument, type McpAppAsset } from "./mcp-app-assets.ts";
 import { MendClient, type MendRawFile, type MendRawFileRequest } from "./mend-client.ts";
 import { parseProofMediaPath, PROOF_MEDIA_PATH_PREFIX } from "./proof-media.ts";
-import { type BearerSession, GatewayState } from "./state.ts";
+import { type BearerSession } from "./state.ts";
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";
 export const ASSET_URL_TTL_MS = 60 * 60_000;
@@ -348,12 +350,12 @@ const termsOf = (source: Source): Terms => {
 export const AssetUrlsLive: Layer.Layer<
   AssetUrls,
   never,
-  GatewayAuth | GatewayState | MendClient | Projections
+  GatewayAuth | GatewayStateServices | MendClient | Projections
 > = Layer.effect(
   AssetUrls,
   Effect.gen(function* () {
     const auth = yield* GatewayAuth;
-    const state = yield* GatewayState;
+    const stateImage = yield* GatewayImageState;
     const mend = yield* MendClient;
     const projections = yield* Projections;
     const grants = new Map<string, Grant>();
@@ -453,7 +455,7 @@ export const AssetUrlsLive: Layer.Layer<
       method: "GET" | "HEAD",
     ): Effect.Effect<OpenedAsset, AssetUnavailable> =>
       Effect.gen(function* () {
-        const kept = yield* state
+        const kept = yield* stateImage
           .imageBytes(grant.userId, source.imageId)
           .pipe(Effect.mapError(() => new AssetUnavailable({})));
         if (kept === null || kept.bytes.byteLength > source.sizeBytes)

@@ -39,8 +39,7 @@ import {
  * the refreshes waiting to run.
  */
 export const makeHubState = (h: HubBase & KeptThreads & KeptQueues) =>
-  Effect.gen(function* () {
-    const { cells, input, hubScope, mend, queues, sessionIdOf, state, tokens } = h;
+  Effect.gen(function* () { const { cells, input, hubScope, mend, queues, sessionIdOf, tokens, queueState } = h;
     const projects = new Map<string, ProjectEntry>();
     /** Admitted launches awaiting Mend's create response. Only the sidebar projects these. */
     const provisionalThreads = new Map<string, OrchestrationV2ThreadShell>();
@@ -138,7 +137,7 @@ export const makeHubState = (h: HubBase & KeptThreads & KeptQueues) =>
      * a sequence in one of this hub's blocks. Without a reservation, nothing is replayed.
      */
     const reserveBlock = (from: number) =>
-      state.reserveSequences(from, SEQUENCE_BLOCK).pipe(
+      queueState.reserveSequences(from, SEQUENCE_BLOCK).pipe(
         Effect.map((start): SequenceBlock => ({ start, end: start + SEQUENCE_BLOCK })),
         Effect.catch((error) =>
           Effect.logError("t3 gateway could not reserve sequences", {
