@@ -238,68 +238,26 @@ export const SessionEngineLayer: Layer.Layer<
   | EngineLease
   | OrganizationMembersRepo
   | OrganizationsRepo
-  | OrganizationsRepo
   | PreviewControlsRepo
   | PreviewsRepo
   | HarnessLayoutsRepo
   | LinuxIdentitiesRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | SharedConversationsRepo
   | ExecutorRetirementsRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | AgentMemoryHomesRepo
   | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
-  | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | SessionHistoryRepo
   | SessionRollbackWorkersRepo
   | SessionRollbacksRepo
-  | AgentMemoryRepo
   | CaptureRetentionRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
-  | SessionHistoryRepo
-  | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
-  | SessionHistoryRepo
   | SessionLaunchRecordsRepo
   | SessionLifecycleRepo
   | SessionListsRepo
   | SessionsRepo
-  | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | SessionExecutorsRepo
-  | SessionHistoryRepo
-  | SessionsRepo
-  | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | SessionCaptureDrainsRepo
-  | SessionHistoryRepo
-  | SessionsRepo
-  | AgentMemoryRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | SessionCaptureObservationsRepo
   | SessionExecutorEvidenceRepo
-  | SessionHistoryRepo
-  | SessionsRepo
-  | AgentMemoryRepo
   | ConversationAdmissionsRepo
   | ConversationDispatchRepo
   | ConversationItemsRepo
@@ -308,14 +266,9 @@ export const SessionEngineLayer: Layer.Layer<
   | ConversationSteersRepo
   | ConversationTerminalTurnsRepo
   | ConversationTurnsRepo
-  | HarnessLayoutsRepo
-  | OrganizationsRepo
-  | PreviewsRepo
   | ProjectsRepo
-  | SessionHistoryRepo
   | SessionProcessObservationsRepo
   | SessionProcessesRepo
-  | SessionsRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;
