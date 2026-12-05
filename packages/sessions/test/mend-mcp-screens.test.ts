@@ -242,8 +242,8 @@ describe.skipIf(postgres.skip || !dockerReady)(
         ?.slice(1)
         .map(Number);
 
-    beforeAll(() => {
-      xvnc = startXvnc(`mend-mcp-screens-${process.pid}-${Date.now()}`);
+    beforeAll(async () => {
+      xvnc = await startXvnc(`mend-mcp-screens-${process.pid}-${Date.now()}`);
       world.xvncPort = xvnc.port;
     }, 660_000);
 

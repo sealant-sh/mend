@@ -52,8 +52,8 @@ const freshSession = () => SessionId.make(`s-${crypto.randomUUID()}`);
 describe.skipIf(!dockerReady)("a screen's hand, against TigerVNC Xvnc", () => {
   let xvnc: Xvnc;
 
-  beforeAll(() => {
-    xvnc = startXvnc(`mend-screen-hands-${process.pid}-${Date.now()}`);
+  beforeAll(async () => {
+    xvnc = await startXvnc(`mend-screen-hands-${process.pid}-${Date.now()}`);
     world.xvncPort = xvnc.port;
   }, 660_000);
 

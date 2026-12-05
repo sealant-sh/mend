@@ -37,6 +37,7 @@ import {
   makeScreenWorld,
   screenSealantLayer,
   startXvnc,
+  type Xvnc,
 } from "@mend/sessions/testing";
 import { BlobStore, BlobStoreFsLive, GitError } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -75,10 +76,10 @@ const firstFrame = frames?.[0];
 if (firstFrame === undefined) throw new Error("missing video fixture IDR");
 
 describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions", () => {
-  let xvnc: ReturnType<typeof startXvnc>;
+  let xvnc: Xvnc;
   const root = mkdtempSync(join(tmpdir(), "proof-screen-acts-"));
-  beforeAll(() => {
-    xvnc = startXvnc(`proof-screen-acts-${process.pid}-${Date.now()}`);
+  beforeAll(async () => {
+    xvnc = await startXvnc(`proof-screen-acts-${process.pid}-${Date.now()}`);
   }, 660_000);
   afterAll(() => {
     xvnc?.remove();

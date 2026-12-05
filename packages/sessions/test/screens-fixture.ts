@@ -237,8 +237,8 @@ export const useXvnc = () => {
       ?.slice(1)
       .map(Number);
 
-  beforeAll(() => {
-    xvnc = startXvnc(`mend-screens-${process.pid}-${Date.now()}`);
+  beforeAll(async () => {
+    xvnc = await startXvnc(`mend-screens-${process.pid}-${Date.now()}`);
     world.xvncPort = xvnc.port;
     world.signWith = ({ full, viewOnly }) =>
       xvnc.signWith(Redacted.value(full), Redacted.value(viewOnly));
