@@ -1030,14 +1030,15 @@ export const SessionChannelNetworkHostLive: Layer.Layer<
       runtime,
     );
 
+    const tls = config.tls;
     const server =
-      config.tls === undefined
+      tls === undefined
         ? http.createServer(onRequest)
         : https.createServer(
-            {
-              cert: fs.readFileSync(config.tls.certPath),
-              key: fs.readFileSync(config.tls.keyPath),
-            },
+            yield* Effect.promise(async () => ({
+              cert: await fs.promises.readFile(tls.certPath),
+              key: await fs.promises.readFile(tls.keyPath),
+            })),
             onRequest,
           );
     server.on("connect", onConnect);

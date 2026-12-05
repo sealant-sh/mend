@@ -506,29 +506,32 @@ export const createChangeBundle = Effect.fnUntraced(function* (dir: string, inpu
     return yield* new BundleEmptyError({ branch: input.branch, base, tip });
   }
   const objects = yield* git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], dir);
-  const scratch = yield* Effect.sync(() =>
-    fs.mkdtempSync(path.join(os.tmpdir(), "mend-change-bundle-")),
-  );
-  const build = Effect.gen(function* () {
-    yield* git(["init", "-q", "--bare", scratch], os.tmpdir());
-    yield* Effect.sync(() =>
-      fs.writeFileSync(path.join(scratch, "objects", "info", "alternates"), `${objects}\n`),
-    );
-    yield* git(["update-ref", ref, tip], scratch);
-    const file = path.join(scratch, "change.bundle");
-    yield* git(["bundle", "create", "-q", file, ref, ...without], scratch);
-    const size = yield* Effect.sync(() => fs.statSync(file).size);
-    if (size > input.limitBytes) {
-      return yield* new BundleTooLargeError({
-        branch: input.branch,
-        size,
-        limit: input.limitBytes,
-      });
-    }
-    const bytes = yield* Effect.sync(() => new Uint8Array(fs.readFileSync(file)));
-    return { branch: input.branch, base, tip, commits, bytes } satisfies ChangeBundle;
-  });
-  return yield* build.pipe(
-    Effect.ensuring(Effect.sync(() => fs.rmSync(scratch, { recursive: true, force: true }))),
+  const build = (scratch: string) =>
+    Effect.gen(function* () {
+      yield* git(["init", "-q", "--bare", scratch], os.tmpdir());
+      yield* Effect.promise(() =>
+        fs.promises.writeFile(path.join(scratch, "objects", "info", "alternates"), `${objects}\n`),
+      );
+      yield* git(["update-ref", ref, tip], scratch);
+      const file = path.join(scratch, "change.bundle");
+      yield* git(["bundle", "create", "-q", file, ref, ...without], scratch);
+      const size = yield* Effect.promise(async () => (await fs.promises.stat(file)).size);
+      if (size > input.limitBytes) {
+        return yield* new BundleTooLargeError({
+          branch: input.branch,
+          size,
+          limit: input.limitBytes,
+        });
+      }
+      const bytes = yield* Effect.promise(
+        async () => new Uint8Array(await fs.promises.readFile(file)),
+      );
+      return { branch: input.branch, base, tip, commits, bytes } satisfies ChangeBundle;
+    });
+  // The scratch repository is removed on every exit: success, failure, defect or interruption.
+  return yield* Effect.acquireUseRelease(
+    Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-change-bundle-"))),
+    build,
+    (scratch) => Effect.promise(() => fs.promises.rm(scratch, { recursive: true, force: true })),
   );
 });

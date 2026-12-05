@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import { pathExists } from "./fs-async.ts";
 import { MendKeysConfig } from "./git-auth.ts";
 
 /**
@@ -38,20 +39,20 @@ const fromB64url = (text: string): Buffer => Buffer.from(text, "base64url");
 
 /** Read the machine secrets key, generating it 0600 on first use. */
 const loadOrCreateKey = (root: string): Effect.Effect<Buffer, SecretCipherError> =>
-  Effect.try({
-    try: () => {
+  Effect.tryPromise({
+    try: async () => {
       const file = path.join(root, KEY_FILE);
-      if (fs.existsSync(file)) {
-        const key = fs.readFileSync(file);
+      if (await pathExists(file)) {
+        const key = await fs.promises.readFile(file);
         if (key.length !== 32) {
           throw new Error(`${file} must hold exactly 32 bytes (found ${key.length})`);
         }
         return key;
       }
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
       const key = randomBytes(32);
-      fs.writeFileSync(file, key, { mode: 0o600 });
-      fs.chmodSync(file, 0o600);
+      await fs.promises.writeFile(file, key, { mode: 0o600 });
+      await fs.promises.chmod(file, 0o600);
       return key;
     },
     catch: (cause) =>

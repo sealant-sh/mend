@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { chmod, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -920,11 +920,13 @@ export const ensureEnvironmentId = (database: DatabaseSync): string => {
  * `-shm` beside it (SQLite creates those with the database file's mode). An existing directory is
  * left as it is: `MEND_T3_GATEWAY_STATE_PATH` may name a directory others use.
  */
-export const restrictStateFile = (path: string): void => {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  closeSync(openSync(path, "a", 0o600));
+export const restrictStateFile = async (path: string): Promise<void> => {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await (await open(path, "a", 0o600)).close();
   for (const file of [path, `${path}-wal`, `${path}-shm`]) {
-    if (existsSync(file)) chmodSync(file, 0o600);
+    await chmod(file, 0o600).catch((error: unknown) => {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    });
   }
 };
 
@@ -963,9 +965,9 @@ export const openGatewayDatabase = (
 ): Effect.Effect<GatewayDatabaseShape, GatewayStateError, Scope.Scope> =>
   Effect.gen(function* () {
     const database = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => {
-          if (path !== ":memory:") restrictStateFile(path);
+      Effect.tryPromise({
+        try: async () => {
+          if (path !== ":memory:") await restrictStateFile(path);
           const opened = new DatabaseSync(path);
           opened.exec("PRAGMA journal_mode = WAL");
           opened.exec("PRAGMA foreign_keys = ON");

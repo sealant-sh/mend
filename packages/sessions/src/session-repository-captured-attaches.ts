@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { Sha, WorktreeId } from "@mend/domain";
@@ -11,6 +10,7 @@ import {
   INDEX_TREE_REF,
   WORKTREE_TREE_REF,
   worktreePathOf,
+  pathExists,
 } from "@mend/store";
 import { Clock, Duration, Effect } from "effect";
 
@@ -80,7 +80,7 @@ export const makeCapturedAttaches = (
       // A legacy directory (the deprecated co-located store made it): its files, HEAD and
       // branch are the truth capture 0 must carry — not the base the row remembers.
       const legacyDir = worktreePathOf(project.storePath, worktree.directory);
-      const legacy = fs.existsSync(path.join(legacyDir, ".git"))
+      const legacy = (yield* Effect.promise(() => pathExists(path.join(legacyDir, ".git"))))
         ? yield* backfillFromDirectory(project.storePath, legacyDir, worktreeId)
         : null;
       const fork = yield* history.forkBoundaryForWorktree(worktreeId);

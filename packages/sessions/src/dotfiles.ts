@@ -15,6 +15,7 @@ import {
   refusedAfterRefListing,
   refusedAfterRefListingWords,
   resolveRemoteEnv,
+  callbackWithChildEnvironment,
 } from "@mend/store";
 import { Config, Duration, Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
@@ -249,11 +250,11 @@ const runGit = (
   },
   describe: (failure: GitFailure) => string,
 ): Effect.Effect<Buffer, DotfilesResolveError> =>
-  Effect.callback((resume) => {
+  callbackWithChildEnvironment<Buffer, DotfilesResolveError>((resume, base) => {
     const maxBuffer = options.maxBuffer ?? 64 * 1024 * 1024;
     const child = spawn("git", [...args], {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: { ...base, ...options.env },
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -300,28 +301,35 @@ const runGit = (
   });
 
 /** Bytes under `dir`; entries that vanish mid-walk (git's temporary packs) count as nothing. */
-const directoryBytes = (dir: string): number => {
+const directoryBytes = async (dir: string): Promise<number> => {
   let total = 0;
   let entries: ReadonlyArray<fs.Dirent> = [];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
   } catch {
     return 0;
   }
   for (const entry of entries) {
     const entryPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      total += directoryBytes(entryPath);
+      total += await directoryBytes(entryPath);
       continue;
     }
     try {
-      total += fs.lstatSync(entryPath).size;
+      total += (await fs.promises.lstat(entryPath)).size;
     } catch {
       // Renamed or removed while git ran.
     }
   }
   return total;
 };
+
+/** A fresh temporary directory, removed with everything in it when the scope closes. */
+const scopedTempDirectory = (prefix: string) =>
+  Effect.acquireRelease(
+    Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), prefix))),
+    (dir) => Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true })),
+  );
 
 /**
  * Shallow, partial clone of the dotfiles repo and a pack of the checkout via `git archive`
@@ -337,25 +345,18 @@ const buildRepositoryArchive = (
   prepareCloneEnv?: PrepareDotfilesClone,
 ): Effect.Effect<ResolvedDotfilesArchive, DotfilesResolveError> =>
   Effect.gen(function* () {
-    const checkout = yield* Effect.sync(() =>
-      fs.mkdtempSync(path.join(os.tmpdir(), "mend-dotfiles-")),
-    );
+    // Both removed on every exit, interruption included, when this effect's scope closes.
+    const checkout = yield* scopedTempDirectory("mend-dotfiles-");
     // An owner's clone gets an empty HOME of its own: nothing the host keeps there (`.netrc`,
     // git's global config) can lend the clone the host's credentials.
     const home =
-      identity.kind === "host"
-        ? null
-        : yield* Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "mend-dotfiles-home-")));
+      identity.kind === "host" ? null : yield* scopedTempDirectory("mend-dotfiles-home-");
     const cloneEnvironment = home === null ? cloneEnv : { ...cloneEnv, HOME: home };
-    const cleanup = Effect.sync(() => {
-      fs.rmSync(checkout, { recursive: true, force: true });
-      if (home !== null) fs.rmSync(home, { recursive: true, force: true });
-    });
     const label = `the dotfiles repo ${repository.url}`;
     const cloneTooLarge = new DotfilesResolveError({
       message: `${label} was stopped at more than ${formatBytes(bounds.maxCloneBytes)} cloned — Mend clones at most ${formatBytes(bounds.maxCloneBytes)} of a dotfiles repository (one branch, depth 1).`,
     });
-    const watchCloneSize = Effect.sync(() => directoryBytes(checkout)).pipe(
+    const watchCloneSize = Effect.promise(() => directoryBytes(checkout)).pipe(
       Effect.flatMap((bytes) =>
         bytes > bounds.maxCloneBytes ? Effect.fail(cloneTooLarge) : Effect.void,
       ),
@@ -410,7 +411,7 @@ const buildRepositoryArchive = (
         watchCloneSize,
       );
       // A clone that finished between two measurements is measured once more.
-      if ((yield* Effect.sync(() => directoryBytes(checkout))) > bounds.maxCloneBytes) {
+      if ((yield* Effect.promise(() => directoryBytes(checkout))) > bounds.maxCloneBytes) {
         return yield* cloneTooLarge;
       }
       // `HEAD:<subdirectory>` re-roots the archive: the subtree's CONTENTS land at ~, so a repo
@@ -482,9 +483,8 @@ const buildRepositoryArchive = (
             }),
           ),
       }),
-      Effect.ensuring(cleanup),
     );
-  });
+  }).pipe(Effect.scoped);
 
 /** Clear the clone after its identity's configuration resets and private HOME are in place. */
 export type PrepareDotfilesClone = (

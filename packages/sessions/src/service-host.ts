@@ -12,7 +12,18 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import type { WorkspaceForward } from "@sealant/sdk";
-import { Cause, Clock, Duration, Effect, type Fiber, Layer, Schedule, Schema, Scope } from "effect";
+import {
+  Cause,
+  Clock,
+  Config,
+  Duration,
+  Effect,
+  type Fiber,
+  Layer,
+  Schedule,
+  Schema,
+  Scope,
+} from "effect";
 import * as Context from "effect/Context";
 
 import { forwardSockets, relayForwardSocket } from "./forward-node.ts";
@@ -195,18 +206,33 @@ const validatedBindAddresses = (
     : Effect.fail(new ServiceBindError({ message: result.message }));
 };
 
-const configuredBindAddresses = (): Effect.Effect<ReadonlyArray<string>, ServiceBindError> =>
-  validatedBindAddresses(
-    (process.env["MEND_SERVICE_HOSTS"] ?? "127.0.0.1").split(",").map((address) => address.trim()),
+/**
+ * `MEND_SERVICE_HOSTS` (comma-separated, default loopback) and the host port range
+ * `MEND_SERVICE_PORT_MIN`..`MEND_SERVICE_PORT_MAX`, read once through the current `ConfigProvider`.
+ * A range that is not two positive integers in order falls back to the default one.
+ */
+const serviceHostSettings: Effect.Effect<
+  {
+    readonly bindAddresses: ReadonlyArray<string>;
+    readonly ports: { readonly min: number; readonly max: number };
+  },
+  Config.ConfigError
+> = Effect.gen(function* () {
+  const hosts = yield* Config.String("MEND_SERVICE_HOSTS").pipe(Config.withDefault("127.0.0.1"));
+  const min = Number(
+    yield* Config.String("MEND_SERVICE_PORT_MIN").pipe(Config.withDefault("43100")),
   );
-
-const portRange = (): { readonly min: number; readonly max: number } => {
-  const min = Number(process.env["MEND_SERVICE_PORT_MIN"] ?? "43100");
-  const max = Number(process.env["MEND_SERVICE_PORT_MAX"] ?? "43999");
-  return Number.isInteger(min) && Number.isInteger(max) && min > 0 && max >= min
-    ? { min, max }
-    : { min: 43100, max: 43999 };
-};
+  const max = Number(
+    yield* Config.String("MEND_SERVICE_PORT_MAX").pipe(Config.withDefault("43999")),
+  );
+  return {
+    bindAddresses: hosts.split(",").map((address) => address.trim()),
+    ports:
+      Number.isInteger(min) && Number.isInteger(max) && min > 0 && max >= min
+        ? { min, max }
+        : { min: 43100, max: 43999 },
+  };
+});
 
 const listenOnce = (host: string, port: number): Promise<net.Server> =>
   new Promise((resolve, reject) => {
@@ -283,11 +309,12 @@ const UDP_FLOW_IDLE_MS = 120_000;
 
 export const ServiceHostLive: Layer.Layer<
   ServiceHost,
-  never,
+  Config.ConfigError,
   ForwardAdapter | SealantPlatformServices | ServiceForwardsRepo | ServiceObservationsRepo
 > = Layer.effect(
   ServiceHost,
   Effect.gen(function* () {
+    const settings = yield* serviceHostSettings;
     const sealantProcesses = yield* SealantProcesses;
     const adapter = yield* ForwardAdapter;
     const forwards = yield* ServiceForwardsRepo;
@@ -451,7 +478,7 @@ export const ServiceHostLive: Layer.Layer<
     });
 
     const bindAddresses = Effect.fnUntraced(function* () {
-      return yield* configuredBindAddresses();
+      return yield* validatedBindAddresses(settings.bindAddresses);
     });
 
     const start = Effect.fn("ServiceHost.start")(function* (input: ServiceStartInput) {
@@ -459,7 +486,7 @@ export const ServiceHostLive: Layer.Layer<
         return yield* startUdp(input);
       }
       const hosts = yield* validatedBindAddresses(input.bindAddresses);
-      const { min, max } = portRange();
+      const { min, max } = settings.ports;
       const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
       for (let port = min; port <= max; port++) {
         if (port !== input.preferredHostPort) {
@@ -581,7 +608,7 @@ export const ServiceHostLive: Layer.Layer<
 
     const startUdp = Effect.fn("ServiceHost.startUdp")(function* (input: ServiceStartInput) {
       const hosts = yield* validatedBindAddresses(input.bindAddresses);
-      const { min, max } = portRange();
+      const { min, max } = settings.ports;
       const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
       for (let port = min; port <= max; port++) {
         if (port !== input.preferredHostPort) {

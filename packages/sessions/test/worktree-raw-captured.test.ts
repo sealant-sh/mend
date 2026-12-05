@@ -22,6 +22,7 @@ import {
   WORKTREE_TREE_REF,
   worktreePathOf,
   StoreServicesLayer,
+  ChildEnvironment,
 } from "@mend/store";
 import { buildManifest, recordGit, uploadObjects } from "@mend/store/testing";
 import { Duration, Effect, Exit, Layer, Logger, Scope, Stream, Tracer } from "effect";
@@ -155,6 +156,7 @@ describe("raw reads of captured worktrees", () => {
         Effect.provide(
           Logger.layer([Logger.make((options) => logs.push(Logger.formatJson.log(options)))]),
         ),
+        Effect.provideService(ChildEnvironment, recorder.environment),
       ),
     );
   const recorder = recordGit();
@@ -285,7 +287,10 @@ describe("raw reads of captured worktrees", () => {
 
   beforeAll(async () => {
     context = await Effect.runPromise(
-      Layer.build(layer).pipe(Effect.provideService(Scope.Scope, scope)),
+      Layer.build(layer).pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(ChildEnvironment, recorder.environment),
+      ),
     );
     for (const id of [worktreeId, other]) await attach(id);
     captures.push(

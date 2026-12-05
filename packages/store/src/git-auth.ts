@@ -4,10 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { gitRemoteLocation, type GitAuthMode } from "@mend/domain/workbench";
-import { Effect, Layer, Schema } from "effect";
+import { Config, Effect, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { mendHome } from "./paths.ts";
+import { pathExists } from "./fs-async.ts";
+import { mendHomeConfig } from "./paths.ts";
 
 /**
  * Host-side git authentication (docs/GIT-ACCESS.md): the one seam every
@@ -41,11 +42,15 @@ export class MendKeysConfig extends Context.Service<
   static readonly layerFor = (root: string) => Layer.succeed(MendKeysConfig, { root });
 }
 
-export const MendKeysConfigLive: Layer.Layer<MendKeysConfig> = Layer.effect(
+/** `MEND_KEYS_ROOT`, else `<mend home>/keys`, read through the current `ConfigProvider`. */
+export const MendKeysConfigLive: Layer.Layer<MendKeysConfig, Config.ConfigError> = Layer.effect(
   MendKeysConfig,
-  Effect.sync(() => ({
-    root: process.env["MEND_KEYS_ROOT"] ?? path.join(mendHome(), "keys"),
-  })),
+  Effect.gen(function* () {
+    const configured = yield* Config.option(Config.String("MEND_KEYS_ROOT"));
+    return {
+      root: Option.isSome(configured) ? configured.value : path.join(yield* mendHomeConfig, "keys"),
+    };
+  }),
 );
 
 /**
@@ -109,30 +114,29 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
     const usersRoot = path.join(config.root, USERS_DIR);
     const legacyPrivateKeyPath = path.join(config.root, LEGACY_PRIVATE_KEY);
 
-    const userDirs = (): ReadonlyArray<string> =>
-      fs.existsSync(usersRoot)
-        ? fs
-            .readdirSync(usersRoot, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => entry.name)
-        : [];
+    const userDirs = async (): Promise<ReadonlyArray<string>> => {
+      if (!(await pathExists(usersRoot))) return [];
+      return (await fs.promises.readdir(usersRoot, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    };
 
     /** The user whose key an unowned op may use: the only one, else nobody. */
-    const resolveOwner = (userId: string | null): Effect.Effect<string, KeygenError> => {
-      if (userId !== null) return Effect.succeed(userId);
-      const owners = userDirs();
-      if (owners.length === 1 && owners[0] !== undefined) return Effect.succeed(owners[0]);
+    const resolveOwner = Effect.fnUntraced(function* (userId: string | null) {
+      if (userId !== null) return userId;
+      const owners = yield* Effect.promise(userDirs);
+      if (owners.length === 1 && owners[0] !== undefined) return owners[0];
       // A legacy server-wide key with no user dir yet: the first owner will claim it.
-      if (owners.length === 0 && fs.existsSync(legacyPrivateKeyPath)) {
-        return Effect.succeed(LEGACY_OWNER);
+      if (owners.length === 0 && (yield* Effect.promise(() => pathExists(legacyPrivateKeyPath)))) {
+        return LEGACY_OWNER;
       }
-      return new KeygenError({
+      return yield* new KeygenError({
         stderr:
           owners.length === 0
             ? "no Mend key exists yet — sign in and create one (mend keys init)"
             : "the Mend key is per user and this operation has no owner",
       });
-    };
+    });
 
     const paths = (owner: string) => {
       const privateKeyPath =
@@ -147,14 +151,14 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
      * install, so the public key already on their git host keeps working.
      */
     const claimLegacy = (owner: string) =>
-      Effect.sync(() => {
-        if (owner === LEGACY_OWNER || !fs.existsSync(legacyPrivateKeyPath)) return;
-        if (userDirs().length > 0) return;
+      Effect.promise(async () => {
+        if (owner === LEGACY_OWNER || !(await pathExists(legacyPrivateKeyPath))) return;
+        if ((await userDirs()).length > 0) return;
         const { privateKeyPath, publicKeyPath } = paths(owner);
-        fs.mkdirSync(path.dirname(privateKeyPath), { recursive: true, mode: 0o700 });
-        fs.renameSync(legacyPrivateKeyPath, privateKeyPath);
-        if (fs.existsSync(`${legacyPrivateKeyPath}.pub`)) {
-          fs.renameSync(`${legacyPrivateKeyPath}.pub`, publicKeyPath);
+        await fs.promises.mkdir(path.dirname(privateKeyPath), { recursive: true, mode: 0o700 });
+        await fs.promises.rename(legacyPrivateKeyPath, privateKeyPath);
+        if (await pathExists(`${legacyPrivateKeyPath}.pub`)) {
+          await fs.promises.rename(`${legacyPrivateKeyPath}.pub`, publicKeyPath);
         }
       });
 
@@ -167,8 +171,8 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
      */
     const relabel = Effect.fnUntraced(function* (owner: string, label: string) {
       const { privateKeyPath, publicKeyPath } = paths(owner);
-      const current = yield* Effect.sync(() =>
-        fs.existsSync(publicKeyPath) ? fs.readFileSync(publicKeyPath, "utf8") : null,
+      const current = yield* Effect.promise(() =>
+        fs.promises.readFile(publicKeyPath, "utf8").catch(() => null),
       );
       if (current === null || keyComment(current) === label) return;
       yield* sshKeygen(["-q", "-c", "-C", label, "-P", "", "-f", privateKeyPath]).pipe(
@@ -183,13 +187,13 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
       // can loosen it, and ssh then refuses the key outright — "UNPROTECTED
       // PRIVATE KEY FILE" — which surfaced through the shim as a session that
       // could not fetch. The whole mode rests on this bit.
-      yield* Effect.sync(() => {
-        if (fs.existsSync(privateKeyPath)) fs.chmodSync(privateKeyPath, 0o600);
-      }).pipe(Effect.orDie);
+      yield* Effect.promise(async () => {
+        if (await pathExists(privateKeyPath)) await fs.promises.chmod(privateKeyPath, 0o600);
+      });
       if (label !== undefined) yield* relabel(owner, label);
-      const publicKey = yield* Effect.sync(() =>
-        fs.readFileSync(publicKeyPath, "utf8").trimEnd(),
-      ).pipe(Effect.orDie);
+      const publicKey = yield* Effect.promise(async () =>
+        (await fs.promises.readFile(publicKeyPath, "utf8")).trimEnd(),
+      );
       const fingerprint = yield* sshKeygen(["-lf", publicKeyPath]);
       return { publicKey, fingerprint, privateKeyPath };
     });
@@ -198,15 +202,15 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
       const owner = yield* resolveOwner(userId);
       yield* claimLegacy(owner);
       const { privateKeyPath } = paths(owner);
-      if (!fs.existsSync(privateKeyPath)) {
-        yield* Effect.sync(() =>
-          fs.mkdirSync(path.dirname(privateKeyPath), { recursive: true, mode: 0o700 }),
+      if (!(yield* Effect.promise(() => pathExists(privateKeyPath)))) {
+        yield* Effect.promise(() =>
+          fs.promises.mkdir(path.dirname(privateKeyPath), { recursive: true, mode: 0o700 }),
         );
         // The shim path knows only the owner's id; every signed-in path passes the email.
         const comment = label ?? `mend@${os.hostname()}`;
         yield* sshKeygen(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", privateKeyPath]);
         // ssh-keygen already writes 0600/0644; pin it anyway — the whole mode rests on this.
-        yield* Effect.sync(() => fs.chmodSync(privateKeyPath, 0o600));
+        yield* Effect.promise(() => fs.promises.chmod(privateKeyPath, 0o600));
       }
       return yield* describe(owner, label);
     });
@@ -217,7 +221,7 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
       );
       if (owner === null) return null;
       yield* claimLegacy(owner);
-      if (!fs.existsSync(paths(owner).publicKeyPath)) return null;
+      if (!(yield* Effect.promise(() => pathExists(paths(owner).publicKeyPath)))) return null;
       return yield* describe(owner, label);
     });
 

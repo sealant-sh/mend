@@ -30,12 +30,21 @@ import {
 } from "./engine/screen-fixture.ts";
 import { eventually } from "./screen-world.ts";
 
-/** The engine's own fibers run on the event loop: give them turns until `done` holds. */
-const until = (done: () => Effect.Effect<boolean>, what: string) =>
+/**
+ * The engine's own fibers run on the event loop and may await async `fs/promises` I/O on libuv's
+ * threadpool: give them fast event-loop turns first, then real-time yields (without advancing
+ * `TestClock`) until `done` holds.
+ */
+const until = (done: () => Effect.Effect<boolean>, what: string, timeoutMs = 5_000) =>
   Effect.gen(function* () {
-    for (let turn = 0; turn < 200; turn++) {
+    for (let turn = 0; turn < 50; turn++) {
       if (yield* done()) return;
       yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (yield* done()) return;
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
     }
     throw new Error(`never observed: ${what}`);
   });
@@ -677,13 +686,27 @@ describe("the session's screen (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
+          // Each launch starts its session's screen beside the agent by itself (ADR 0020, D7):
+          // that start ends before this test stops one, or it would start the screen again.
+          const screenLive = (sessionId: Session["id"]) =>
+            until(
+              () =>
+                Effect.sync(() =>
+                  screenRows(world).some(
+                    (row) => row.sessionId === sessionId && row.sealantSessionId !== null,
+                  ),
+                ),
+              "the screen the launch starts",
+            );
           yield* launchActions.launch(first.id, ["claude"]);
+          yield* screenLive(first.id);
           const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
           yield* launchActions.launch(second.id, ["claude"]);
+          yield* screenLive(second.id);
           const one = yield* terminalActions.startScreen(first.id);
           const two = yield* terminalActions.startScreen(second.id);
           expect(two.workspaceId).toBe(one.workspaceId);

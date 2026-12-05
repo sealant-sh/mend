@@ -28,6 +28,7 @@ import {
   memorySeals,
   provisionIn,
   shipHarnessCapture,
+  untilAdvancing,
 } from "./engine/capture-fixture.ts";
 import {
   EXECUTOR_END_LOOKS,
@@ -338,10 +339,10 @@ describe("SessionEngine received evidence beats stored evidence (review 2026-09-
                 outputHighWater: 0n,
               });
               const settled = () => world.sessions.get(session.id)?.settledAt != null;
-              // The platform answers the executor's lookup 404 from here on: the harness's end is
-              // read from that with no timer in the way (the PTY watcher's 2 s look never comes on
-              // the test clock), and the executor's first look reads it gone.
-              yield* clock.untilChanged(settled, "the session's settle");
+              // The platform answers the executor's lookup 404 from here on, and the PTY reads
+              // exited: whichever the engine reads first (the executor's lookup, or the PTY
+              // watcher's 2 s look) ends the session, and the executor's first look reads it gone.
+              yield* untilAdvancing(settled, "the session's settle", Duration.millis(10), 400);
               const settledRow = world.sessions.get(session.id);
               expect(settledRow?.status).toBe("failed");
               expect(settledRow?.summary).toContain("executor lost · last saved");

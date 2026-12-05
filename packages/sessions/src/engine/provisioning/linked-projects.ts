@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-
 import {
   ReferencesRepo,
   ProjectMountsRepo,
@@ -19,7 +17,7 @@ import {
   type SealantPlatformServices,
   SealantWorkspaces,
 } from "@mend/sealant";
-import { refuseRemoteCredentials, type DeploymentConfig } from "@mend/store";
+import { pathExists, refuseRemoteCredentials, type DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
 import { type CaptureRuntime } from "../../capture-runtime.ts";
@@ -150,18 +148,22 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
       const selectedReferences = yield* references.listForProject(project.id);
       yield* projectLinks.listForProject(project.id);
       const linkedProjects = yield* resolveLinkedProjects(project, ownerUserId);
+      const candidates = [
+        { repository: `project ${project.name}`, gitDir: project.storePath },
+        ...selectedReferences.map((reference) => ({
+          repository: `reference ${reference.name}`,
+          gitDir: reference.path,
+        })),
+        ...linkedProjects.map(({ linked }) => ({
+          repository: `project ${linked.name}`,
+          gitDir: linked.storePath,
+        })),
+      ];
+      const present = yield* Effect.filter(candidates, ({ gitDir }) =>
+        Effect.promise(() => pathExists(gitDir)),
+      );
       yield* Effect.forEach(
-        [
-          { repository: `project ${project.name}`, gitDir: project.storePath },
-          ...selectedReferences.map((reference) => ({
-            repository: `reference ${reference.name}`,
-            gitDir: reference.path,
-          })),
-          ...linkedProjects.map(({ linked }) => ({
-            repository: `project ${linked.name}`,
-            gitDir: linked.storePath,
-          })),
-        ].filter(({ gitDir }) => existsSync(gitDir)),
+        present,
         ({ repository, gitDir }) => refuseRemoteCredentials(gitDir, repository),
         { discard: true },
       ).pipe(

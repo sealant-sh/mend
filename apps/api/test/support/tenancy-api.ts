@@ -200,6 +200,7 @@ import {
   TerminalActions,
   ServiceActions,
   MaintenanceActions,
+  WorkspaceHostUserNamespacesUnobserved,
 } from "@mend/sessions";
 import { SlackApi } from "@mend/slack/client";
 import {
@@ -1574,6 +1575,8 @@ export const createTenancyApi = async (
     Layer.mock(SessionStarts, {}),
     RemovalLive,
     RemovedProjectsLive,
+    // The machine view reads no host here.
+    WorkspaceHostUserNamespacesUnobserved,
     options.terminalProjects === undefined
       ? TerminalProjectsLive
       : Layer.succeed(TerminalProjects, options.terminalProjects),

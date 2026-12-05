@@ -8,6 +8,7 @@ import { gitRemoteLocation, type GitAuthMode } from "@mend/domain/workbench";
 import { Effect, Schema } from "effect";
 
 import { AgentBridge, NO_SIGNER_MESSAGE } from "./agent-bridge.ts";
+import { callbackWithChildEnvironment, type ChildEnvironmentShape } from "./child-environment.ts";
 import {
   MendKeys,
   noSignerGitEnv,
@@ -46,16 +47,16 @@ const GIT_LOCATION_OVERRIDES: ReadonlyArray<string> = [
   "GIT_SHALLOW_FILE",
 ];
 
-const probeEnv = (): NodeJS.ProcessEnv => {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+const probeEnv = (base: ChildEnvironmentShape): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...base };
   for (const name of GIT_LOCATION_OVERRIDES) delete env[name];
   return env;
 };
 
 /** Run git outside any repository; its trimmed stdout, or null when it failed. */
 const gitAnswer = (args: ReadonlyArray<string>): Effect.Effect<string | null> =>
-  Effect.callback((resume) => {
-    const child = execFile("git", [...args], { cwd: "/", env: probeEnv() }, (error, stdout) => {
+  callbackWithChildEnvironment<string | null, never>((resume, base) => {
+    const child = execFile("git", [...args], { cwd: "/", env: probeEnv(base) }, (error, stdout) => {
       resume(Effect.succeed(error === null ? stdout.trim() : null));
     });
     return Effect.sync(() => child.kill());
@@ -76,7 +77,7 @@ export const effectiveGitUrl = (remote: string, push: boolean): Effect.Effect<st
   if (remote.startsWith("-")) return Effect.succeed(null);
   if (!push) return gitAnswer(["ls-remote", "--get-url", remote]);
   return Effect.acquireUseRelease(
-    Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), "mend-push-url-"))),
+    Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-push-url-"))),
     (dir) =>
       Effect.gen(function* () {
         const gitDir = path.join(dir, "probe.git");
@@ -94,7 +95,7 @@ export const effectiveGitUrl = (remote: string, push: boolean): Effect.Effect<st
         if (configured === null) return null;
         return yield* gitAnswer([`--git-dir=${gitDir}`, "remote", "get-url", "--push", name]);
       }),
-    (dir) => Effect.sync(() => fs.rmSync(dir, { recursive: true, force: true })),
+    (dir) => Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true })),
   );
 };
 

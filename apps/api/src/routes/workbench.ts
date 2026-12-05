@@ -1695,13 +1695,12 @@ export const ProjectMountsGroupLive = HttpApiBuilder.group(MendApi, "projectMoun
             message: `Host path must be absolute and normalized (no "..", no trailing slash): ${payload.hostPath}`,
           });
         }
-        const isDirectory = yield* Effect.sync(() => {
-          try {
-            return fs.statSync(payload.hostPath).isDirectory();
-          } catch {
-            return false;
-          }
-        });
+        const isDirectory = yield* Effect.promise(() =>
+          fs.promises.stat(payload.hostPath).then(
+            (stat) => stat.isDirectory(),
+            () => false,
+          ),
+        );
         if (!isDirectory) {
           return yield* new StoreFailure({
             message: `Not a directory on this machine: ${payload.hostPath}`,

@@ -1,10 +1,18 @@
 import * as crypto from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CaptureRetentionRepo, CaptureChainsRepo, StoreRefsRepo, type CaptureRow } from "@mend/db";
 import { type ProjectId, Sha, WorktreeId } from "@mend/domain";
-import { BlobStore, decodeManifest, git, GitOpsRunner, packIdxKeyOf, sha256Hex } from "@mend/store";
+import {
+  BlobStore,
+  decodeManifest,
+  git,
+  GitOpsRunner,
+  packIdxKeyOf,
+  readBytes,
+  sha256Hex,
+  withDirectory,
+} from "@mend/store";
 import { Effect } from "effect";
 
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
@@ -65,7 +73,6 @@ export const makeCapturedPacks = (ctx: CapturedRepositoryContext) => {
     // packs: `pack-objects` renames its temporary pack into place, and a rename across
     // filesystems fails with EXDEV (a tmpfs `/tmp` against the store's disk — observed).
     const staging = path.join(storePath, "objects", `base-pack-${crypto.randomUUID()}`);
-    fs.mkdirSync(staging, { recursive: true });
     const attempt = Effect.gen(function* () {
       const name = yield* git(
         ["pack-objects", "-q", "--revs", path.join(staging, "p")],
@@ -74,8 +81,8 @@ export const makeCapturedPacks = (ctx: CapturedRepositoryContext) => {
         undefined,
         `${sha}\n`,
       );
-      const pack = new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`)));
-      const idx = new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.idx`)));
+      const pack = yield* readBytes(path.join(staging, `p-${name}.pack`));
+      const idx = yield* readBytes(path.join(staging, `p-${name}.idx`));
       return yield* putPack(
         storePath,
         `${derivedPackPrefix(projectId)}${sha256Hex(pack)}`,
@@ -83,9 +90,7 @@ export const makeCapturedPacks = (ctx: CapturedRepositoryContext) => {
         idx,
       );
     });
-    return yield* attempt.pipe(
-      Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
-    );
+    return yield* withDirectory(staging, () => attempt);
   });
 
   const headManifest = (row: CaptureRow) =>

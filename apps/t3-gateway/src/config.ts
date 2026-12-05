@@ -38,12 +38,13 @@ export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 3120;
 export const DEFAULT_LABEL = "Mend";
 
-const defaultStatePath = (): string => {
-  const stateHome = process.env["XDG_STATE_HOME"];
-  const base =
-    stateHome !== undefined && stateHome !== "" ? stateHome : join(homedir(), ".local", "state");
-  return join(base, "mend", "t3-gateway", "state.sqlite");
-};
+/** `$XDG_STATE_HOME/mend/t3-gateway/state.sqlite`, `XDG_STATE_HOME` defaulting to `~/.local/state`. */
+const defaultStatePath: Effect.Effect<string, Config.ConfigError> = Effect.gen(function* () {
+  const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
+    Config.withDefault(join(homedir(), ".local", "state")),
+  );
+  return join(stateHome, "mend", "t3-gateway", "state.sqlite");
+});
 
 /** `MEND_T3_GATEWAY_*` from the environment, each with its default. */
 export const GatewayConfigFromEnv: Layer.Layer<GatewayConfig, Config.ConfigError> = Layer.effect(
@@ -57,7 +58,7 @@ export const GatewayConfigFromEnv: Layer.Layer<GatewayConfig, Config.ConfigError
     );
     const port = yield* Config.Port("MEND_T3_GATEWAY_PORT").pipe(Config.withDefault(DEFAULT_PORT));
     const statePath = yield* Config.NonEmptyString("MEND_T3_GATEWAY_STATE_PATH").pipe(
-      Config.withDefault(defaultStatePath()),
+      Config.withDefault(yield* defaultStatePath),
     );
     const label = yield* Config.NonEmptyString("MEND_T3_GATEWAY_LABEL").pipe(
       Config.withDefault(DEFAULT_LABEL),

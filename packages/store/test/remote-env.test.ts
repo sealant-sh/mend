@@ -7,35 +7,44 @@ import { afterEach, beforeEach, describe, expect, it } from "@mend/test-ci/effec
 import { Effect, Layer } from "effect";
 
 import { AgentBridge } from "../src/agent-bridge.ts";
+import { ChildEnvironment } from "../src/child-environment.ts";
 import { MendKeys, NO_SIGNER_SSH_COMMAND, noSignerGitEnv } from "../src/git-auth.ts";
 import { effectiveGitUrl, resolveRemoteEnv, resolveRemoteEnvForUrls } from "../src/remote-env.ts";
 
 /**
  * Every test reads a git config of its own: the host's global config (an `insteadOf` of the
- * person running the tests) must not decide what these tests see.
+ * person running the tests) must not decide what these tests see. The environment git starts
+ * from is the test's own (`ChildEnvironment`), never this process's, which other tests share.
  */
 let scratch = "";
-const saved = new Map<string, string | undefined>();
+let testEnv: Record<string, string> = {};
 const setEnv = (name: string, value: string) => {
-  if (!saved.has(name)) saved.set(name, process.env[name]);
-  process.env[name] = value;
+  testEnv[name] = value;
 };
 beforeEach(() => {
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mend-remote-env-"));
-  setEnv("GIT_CONFIG_GLOBAL", path.join(scratch, "gitconfig"));
-  setEnv("GIT_CONFIG_NOSYSTEM", "1");
+  testEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    ),
+    GIT_CONFIG_GLOBAL: path.join(scratch, "gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
   fs.writeFileSync(path.join(scratch, "gitconfig"), "");
 });
 afterEach(() => {
-  for (const [name, value] of saved) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  saved.clear();
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 const gitConfig = (...args: ReadonlyArray<string>) =>
-  execFileSync("git", ["config", "--global", ...args]);
+  execFileSync("git", ["config", "--global", ...args], { env: testEnv });
+
+/** `it.effect`, its git runs started from this test's environment. */
+const itEffect = (name: string, body: () => Effect.Effect<unknown, unknown>) =>
+  it.effect(name, () =>
+    Effect.suspend(body).pipe(Effect.asVoid, Effect.provideService(ChildEnvironment, testEnv)),
+  );
 
 const sshVersion = spawnSync("ssh", ["-V"], { encoding: "utf8" });
 const sshMissing =
@@ -74,7 +83,7 @@ const resolve = (
   );
 
 describe("resolveRemoteEnv", () => {
-  it.effect("bridge with nobody sharing still reaches an https remote: no key signs it", () =>
+  itEffect("bridge with nobody sharing still reaches an https remote: no key signs it", () =>
     Effect.gen(function* () {
       const env = yield* resolve("bridge", "https://github.com/octocat/Hello-World.git");
       expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
@@ -84,7 +93,7 @@ describe("resolveRemoteEnv", () => {
     }),
   );
 
-  it.effect("bridge with nobody sharing refuses an ssh remote, and one it was not told", () =>
+  itEffect("bridge with nobody sharing refuses an ssh remote, and one it was not told", () =>
     Effect.gen(function* () {
       const ssh = yield* resolve("bridge", "git@github.com:acme/api.git").pipe(Effect.flip);
       expect(ssh._tag).toBe("NoSignerError");
@@ -93,14 +102,14 @@ describe("resolveRemoteEnv", () => {
     }),
   );
 
-  it.effect("bridge with a share signs an ssh remote through its socket", () =>
+  itEffect("bridge with a share signs an ssh remote through its socket", () =>
     Effect.gen(function* () {
       const env = yield* resolve("bridge", "git@github.com:acme/api.git", { connected: true });
       expect(env["SSH_AUTH_SOCK"]).toBe("/bridge/anna.sock");
     }),
   );
 
-  it.effect("mend-key makes the key for an ssh remote, never for an https one", () =>
+  itEffect("mend-key makes the key for an ssh remote, never for an https one", () =>
     Effect.gen(function* () {
       const ensured: Array<string | null> = [];
       yield* resolve("mend-key", "https://github.com/octocat/Hello-World.git", { ensured });
@@ -111,7 +120,7 @@ describe("resolveRemoteEnv", () => {
     }),
   );
 
-  it.effect("an https origin git rewrites to ssh (insteadOf) gets the signer, or a refusal", () =>
+  itEffect("an https origin git rewrites to ssh (insteadOf) gets the signer, or a refusal", () =>
     Effect.gen(function* () {
       gitConfig("url.git@github.com:.insteadOf", "https://github.com/");
       const remote = "https://github.com/acme/api.git";
@@ -124,7 +133,7 @@ describe("resolveRemoteEnv", () => {
     }),
   );
 
-  it.effect("a push follows pushInsteadOf; a fetch of the same URL does not", () =>
+  itEffect("a push follows pushInsteadOf; a fetch of the same URL does not", () =>
     Effect.gen(function* () {
       gitConfig("url.ssh://git@github.com/.pushInsteadOf", "https://github.com/");
       const remote = "https://github.com/acme/api.git";
@@ -149,11 +158,11 @@ describe("effectiveGitUrl", () => {
     gitConfig("url.ssh://git@github.com/.pushInsteadOf", "https://example.invalid/");
   const pushed = "ssh://git@github.com/repo";
 
-  it.effect("writes nothing into a repository GIT_COMMON_DIR or GIT_DIR names", () =>
+  itEffect("writes nothing into a repository GIT_COMMON_DIR or GIT_DIR names", () =>
     Effect.gen(function* () {
       pushRule();
       const victim = path.join(scratch, "victim.git");
-      execFileSync("git", ["init", "-q", "--bare", victim]);
+      execFileSync("git", ["init", "-q", "--bare", victim], { env: testEnv });
       const before = fs.readFileSync(path.join(victim, "config"), "utf8");
       setEnv("GIT_COMMON_DIR", victim);
       setEnv("GIT_DIR", victim);
@@ -162,7 +171,7 @@ describe("effectiveGitUrl", () => {
     }),
   );
 
-  it.effect("writes nothing into a config file GIT_CONFIG names", () =>
+  itEffect("writes nothing into a config file GIT_CONFIG names", () =>
     Effect.gen(function* () {
       pushRule();
       const redirected = path.join(scratch, "redirected.gitconfig");
@@ -173,7 +182,7 @@ describe("effectiveGitUrl", () => {
     }),
   );
 
-  it.effect("uses no template, from GIT_TEMPLATE_DIR or init.templateDir", () =>
+  itEffect("uses no template, from GIT_TEMPLATE_DIR or init.templateDir", () =>
     Effect.gen(function* () {
       pushRule();
       // A template whose config would send this push over https: a longer-prefix rewrite, and
@@ -186,7 +195,7 @@ describe("effectiveGitUrl", () => {
       );
       setEnv("GIT_TEMPLATE_DIR", template);
       expect(yield* effectiveGitUrl("https://example.invalid/repo", true)).toBe(pushed);
-      delete process.env["GIT_TEMPLATE_DIR"];
+      delete testEnv["GIT_TEMPLATE_DIR"];
       gitConfig("init.templateDir", template);
       expect(yield* effectiveGitUrl("https://example.invalid/repo", true)).toBe(pushed);
     }),
@@ -205,7 +214,7 @@ describe("effectiveGitUrl", () => {
     gitConfig("--add", `url.${first}.${kind}`, "https://example.invalid/");
   };
 
-  it.effect("answers what git dials for a fetch, ties on prefix length included", () =>
+  itEffect("answers what git dials for a fetch, ties on prefix length included", () =>
     Effect.gen(function* () {
       addTiedRules("insteadOf", "git@first.invalid:");
       expect(yield* effectiveGitUrl("https://example.invalid/repo", false)).toBe(
@@ -217,7 +226,7 @@ describe("effectiveGitUrl", () => {
     }),
   );
 
-  it.effect("answers what git dials for a push: pushInsteadOf first, then insteadOf", () =>
+  itEffect("answers what git dials for a push: pushInsteadOf first, then insteadOf", () =>
     Effect.gen(function* () {
       addTiedRules("pushInsteadOf", "ssh://git@first.invalid/");
       gitConfig("--add", "url.git@fetch.invalid:.insteadOf", "https://fetch.invalid/");
@@ -234,7 +243,7 @@ describe("effectiveGitUrl", () => {
     }),
   );
 
-  it.effect("the tied config signs a fetch and a push with the key, as git will dial ssh", () =>
+  itEffect("the tied config signs a fetch and a push with the key, as git will dial ssh", () =>
     Effect.gen(function* () {
       addTiedRules("insteadOf", "git@first.invalid:");
       addTiedRules("pushInsteadOf", "ssh://git@first.invalid/", "https://psecond.invalid/");
@@ -251,7 +260,7 @@ describe("effectiveGitUrl", () => {
     }),
   );
 
-  it.effect(
+  itEffect(
     "follows git where its rule is not obvious: sections count in the order first seen",
     () =>
       Effect.gen(function* () {
@@ -273,7 +282,7 @@ describe("effectiveGitUrl", () => {
       }),
   );
 
-  it.effect("when git cannot answer, the op needs a signer: never the no-signer path", () =>
+  itEffect("when git cannot answer, the op needs a signer: never the no-signer path", () =>
     Effect.gen(function* () {
       expect(yield* effectiveGitUrl("-c", false)).toBeNull();
       // An unreadable global config: git refuses, so the https remote is treated as signed.
@@ -287,7 +296,7 @@ describe("effectiveGitUrl", () => {
 });
 
 describe("already-cleared authentication", () => {
-  it.effect("authenticates already-cleared URLs without a second rewrite", () =>
+  itEffect("authenticates already-cleared URLs without a second rewrite", () =>
     Effect.gen(function* () {
       gitConfig("url.git@second.invalid:.insteadOf", "https://first.invalid/");
       const layers = Layer.mergeAll(keysLayer([]), bridgeLayer(false));
@@ -323,8 +332,8 @@ describe("the no-signer env", () => {
     gitConfig("url.git@github.com:.insteadOf", "https://github.com/");
     spawnSync("git", ["ls-remote", "https://github.com/acme/api.git"], {
       env: {
-        ...process.env,
-        PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        ...testEnv,
+        PATH: `${bin}:${testEnv["PATH"] ?? ""}`,
         SSH_AUTH_SOCK: "/run/operator/agent.sock",
         ...noSignerGitEnv(),
       },
@@ -342,7 +351,7 @@ describe("the no-signer env", () => {
     expect(sshVersion.status, sshVersion.stderr).toBe(0);
     const resolved = spawnSync("sh", ["-c", `${NO_SIGNER_SSH_COMMAND} -G github.com`], {
       encoding: "utf8",
-      env: { ...process.env, SSH_AUTH_SOCK: "/run/operator/agent.sock" },
+      env: { ...testEnv, SSH_AUTH_SOCK: "/run/operator/agent.sock" },
     });
     expect(resolved.error).toBeUndefined();
     expect(resolved.status, resolved.stderr).toBe(0);

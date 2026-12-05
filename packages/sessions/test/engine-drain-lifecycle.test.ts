@@ -39,6 +39,7 @@ import {
   lifecycleLayer,
   shipHarnessCapture,
   until,
+  joinAdvancing,
 } from "./engine/capture-fixture.ts";
 import {
   driveRegistration,
@@ -1460,7 +1461,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               memory.clock.now = () => realNow() + 10 * 60 * 1000;
               firstEnded = true;
               yield* TestClock.adjust(Duration.seconds(10));
-              const launched = yield* Fiber.join(launching).pipe(
+              const launched = yield* joinAdvancing(launching, Duration.seconds(1)).pipe(
                 Effect.ensuring(Effect.sync(() => (memory.clock.now = realNow))),
               );
               expect(launched.status).toBe("running");
@@ -3642,8 +3643,14 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               const stopAt = events.lastIndexOf("workspace-1");
               expect(stopAt).toBeGreaterThan(0);
               expect(events[stopAt - 1]).toBe("flush:workspace-1");
-              // The prompt rides base64-encoded to the harness (`promptArgv`).
-              expect(spawned.at(-1)).toContain(Buffer.from(PROMPT).toString("base64"));
+              // The prompt rides base64-encoded to the harness (`promptArgv`). The relaunch's
+              // executor is made before its agent is spawned in it.
+              const prompt = Buffer.from(PROMPT).toString("base64");
+              yield* untilChanged(
+                () => spawned.some((argv) => argv.includes(prompt)),
+                "the relaunched agent",
+              );
+              expect(spawned.at(-1)).toContain(prompt);
               yield* untilChanged(() => !world.relaunches.has(id), "the plan's end");
               // A restart after the launch but before the plan was cleared: the process already
               // carries the correlation id, so nothing launches a second time.

@@ -10,6 +10,7 @@ import {
 } from "@mend/domain/workbench";
 import { Duration, Effect, Result, Schema } from "effect";
 
+import { pathExists } from "./fs-async.ts";
 import { git, GitError, gitExitUnexplained, gitOutput, gitRejectsContent } from "./git.ts";
 
 const admitted: unique symbol = Symbol("AdmittedHandoff");
@@ -181,11 +182,11 @@ interface Quarantine {
 const openQuarantine = (input: AdmitHandoffInput) =>
   Effect.gen(function* () {
     const dir = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        fs.mkdirSync(input.quarantineRoot, { recursive: true });
-        return fs.mkdtempSync(path.join(input.quarantineRoot, HANDOFF_QUARANTINE_PREFIX));
+      Effect.promise(async () => {
+        await fs.promises.mkdir(input.quarantineRoot, { recursive: true });
+        return fs.promises.mkdtemp(path.join(input.quarantineRoot, HANDOFF_QUARANTINE_PREFIX));
       }),
-      (made) => Effect.sync(() => fs.rmSync(made, { recursive: true, force: true })),
+      (made) => Effect.promise(() => fs.promises.rm(made, { recursive: true, force: true })),
     );
     const repo = path.join(dir, "repo.git");
     const timeout = input.gitTimeout ?? HANDOFF_GIT_TIMEOUT;
@@ -203,14 +204,14 @@ const openQuarantine = (input: AdmitHandoffInput) =>
         Effect.timeoutOrElse({ duration: timeout, orElse: () => timedOut(args) }),
       );
     const bundleFile = path.join(dir, "handoff.bundle");
-    yield* Effect.sync(() => fs.writeFileSync(bundleFile, input.bundle, { mode: 0o600 }));
+    yield* Effect.promise(() => fs.promises.writeFile(bundleFile, input.bundle, { mode: 0o600 }));
     yield* git(["init", "-q", "--bare", repo], dir);
     const objects = yield* git(
       ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
       input.storePath,
     );
-    yield* Effect.sync(() =>
-      fs.writeFileSync(path.join(repo, "objects", "info", "alternates"), `${objects}\n`),
+    yield* Effect.promise(() =>
+      fs.promises.writeFile(path.join(repo, "objects", "info", "alternates"), `${objects}\n`),
     );
     const quarantine: Quarantine = {
       dir,
@@ -419,9 +420,13 @@ const packDelta = (quarantine: Quarantine, snapshot: string, mergeBase: string) 
       ["pack-objects", "-q", "--revs", path.join(quarantine.dir, "delta")],
       `${snapshot}\n^${mergeBase}\n`,
     );
-    return yield* Effect.sync(() => ({
-      pack: new Uint8Array(fs.readFileSync(path.join(quarantine.dir, `delta-${name}.pack`))),
-      idx: new Uint8Array(fs.readFileSync(path.join(quarantine.dir, `delta-${name}.idx`))),
+    return yield* Effect.promise(async () => ({
+      pack: new Uint8Array(
+        await fs.promises.readFile(path.join(quarantine.dir, `delta-${name}.pack`)),
+      ),
+      idx: new Uint8Array(
+        await fs.promises.readFile(path.join(quarantine.dir, `delta-${name}.idx`)),
+      ),
     }));
   });
 
@@ -482,18 +487,27 @@ export const sweepHandoffQuarantines = Effect.fn("mend.store.sweep_handoff_quara
   quarantineRoot: string,
   now: number,
 ) {
-  const entries = yield* Effect.try(() =>
-    fs.existsSync(quarantineRoot) ? fs.readdirSync(quarantineRoot) : [],
-  ).pipe(Effect.catch((error) => Effect.as(notSwept(quarantineRoot)(error), [])));
+  const entries = yield* Effect.tryPromise({
+    try: async () =>
+      (await pathExists(quarantineRoot)) ? fs.promises.readdir(quarantineRoot) : [],
+    catch: (error) => error,
+  }).pipe(Effect.catch((error) => Effect.as(notSwept(quarantineRoot)(error), [])));
   const removed: Array<string> = [];
   for (const entry of entries) {
     if (!entry.startsWith(HANDOFF_QUARANTINE_PREFIX)) continue;
     const dir = path.join(quarantineRoot, entry);
-    const swept = yield* Effect.try(() => {
-      const stat = fs.statSync(dir, { throwIfNoEntry: false });
-      if (stat === undefined || now - stat.mtimeMs < QUARANTINE_MAX_AGE_MS) return false;
-      fs.rmSync(dir, { recursive: true, force: true });
-      return true;
+    const swept = yield* Effect.tryPromise({
+      try: async () => {
+        const stat = await fs.promises.stat(dir).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT")
+            return undefined;
+          throw error;
+        });
+        if (stat === undefined || now - stat.mtimeMs < QUARANTINE_MAX_AGE_MS) return false;
+        await fs.promises.rm(dir, { recursive: true, force: true });
+        return true;
+      },
+      catch: (error) => error,
     }).pipe(Effect.catch(notSwept(dir)));
     if (swept) removed.push(dir);
   }

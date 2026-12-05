@@ -26,6 +26,7 @@ import {
   runnerCachePathOf,
   sha256Hex,
   stringifyExact,
+  ChildEnvironment,
 } from "@mend/store";
 import {
   buildManifest,
@@ -134,6 +135,14 @@ const refsOf = (sections: unknown): Readonly<Record<string, string>> =>
  * once, and otherwise runs the real git. The capture's bytes are sound either way. `unexplained`
  * (review 2026-09-28 (14) #4) fails every run until recovered, exit 128, in words nothing lists.
  */
+/**
+ * The environment the code under test starts git from (`ChildEnvironment`): this process's,
+ * with the fault-injecting git first on `PATH` while one is armed.
+ */
+const hostGitEnvironment: Record<string, string> = Object.fromEntries(
+  Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+);
+
 const hostGitFaults = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-host-git-"));
   const real = realGit();
@@ -155,18 +164,18 @@ const hostGitFaults = () => {
     /** Arm one fault for `subcommand`'s next run, and put the wrapper first on `PATH`. */
     arm: (subcommand: string, fault: "kill" | "enospc" | "unexplained") => {
       fs.writeFileSync(path.join(dir, `${subcommand}.${fault}`), "");
-      process.env["PATH"] = `${dir}:${realPath}`;
+      hostGitEnvironment["PATH"] = `${dir}:${realPath}`;
     },
     /** Whether the armed fault fired; disarm it and restore `PATH` (the host recovered). */
     recover: (subcommand: string, fault: "kill" | "enospc" | "unexplained") => {
-      process.env["PATH"] = realPath;
+      hostGitEnvironment["PATH"] = realPath;
       const armed = path.join(dir, `${subcommand}.${fault}`);
       const fired = !fs.existsSync(armed);
       fs.rmSync(armed, { force: true });
       return fired;
     },
     remove: () => {
-      process.env["PATH"] = realPath;
+      hostGitEnvironment["PATH"] = realPath;
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -200,7 +209,12 @@ describe("capture git verification", () => {
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(context)));
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(context),
+        Effect.provideService(ChildEnvironment, hostGitEnvironment),
+      ),
+    );
   beforeAll(async () => {
     context = await Effect.runPromise(
       Layer.build(layer).pipe(Effect.provideService(Scope.Scope, scope)),
@@ -540,7 +554,12 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(context)));
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(context),
+        Effect.provideService(ChildEnvironment, hostGitEnvironment),
+      ),
+    );
   const faults = hostGitFaults();
   beforeAll(async () => {
     context = await Effect.runPromise(
@@ -964,7 +983,12 @@ describe("a seal rests only on sections Mend observed restore", () => {
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(context)));
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(context),
+        Effect.provideService(ChildEnvironment, hostGitEnvironment),
+      ),
+    );
   beforeAll(async () => {
     context = await Effect.runPromise(
       Layer.build(layer).pipe(Effect.provideService(Scope.Scope, scope)),
@@ -2307,7 +2331,12 @@ describe("git sections that name their trees (git_trees)", () => {
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(context)));
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(context),
+        Effect.provideService(ChildEnvironment, hostGitEnvironment),
+      ),
+    );
   beforeAll(async () => {
     context = await Effect.runPromise(
       Layer.build(layer).pipe(Effect.provideService(Scope.Scope, scope)),
@@ -2495,7 +2524,12 @@ const describeSeals = (
     const scope = Scope.makeUnsafe();
     let context: Context.Context<Services>;
     const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
-      Effect.runPromise(effect.pipe(Effect.provide(context)));
+      Effect.runPromise(
+        effect.pipe(
+          Effect.provide(context),
+          Effect.provideService(ChildEnvironment, hostGitEnvironment),
+        ),
+      );
     beforeAll(async () => {
       context = await Effect.runPromise(
         Layer.build(layer).pipe(Effect.provideService(Scope.Scope, scope)),

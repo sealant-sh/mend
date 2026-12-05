@@ -24,18 +24,18 @@ const before = await Effect.runPromise(store.readWorktreeFile(root, "dir/file", 
 assert.equal(new TextDecoder().decode(before?.bytes), "inside");
 const require = createRequire(import.meta.url);
 const nodeFs: typeof fs = require("node:fs");
-const statSync = nodeFs.statSync;
+const stat = nodeFs.promises.stat;
 const probes: string[] = [];
 // This fault lasts until this disposable child exits. No Vitest process or sibling test sees it.
-Reflect.set(nodeFs, "statSync", (...args: Parameters<typeof fs.statSync>) => {
+Reflect.set(nodeFs.promises, "stat", (...args: Parameters<typeof fs.promises.stat>) => {
   const at = String(args[0]);
   for (const base of ["/proc/self/fd/", "/dev/fd/"]) {
     if (at.startsWith(base)) {
       probes.push(base);
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
     }
   }
-  return statSync(...args);
+  return stat(...args);
 });
 syncBuiltinESMExports();
 const refused = await Effect.runPromise(

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { access, readFile } from "node:fs/promises";
 import { hostname, networkInterfaces, platform } from "node:os";
 
 import { MachineView, MendApi, type AddressKind } from "@mend/api-contracts";
@@ -10,7 +10,7 @@ import {
 import { addressKindOf, isTrustedHop, NetworkConfig, trustedProxyCidrs } from "@mend/network";
 import { WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
-import { Effect, Layer, Option } from "effect";
+import { Config, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -90,25 +90,32 @@ export const originOnMachine = (appUrl: string): boolean => {
   }
 };
 
-const readHostFile = (file: string): string | null => {
-  try {
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-};
+/** A kernel setting file's text, or null when it is absent or unreadable. */
+const readHostFile = (file: string): Effect.Effect<string | null> =>
+  Effect.promise(() =>
+    readFile(file, "utf8").then(
+      (text) => text,
+      () => null,
+    ),
+  );
+
+/** Whether this host's Docker socket is there. */
+const dockerSocketPresent: Effect.Effect<boolean> = Effect.promise(() =>
+  access("/var/run/docker.sock").then(
+    () => true,
+    () => false,
+  ),
+);
 
 /**
  * Whether workspaces' rootless Docker services can start on this host, when workspaces run on its
  * Docker: the bundle drives the host's daemon through its socket unless the deployment turned that
  * runtime off (`scripts/bundle-supervisor.mjs`). A container reads its host's kernel in /proc/sys,
- * so this answers for the host. Null when workspaces run elsewhere. Read afresh on every call: a
- * host the operator fixed answers at once.
+ * so this answers for the host. Null when workspaces run elsewhere. Pure over the files' contents.
  */
 export const observedHostUserNamespaces = (
-  read: (file: string) => string | null = readHostFile,
-  dockerOnThisHost: boolean = process.env.DOCKER_RUNTIME_ENABLED?.trim() !== "false" &&
-    existsSync("/var/run/docker.sock"),
+  read: (file: string) => string | null,
+  dockerOnThisHost: boolean,
 ): HostUserNamespaces | null => {
   if (!dockerOnThisHost) return null;
   const [restrict, apparmor, clone] = HOST_USER_NAMESPACE_FILES;
@@ -122,19 +129,47 @@ export const observedHostUserNamespaces = (
 /** `observedHostUserNamespaces` as the machine view carries it; undefined when workspaces run elsewhere. */
 export const observedUserNamespaces = (
   ...args: Parameters<typeof observedHostUserNamespaces>
-): MachineView["userNamespaces"] => {
-  const observed = observedHostUserNamespaces(...args);
+): MachineView["userNamespaces"] => userNamespacesView(observedHostUserNamespaces(...args));
+
+/** The machine view's `userNamespaces` for what was observed. */
+const userNamespacesView = (observed: HostUserNamespaces | null): MachineView["userNamespaces"] => {
   if (observed === null) return undefined;
   return observed.allowed
     ? { allowed: true, setting: null }
     : { allowed: false, setting: observed.setting };
 };
 
-/** The session engine's view of the same host: a launch on a refusing one fails before it builds. */
-export const WorkspaceHostUserNamespacesLive: Layer.Layer<WorkspaceHostUserNamespaces> =
-  Layer.succeed(WorkspaceHostUserNamespaces, {
-    observe: () => Effect.sync(() => observedHostUserNamespaces()),
-  });
+/**
+ * The host's user namespaces, as the machine view and the session engine read them: a launch on
+ * a refusing host fails before it builds. `DOCKER_RUNTIME_ENABLED` is read once, through the
+ * current `ConfigProvider`; the socket and the kernel files are read afresh on every call, so a
+ * host the operator fixed answers at once.
+ */
+export const WorkspaceHostUserNamespacesLive: Layer.Layer<
+  WorkspaceHostUserNamespaces,
+  Config.ConfigError
+> = Layer.effect(
+  WorkspaceHostUserNamespaces,
+  Effect.gen(function* () {
+    const dockerRuntimeEnabled =
+      (yield* Config.String("DOCKER_RUNTIME_ENABLED").pipe(Config.withDefault(""))).trim() !==
+      "false";
+    return WorkspaceHostUserNamespaces.of({
+      observe: () =>
+        Effect.gen(function* () {
+          if (!dockerRuntimeEnabled || !(yield* dockerSocketPresent)) return null;
+          const contents = new Map(
+            yield* Effect.forEach(
+              HOST_USER_NAMESPACE_FILES,
+              (file) => Effect.map(readHostFile(file), (text) => [file as string, text] as const),
+              { concurrency: "unbounded" },
+            ),
+          );
+          return observedHostUserNamespaces((file) => contents.get(file) ?? null, true);
+        }),
+    });
+  }),
+);
 
 /**
  * The machine view. A server that offers no Docker sessions keeps the host's Docker socket for
@@ -146,7 +181,7 @@ export const readMachine = (
   exposure: NonNullable<MachineView["exposure"]>,
   t3Gateway?: MachineView["t3Gateway"],
   dockerSessionsOffered = true,
-  observeUserNamespaces: () => MachineView["userNamespaces"] = observedUserNamespaces,
+  observeUserNamespaces: () => MachineView["userNamespaces"] = () => undefined,
   sessions: Pick<MachineView, "sessionRuntimes" | "boat"> = {},
 ): MachineView => {
   const address = detectTailnetAddress();
@@ -192,6 +227,11 @@ export const MachineGroupLive = HttpApiBuilder.group(MendApi, "machine", (handle
         trusted,
       );
       const offer = sessionRuntimeOfferOf(yield* DeploymentConfig);
+      // Kubernetes with no offer: Sealant picks, and the host may still run Docker sessions.
+      const dockerSessionsOffered = offer?.offered.includes("docker") ?? true;
+      const userNamespaces = dockerSessionsOffered
+        ? userNamespacesView(yield* (yield* WorkspaceHostUserNamespaces).observe())
+        : undefined;
       // The server's own Boat facts are its operator's (docs/adr/0003), signed in rather than
       // through an access key, as every operator route: nobody else reads them.
       const operator = yield* (yield* ProjectAccess).requireOperator("machine").pipe(
@@ -213,9 +253,8 @@ export const MachineGroupLive = HttpApiBuilder.group(MendApi, "machine", (handle
             .length,
         },
         exposure.t3Gateway,
-        // Kubernetes with no offer: Sealant picks, and the host may still run Docker sessions.
-        offer?.offered.includes("docker") ?? true,
-        observedUserNamespaces,
+        dockerSessionsOffered,
+        () => userNamespaces,
         {
           ...(offer === null
             ? {}

@@ -4,6 +4,7 @@ import { finished, type Readable } from "node:stream";
 import { redactRepositoryUrl, redactUrlCredentials } from "@mend/domain/workbench";
 import { Context, Effect, Predicate, Result, Scheduler, Schema } from "effect";
 
+import { callbackWithChildEnvironment, type ChildEnvironmentShape } from "./child-environment.ts";
 import { type GitProgress, gitProgressReader, withoutGitProgress } from "./git-progress.ts";
 
 /** A git invocation that exited nonzero (or could not run at all). */
@@ -100,8 +101,11 @@ export const gitExitUnexplained = (error: GitError): boolean =>
   gitChoseExit(error) && !HOST_RESOURCE.test(error.stderr) && !gitRejectsContent(error);
 
 /** The pinned identity every store git call starts from; `env` overrides it (a landing's owner). */
-const gitProcessEnv = (env: Record<string, string> | undefined): NodeJS.ProcessEnv => ({
-  ...process.env,
+const gitProcessEnv = (
+  base: ChildEnvironmentShape,
+  env: Record<string, string> | undefined,
+): NodeJS.ProcessEnv => ({
+  ...base,
   GIT_AUTHOR_NAME: "mend",
   GIT_AUTHOR_EMAIL: "mend@localhost",
   GIT_COMMITTER_NAME: "mend",
@@ -124,7 +128,7 @@ export const git = (
   /** Bytes written to git's stdin, then closed (`pack-objects` reads its object list there). */
   stdin?: string | Uint8Array,
 ): Effect.Effect<string, GitError> =>
-  Effect.callback<string, GitError>((resume) => {
+  callbackWithChildEnvironment<string, GitError>((resume, environment) => {
     // Git may stop reading its stdin and exit (index-pack refusing a pack's header): the write
     // then fails with EPIPE. The run settles once both git and the write have ended, and git's
     // own exit decides; a write git left unread fails only a run git says succeeded.
@@ -139,7 +143,7 @@ export const git = (
     const child = execFile(
       "git",
       [...args],
-      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(env) },
+      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(environment, env) },
       (error, stdout, stderr) => {
         exited = gitExit(args, cwd, okExitCodes, error, stdout, stderr);
         settle();
@@ -165,12 +169,12 @@ export const gitReportingProgress = (
   env: Record<string, string> | undefined,
   onProgress: (progress: GitProgress) => void,
 ): Effect.Effect<string, GitError> =>
-  Effect.callback<string, GitError>((resume) => {
+  callbackWithChildEnvironment<string, GitError>((resume, environment) => {
     const read = gitProgressReader(onProgress);
     const child = execFile(
       "git",
       [...args],
-      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(env) },
+      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(environment, env) },
       (error, stdout, stderr) => {
         const exited = gitExit(args, cwd, undefined, error, stdout, withoutGitProgress(stderr));
         resume(
@@ -230,12 +234,12 @@ const stdinFailure = (
  * that run's own error, never a missing ref.
  */
 export const gitCommitOf = (ref: string, cwd: string): Effect.Effect<string | null, GitError> =>
-  Effect.callback<string | null, GitError>((resume) => {
+  callbackWithChildEnvironment<string | null, GitError>((resume, environment) => {
     const args = ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`];
     const child = execFile(
       "git",
       args,
-      { cwd, env: gitProcessEnv(undefined) },
+      { cwd, env: gitProcessEnv(environment, undefined) },
       (error, stdout, stderr) => {
         if (error === null) {
           resume(Effect.succeed(stdout.trim()));
@@ -272,11 +276,16 @@ export const gitBytes = (
   args: ReadonlyArray<string>,
   cwd: string,
 ): Effect.Effect<Buffer, GitError> =>
-  Effect.callback<Buffer, GitError>((resume) => {
+  callbackWithChildEnvironment<Buffer, GitError>((resume, environment) => {
     const child = execFile(
       "git",
       [...args],
-      { cwd, maxBuffer: 256 * 1024 * 1024, env: gitProcessEnv(undefined), encoding: "buffer" },
+      {
+        cwd,
+        maxBuffer: 256 * 1024 * 1024,
+        env: gitProcessEnv(environment, undefined),
+        encoding: "buffer",
+      },
       (error, stdout, stderr) => {
         if (error === null) {
           resume(Effect.succeed(stdout));
@@ -307,8 +316,8 @@ export const gitHead = (
   cwd: string,
   maxBytes: number,
 ): Effect.Effect<Buffer, GitError> =>
-  Effect.callback<Buffer, GitError>((resume) => {
-    const child = spawn("git", [...args], { cwd, env: gitProcessEnv(undefined) });
+  callbackWithChildEnvironment<Buffer, GitError>((resume, environment) => {
+    const child = spawn("git", [...args], { cwd, env: gitProcessEnv(environment, undefined) });
     const chunks: Array<Buffer> = [];
     const errors: Array<Buffer> = [];
     let kept = 0;
@@ -365,11 +374,11 @@ export const gitOutput = (
   cwd: string,
   env?: Record<string, string>,
 ): Effect.Effect<GitOutput, GitError> =>
-  Effect.callback<GitOutput, GitError>((resume) => {
+  callbackWithChildEnvironment<GitOutput, GitError>((resume, environment) => {
     const child = execFile(
       "git",
       [...args],
-      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(env) },
+      { cwd, maxBuffer: 64 * 1024 * 1024, env: gitProcessEnv(environment, env) },
       (error, stdout, stderr) => {
         if (error === null) {
           resume(Effect.succeed({ exitCode: 0, stdout, stderr: redactUrlCredentials(stderr) }));
@@ -460,7 +469,7 @@ export const gitCappedBytes = (
   deadlineMs?: number,
 ): Effect.Effect<CappedBytes, GitError> =>
   Effect.contextWith((context: Context.Context<never>) =>
-    Effect.callback<CappedBytes, GitError>((resume) => {
+    callbackWithChildEnvironment<CappedBytes, GitError>((resume, environment) => {
       const chunks: Array<Buffer> = [];
       let kept = 0;
       let cut = false;
@@ -472,7 +481,7 @@ export const gitCappedBytes = (
       try {
         child = spawn("git", [...args], {
           cwd,
-          env: gitProcessEnv(undefined),
+          env: gitProcessEnv(environment, undefined),
           stdio: ["ignore", "pipe", "pipe"],
           detached: true,
         });
@@ -595,7 +604,7 @@ export const gitQuiet = (
   args: ReadonlyArray<string>,
   cwd: string,
 ): Effect.Effect<number, GitError> =>
-  Effect.callback<number, GitError>((resume) => {
+  callbackWithChildEnvironment<number, GitError>((resume, environment) => {
     let printed = 0;
     let stderr = Buffer.alloc(0);
     let settled = false;
@@ -606,7 +615,7 @@ export const gitQuiet = (
     };
     const child = spawn("git", [...args], {
       cwd,
-      env: gitProcessEnv(undefined),
+      env: gitProcessEnv(environment, undefined),
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (chunk: Buffer) => {

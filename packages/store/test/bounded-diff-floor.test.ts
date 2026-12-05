@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { StoreServicesLayer } from "@mend/store";
+import { ChildEnvironment, StoreServicesLayer } from "@mend/store";
 import { testStore } from "@mend/store/test-store";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Fiber, Layer, type Scope } from "effect";
@@ -191,13 +191,10 @@ const repository = (scenario: Scenario, held: Held = "none") =>
         ].join("\n"),
         { mode: 0o755 },
       );
-      const hostPath = process.env["PATH"];
-      return { dir, root, shims, listingFifo, heldFifo, pids, ends, base, top, hostPath };
+      return { dir, root, shims, listingFifo, heldFifo, pids, ends, base, top };
     }),
-    ({ dir, pids, hostPath }) =>
+    ({ dir, pids }) =>
       Effect.sync(() => {
-        if (hostPath === undefined) delete process.env["PATH"];
-        else process.env["PATH"] = hostPath;
         for (const pid of recordedPids(pids)) {
           try {
             process.kill(pid, "SIGKILL");
@@ -248,21 +245,19 @@ const fastImport = (
 };
 
 /**
- * Pads the environment every spawned git inherits to just under the host's argument limit, so
- * a command line of the selection bound is refused with E2BIG and a shorter one is not. Each
- * variable stays under the per-string limit (128 KiB).
+ * This process's environment padded to just under the host's argument limit, for every git the
+ * store spawns (`ChildEnvironment`), so a command line of the selection bound is refused with
+ * E2BIG and a shorter one is not. Each variable stays under the per-string limit (128 KiB).
  */
-const padEnvironment = () => {
+const paddedEnvironment = (): Record<string, string | undefined> => {
   const argMax = Number(execFileSync("getconf", ["ARG_MAX"], { encoding: "utf8" }).trim());
-  const names: Array<string> = [];
+  const padded: Record<string, string | undefined> = { ...process.env };
+  let index = 0;
   for (let left = argMax - 200 * 1024; left > 0; left -= 100 * 1024) {
-    const name = `MEND_TEST_ARG_PAD_${names.length}`;
-    process.env[name] = "x".repeat(Math.min(100 * 1024, left));
-    names.push(name);
+    padded[`MEND_TEST_ARG_PAD_${index}`] = "x".repeat(Math.min(100 * 1024, left));
+    index += 1;
   }
-  return () => {
-    for (const name of names) delete process.env[name];
-  };
+  return padded;
 };
 
 const recordedPids = (file: string): ReadonlyArray<number> =>
@@ -324,7 +319,9 @@ const wholeThenCut = (
     const whole = yield* store.diffFileFactsBounded(root, fixture.base, fixture.top, {
       maxBytes: MAX_BYTES,
     });
-    process.env["PATH"] = `${shims}${path.delimiter}${process.env["PATH"] ?? ""}`;
+    // From here the store's git runs find the shims first.
+    const base = yield* ChildEnvironment;
+    const shimmed = { ...base, PATH: `${shims}${path.delimiter}${base["PATH"] ?? ""}` };
     const testClock = yield* Clock.clockWith(Effect.succeed);
     const sleeping = new Set<symbol>();
     const counted: Clock.Clock = {
@@ -344,7 +341,11 @@ const wholeThenCut = (
         deadlineMs: DEADLINE_MS,
         minFiles,
       })
-      .pipe(Effect.provideService(Clock.Clock, counted), Effect.forkChild);
+      .pipe(
+        Effect.provideService(Clock.Clock, counted),
+        Effect.provideService(ChildEnvironment, shimmed),
+        Effect.forkChild,
+      );
     yield* writeEnd(listingFifo);
     yield* until(() => recordedPids(pids).length === 4);
     yield* TestClock.adjust(DEADLINE_MS / 2);
@@ -420,9 +421,9 @@ describe("a listing the deadline cuts before git printed a file", () => {
 
   it.effect("halves a selection the host refuses as too long, until git takes it", () =>
     Effect.gen(function* () {
-      const restore = padEnvironment();
-      yield* Effect.addFinalizer(() => Effect.sync(restore));
-      const { whole, cut } = yield* wholeThenCut("flat", 1_500);
+      const { whole, cut } = yield* wholeThenCut("flat", 1_500).pipe(
+        Effect.provideService(ChildEnvironment, paddedEnvironment()),
+      );
       expect(whole.facts).toHaveLength(2_000);
       expect(cut.cut).toBe(true);
       // The bound's worth of names is refused with E2BIG; half of it is listed.

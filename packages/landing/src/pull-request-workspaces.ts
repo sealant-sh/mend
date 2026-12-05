@@ -56,13 +56,11 @@ const createFailure = (error: SealantPlatformError) =>
   });
 
 const removeBestEffort = (directory: string) =>
-  Effect.sync(() => {
-    try {
-      fs.rmSync(directory, { recursive: true, force: true });
-    } catch {
+  Effect.promise(() =>
+    fs.promises.rm(directory, { recursive: true, force: true }).catch(() => {
       // A file the workspace wrote as another uid; the next sweep of `_landing` is the operator's.
-    }
-  });
+    }),
+  );
 
 export const PullRequestWorkspacesLive: Layer.Layer<
   PullRequestWorkspaces,
@@ -139,7 +137,7 @@ export const PullRequestWorkspacesLive: Layer.Layer<
           const id = crypto.randomUUID();
           const mount = path.join(shortLivedMountRoot(config.root), id);
           yield* Effect.acquireRelease(
-            Effect.sync(() => fs.mkdirSync(mount, { recursive: true })),
+            Effect.promise(() => fs.promises.mkdir(mount, { recursive: true })),
             () => removeBestEffort(mount),
           );
           const workspace = yield* Effect.acquireRelease(

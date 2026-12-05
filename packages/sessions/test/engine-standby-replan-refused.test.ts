@@ -386,8 +386,11 @@ const run = (
           const launching = yield* engine.launches
             .launch(session.id, ["codex"])
             .pipe(Effect.forkChild);
-          // A re-plan that never answers spends the launch's whole budget (three minutes).
+          // A re-plan that never answers spends the launch's whole budget (three minutes). Each
+          // second of it, the launch's file reads finish in real time before the clock moves on.
           for (let look = 0; look < 400 && launching.pollUnsafe() === undefined; look++) {
+            yield* TestClock.withLive(Effect.sleep(Duration.millis(2)));
+            if (launching.pollUnsafe() !== undefined) break;
             yield* TestClock.adjust(Duration.seconds(1));
           }
           const exit = yield* Fiber.await(launching);

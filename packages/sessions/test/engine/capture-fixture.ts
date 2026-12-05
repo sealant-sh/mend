@@ -33,8 +33,9 @@ import {
   decodeManifest,
 } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
+import { TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
-import { Cause, Duration, Effect, Exit, Layer, Schedule, Schema } from "effect";
+import { Cause, Duration, Effect, Exit, Fiber, Layer, Schedule, Schema } from "effect";
 
 import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
 import { engineServices } from "./engine-services.ts";
@@ -232,6 +233,46 @@ export const until = (condition: () => boolean, label: string) =>
   Effect.gen(function* () {
     for (let i = 0; i < 500 && !condition(); i++) yield* Effect.sleep(Duration.millis(10));
     if (!condition()) throw new Error(`timed out waiting for ${label}`);
+  });
+
+/**
+ * Joins `fiber`, moving the test clock by `step` each time it is still waiting. The engine's
+ * file reads between two of its sleeps finish in real time, so a sleep it takes after one is
+ * registered after any single adjust has returned; each step reaches the next such sleep.
+ */
+export const joinAdvancing = <A, E>(
+  fiber: Fiber.Fiber<A, E>,
+  step: Duration.Input,
+  steps = 100,
+): Effect.Effect<A, E> =>
+  Effect.gen(function* () {
+    for (let at = 0; at < steps && fiber.pollUnsafe() === undefined; at++) {
+      yield* TestClock.withLive(Effect.sleep(Duration.millis(5)));
+      if (fiber.pollUnsafe() !== undefined) break;
+      yield* TestClock.adjust(step);
+    }
+    return yield* Fiber.join(fiber);
+  });
+
+/**
+ * Waits for `condition`, moving the test clock by `step` whenever it does not hold yet: a
+ * polling loop that reads files between two of its sleeps takes its next sleep in real time,
+ * after any single adjust has returned, so only another step reaches it.
+ */
+export const untilAdvancing = (
+  condition: () => boolean,
+  label: string,
+  step: Duration.Input = Duration.millis(10),
+  steps = 300,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    for (let at = 0; at < steps; at++) {
+      if (condition()) return;
+      yield* TestClock.withLive(Effect.sleep(Duration.millis(2)));
+      if (condition()) return;
+      yield* TestClock.adjust(step);
+    }
+    if (!condition()) return yield* Effect.die(new Error(`never observed: ${label}`));
   });
 
 /** What a failed exit says, for assertions about refusal messages. */

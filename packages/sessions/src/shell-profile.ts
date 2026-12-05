@@ -35,11 +35,11 @@ export const loadShellProfile: Effect.Effect<
   ReadonlyArray<WorkspaceFile>,
   ShellProfileAssetError
 > = Effect.forEach(SHELL_PROFILE_FILES, (file) =>
-  Effect.try({
-    try: (): WorkspaceFile => ({
+  Effect.tryPromise({
+    try: async (): Promise<WorkspaceFile> => ({
       path: file.home,
       bytes: new Uint8Array(
-        fs.readFileSync(new URL(`./shell-profile/${file.asset}`, import.meta.url)),
+        await fs.promises.readFile(new URL(`./shell-profile/${file.asset}`, import.meta.url)),
       ),
     }),
     catch: (cause) =>

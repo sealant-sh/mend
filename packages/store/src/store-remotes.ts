@@ -128,7 +128,7 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
         const referencesRoot = path.dirname(clonePath);
         const name = path.basename(clonePath);
         const attempt = Effect.gen(function* () {
-          yield* Effect.sync(() => fs.mkdirSync(referencesRoot, { recursive: true }));
+          yield* Effect.promise(() => fs.promises.mkdir(referencesRoot, { recursive: true }));
           const env = yield* gitRemoteEnvironment(remoteEnv, {
             direction: "clone",
             remote: source,
@@ -196,7 +196,7 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
       const removeReference = Effect.fn("StoreRemotes.removeReference")(function* (
         clonePath: string,
       ) {
-        yield* Effect.sync(() => fs.rmSync(clonePath, { recursive: true, force: true }));
+        yield* Effect.promise(() => fs.promises.rm(clonePath, { recursive: true, force: true }));
       });
 
       const landingCommit = Effect.fn("StoreRemotes.landingCommit")(function* (

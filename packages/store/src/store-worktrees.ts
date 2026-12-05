@@ -7,6 +7,7 @@ import { type WorktreeBranchTarget } from "@mend/domain/workbench";
 import { Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
+import { pathExists } from "./fs-async.ts";
 import { noSignerGitEnv } from "./git-auth.ts";
 import { git, gitCommitOf, GitError } from "./git.ts";
 import { createLocalWorktree as createLocalWorktreeIn } from "./local-worktree.ts";
@@ -30,7 +31,7 @@ const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, 
     yield* git(["cat-file", "-e", `${source.checkpointSha}^{tree}`], storePath);
     const target = worktreePathOf(storePath, identity.directory);
     const retainedRef = `refs/mend/forks/${identity.directory}`;
-    const exists = fs.existsSync(path.join(target, ".git"));
+    const exists = yield* Effect.promise(() => pathExists(path.join(target, ".git")));
     if (!exists) {
       yield* git(
         ["worktree", "add", "--no-track", "-b", identity.branch, target, source.gitHead],
@@ -52,7 +53,7 @@ const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, 
     yield* git(["read-tree", "--reset", "-u", source.checkpointSha], target);
     yield* git(["reset", "--mixed", source.gitHead], target);
     yield* git(["update-ref", retainedRef, source.checkpointSha], storePath);
-    yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", identity.directory)));
+    yield* Effect.promise(() => shareTree(path.join(storePath, "worktrees", identity.directory)));
     return {
       path: target,
       name: identity.directory,
@@ -249,7 +250,9 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
         );
         if (target.upstream !== null)
           yield* git(["branch", `--set-upstream-to=${target.upstream}`, target.branch], storePath);
-        yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", identity.directory)));
+        yield* Effect.promise(() =>
+          shareTree(path.join(storePath, "worktrees", identity.directory)),
+        );
         return {
           path: worktreePath,
           name: identity.directory,
@@ -279,7 +282,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       yield* git(["worktree", "add", "-b", branch, worktreePath, baseSha], storePath);
       // `git worktree add` does not shared-perm its admin dir the way ref writes are; the
       // checkpoint index and HEAD for this worktree live there, so share it explicitly.
-      yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", directory)));
+      yield* Effect.promise(() => shareTree(path.join(storePath, "worktrees", directory)));
       return { path: worktreePath, name: directory, branch, baseSha: sha(baseSha), baseRef };
     });
 
@@ -292,7 +295,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       yield* ensureExcludes(storePath);
       yield* ensureSharedGroup(storePath);
       const created = yield* createLocalWorktreeIn(storePath, directory, defaultBranch);
-      yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", directory)));
+      yield* Effect.promise(() => shareTree(path.join(storePath, "worktrees", directory)));
       return created;
     });
 
@@ -340,7 +343,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(
         Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
       );
-      const result = yield* Effect.sync(() => rmBestEffort(worktreePath));
+      const result = yield* Effect.promise(() => rmBestEffort(worktreePath));
       // Drop the stale registration when the directory did go away.
       yield* git(["worktree", "prune"], storePath).pipe(
         Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
@@ -371,7 +374,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
         return { ref, sha: sha(commit), gitHead: observedHead };
       });
       return yield* snapshot.pipe(
-        Effect.ensuring(Effect.sync(() => fs.rmSync(tmpIndex, { force: true }))),
+        Effect.ensuring(Effect.promise(() => fs.promises.rm(tmpIndex, { force: true }))),
       );
     });
 

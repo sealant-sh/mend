@@ -15,7 +15,7 @@ import {
   forwardSockets,
   WorkspaceCaller,
 } from "@mend/sessions";
-import { Cause, Effect, Option, type Scope } from "effect";
+import { Cause, Duration, Effect, Option, Scope } from "effect";
 
 import { ceilingMessage, overCeiling } from "./budgets.ts";
 import {
@@ -55,7 +55,8 @@ interface Pool {
   readonly upgraded: Set<Duplex>;
   leases: number;
   closed: boolean;
-  idle: NodeJS.Timeout | null;
+  /** Stops the idle timeout that would close this pool: a fiber in the gateway's scope. */
+  idle: (() => void) | null;
 }
 
 interface Entry {
@@ -118,6 +119,9 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const caller = yield* WorkspaceCaller;
     const forwarding = yield* Effect.context<ForwardAdapter>();
     const runForwarding = Effect.runPromiseWith(forwarding);
+    // An idle pool's timeout runs on the gateway's clock, in its scope: a shutdown ends it.
+    const scope = yield* Scope.Scope;
+    const runSync = Effect.runSyncWith(yield* Effect.context());
     const entries = new Map<PreviewId, Entry>();
     let openForwards = 0;
 
@@ -129,7 +133,8 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const closePool = (entry: Entry, pool: Pool) => {
       if (pool.closed) return;
       pool.closed = true;
-      if (pool.idle !== null) clearTimeout(pool.idle);
+      pool.idle?.();
+      pool.idle = null;
       if (entry.pools.get(pool.key) === pool) entry.pools.delete(pool.key);
       for (const request of pool.requests) request.destroy();
       for (const socket of pool.upgraded) socket.destroy();
@@ -140,8 +145,23 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const settlePool = (entry: Entry, pool: Pool) => {
       if (pool.closed || pool.idle !== null) return;
       if (pool.leases > 0 || pool.requests.size > 0 || pool.upgraded.size > 0) return;
-      pool.idle = setTimeout(() => closePool(entry, pool), POOL.idleMs);
-      pool.idle.unref();
+      const timeout = runSync(
+        Effect.sleep(Duration.millis(POOL.idleMs)).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              pool.idle = null;
+              closePool(entry, pool);
+            }),
+          ),
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : logged("preview gateway: an idle forward pool did not close", cause),
+          ),
+          Effect.forkIn(scope),
+        ),
+      );
+      pool.idle = () => timeout.interruptUnsafe();
     };
 
     const dial = (pool: Pool, connect: ForwardSocketConnect, target: ForwardTarget) => {
@@ -252,7 +272,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
           Effect.sync(() => {
             const pool = poolFor(entry, generation, viewerId);
             pool.leases += 1;
-            if (pool.idle !== null) clearTimeout(pool.idle);
+            pool.idle?.();
             pool.idle = null;
             return pool;
           }),

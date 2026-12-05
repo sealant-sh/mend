@@ -4,13 +4,21 @@ import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
 import { RepositoryCloneUrl } from "@mend/domain/workbench";
-import { Effect, Layer, Schema, type Scope } from "effect";
+import { type Config, Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
+import {
+  closeFd,
+  closeFdQuietly,
+  fstatFd,
+  fstatFdBigint,
+  lstatIfExists,
+  openFd,
+} from "./fs-async.ts";
 import type { GitProgress } from "./git-progress.ts";
 import { type CappedBytes, git, GitError } from "./git.ts";
 import { type LandingCommitInput } from "./landing.ts";
-import { mendHome } from "./paths.ts";
+import { storeRootConfig } from "./paths.ts";
 import {
   RawReadError,
   type OpenRawFile,
@@ -25,11 +33,10 @@ export class StoreConfig extends Context.Service<
     readonly root: string;
   }
 >()("@mend/store/StoreConfig") {
-  static readonly layer = Layer.effect(
+  /** `MEND_STORE_ROOT`, else `<mend home>/store`, read through the current `ConfigProvider`. */
+  static readonly layer: Layer.Layer<StoreConfig, Config.ConfigError> = Layer.effect(
     StoreConfig,
-    Effect.sync(() => ({
-      root: process.env["MEND_STORE_ROOT"] ?? path.join(mendHome(), "store"),
-    })),
+    Effect.map(storeRootConfig, (root) => ({ root })),
   );
   static readonly layerFor = (root: string) => Layer.succeed(StoreConfig, { root });
 }
@@ -50,16 +57,12 @@ export const GRAFTED_REPOSITORY_REASON =
  * Whether the grafts file at `file` names any commit: a line that is neither blank nor `#`. One
  * that is absent or cannot be read names none here; git reading it fails on its own.
  */
-const graftsNameCommits = (file: string): boolean => {
-  try {
-    return fs
-      .readFileSync(file, "utf8")
-      .split("\n")
-      .some((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
-  } catch {
-    return false;
-  }
-};
+const graftsNameCommits = (file: string): Promise<boolean> =>
+  fs.promises.readFile(file, "utf8").then(
+    (text) =>
+      text.split("\n").some((line) => line.trim() !== "" && !line.trimStart().startsWith("#")),
+    () => false,
+  );
 
 /**
  * Why Mend refuses the repository at `gitDir`, or null (owner, 2026-09-28; e2e8 (d)): SHA-256
@@ -94,10 +97,11 @@ export const unsupportedRepositoryReason = (
         );
       }
       if (shallow.trim() === "true") return Effect.succeed(SHALLOW_REPOSITORY_REASON);
-      return Effect.sync(() =>
-        grafts.trim() !== "" && graftsNameCommits(path.resolve(gitDir, grafts.trim()))
-          ? GRAFTED_REPOSITORY_REASON
-          : null,
+      if (grafts.trim() === "") return Effect.succeed(null);
+      return Effect.promise(() =>
+        graftsNameCommits(path.resolve(gitDir, grafts.trim())).then((named) =>
+          named ? GRAFTED_REPOSITORY_REASON : null,
+        ),
       );
     },
   );
@@ -304,11 +308,11 @@ const GONE = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM", "ENXIO"])
  * now; null when neither does (no `/proc`; macOS's `/dev/fd` opens a descriptor, it does not walk
  * into one). The probe mend#615's contained writer uses.
  */
-const descriptorDirectory = (fd: number): string | null => {
-  const held = fs.fstatSync(fd);
+const descriptorDirectory = async (fd: number): Promise<string | null> => {
+  const held = await fstatFd(fd);
   for (const base of ["/proc/self/fd/", "/dev/fd/"]) {
     try {
-      const seen = fs.statSync(`${base}${fd}/.`);
+      const seen = await fs.promises.stat(`${base}${fd}/.`);
       if (seen.dev === held.dev && seen.ino === held.ino) return base;
     } catch {
       // Not here.
@@ -338,14 +342,17 @@ interface ContainedFile {
  * starts again from `root` on its target, only while that target stays inside `root` and `.git` is
  * not on it. Null when there is nothing (left) to read there.
  */
-export const openContained = (root: string, relative: string): ContainedFile | null => {
+export const openContained = async (
+  root: string,
+  relative: string,
+): Promise<ContainedFile | null> => {
   const c = fs.constants;
   const enter = c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW;
   let parts = relative.split("/");
   for (let hops = 0; hops <= CONTAINED_LINK_HOPS; hops++) {
     let dfd: number;
     try {
-      dfd = fs.openSync(root, enter);
+      dfd = await openFd(root, enter);
     } catch (error) {
       if (GONE.has(errorCode(error) ?? "")) return null;
       throw error;
@@ -353,15 +360,15 @@ export const openContained = (root: string, relative: string): ContainedFile | n
     const walked: Array<string> = [];
     let restart: Array<string> | null = null;
     try {
-      const base = descriptorDirectory(dfd);
+      const base = await descriptorDirectory(dfd);
       if (base === null) throw new Error(containmentUnavailable(root));
       for (const [index, part] of parts.entries()) {
         if (part === ".git") return null;
         const at = `${base}${dfd}/${part}`;
-        const entry = fs.lstatSync(at, { throwIfNoEntry: false });
+        const entry = await lstatIfExists(at);
         if (entry === undefined) return null;
         if (entry.isSymbolicLink()) {
-          const target = fs.readlinkSync(at);
+          const target = await fs.promises.readlink(at);
           const joined = path.posix.isAbsolute(target)
             ? target.startsWith(`${root}/`)
               ? target.slice(root.length + 1)
@@ -375,10 +382,10 @@ export const openContained = (root: string, relative: string): ContainedFile | n
         }
         if (index === parts.length - 1) {
           // No link, and no waiting on a pipe: a file, or nothing.
-          return { fd: fs.openSync(at, c.O_RDONLY | c.O_NOFOLLOW | c.O_NONBLOCK), base };
+          return { fd: await openFd(at, c.O_RDONLY | c.O_NOFOLLOW | c.O_NONBLOCK), base };
         }
-        const next = fs.openSync(at, enter);
-        fs.closeSync(dfd);
+        const next = await openFd(at, enter);
+        await closeFd(dfd);
         dfd = next;
         walked.push(part);
       }
@@ -386,7 +393,7 @@ export const openContained = (root: string, relative: string): ContainedFile | n
       if (GONE.has(errorCode(error) ?? "")) return null;
       throw error;
     } finally {
-      fs.closeSync(dfd);
+      await closeFd(dfd);
     }
     if (restart === null || restart.length === 0) return null;
     parts = restart;
@@ -399,10 +406,10 @@ export const openContained = (root: string, relative: string): ContainedFile | n
  * (its link under the descriptor directory it was reached through), not by the path that named
  * it. A descriptor whose place cannot be read is not inside.
  */
-export const descriptorInside = (file: ContainedFile, root: string): boolean => {
+export const descriptorInside = async (file: ContainedFile, root: string): Promise<boolean> => {
   let real: string;
   try {
-    real = fs.readlinkSync(`${file.base}${file.fd}`);
+    real = await fs.promises.readlink(`${file.base}${file.fd}`);
   } catch {
     return false;
   }
@@ -423,24 +430,21 @@ export const openRawWorktreeFile = (
       return yield* new RawReadError({ reason: "missing" });
     }
     const opened = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => {
-          const root = fs.realpathSync(worktreePath);
-          return { root, file: openContained(root, relative) };
+      Effect.tryPromise({
+        try: async () => {
+          const root = await fs.promises.realpath(worktreePath);
+          return { root, file: await openContained(root, relative) };
         },
         catch: () => new RawReadError({ reason: "missing" }),
       }),
-      ({ file }) =>
-        Effect.sync(() => {
-          if (file !== null) fs.closeSync(file.fd);
-        }),
+      ({ file }) => (file === null ? Effect.void : Effect.promise(() => closeFdQuietly(file.fd))),
     );
     const { file, root } = opened;
     if (file === null) return yield* new RawReadError({ reason: "missing" });
-    const metadata = yield* Effect.try({
-      try: () => ({
-        stat: fs.fstatSync(file.fd, { bigint: true }),
-        descriptorPath: fs.readlinkSync(`${file.base}${file.fd}`),
+    const metadata = yield* Effect.tryPromise({
+      try: async () => ({
+        stat: await fstatFdBigint(file.fd),
+        descriptorPath: await fs.promises.readlink(`${file.base}${file.fd}`),
       }),
       catch: () => new RawReadError({ reason: "missing" }),
     });
@@ -989,23 +993,23 @@ export const isSessionBranch = (name: string): boolean => name.startsWith("mend/
  * `core.sharedRepository=group`. Entries another uid owns are skipped silently: chmod is the
  * owner's privilege, and the policy exists precisely so future writes stop needing this.
  */
-export const shareTree = (root: string): void => {
+export const shareTree = async (root: string): Promise<void> => {
   const stack: Array<string> = [root];
   while (stack.length > 0) {
     const dir = stack.pop();
     if (dir === undefined) break;
     try {
-      fs.chmodSync(dir, (fs.statSync(dir).mode & 0o7777) | 0o2070);
+      await fs.promises.chmod(dir, ((await fs.promises.stat(dir)).mode & 0o7777) | 0o2070);
     } catch {
       continue;
     }
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
       const target = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         stack.push(target);
       } else if (entry.isFile()) {
         try {
-          fs.chmodSync(target, (fs.statSync(target).mode & 0o7777) | 0o060);
+          await fs.promises.chmod(target, ((await fs.promises.stat(target)).mode & 0o7777) | 0o060);
         } catch {
           // Another uid's file — covered by the policy from here on.
         }
@@ -1035,22 +1039,21 @@ export const capListing = (
 export const DISK_WALK_IN_FLIGHT = 64;
 
 /** Only a lookup that answers ENOENT proves a path is gone: a refused one says nothing. */
-export const confirmedAbsent = (target: string): boolean => {
-  try {
-    fs.lstatSync(target);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ENOENT";
-  }
-};
+export const confirmedAbsent = (target: string): Promise<boolean> =>
+  fs.promises.lstat(target).then(
+    () => false,
+    (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
+  );
 
-export const rmBestEffort = (target: string): { readonly leftover: string | null } => {
+export const rmBestEffort = async (
+  target: string,
+): Promise<{ readonly leftover: string | null }> => {
   try {
-    fs.rmSync(target, { recursive: true, force: true });
+    await fs.promises.rm(target, { recursive: true, force: true });
   } catch {
     // EACCES on container-uid files — what survives is reported by the caller.
   }
-  return { leftover: confirmedAbsent(target) ? null : target };
+  return { leftover: (await confirmedAbsent(target)) ? null : target };
 };
 
 /** Where a named worktree lives relative to its project's bare repo. */

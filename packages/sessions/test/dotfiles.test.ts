@@ -6,7 +6,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { type GitAccessMode, InstanceRolesRepo, UserGitAccessRepo } from "@mend/db";
-import { AgentBridge, makeSourcePolicy, MendKeys, NO_SIGNER_MESSAGE } from "@mend/store";
+import {
+  AgentBridge,
+  ChildEnvironment,
+  makeSourcePolicy,
+  MendKeys,
+  NO_SIGNER_MESSAGE,
+} from "@mend/store";
 import { serveGitOverHttp } from "@mend/store/testing";
 import { type Config, ConfigProvider, Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
@@ -140,8 +146,6 @@ describe("dotfiles operation source preparation", () => {
       no_proxy: "",
       NO_PROXY: "",
     };
-    const saved = new Map(Object.keys(settings).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, settings);
     let destination: string | undefined;
     try {
       const policy = makeSourcePolicy({
@@ -176,6 +180,8 @@ describe("dotfiles operation source preparation", () => {
         }).pipe(
           Effect.provide(clonerLayer({ tenancy: "single", ownerIsOperator: true })),
           Effect.result,
+          // The host's git config and proxy, as every git the cloner starts would see them.
+          Effect.provideService(ChildEnvironment, { ...process.env, ...settings }),
         ),
       );
       expect(Result.isFailure(result)).toBe(true);
@@ -184,10 +190,6 @@ describe("dotfiles operation source preparation", () => {
       expect(requests).toEqual([]);
       expect(fs.existsSync(destination ?? "")).toBe(false);
     } finally {
-      for (const [key, value] of saved) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {
           if (error) {
@@ -806,6 +808,9 @@ const clonerLayer = (options: {
     ),
   );
 
+/** The environment the cloner's git starts from in `cloneAs`: the host's, unless a helper names one. */
+let cloneEnvironment: Readonly<Record<string, string | undefined>> | undefined;
+
 const cloneAs = (
   layer: Layer.Layer<DotfilesCloner, Config.ConfigError>,
   url: string,
@@ -819,7 +824,11 @@ const cloneAs = (
         repository(url),
         pinCloneEnv === undefined ? {} : { pinCloneEnv },
       );
-    }).pipe(Effect.provide(layer), Effect.result),
+    }).pipe(
+      Effect.provide(layer),
+      Effect.result,
+      Effect.provideService(ChildEnvironment, cloneEnvironment ?? process.env),
+    ),
   );
 
 /**
@@ -849,7 +858,8 @@ const refusingRemote = async (): Promise<{
 
 /**
  * The host's own HTTPS credentials, as an operator's shell would have them: a `.netrc` in HOME
- * and a credential helper in git's global config. Restores the environment after `run`.
+ * and a credential helper in git's global config, in the environment `cloneAs` gives git while
+ * `run` runs.
  */
 const withHostCredentials = async <A>(run: (helperLog: string) => Promise<A>): Promise<A> => {
   const dir = tmp("mend-dotfiles-host-creds-");
@@ -865,16 +875,11 @@ const withHostCredentials = async <A>(run: (helperLog: string) => Promise<A>): P
     gitconfig,
     `[credential]\n\thelper = "!f() { echo called >> '${helperLog}'; echo username=helper-user; echo password=helper-pass; }; f"\n`,
   );
-  const saved = { HOME: process.env["HOME"], GIT_CONFIG_GLOBAL: process.env["GIT_CONFIG_GLOBAL"] };
-  process.env["HOME"] = home;
-  process.env["GIT_CONFIG_GLOBAL"] = gitconfig;
+  cloneEnvironment = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig };
   try {
     return await run(helperLog);
   } finally {
-    for (const [name, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    cloneEnvironment = undefined;
   }
 };
 
