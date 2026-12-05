@@ -6,7 +6,6 @@ import { Sealant } from "@sealant/sdk";
 import type { WorkspaceRuntimes as SdkWorkspaceRuntimes } from "@sealant/sdk";
 import type { SshKey, WorkspaceSshInfo } from "@sealant/sdk";
 import {
-  ActingOwner,
   archiveConnectedAccountOp,
   archiveSshKeyOp,
   bindUserPersonOp,
@@ -22,7 +21,7 @@ import {
   setConnectedAccountDefaultOp,
   Workspaces,
 } from "@sealant/sdk/effect";
-import { type Config, Effect, Layer, Redacted } from "effect";
+import { type Config, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { ConnectedAccount, type ConnectAccountInput } from "./accounts.ts";

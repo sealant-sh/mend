@@ -159,7 +159,7 @@ export interface StoreReadsShape {
 export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
   "@mend/store/StoreReads",
 ) {
-  static readonly make: Effect.Effect<StoreReadsShape, never, never> = Effect.sync(() => {
+  static readonly make: Effect.Effect<StoreReadsShape> = Effect.sync(() => {
     /**
      * Rendering an untracked file costs one `git diff --no-index` spawn, so
      * an unreviewable explosion (a dependency store dumped into the worktree
@@ -580,5 +580,5 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
     });
   });
 
-  static readonly layer: Layer.Layer<StoreReads, never, never> = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<StoreReads> = Layer.effect(this, this.make);
 }

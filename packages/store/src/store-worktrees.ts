@@ -156,7 +156,7 @@ export interface StoreWorktreesShape {
 export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktreesShape>()(
   "@mend/store/StoreWorktrees",
 ) {
-  static readonly make: Effect.Effect<StoreWorktreesShape, never, never> = Effect.sync(() => {
+  static readonly make: Effect.Effect<StoreWorktreesShape> = Effect.sync(() => {
     const { ensureExcludes, ensureSharedGroup, headSha, freshenBase } = makeStoreGit();
 
     /**
@@ -389,5 +389,5 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
     });
   });
 
-  static readonly layer: Layer.Layer<StoreWorktrees, never, never> = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<StoreWorktrees> = Layer.effect(this, this.make);
 }

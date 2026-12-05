@@ -8,7 +8,7 @@ import {
   getWorkspaceCaptureStatusOp,
   replanWorkspaceCaptureOp,
 } from "@sealant/sdk/effect";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
@@ -83,7 +83,7 @@ export class PrincipalSealantCaptures extends Context.Service<
 
 /** `SealantCaptures` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeCaptures = (call: PlatformCall): SealantCapturesShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, reading } = call;
 
   const captureDrain = reading(captureDrainOf);
   const captureFlush = (workspaceId: string, kind: CaptureFlushKind) =>
@@ -153,9 +153,6 @@ export const capturesVia = (
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantCapturesShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
-  const viaStream = <A>(
-    call: (client: SealantCapturesShape) => Stream.Stream<A, SealantPlatformError>,
-  ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
     captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
     captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),

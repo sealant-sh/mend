@@ -5,17 +5,8 @@ import type {
   WorkspacePhase,
   SessionMode,
 } from "@sealant/sdk";
-import { Sealant } from "@sealant/sdk";
-import {
-  Runs,
-  type RunsShape,
-  Sessions,
-  type SessionsShape,
-  Workspaces,
-  type WorkspacesShape,
-} from "@sealant/sdk/effect";
+import { type RunsShape, type SessionsShape, type WorkspacesShape } from "@sealant/sdk/effect";
 import { Duration, Effect, Scope } from "effect";
-import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
 import { type ForwardDestination, type OpenedForward } from "./forward.ts";

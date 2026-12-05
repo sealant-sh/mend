@@ -63,7 +63,7 @@ import {
   worktreeRemovalRight,
 } from "@mend/domain/workbench";
 import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
-import { BlobStore, StoreRepositories, StoreWorktrees, type StoreServices } from "@mend/store";
+import { BlobStore, StoreRepositories, StoreWorktrees } from "@mend/store";
 import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 

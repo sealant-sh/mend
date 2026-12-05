@@ -11,7 +11,7 @@ import type {
   RevokeAccessOptions,
 } from "@sealant/sdk";
 import { applyWorkspaceNetworkPolicyOp, revokeWorkspaceAccessOp } from "@sealant/sdk/effect";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
@@ -78,7 +78,7 @@ export class PrincipalSealantWorkspaceAccess extends Context.Service<
 
 /** `SealantWorkspaceAccess` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaceAccess = (call: PlatformCall): SealantWorkspaceAccessShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, onFacade } = call;
 
   // A person's credential homes and dotfiles are composed on the facade alone (the placement
   // receipts, the feature checks, the apply's wait for its files): one facade per call.
@@ -184,9 +184,6 @@ export const workspaceAccessVia = (
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantWorkspaceAccessShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
-  const viaStream = <A>(
-    call: (client: SealantWorkspaceAccessShape) => Stream.Stream<A, SealantPlatformError>,
-  ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
     putCredentials: (workspaceId, options) => via((c) => c.putCredentials(workspaceId, options)),
     releaseCredentials: (workspaceId, home) => via((c) => c.releaseCredentials(workspaceId, home)),

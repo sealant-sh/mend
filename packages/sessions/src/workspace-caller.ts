@@ -466,7 +466,7 @@ export const processesByWorkspaceCreator = (
 /** `SealantControlPlane` under the rule (`WorkspaceCaller`). */
 export const controlPlaneByWorkspaceCreator = (
   client: SealantControlPlaneShape,
-  caller: WorkspaceCaller["Service"],
+  _caller: WorkspaceCaller["Service"],
 ): SealantControlPlaneShape => {
   return {
     // The asker's own login (ADR 0008): never borrowed.

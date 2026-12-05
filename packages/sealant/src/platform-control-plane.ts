@@ -5,7 +5,7 @@ import type {
   InferenceResponse,
 } from "@sealant/sdk";
 import { inferenceRespondOp, listWorkspacesOp, SealantApiClient } from "@sealant/sdk/effect";
-import { Clock, Effect, Stream } from "effect";
+import { Clock, Effect } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantConnection } from "./connection.ts";
@@ -69,7 +69,7 @@ const toInferenceResponse = (wire: {
 
 /** `SealantControlPlane` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeControlPlane = (call: PlatformCall): SealantControlPlaneShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, ownerOf, env, sdk } = call;
 
   const inferenceRespond = (options: InferenceRespondOptions | InferenceContinueOptions) =>
     asOwner((ownerUserId) =>
@@ -176,9 +176,6 @@ export const controlPlaneVia = (
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantControlPlaneShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
-  const viaStream = <A>(
-    call: (client: SealantControlPlaneShape) => Stream.Stream<A, SealantPlatformError>,
-  ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
     inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
     // Never fails: a missing principal is reported as the observation.

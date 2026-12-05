@@ -200,7 +200,7 @@ export const makeProcesses = (
   call: PlatformCall,
   runs: SealantRunsShape,
 ): SealantProcessesShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, requireProcessUserRoutes, ownerOf, env, sdk } = call;
 
   const waitRun = runs.waitRun;
   // A process asked for as a user starts as that user (sealant refuses where it cannot, before

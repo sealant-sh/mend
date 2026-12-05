@@ -6,7 +6,6 @@ import type {
   WorkspaceProcessUserCapability,
   WorkspaceStatus,
 } from "@sealant/sdk";
-import { Sealant } from "@sealant/sdk";
 import {
   cancelWorkspaceCreateOp,
   clearWorkspaceSshUserOp,
@@ -14,7 +13,7 @@ import {
   getWorkspaceCreateOp,
   Workspaces,
 } from "@sealant/sdk/effect";
-import { Effect, Fiber, Stream } from "effect";
+import { Effect, Fiber } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
@@ -165,7 +164,7 @@ export class PrincipalSealantWorkspaces extends Context.Service<
 
 /** `SealantWorkspaces` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, details, onFacade, reading } = call;
 
   const createWorkspace = Effect.fn("SealantWorkspaces.createWorkspace")((
     options: CreateOptions,
@@ -327,9 +326,6 @@ export const workspacesVia = (
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantWorkspacesShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
-  const viaStream = <A>(
-    call: (client: SealantWorkspacesShape) => Stream.Stream<A, SealantPlatformError>,
-  ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
     createWorkspace: (options, launch, watch) =>
       via((c) => c.createWorkspace(options, launch, watch)),

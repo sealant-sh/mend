@@ -124,7 +124,7 @@ const decodeBase64 = (base64: string): Uint8Array => {
 
 /** `SealantRuns` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeRuns = (call: PlatformCall): SealantRunsShape => {
-  const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
+  const { asOwner, onFacade, ownerOf, env } = call;
 
   // The record as the SDK decodes it (typed entries) is composed on its facade alone: one facade
   // per stream, open as long as the stream is.

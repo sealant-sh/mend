@@ -342,7 +342,6 @@ const makeSlackStatusPosts = (ctx: SlackPostsContext) => {
     reads,
     resourceStatus,
     previewReads,
-    changes,
     now,
     previewReadFailures,
     lookAgainIn,
@@ -603,13 +602,10 @@ const makeSlackReplyPosts = (
     reads,
     proofDeliveries,
     conversationItems,
-    executor,
-    passes,
     tours,
     comments,
     now,
     fresh,
-    queued,
     lookAgainIn,
   } = ctx;
   const { sendEdit, claim } = status;
