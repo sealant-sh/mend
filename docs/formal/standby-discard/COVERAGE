@@ -378,7 +378,17 @@
 # files logs what it skips, and string defects carry an Error. No hot-pool, claim, retire, drain,
 # discard, stop or session-process call is added, removed or reordered, so no action changes. Full
 # tlx run at b858be2def: every row as expected.
-sync b858be2def7a3cce6edb4104ce37467fcb1e1132
+# 5a69e2d7523fcb72f525f74e71871560316d5707 (SLNT-1533): capture.ts, drains.ts and recovery.ts
+# split into small services under capture/, drains/ and recovery/ (paths above), each function body
+# moved verbatim. Every removed line of runtime code reappears in the new files, ignoring
+# whitespace. The new code is wiring: each service yields the pieces it uses; SessionReconcileLink
+# (a Deferred SessionReconciles binds while its layer builds) lets a process's end reach
+# reconcileSession without a cyclic layer; RecoveryBootLayer runs resume() and then the boot sweep
+# and the background sweeps in main's order, statement for statement. No hot-pool, claim, retire,
+# drain, discard, stop or session-process call is added, removed or reordered, so no action
+# changes. Full tlx run at 5a69e2d752, eight workers: every row as expected (`code` 129,386,795
+# states, 131 s).
+sync 5a69e2d7523fcb72f525f74e71871560316d5707
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
