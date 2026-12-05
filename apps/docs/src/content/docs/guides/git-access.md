@@ -91,8 +91,20 @@ A private repository adopted by its HTTPS URL on such a server fails with:
 Mend found no HTTPS credential for this remote, so over HTTPS it reaches public repositories only; this one is private, or the URL is wrong. Your Mend key signs ssh remotes only: adopt git@github.com:acme/api.git instead. (observed: fatal: could not read Username for 'https://github.com': terminal prompts disabled)
 ```
 
-A public one adopts. Without an owner's Mend key, or on another HTTPS host, its landing still needs
-an HTTPS credential. Without one it fails at the push with
+A public one adopts. GitHub sometimes refuses reads without a credential for a while, part-way
+through a read: Git asks for a username and then says `expected flush after ref listing`. Mend then
+reads once more over HTTP/1.1, which GitHub has answered when it refused the same read over HTTP/2.
+If GitHub refuses that read too, adopting a public repository fails with:
+
+```text
+GitHub answered the start of this read, then refused the rest because Mend sent no credential. The repository is public. GitHub sometimes refuses reads without a credential for a while. Try again in a few minutes, or adopt git@github.com:octocat/Hello-World.git, which your Mend key signs. (observed: fatal: could not read Username for 'https://github.com': terminal prompts disabled; fatal: expected flush after ref listing)
+```
+
+References read the same way and say the same. So does the dotfiles repository, which names its SSH
+URL to save instead.
+
+Landing a public repository adopted by HTTPS still needs an HTTPS credential without an owner's Mend
+key, or on another HTTPS host. Without one it fails at the push with
 `Mend found no HTTPS credential for this remote: a public repository clones over HTTPS without one, but a push needs one.`
 followed by the SSH URL to adopt.
 

@@ -74,12 +74,16 @@ export const repositoryDraftDirty = (
 /**
  * What a refused save says: that nothing was saved, what git answered (the server's message, its
  * own "dotfiles clone of <url> failed:" prefix dropped, since the sentence names the address
- * already), and what to check.
+ * already), and what to check. The server says when the address and key are fine and the host
+ * refused for a while ("Try again in a few minutes"); then checking them is the wrong advice.
  */
 export const cloneRefusal = (url: string, message: string): string => {
   const answer = message
     .replace(/^dotfiles clone of \S+ failed:\s*/i, "")
     .trim()
     .replace(/[.\s]+$/, "");
-  return `Mend couldn't clone ${url}, so it didn't save it. Git answered: ${answer}. Check the address, and that your Git key can read the repository.`;
+  const said = `Mend couldn't clone ${url}, so it didn't save it. Git answered: ${answer}.`;
+  return /try again in a few minutes/i.test(answer)
+    ? said
+    : `${said} Check the address, and that your Git key can read the repository.`;
 };

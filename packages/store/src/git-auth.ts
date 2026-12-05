@@ -361,6 +361,40 @@ const HTTPS_CREDENTIAL_FAILURE =
   /could not read (?:Username|Password) for '|Authentication failed for '|The requested URL returned error: 40[13]|repository '[^']*' not found|Repository not found/i;
 
 /**
+ * git's two lines when an HTTPS server answered a read's first request (the ref advertisement)
+ * without a credential, then answered the next one (the POST that fetches) with a 401: git asks
+ * for a username it may not prompt for, then finds the listing it had started reading cut off.
+ * A private or missing repository is refused on the first request and prints the username line
+ * alone. GitHub refuses reads this way now and then when they come without a credential (SLNT-1512).
+ */
+const USERNAME_ASKED = /could not read Username for '[^']*'/i;
+const LISTING_CUT_OFF = /expected flush after ref listing/i;
+
+/** Whether `stderr` is a read the server started answering and then refused (see above). */
+export const refusedAfterRefListing = (stderr: string): boolean => {
+  const asked = stderr.search(USERNAME_ASKED);
+  return asked !== -1 && LISTING_CUT_OFF.test(stderr.slice(asked));
+};
+
+/**
+ * A remote read, then, when the server refused it after it had started answering, the same read
+ * once more over HTTP/1.1: on 4 Dec GitHub refused such reads from the Mend image's git over
+ * HTTP/2 while it answered the same reads over HTTP/1.1 (SLNT-1446). `read` puts the config
+ * arguments it is given before its git subcommand. A failed second try fails with the first try's
+ * error, which says what GitHub did. Any other failure is not tried again.
+ */
+export const readOnceMoreOverHttp1 = <A, E, R>(
+  read: (config: ReadonlyArray<string>) => Effect.Effect<A, E, R>,
+  stderrOf: (error: E) => string,
+): Effect.Effect<A, E, R> =>
+  read([]).pipe(
+    Effect.catchIf(
+      (error) => refusedAfterRefListing(stderrOf(error)),
+      (first) => read(["-c", "http.version=HTTP/1.1"]).pipe(Effect.mapError(() => first)),
+    ),
+  );
+
+/**
  * Lines only ssh transport prints. A URL typed as https can still go out over ssh (a global
  * `url.<base>.insteadOf`), and then its failure is an ssh one, whatever the URL says.
  */
@@ -420,6 +454,50 @@ const describeHttpsCredentialFailure = (
 };
 
 /**
+ * What a person reads first about a read the server started answering and then refused
+ * ({@link refusedAfterRefListing}), and git's two lines as `observed`. The repository is there and
+ * readable without a credential, so it never calls it private or the URL wrong. On GitHub it says
+ * why; on another host the reason is unknown. Each caller adds its own way out after `said`.
+ */
+export const refusedAfterRefListingWords = (
+  stderr: string,
+  remote: string | null,
+): { readonly said: string; readonly observed: string } => {
+  const lines = stderr.split("\n").map((candidate) => candidate.trim());
+  const asked = lines.find((candidate) => USERNAME_ASKED.test(candidate));
+  const cutOff = lines.find((candidate) => LISTING_CUT_OFF.test(candidate));
+  const host =
+    (remote === null ? null : gitRemoteLocation(remote)?.host) ??
+    (asked === undefined ? null : /for 'https?:\/\/([^/:']+)/i.exec(asked)?.[1]) ??
+    null;
+  const github = host === "github.com";
+  return {
+    said: [
+      `${github ? "GitHub" : "The git host"} answered the start of this read, then refused the rest because Mend sent no credential.`,
+      ...(github
+        ? [
+            "The repository is public. GitHub sometimes refuses reads without a credential for a while.",
+          ]
+        : []),
+    ].join(" "),
+    observed: [asked, cutOff].filter((line) => line !== undefined).join("; "),
+  };
+};
+
+const describeRefusedAfterRefListing = (
+  stderr: string,
+  mode: GitAuthMode,
+  context: GitRemoteFailureContext,
+): string => {
+  const remote = context.remote ?? null;
+  const { said, observed } = refusedAfterRefListingWords(stderr, remote);
+  const sshUrl = remote === null ? null : sshUrlOfHttpsRemote(remote);
+  const target = sshUrl ?? "its ssh URL (git@host:owner/repo.git)";
+  const signer = mode === "mend-key" ? "your Mend key" : "your shared agent (`mend keys share`)";
+  return `${said} Try again in a few minutes, or adopt ${target}, which ${signer} signs. (observed: ${observed})`;
+};
+
+/**
  * Turn a remote git failure's stderr into a readable sentence, or null when
  * nothing matched (callers then surface the stderr verbatim — an unknown
  * failure must never be flattened into a wrong explanation). The matched
@@ -437,6 +515,9 @@ export const describeGitRemoteFailure = (
   const overHttp =
     !SSH_TRANSPORT.test(stderr) &&
     (scheme === "https" || scheme === "http" || (scheme === null && /'https?:\/\//i.test(stderr)));
+  if (overHttp && context.push !== true && refusedAfterRefListing(stderr)) {
+    return describeRefusedAfterRefListing(stderr, mode, context);
+  }
   if (overHttp && HTTPS_CREDENTIAL_FAILURE.test(stderr)) {
     const line = stderr
       .split("\n")

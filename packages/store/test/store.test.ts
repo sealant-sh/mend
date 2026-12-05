@@ -20,6 +20,7 @@ import {
   StoreConfig,
   unsupportedRepositoryReason,
 } from "../src/store.ts";
+import { NO_CREDENTIAL_GIT_ENV, serveGitOverHttp } from "./git-http-fixture.ts";
 
 const sessionId = SessionId.make("01TEST");
 /** Worktree identity as the engine derives it for unnamed worktrees. */
@@ -962,6 +963,118 @@ describe("fork worktree materialization", () => {
           "selected dirty files\n",
         );
         expect(forkGit(child.path, "cat-file", "-t", checkpoint.sha)).toBe("commit");
+      }),
+    );
+  });
+});
+
+/**
+ * Reads of a public repository the host stopped answering part-way (SLNT-1512): the ref listing
+ * answered, the next request refused with a 401. A plain-HTTP server stands in for GitHub; over
+ * plain HTTP every request is HTTP/1.1 already, so what this shows is when Mend reads once more.
+ */
+describe("a read the host stopped answering part-way", () => {
+  const withHttpOrigin = async <A, E>(
+    work: (
+      server: Awaited<ReturnType<typeof serveGitOverHttp>>,
+      source: RepositoryCloneUrlValue,
+      tmp: string,
+    ) => Effect.Effect<A, E, Store>,
+  ): Promise<A> => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-store-http-test-"));
+    const origin = path.join(tmp, "origin");
+    makeOrigin(origin);
+    execFileSync("git", [
+      "clone",
+      "-q",
+      "--bare",
+      origin,
+      path.join(tmp, "root", "acme", "api.git"),
+    ]);
+    const server = await serveGitOverHttp(path.join(tmp, "root"));
+    try {
+      const storeLayer = Store.layer.pipe(
+        Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
+      );
+      return await Effect.runPromise(
+        work(server, RepositoryCloneUrl.make(server.url("acme/api.git")), tmp).pipe(
+          Effect.provide(storeLayer),
+          Effect.orDie,
+        ),
+      );
+    } finally {
+      await server.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  it("adopts and clones a reference on the second try", async () => {
+    await withHttpOrigin((server, source) =>
+      Effect.gen(function* () {
+        const store = yield* Store;
+        server.refuse.posts = 1;
+        const adopted = yield* store.adopt("public", source, NO_CREDENTIAL_GIT_ENV);
+        expect(adopted.defaultBranch).toBe("main");
+        expect(server.requests.slice(0, 3)).toEqual(["GET 200", "POST 401", "GET 200"]);
+
+        server.requests.length = 0;
+        server.refuse.posts = 1;
+        const reference = yield* store.cloneReference(
+          "_references/public",
+          source,
+          null,
+          NO_CREDENTIAL_GIT_ENV,
+        );
+        expect(reference.headSha).toBe(adopted.headSha);
+        expect(server.requests.slice(0, 3)).toEqual(["GET 200", "POST 401", "GET 200"]);
+
+        server.requests.length = 0;
+        server.refuse.posts = 1;
+        const refreshed = yield* store.refreshReference(
+          reference.path,
+          null,
+          NO_CREDENTIAL_GIT_ENV,
+        );
+        expect(refreshed.headSha).toBe(adopted.headSha);
+        expect(server.requests.slice(0, 3)).toEqual(["GET 200", "POST 401", "GET 200"]);
+      }),
+    );
+  });
+
+  it("tries once more only, and fails with the first try's words", async () => {
+    await withHttpOrigin((server, source, tmp) =>
+      Effect.gen(function* () {
+        const store = yield* Store;
+        server.refuse.posts = 3;
+        const adopted = yield* store
+          .adopt("refused", source, NO_CREDENTIAL_GIT_ENV)
+          .pipe(Effect.result);
+        expect(server.requests).toEqual(["GET 200", "POST 401", "GET 200", "POST 401"]);
+        expect(Result.isFailure(adopted)).toBe(true);
+        if (Result.isFailure(adopted)) {
+          expect(adopted.failure.cause.args[0]).toBe("clone");
+          expect(adopted.failure.cause.stderr).toContain("could not read Username");
+          expect(adopted.failure.cause.stderr).toContain("expected flush after ref listing");
+        }
+        expect(fs.existsSync(path.join(tmp, "store/refused/repo.git"))).toBe(false);
+      }),
+    );
+  });
+
+  it("never reads a repository refused at its first request again", async () => {
+    await withHttpOrigin((server, source) =>
+      Effect.gen(function* () {
+        const store = yield* Store;
+        server.refuse.gets = 3;
+        const adopted = yield* store
+          .adopt("private", source, NO_CREDENTIAL_GIT_ENV)
+          .pipe(Effect.result);
+        expect(server.requests).toEqual(["GET 401"]);
+        expect(Result.isFailure(adopted)).toBe(true);
+        if (Result.isFailure(adopted)) {
+          expect(adopted.failure.cause.stderr).toContain("could not read Username");
+          expect(adopted.failure.cause.stderr).not.toContain("expected flush");
+        }
       }),
     );
   });

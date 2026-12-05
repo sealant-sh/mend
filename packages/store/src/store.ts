@@ -13,7 +13,7 @@ import {
 import { Clock, Effect, Exit, Fiber, Layer, Result, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
-import { noSignerGitEnv } from "./git-auth.ts";
+import { noSignerGitEnv, readOnceMoreOverHttp1 } from "./git-auth.ts";
 import type { GitProgress } from "./git-progress.ts";
 import {
   type CappedBytes,
@@ -1715,11 +1715,15 @@ export class Store extends Context.Service<
             cloneKind: "bare",
           });
           onProgress({ _tag: "Cloning", git: null });
-          yield* gitReportingProgress(
-            ["clone", "--bare", "--progress", "--", source, storePath],
-            config.root,
-            env,
-            (progress) => onProgress({ _tag: "Cloning", git: progress }),
+          yield* readOnceMoreOverHttp1(
+            (http) =>
+              gitReportingProgress(
+                [...http, "clone", "--bare", "--progress", "--", source, storePath],
+                config.root,
+                env,
+                (progress) => onProgress({ _tag: "Cloning", git: progress }),
+              ),
+            (error) => error.stderr,
           );
           onProgress({ _tag: "Checking" });
           // A SHA-256 repository is refused before anything is made of it, and the clone it just
@@ -2699,18 +2703,23 @@ export class Store extends Context.Service<
             destinationPath: clonePath,
             cloneKind: "checkout",
           });
-          yield* git(
-            [
-              "clone",
-              "--depth",
-              "1",
-              ...(ref === null ? [] : ["--branch", ref]),
-              "--",
-              source,
-              clonePath,
-            ],
-            referencesRoot,
-            env,
+          yield* readOnceMoreOverHttp1(
+            (http) =>
+              git(
+                [
+                  ...http,
+                  "clone",
+                  "--depth",
+                  "1",
+                  ...(ref === null ? [] : ["--branch", ref]),
+                  "--",
+                  source,
+                  clonePath,
+                ],
+                referencesRoot,
+                env,
+              ),
+            (error) => error.stderr,
           );
           const head = yield* git(["rev-parse", "HEAD"], clonePath);
           return { path: clonePath, headSha: sha(head) };
@@ -2741,7 +2750,10 @@ export class Store extends Context.Service<
           repositoryPath: clonePath,
           env: {},
         });
-        yield* git(["fetch", "--depth", "1", "origin", target], clonePath, env);
+        yield* readOnceMoreOverHttp1(
+          (http) => git([...http, "fetch", "--depth", "1", "origin", target], clonePath, env),
+          (error) => error.stderr,
+        );
         yield* git(["reset", "--hard", "FETCH_HEAD"], clonePath);
         const head = yield* git(["rev-parse", "HEAD"], clonePath);
         return { path: clonePath, headSha: sha(head) };

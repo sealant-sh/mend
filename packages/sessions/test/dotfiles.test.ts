@@ -7,6 +7,7 @@ import * as path from "node:path";
 
 import { type GitAccessMode, InstanceRolesRepo, UserGitAccessRepo } from "@mend/db";
 import { AgentBridge, makeSourcePolicy, MendKeys, NO_SIGNER_MESSAGE } from "@mend/store";
+import { serveGitOverHttp } from "@mend/store/testing";
 import { type Config, ConfigProvider, Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -928,6 +929,31 @@ describe("DotfilesCloner", () => {
       }
     });
   }
+
+  it("clones a public repository on the second try when the host stopped answering part-way, and says so when it stops again", async () => {
+    const origin = originWith({ ".vimrc": "set nocompatible\n" });
+    const server = await serveGitOverHttp(path.dirname(origin));
+    try {
+      const url = server.url(path.basename(origin));
+      const member = clonerLayer({ tenancy: "multi", ownerIsOperator: false });
+      server.refuse.posts = 1;
+      expect(Result.isSuccess(await cloneAs(member, url))).toBe(true);
+      expect(server.requests.slice(0, 3)).toEqual(["GET 200", "POST 401", "GET 200"]);
+
+      server.requests.length = 0;
+      server.refuse.posts = 3;
+      const refused = await cloneAs(member, url);
+      expect(server.requests).toEqual(["GET 200", "POST 401", "GET 200", "POST 401"]);
+      expect(Result.isFailure(refused)).toBe(true);
+      expect(String(refused)).toContain(
+        "The git host answered the start of this read, then refused the rest because Mend sent no credential. Try again in a few minutes",
+      );
+      expect(String(refused)).toContain("expected flush after ref listing)");
+      expect(String(refused)).not.toContain("only a public one clones");
+    } finally {
+      await server.close();
+    }
+  });
 
   it("clones a public repository with none of the host's setup", async () => {
     const origin = originWith({ "dots/.vimrc": "set nocompatible\n" });

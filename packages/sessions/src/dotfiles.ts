@@ -11,6 +11,9 @@ import {
   AgentBridge,
   describeGitRemoteFailure,
   MendKeys,
+  readOnceMoreOverHttp1,
+  refusedAfterRefListing,
+  refusedAfterRefListingWords,
   resolveRemoteEnv,
 } from "@mend/store";
 import { Config, Duration, Effect, Layer, Schema, type Scope } from "effect";
@@ -186,6 +189,10 @@ const describeCloneFailure = (
       .split("\n")
       .map((candidate) => candidate.trim())
       .find((candidate) => HTTPS_AUTH_FAILURE.test(candidate));
+    if (refusedAfterRefListing(stderr)) {
+      const { said, observed } = refusedAfterRefListingWords(stderr, url);
+      return `${said} Try again in a few minutes, or save its SSH URL (git@host:owner/repo.git), which Mend clones as you, with your Mend key or your connected signer. (observed: ${observed})`;
+    }
     if (line !== undefined) {
       return `Mend clones your HTTPS dotfiles repository without a credential, so only a public one clones. For a private repository, save its SSH URL (git@host:owner/repo.git): Mend clones that as you, with your Mend key or your connected signer. (observed: ${line})`;
     }
@@ -370,9 +377,11 @@ const buildRepositoryArchive = (
               destinationPath: checkout,
               cloneKind: "checkout",
             });
-      yield* Effect.raceFirst(
+      // Fails with git's own stderr, read for the second try before it becomes the reason.
+      const clone = (http: ReadonlyArray<string>) =>
         runGit(
           [
+            ...http,
             "clone",
             // No "Cloning into <server tmp dir>" line: stderr becomes the reason a user reads.
             "--quiet",
@@ -387,8 +396,16 @@ const buildRepositoryArchive = (
             checkout,
           ],
           { cwd: os.tmpdir(), env },
-          ({ stderr }) =>
-            `dotfiles clone of ${repository.url} failed: ${describeCloneFailure(identity, repository.url, stderr)}`,
+          ({ stderr }) => stderr,
+        );
+      yield* Effect.raceFirst(
+        readOnceMoreOverHttp1(clone, (failure) => failure.message).pipe(
+          Effect.mapError(
+            ({ message }) =>
+              new DotfilesResolveError({
+                message: `dotfiles clone of ${repository.url} failed: ${describeCloneFailure(identity, repository.url, message)}`,
+              }),
+          ),
         ),
         watchCloneSize,
       );
