@@ -280,7 +280,17 @@
 # calls, and its steering takes the admissions, steers and turns repos in place of the whole one.
 # No writer of a turn's status or provider turn id changed, so no action changes. Full tlx run at
 # 321caa9c4d: every row as expected, counts as check.sh pins.
-sync 321caa9c4d212cc31cabb1c152ebc8f6afd41481
+# 130360c288 (SLNT-1544): protocol-host.ts became services in protocol-host/ without changing what
+# any function does. The dispatch (dispatchNext, dispatchOne, the hand-over) is turn-dispatch.ts;
+# putBack, failClaimed, applyCompletion, settleCompletion and finishSend are turn-settles.ts;
+# attachInternal is attachments.ts over the pipe attachment-streams.ts opens, whose positions are
+# one record both read; the projection with its turn.started bind is event-projection.ts;
+# submitTurn, sendTurnMessage, waitForStart and interruptTurn are ProtocolTurns (turns.ts); the map
+# of hosted processes, liveAttempts and handingOver are one registry (registry.ts) every part
+# yields; rehydrate and detach stay in ProtocolHost. Every call reaches the same statement in the
+# same order. No writer of a turn's status or provider turn id changed, so no action changes. Full
+# tlx run at 130360c288: every row as expected, counts as check.sh pins.
+sync 130360c288880ce42744bf6024b3939228a090a3
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

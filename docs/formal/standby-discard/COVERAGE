@@ -411,7 +411,17 @@
 # reaches the same statement through the service that now holds it. No hot-pool, claim, retire,
 # drain, discard, stop or session-process statement changed, so no action changes. Full tlx run at
 # 321caa9c4d: every row as expected, counts as check.sh pins.
-sync 321caa9c4d212cc31cabb1c152ebc8f6afd41481
+# 130360c288 is the SLNT-1544 branch after its service split. SLNT-1544 carved launchSession's
+# body into services beside it in launches/ without changing what any step does: the claimed
+# standby's read, adoption and mismatch drain and the join (fresh-executor-claim.ts), the cold
+# executor's accept, abandon and provision (cold-executors.ts), and the standby's accept, pool-row
+# remove and replan (claimed-standby.ts), each in the order it ran. The state the phases shared as
+# closure variables (the launch identity, the executor created, the lease claim, the socket, the
+# layout) is one record each phase reads and sets (fresh-launch-state.ts), so every read sees the
+# value the same earlier step wrote. The retained launch split the same way. No hot-pool, claim,
+# retire, drain, discard, stop or session-process statement changed, so no action changes. Full
+# tlx run at 130360c288: every row as expected, counts as check.sh pins.
+sync 130360c288880ce42744bf6024b3939228a090a3
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
