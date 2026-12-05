@@ -1,23 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { type PersonExecOptions, SealantPlatformError } from "@mend/sealant";
-import { ForwardAdapter, type ForwardTarget, SessionEngine } from "@mend/sessions";
+import { ForwardAdapter, type ForwardTarget, LaunchActions, ServiceActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-  type World,
-  type WorldSetupRun,
-} from "./engine/fixture.ts";
+import { sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect, type World, type WorldSetupRun } from "./engine/fixture.ts";
 import { resourcePreviewFixture } from "./engine/resource-preview-fixture.ts";
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
@@ -352,12 +343,13 @@ describe("a long [setup]", () => {
         (world, tmp) => setup(tmp, world),
         (world, tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
+            const launchActions = yield* LaunchActions;
+            const serviceActions = yield* ServiceActions;
             const first = yield* provisionIn(project);
             const second = yield* provisionIn(project);
-            yield* engine.launch(first.session.id, ["codex"]);
-            yield* engine.launch(second.session.id, ["codex"]);
-            const api = yield* engine.runService(
+            yield* launchActions.launch(first.session.id, ["codex"]);
+            yield* launchActions.launch(second.session.id, ["codex"]);
+            const api = yield* serviceActions.runService(
               second.session.id,
               ["node", "api.js"],
               4000,
@@ -365,12 +357,11 @@ describe("a long [setup]", () => {
             );
             write(tmp, first.session.worktree, "mend.toml", WITH_SETUP);
 
-            const starting = yield* engine
-              .runServiceRecipe(first.session.id, "web", ownerStart)
+            const starting = yield* serviceActions.runServiceRecipe(first.session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => steps.length > 0, "setup's first step running");
 
-            yield* engine.stopService(api.service.id, ownerStop);
+            yield* serviceActions.stopService(api.service.id, ownerStop);
             expect(steps, "still on its first two-minute step").toEqual([
               "pnpm install --frozen-lockfile",
             ]);

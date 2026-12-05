@@ -1,64 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { type CaptureRow, CaptureStoreRepo } from "@mend/db";
 import { SessionId, SessionProcessId, WorktreeId } from "@mend/domain";
-import {
-  AgentHookReport,
-  Session,
-  SessionProcess,
-  captureDiscardAuditData,
-  CAPTURE_SEAL_UNRESTORABLE,
-  captureStatusLine,
-} from "@mend/domain/workbench";
-import {
-  type CaptureFlushKind,
-  SealantPlatformError,
-  type WorkspaceStopOptions,
-} from "@mend/sealant";
-import {
-  type CaptureChannel,
-  CaptureGitVerifier,
-  type GitVerification,
-  type RegisterSealOutcome,
-  type CaptureCompletionSeal,
-  SessionEngine,
-} from "@mend/sessions";
+import { AgentHookReport, Session, SessionProcess, captureDiscardAuditData, CAPTURE_SEAL_UNRESTORABLE, captureStatusLine } from "@mend/domain/workbench";
+import { type CaptureFlushKind, SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
+import { type CaptureChannel, CaptureGitVerifier, type GitVerification, type RegisterSealOutcome, type CaptureCompletionSeal, type SessionEngineServices } from "@mend/sessions";
 import { BlobStoreFsLive, captureKeys, sha256Hex } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type {
-  CreateOptions,
-  InteractiveSessionStatus,
-  WorkspaceCaptureDrain,
-  WorkspaceCaptureStatus,
-} from "@sealant/sdk";
+import type { CreateOptions, InteractiveSessionStatus, WorkspaceCaptureDrain, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Option, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  CUSTOM_BASE,
-  flushReport,
-  launchOnce,
-  provisionIn,
-  leaseHeld,
-  lifecycleLayer,
-  memorySeals,
-  shipHarnessCapture,
-  until,
-} from "./engine/capture-fixture.ts";
+import { CUSTOM_BASE, flushReport, launchOnce, provisionIn, leaseHeld, lifecycleLayer, memorySeals, shipHarnessCapture, until } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
-import {
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  type World,
-  withEngine,
-  withEngineEffect,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { recordingProtocolHostLayer, sealantLaunchLayer, servedSocketApis, setup, type World, withEngine, withEngineEffect, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /** Drive the real channel's checkpoint wait without publishing a substitute capture. */
 const registrationTimeouts = Effect.gen(function* () {
@@ -849,7 +805,7 @@ describe("SessionEngine capture failures shown while they happen (e2e run 3, 202
       readonly once: (condition: () => boolean, label: string) => Effect.Effect<void>;
       /** Wakes on every flush the platform was asked for. */
       readonly flushed: (condition: () => boolean, label: string) => Effect.Effect<void>;
-    }) => Effect.Effect<void, unknown, SessionEngine>,
+    }) => Effect.Effect<void, unknown, SessionEngineServices>,
     // A row an older Mend recorded `failed` before this process checked it.
     staleFailedRow = false,
   ) =>

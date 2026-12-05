@@ -1,45 +1,21 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
+import { execFileSync } from "node:child_process";
 import { SessionId } from "@mend/domain";
-import { Project, Session, executorEndOf } from "@mend/domain/workbench";
-import { type HostUserNamespaces, hostUserNamespacesRefusal } from "@mend/domain/workbench";
+import { Project, Session, executorEndOf, type HostUserNamespaces, hostUserNamespacesRefusal } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
-import {
-  type CaptureCompletionSeal,
-  SessionEngine,
-  WorkspaceHostUserNamespaces,
-} from "@mend/sessions";
+import { type CaptureCompletionSeal, WorkspaceHostUserNamespaces, SessionCreateActions } from "@mend/sessions";
 import { captureKeys, SHALLOW_REPOSITORY_REASON } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { SEAL_STAMP } from "./engine-capture-evidence-fixtures.ts";
-import {
-  flushReport,
-  launchOnce,
-  lifecycleLayer,
-  memorySeals,
-  provisionIn,
-  shipHarnessCapture,
-} from "./engine/capture-fixture.ts";
+import { flushReport, launchOnce, lifecycleLayer, memorySeals, provisionIn, shipHarnessCapture } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  captureAnswer,
-  drawnLine,
-  unsavedEvidenceWriteFailure,
-  makeWorld,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { captureAnswer, drawnLine, unsavedEvidenceWriteFailure, makeWorld, sealantLaunchLayer, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /** What these scenarios wait on: every session row the engine writes, with the shared clock's signals. */
 const makeRecoveryClock = makeEngineClock(["sessions"]);
@@ -1251,9 +1227,8 @@ it("refuses to start a session on a SHA-256 project with the reason", async () =
       );
       execFileSync("git", ["clone", "-q", "--bare", work, sha256]);
       world.projects.set(project.id, new Project({ ...project, storePath: sha256 }));
-      const engine = yield* SessionEngine;
-      const refused = yield* engine
-        .provision({
+      const sessionCreateActions = yield* SessionCreateActions;
+      const refused = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -1295,9 +1270,8 @@ it("refuses to start a session on a shallow project with the reason", async () =
       // As an adoption before the refusal stored it: history stops at the newest commit.
       execFileSync("git", ["clone", "-q", "--bare", "--depth", "1", `file://${work}`, shallow]);
       world.projects.set(project.id, new Project({ ...project, storePath: shallow }));
-      const engine = yield* SessionEngine;
-      const refused = yield* engine
-        .provision({
+      const sessionCreateActions = yield* SessionCreateActions;
+      const refused = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,

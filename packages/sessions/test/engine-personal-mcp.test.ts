@@ -4,26 +4,16 @@
 import type { SealedMcpServer } from "@mend/db";
 import { McpServerId, type SessionId } from "@mend/domain";
 import { McpServerName, McpServerUrl, Session, type McpTransport } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { CLAUDE_SIGN_INS_LAUNCH } from "../src/mend-mcp/sign-ins.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
-import {
-  isPickupExec,
-  mcpServersLayerOf,
-  now,
-  recordingProtocolHostLayer,
-  redeemPickupExec,
-  setup,
-  type World,
-  withEngine,
-} from "./engine/fixture.ts";
+import { isPickupExec, mcpServersLayerOf, now, recordingProtocolHostLayer, redeemPickupExec, setup, type World, withEngine } from "./engine/fixture.ts";
 import { secretForms } from "./pickup-channel.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const GITHUB_TOKEN = "ghp_0123456789abcdefSECRETvalue";
 const FIGMA_HEADER = "Bearer figma_0123456789SECRETheader";
@@ -99,8 +89,9 @@ const launch = async (input: {
       Effect.gen(function* () {
         world = at;
         const project = yield* setup(tmp, at);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: input.harness,
           label: null,
@@ -115,9 +106,9 @@ const launch = async (input: {
           at.sessions.set(session.id, new Session({ ...row, sharedControlEverAt: now() }));
         }
         if (input.protocol) {
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
         } else {
-          yield* engine.launch(session.id, [input.harness]);
+          yield* launchActions.launch(session.id, [input.harness]);
         }
       }),
     {

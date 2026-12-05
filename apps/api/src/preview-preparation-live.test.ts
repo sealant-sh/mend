@@ -1,22 +1,11 @@
 import { PgClient } from "@effect/sql-pg";
-import {
-  AgentConversationRepoLive,
-  CheckpointsRepoLive,
-  MendDBLive,
-  migrations,
-  PreviewPreparationsRepo,
-  PreviewPreparationsRepoLive,
-  SessionsRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-} from "@mend/db";
+import { AgentConversationRepoLive, CheckpointsRepoLive, MendDBLive, migrations, PreviewPreparationsRepo, PreviewPreparationsRepoLive, SessionsRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { AgentTurnId } from "@mend/domain";
-import { SessionEngine, WorktreeReads } from "@mend/sessions";
+import { WorktreeReads } from "@mend/sessions";
 import { Duration, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-
 import { previewPreparation } from "./preview-preparation.ts";
 
 const postgres = postgresTestConfig();

@@ -1,42 +1,16 @@
-import {
-  AuditEventsRepo,
-  type NewAuditEvent,
-  LastOwnerError,
-  OrganizationsRepo,
-  MemberRevocationsRepo,
-  ProjectsRepo,
-  SessionControlEventsRepo,
-  type SshKeyRevocation,
-  SshKeyRevocationsRepo,
-  UserEvents,
-  EventBus,
-  makeEventBus,
-} from "@mend/db";
+import * as Context from "effect/Context";
+import { AuditEventsRepo, type NewAuditEvent, LastOwnerError, OrganizationsRepo, MemberRevocationsRepo, ProjectsRepo, SessionControlEventsRepo, type SshKeyRevocation, SshKeyRevocationsRepo, UserEvents, EventBus, makeEventBus } from "@mend/db";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
 import { SealantClients, SealantPlatformError } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
-import * as Context from "effect/Context";
 import { Socket } from "effect/socket";
 import { describe, expect, it } from "vitest";
-
 import { makeProject } from "../test/support/tenancy-harness.ts";
-import {
-  type ConnectionHolder,
-  ConnectionRegistry,
-  ConnectionRegistryLive,
-  guardSocket,
-  makeConnectionRegistry,
-} from "./connections.ts";
+import { type ConnectionHolder, ConnectionRegistry, ConnectionRegistryLive, guardSocket, makeConnectionRegistry } from "./connections.ts";
 import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
-import {
-  SSH_KEY_REVOCATION_LEASE,
-  SshKeyFirstAttemptLimit,
-  SshKeyRevoker,
-  SshKeyRevokerLive,
-} from "./ssh-key-revocation.ts";
+import { SSH_KEY_REVOCATION_LEASE, SshKeyFirstAttemptLimit, SshKeyRevoker, SshKeyRevokerLive } from "./ssh-key-revocation.ts";
 
 const ACME = OrganizationId.make("org-acme");
 const PROJECT = ProjectId.make("project-acme");

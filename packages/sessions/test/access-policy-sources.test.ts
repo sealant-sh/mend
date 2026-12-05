@@ -3,15 +3,9 @@ import { SessionId } from "@mend/domain";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
 import { describe, expect, expectTypeOf } from "vitest";
-
 import { AccessPolicyEnforcementLive } from "../src/access-policy-enforcement.ts";
-import {
-  AccessPolicies,
-  AccessPoliciesFromDatabase,
-  AccessPoliciesStandard,
-  AccessPolicyStore,
-} from "../src/access-policy.ts";
-import type { SessionEngineLive } from "../src/engine.ts";
+import { AccessPolicies, AccessPoliciesFromDatabase, AccessPoliciesStandard, AccessPolicyStore } from "../src/access-policy.ts";
+import type { SessionEngineLayer } from "../src/engine.ts";
 import type { MendMcpLive, MendMcpWithoutScreensLive } from "../src/mend-mcp/server.ts";
 
 type Sources = AccessPolicies | AccessPolicyStore;
@@ -28,7 +22,7 @@ describe("where Mend's enforcement points read a session's Access policy", () =>
 
   it("is required by every layer that enforces it, so leaving it out does not compile", () => {
     expectTypeOf<
-      Extract<Layer.Services<typeof SessionEngineLive>, Sources>
+      Extract<Layer.Services<typeof SessionEngineLayer>, Sources>
     >().toEqualTypeOf<Sources>();
     expectTypeOf<
       Extract<Layer.Services<typeof AccessPolicyEnforcementLive>, Sources>

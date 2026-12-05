@@ -1,17 +1,10 @@
 import type { SessionId } from "@mend/domain";
 import { AgentHookReport, currentAgentProcess } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-
-import {
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-  type World,
-} from "./engine/fixture.ts";
+import { sealantLaunchLayer, servedSocketApis, setup, withEngine, type World } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 // SLNT-1235: one session from its terminal and its conversation. A terminal launch records the
 // session's mode, and a terminal agent's finished turn is read from its own transcript.
@@ -20,7 +13,7 @@ const agentOf = (world: World, sessionId: SessionId) =>
   currentAgentProcess([...world.processes.values()].filter((row) => row.sessionId === sessionId));
 
 const withClaudeTerminal = <A, E>(
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionEngine>,
+  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionCreateActions | LaunchActions>,
   execCalls: Array<ReadonlyArray<string>>,
 ) => {
   const created: Array<CreateOptions> = [];
@@ -28,8 +21,9 @@ const withClaudeTerminal = <A, E>(
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "claude",
           label: null,
@@ -38,7 +32,7 @@ const withClaudeTerminal = <A, E>(
           start: { kind: "base", base: null },
         });
         expect(world.sessions.get(session.id)?.mode ?? null).toBeNull();
-        yield* engine.launch(session.id, ["claude"]);
+        yield* launchActions.launch(session.id, ["claude"]);
         return yield* work(world, session.id);
       }),
     {

@@ -1,48 +1,11 @@
-import {
-  AgentConversationRepo,
-  CheckpointsRepo,
-  type PreviewPreparationClaim,
-  PreviewPreparationsRepo,
-  SessionNotFoundError,
-  SessionsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-} from "@mend/db";
-import { ProjectNotFoundError } from "@mend/db";
-import {
-  AgentTurnId,
-  ChangeId,
-  CheckpointId,
-  PreviewId,
-  ProjectId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
-import {
-  AgentTurn,
-  Change,
-  Checkpoint,
-  type AgentTurnStatus,
-  type PreviewPreparationDecision,
-  type PreviewPreparationHold,
-  type PreviewPrepared,
-  Worktree,
-  Session,
-  type SessionPurpose,
-} from "@mend/domain/workbench";
+import { AgentConversationRepo, CheckpointsRepo, type PreviewPreparationClaim, PreviewPreparationsRepo, SessionNotFoundError, SessionsRepo, WorktreeChangesRepo, WorktreesRepo, ProjectNotFoundError } from "@mend/db";
+import { AgentTurnId, ChangeId, CheckpointId, PreviewId, ProjectId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import { AgentTurn, Change, Checkpoint, type AgentTurnStatus, type PreviewPreparationDecision, type PreviewPreparationHold, type PreviewPrepared, Worktree, Session, type SessionPurpose } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import {
-  type CaptureFlushObservation,
-  SessionEngine,
-  WorktreeNotCapturedError,
-  WorktreeReads,
-} from "@mend/sessions";
+import { type CaptureFlushObservation, WorktreeNotCapturedError, WorktreeReads } from "@mend/sessions";
 import type { ChangedFile } from "@mend/store";
 import { Deferred, Duration, Effect, Layer } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
-
 import { makeSession } from "../test/support/tenancy-harness.ts";
 import { makePreviewPreparation } from "./preview-preparation.ts";
 

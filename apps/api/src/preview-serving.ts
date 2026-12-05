@@ -1,19 +1,6 @@
-import type {
-  PreviewGrantsRepo,
-  PreviewsRepo,
-  UpgradeTicketsRepo,
-  SessionsRepo,
-  SessionProcessesRepo,
-  EventBus,
-} from "@mend/db";
-import type {
-  ForwardAdapter,
-  ResourceRuntime,
-  SessionEngine,
-  WorkspaceCaller,
-} from "@mend/sessions";
+import type { PreviewGrantsRepo, PreviewsRepo, UpgradeTicketsRepo, SessionsRepo, SessionProcessesRepo, EventBus } from "@mend/db";
+import type { ForwardAdapter, ResourceRuntime, SessionEngine, WorkspaceCaller, SessionEngineServices } from "@mend/sessions";
 import { type Config, Layer } from "effect";
-
 import type { ProjectAccess } from "./access.ts";
 import type { Budgets } from "./budgets.ts";
 import type { ConnectionRegistry } from "./connections.ts";
@@ -30,7 +17,7 @@ type GatewayNeeds =
   | PreviewIdentity
   | PreviewConfig
   | PreviewsRepo
-  | SessionEngine
+  | SessionEngineServices
   | WorkspaceCaller
   | ForwardAdapter
   | EventBus

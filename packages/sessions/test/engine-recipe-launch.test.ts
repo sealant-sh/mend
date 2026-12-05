@@ -1,34 +1,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
 import type { PersonSessionOptions } from "@mend/sealant";
-import {
-  ForwardAdapter,
-  type ForwardDialRecord,
-  type ForwardReady,
-  type ForwardTarget,
-  PreviewUrls,
-  ServiceHost,
-  type ServiceStartInput,
-  SessionEngine,
-  serviceProcessEnv,
-} from "@mend/sessions";
+import { ForwardAdapter, type ForwardDialRecord, type ForwardReady, type ForwardTarget, PreviewUrls, ServiceHost, type ServiceStartInput, serviceProcessEnv, LaunchActions, ServiceActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  makeWorld,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { makeWorld, sealantLaunchLayer, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 import { resourcePreviewFixture } from "./engine/resource-preview-fixture.ts";
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
@@ -1184,10 +1165,11 @@ describe("an HTTP ready rule", () => {
           (world, tmp) => setup(tmp, world),
           (_world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const launchActions = yield* LaunchActions;
+              const serviceActions = yield* ServiceActions;
               const other = yield* provisionIn(project);
-              yield* engine.launch(other.session.id, ["codex"]);
-              const running = yield* engine.runService(
+              yield* launchActions.launch(other.session.id, ["codex"]);
+              const running = yield* serviceActions.runService(
                 other.session.id,
                 ["pnpm", "api"],
                 4000,
@@ -1195,19 +1177,17 @@ describe("an HTTP ready rule", () => {
               );
 
               const { session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* launchActions.launch(session.id, ["codex"]);
               writeMendToml(
                 tmp,
                 session.worktree,
                 '[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\nready = { http = "/", timeout = "2m" }\n',
               );
-              const start = yield* engine
-                .runServiceRecipe(session.id, "web", ownerStart)
+              const start = yield* serviceActions.runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.forkChild);
               yield* clock.untilChanged(() => requests.length >= 1, "the first HTTP request");
 
-              const stopped = yield* engine
-                .stopService(running.service.id, ownerStart)
+              const stopped = yield* serviceActions.stopService(running.service.id, ownerStart)
                 .pipe(Effect.timeoutOption("1 second"), TestClock.withLive);
               expect(stopped._tag, "the Stop did not wait on the 2 min ready").toBe("Some");
               expect(start.pollUnsafe()).toBeUndefined();

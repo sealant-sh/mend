@@ -1,33 +1,17 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import { DisplayNumber, SCREEN_LIMITS, type Screen, type Session } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { TestClock, it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Fiber, Redacted } from "effect";
 import { describe, expect } from "vitest";
-
-import {
-  onScreenPath,
-  screenArgv,
-  screenReapArgv,
-  screenRekeyArgv,
-  screenStartOfArgv,
-} from "../src/screen/script.ts";
+import { onScreenPath, screenArgv, screenReapArgv, screenRekeyArgv, screenStartOfArgv } from "../src/screen/script.ts";
 import { makeWorld, type World } from "./engine/fixture.ts";
-import {
-  LAUNCHER,
-  launched,
-  lostReap,
-  lostStart,
-  type Platform,
-  screenRows,
-  withScreens,
-} from "./engine/screen-fixture.ts";
+import { LAUNCHER, launched, lostReap, lostStart, type Platform, screenRows, withScreens } from "./engine/screen-fixture.ts";
 import { eventually } from "./screen-world.ts";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 
 /** The engine's own fibers run on the event loop: give them turns until `done` holds. */
 const until = (done: () => Effect.Effect<boolean>, what: string) =>
@@ -50,10 +34,11 @@ const turns = (count: number) =>
 /** Two sessions of one worktree, the second joining the first's executor, then its follow-up. */
 const launchJoinAndFollowUp = (world: World) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
     const [project] = [...world.projects.values()];
     if (project === undefined) throw new Error("no project");
-    const first = yield* engine.provision({
+    const first = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "claude",
       label: null,
@@ -61,14 +46,14 @@ const launchJoinAndFollowUp = (world: World) =>
       ownerUserId: "user-fixture",
       start: { kind: "base", base: null },
     });
-    yield* engine.launch(first.id, ["claude"]);
-    const second = yield* engine.provisionSessionIn(first.worktreeId, {
+    yield* launchActions.launch(first.id, ["claude"]);
+    const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
       harness: "claude",
       label: null,
       ownerUserId: "user-fixture",
     });
-    yield* engine.launch(second.id, ["claude"]);
-    yield* engine.stop(second.id);
+    yield* launchActions.launch(second.id, ["claude"]);
+    yield* launchActions.stop(second.id);
     const state = sessionStatePathOf(project.storePath, second.id);
     fs.mkdirSync(state, { recursive: true });
     fs.writeFileSync(
@@ -76,7 +61,7 @@ const launchJoinAndFollowUp = (world: World) =>
       JSON.stringify({ harness: "claude", providerSessionId: null, capturedAt: "2026-10-30" }),
     );
     fs.writeFileSync(path.join(state, "harness-state.tar.gz"), "fake-archive");
-    yield* engine.launchFollowUp(second.id, "Carry on.", "follow-up-1", "user-fixture");
+    yield* launchActions.launchFollowUp(second.id, "Carry on.", "follow-up-1", "user-fixture");
   });
 
 const agentOpens = (platform: Platform) =>
@@ -132,13 +117,14 @@ describe("the session's display on every launch (ADR 0020)", () => {
 /** A session joining `worktreeId`'s executor, launched. */
 const joinedIn = (worktreeId: Session["worktreeId"]) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
-    const joined = yield* engine.provisionSessionIn(worktreeId, {
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const joined = yield* sessionCreateActions.provisionSessionIn(worktreeId, {
       harness: "claude",
       label: null,
       ownerUserId: "user-fixture",
     });
-    yield* engine.launch(joined.id, ["claude"]);
+    yield* launchActions.launch(joined.id, ["claude"]);
     return joined;
   });
 
@@ -233,9 +219,9 @@ describe("the session's display for its life (ADR 0020)", () => {
         yield* withScreens(
           (_, platform) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              expect(yield* engine.rekeyScreen(first.session.id)).toBe(false);
-              expect(yield* engine.screenPasswords(first.session.id)).toBeNull();
+              const terminalActions = yield* TerminalActions;
+              expect(yield* terminalActions.rekeyScreen(first.session.id)).toBe(false);
+              expect(yield* terminalActions.screenPasswords(first.session.id)).toBeNull();
               expect(platform.spawned).toEqual([screenRekeyArgv(asked)]);
               expect(platform.closed).toEqual([screenRekeyArgv(asked)]);
             }),
@@ -245,10 +231,10 @@ describe("the session's display for its life (ADR 0020)", () => {
         yield* withScreens(
           (_, platform) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              expect(yield* engine.screenPasswords(first.session.id)).toBeNull();
-              expect(yield* engine.rekeyScreen(first.session.id)).toBe(true);
-              const passwords = yield* engine.screenPasswords(first.session.id);
+              const terminalActions = yield* TerminalActions;
+              expect(yield* terminalActions.screenPasswords(first.session.id)).toBeNull();
+              expect(yield* terminalActions.rekeyScreen(first.session.id)).toBe(true);
+              const passwords = yield* terminalActions.screenPasswords(first.session.id);
               if (passwords === null) throw new Error("no passwords after the rekey");
               expect(Redacted.value(passwords.full)).not.toBe(Redacted.value(first.passwords.full));
               expect(platform.spawned).toEqual([screenRekeyArgv(asked)]);
@@ -259,8 +245,8 @@ describe("the session's display for its life (ADR 0020)", () => {
               }
               expect(screenRows(world)).toHaveLength(1);
               expect(world.processes.get(first.screen.processId ?? "")?.exitedAt).toBeNull();
-              expect(yield* engine.rekeyScreen(first.session.id)).toBe(true);
-              expect(yield* engine.screenPasswords(first.session.id)).toBe(passwords);
+              expect(yield* terminalActions.rekeyScreen(first.session.id)).toBe(true);
+              expect(yield* terminalActions.screenPasswords(first.session.id)).toBe(passwords);
               expect(platform.spawned).toHaveLength(1);
             }),
           { fixture, layoutState, restart: true },
@@ -296,13 +282,13 @@ describe("the session's display for its life (ADR 0020)", () => {
         yield* withScreens(
           () =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const rekey = yield* Effect.forkChild(engine.rekeyScreen(first.session.id));
+              const terminalActions = yield* TerminalActions;
+              const rekey = yield* Effect.forkChild(terminalActions.rekeyScreen(first.session.id));
               yield* Deferred.await(opening);
               yield* TestClock.adjust(Duration.millis(SCREEN_LIMITS.rekeyMs));
               yield* until(() => Effect.sync(() => rekey.pollUnsafe() !== undefined), "given up");
               expect(yield* Fiber.join(rekey)).toBe(false);
-              expect(yield* engine.screenPasswords(first.session.id)).toBeNull();
+              expect(yield* terminalActions.screenPasswords(first.session.id)).toBeNull();
             }),
           {
             fixture,
@@ -347,16 +333,16 @@ describe("the session's display for its life (ADR 0020)", () => {
         yield* withScreens(
           (_, platform) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              expect(yield* engine.rekeyScreen(first.session.id)).toBe(false);
-              const again = yield* engine.startScreen(first.session.id);
+              const terminalActions = yield* TerminalActions;
+              expect(yield* terminalActions.rekeyScreen(first.session.id)).toBe(false);
+              const again = yield* terminalActions.startScreen(first.session.id);
               expect(again.id).toBe(first.screen.id);
               expect(again.processId).not.toBe(old.id);
               expect(world.processes.get(old.id)?.exitedAt).not.toBeNull();
               const fresh =
                 again.processId === null ? undefined : world.processes.get(again.processId);
               expect(screenStartOfArgv(fresh?.argv ?? [])?.start).not.toBe(asked.start);
-              expect(yield* engine.screenPasswords(first.session.id)).not.toBeNull();
+              expect(yield* terminalActions.screenPasswords(first.session.id)).not.toBeNull();
               // The old screen's terminal was opened by the engine before, which this fake never saw.
               expect(platform.closed).toEqual([screenRekeyArgv(asked), []]);
             }),
@@ -393,14 +379,14 @@ describe("the session's display for its life (ADR 0020)", () => {
       yield* withScreens(
         (_, platform) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const rekey = yield* Effect.forkChild(engine.rekeyScreen(first.session.id));
+            const terminalActions = yield* TerminalActions;
+            const rekey = yield* Effect.forkChild(terminalActions.rekeyScreen(first.session.id));
             yield* until(() => Effect.sync(() => platform.spawned.length === 1), "opened");
             expect(platform.closed).toEqual([]);
             yield* TestClock.adjust(Duration.millis(SCREEN_LIMITS.rekeyMs));
             expect(yield* Fiber.join(rekey)).toBe(false);
             expect(platform.closed).toEqual([screenRekeyArgv(asked)]);
-            expect(yield* engine.screenPasswords(first.session.id)).toBeNull();
+            expect(yield* terminalActions.screenPasswords(first.session.id)).toBeNull();
           }),
         { fixture, layoutState, restart: true, rekeyPrinted: [], rekeyKeepsRunning: true },
       );
@@ -496,9 +482,10 @@ describe("the session's display for its life (ADR 0020)", () => {
         yield* withScreens(
           (_, platform) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const launchActions = yield* LaunchActions;
+              const terminalActions = yield* TerminalActions;
               yield* Deferred.await(decided);
-              const resume = yield* Effect.forkChild(engine.resumeSession(joined.id, "shell"));
+              const resume = yield* Effect.forkChild(launchActions.resumeSession(joined.id, "shell"));
               // The resume goes as far as it can while the release waits: past its own reserve
               // when nothing holds it back, or nowhere, waiting on the gate until the release ends.
               yield* Effect.raceFirst(Deferred.await(reserving), turns(20_000));
@@ -510,7 +497,7 @@ describe("the session's display for its life (ADR 0020)", () => {
 
               yield* joinedIn(keeper.worktreeId);
               expect(agentOpens(platform).at(-1)?.options?.env?.DISPLAY).toBe(":12");
-              expect((yield* engine.startScreen(joined.id)).display).toBe(11);
+              expect((yield* terminalActions.startScreen(joined.id)).display).toBe(11);
             }),
           { fixture: { world, tmp: fixture.tmp }, restart: true },
         );
@@ -548,10 +535,12 @@ describe("the session's screen (ADR 0020)", () => {
     () =>
       withScreens((world, platform) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -559,9 +548,9 @@ describe("the session's screen (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
 
-          const screen = yield* engine.startScreen(session.id);
+          const screen = yield* terminalActions.startScreen(session.id);
           expect(screen.display).toBe(10);
           expect(screen.life).toEqual({ _tag: "Starting" });
           const user = platform.opened.at(-1)?.user;
@@ -583,7 +572,7 @@ describe("the session's screen (ADR 0020)", () => {
           });
           expect(screen.processId).toBe(row?.id);
 
-          const passwords = yield* engine.screenPasswords(session.id);
+          const passwords = yield* terminalActions.screenPasswords(session.id);
           if (passwords === null) throw new Error("no passwords held");
           const handedOver = JSON.stringify([platform.spawned.at(-1), platform.opened.at(-1)]);
           for (const password of [passwords.full, passwords.viewOnly]) {
@@ -592,10 +581,10 @@ describe("the session's screen (ADR 0020)", () => {
           expect(platform.listeners).toEqual([]);
           expect(world.sessions.get(session.id)?.status).not.toBe("stopped");
 
-          const again = yield* engine.startScreen(session.id);
+          const again = yield* terminalActions.startScreen(session.id);
           expect(again.id).toBe(screen.id);
           expect(screenRows(world)).toHaveLength(1);
-          expect(yield* engine.screenPasswords(session.id)).toBe(passwords);
+          expect(yield* terminalActions.screenPasswords(session.id)).toBe(passwords);
         }),
       ),
   );
@@ -606,10 +595,12 @@ describe("the session's screen (ADR 0020)", () => {
       withScreens(
         (world) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const terminalActions = yield* TerminalActions;
             const [project] = [...world.projects.values()];
             if (project === undefined) throw new Error("no project");
-            const session = yield* engine.provision({
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -617,8 +608,8 @@ describe("the session's screen (ADR 0020)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["claude"]);
-            const screen = yield* engine.startScreen(session.id);
+            yield* launchActions.launch(session.id, ["claude"]);
+            const screen = yield* terminalActions.startScreen(session.id);
             const life = () =>
               Effect.map(
                 world.screens.byId(screen.id),
@@ -654,10 +645,12 @@ describe("the session's screen (ADR 0020)", () => {
     () =>
       withScreens((world) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const first = yield* engine.provision({
+          const first = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -665,28 +658,28 @@ describe("the session's screen (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(first.id, ["claude"]);
-          const second = yield* engine.provisionSessionIn(first.worktreeId, {
+          yield* launchActions.launch(first.id, ["claude"]);
+          const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
-          yield* engine.launch(second.id, ["claude"]);
-          const one = yield* engine.startScreen(first.id);
-          const two = yield* engine.startScreen(second.id);
+          yield* launchActions.launch(second.id, ["claude"]);
+          const one = yield* terminalActions.startScreen(first.id);
+          const two = yield* terminalActions.startScreen(second.id);
           expect(two.workspaceId).toBe(one.workspaceId);
           expect([one.display, two.display]).toEqual([10, 11]);
 
-          yield* engine.stopScreen(second.id, "idle");
-          yield* engine.stopScreen(second.id, "idle");
+          yield* terminalActions.stopScreen(second.id, "idle");
+          yield* terminalActions.stopScreen(second.id, "idle");
           expect((yield* world.screens.byId(two.id))?.life).toEqual({
             _tag: "Ended",
             reason: "idle",
           });
           expect(world.processes.get(two.processId ?? "")?.exitedAt).not.toBeNull();
-          expect(yield* engine.screenPasswords(second.id)).toBeNull();
+          expect(yield* terminalActions.screenPasswords(second.id)).toBeNull();
 
-          yield* engine.stop(first.id);
+          yield* launchActions.stop(first.id);
           expect((yield* world.screens.byId(one.id))?.life).toEqual({
             _tag: "Ended",
             reason: "session-stopped",
@@ -813,10 +806,12 @@ describe("the session's screen (ADR 0020)", () => {
     withScreens(
       (world, platform) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -824,9 +819,9 @@ describe("the session's screen (ADR 0020)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
 
-          const refused = yield* Effect.flip(engine.startScreen(session.id));
+          const refused = yield* Effect.flip(terminalActions.startScreen(session.id));
           expect(refused).toMatchObject({
             _tag: "ScreenNeedsPersonError",
             sessionId: session.id,
@@ -834,7 +829,7 @@ describe("the session's screen (ADR 0020)", () => {
           });
           expect(screenRows(world)).toEqual([]);
           expect(platform.spawned.filter((argv) => argv[3] === "mend-screen")).toEqual([]);
-          expect(yield* engine.screenPasswords(session.id)).toBeNull();
+          expect(yield* terminalActions.screenPasswords(session.id)).toBeNull();
         }),
       { layout: "shared" },
     ),
@@ -846,11 +841,12 @@ it.effect(
   () =>
     withScreens((world, platform) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
         const [project] = [...world.projects.values()];
         if (project === undefined) throw new Error("no project");
         for (const purpose of [null, "setup"] as const) {
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: "Notes",
@@ -860,7 +856,7 @@ it.effect(
             purpose,
           });
           const before = platform.execs.length;
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
           const notes = platform.execs.slice(before).flatMap((argv) => {
             const at = argv.indexOf("mend-note");
             return at === -1 ? [] : [argv[at + 1] ?? ""];

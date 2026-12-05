@@ -1,29 +1,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { failedQuery } from "@mend/db/testing";
 import { WorktreeId } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Cause, Effect, Exit } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
-import {
-  configuredHarnessHomePath,
-  headFlush,
-  shipCapturedHarnessHome,
-} from "./engine/capture-fixture.ts";
+import { configuredHarnessHomePath, headFlush, shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  agentMemoryLayerOf,
-  sealantLaunchLayer,
-  setup,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { agentMemoryLayerOf, sealantLaunchLayer, setup, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const ANNAS_WORDS = "Anna is interviewing at Northwind on Friday, keep it quiet 5c2e";
 
@@ -76,8 +65,9 @@ describe("a failed query's words on a session line (SLNT-385)", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               testRoot = tmp;
-              const engine = yield* SessionEngine;
-              const anna = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const anna = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -85,7 +75,7 @@ describe("a failed query's words on a session line (SLNT-385)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(anna.id, ["claude"]);
+              yield* launchActions.launch(anna.id, ["claude"]);
               const first = created[0];
               if (first === undefined) return yield* Effect.die("Anna's launch made no executor");
               const annaHome = configuredHarnessHomePath(first, relocation.executorRoot);
@@ -100,18 +90,18 @@ describe("a failed query's words on a session line (SLNT-385)", () => {
                 first,
                 relocation.executorRoot,
               );
-              yield* engine.stop(anna.id);
+              yield* launchActions.stop(anna.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(anna.id)?.settledAt != null,
                 "Anna's session settles",
               );
 
-              const maria = yield* engine.provisionSessionIn(anna.worktreeId, {
+              const maria = yield* sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              const launched = yield* engine.launch(maria.id, ["claude"]).pipe(Effect.exit);
+              const launched = yield* launchActions.launch(maria.id, ["claude"]).pipe(Effect.exit);
               const row = world.sessions.get(maria.id);
               return { launched, status: row?.status, summary: row?.summary ?? "" };
             }),

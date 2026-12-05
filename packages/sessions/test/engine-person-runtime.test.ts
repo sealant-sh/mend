@@ -1,65 +1,23 @@
-import {
-  UserDotfilesRepo,
-  type HarnessLayoutsMemoryState,
-  linuxLoginNameOf,
-  makeHarnessLayoutsMemoryState,
-  piProfileDigest,
-  agentMemoryDigest,
-} from "@mend/db";
+import { UserDotfilesRepo, type HarnessLayoutsMemoryState, linuxLoginNameOf, makeHarnessLayoutsMemoryState, piProfileDigest, agentMemoryDigest } from "@mend/db";
 import { defaultWorkspaceImage, SessionId } from "@mend/domain";
-import {
-  type SessionDotfiles,
-  PiProfile,
-  Session,
-  SessionReferenceMount,
-  SessionExtraMount,
-} from "@mend/domain/workbench";
-import type { HarnessLayout } from "@mend/domain/workbench";
-import {
-  type HomeLogins,
-  PersonLayoutPlatform,
-  type PersonSessionOptions,
-  SealantPlatformError,
-  type WorkspaceRef,
-} from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { type SessionDotfiles, PiProfile, Session, SessionReferenceMount, SessionExtraMount, type HarnessLayout } from "@mend/domain/workbench";
+import { type HomeLogins, PersonLayoutPlatform, type PersonSessionOptions, SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
 import { DotfilesStore } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { PI_PERSON_SEED } from "../src/harness-seeds.ts";
-import {
-  BOOTSTRAP_WAIT_BOUND_MS,
-  DOTFILES_APPLY_BOUND_MS,
-  DOTFILES_LANDED_LATE_WORDS,
-  DOTFILES_NOT_PER_PERSON,
-  DOTFILES_STILL_APPLYING,
-  DOTFILES_STILL_APPLYING_WORDS,
-  FIRST_PROCESS_DONE,
-  dotfilesRefusalWords,
-} from "../src/person-deliveries.ts";
+import { BOOTSTRAP_WAIT_BOUND_MS, DOTFILES_APPLY_BOUND_MS, DOTFILES_LANDED_LATE_WORDS, DOTFILES_NOT_PER_PERSON, DOTFILES_STILL_APPLYING, DOTFILES_STILL_APPLYING_WORDS, FIRST_PROCESS_DONE, dotfilesRefusalWords } from "../src/person-deliveries.ts";
 import { ResourceStatusReads } from "../src/resources/status-reads.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
 import { SNAPSHOT, dotfilesStoreLayer } from "./engine/capture-fixture.ts";
 import { signalWrites, signalled } from "./engine/clock-fixture.ts";
-import {
-  agentMemoryLayerOf,
-  launchSkill,
-  piProfilesLayerOf,
-  sealantLaunchLayer,
-  secretFilesLayerOf,
-  servedSocketApis,
-  setup,
-  skillsForLaunchLayer,
-  type World,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { agentMemoryLayerOf, launchSkill, piProfilesLayerOf, sealantLaunchLayer, secretFilesLayerOf, servedSocketApis, setup, skillsForLaunchLayer, type World, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 import { LAYOUT_READY, MARIA, answerLayout, personPlatform } from "./engine/person-fixture.ts";
 import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /** One person's own memory, as the store holds it (Delivery 15's tests). */
 const memoryOf = (userId: string) => {
@@ -223,7 +181,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
       | Effect.Effect<{ exitCode: number; stdout: string; stderr: string }, SealantPlatformError>
       | undefined;
     readonly inspect?: (
-      engine: SessionEngine["Service"],
+      engine: SessionCreateActions | LaunchActions["Service"],
       world: World,
       ids: { readonly holder: SessionId; readonly joined: SessionId | null },
       run: DeliveryRun,
@@ -236,13 +194,13 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
     readonly loginReleaseGrace?: Duration.Duration;
     /** The join itself, when the test drives it (a waited install.sh). */
     readonly joinWith?: (
-      engine: SessionEngine["Service"],
+      engine: SessionCreateActions | LaunchActions["Service"],
       world: World,
       joined: SessionId,
       run: DeliveryRun,
     ) => Effect.Effect<void, unknown>;
     readonly launchWith?: (
-      engine: SessionEngine["Service"],
+      engine: SessionCreateActions | LaunchActions["Service"],
       world: World,
       holder: SessionId,
       run: DeliveryRun,
@@ -273,8 +231,9 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const holder = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: holderHarness,
               label: null,
@@ -284,7 +243,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             });
             options.before?.(holder.worktreeId);
             if (options.launchWith === undefined) {
-              yield* engine.launch(holder.id, [holderHarness]);
+              yield* launchActions.launch(holder.id, [holderHarness]);
             } else {
               yield* options.launchWith(engine, world, holder.id, view());
             }
@@ -292,14 +251,14 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
             let joined: SessionId | null = null;
             if (options.join !== null) {
               const joinHarness = options.join ?? "claude";
-              const session = yield* engine.provisionSessionIn(holder.worktreeId, {
+              const session = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: joinHarness,
                 label: null,
                 ownerUserId: MARIA,
               });
               joined = session.id;
               if (options.joinWith === undefined) {
-                yield* engine.launch(session.id, [joinHarness]);
+                yield* launchActions.launch(session.id, [joinHarness]);
               } else {
                 yield* options.joinWith(engine, world, session.id, view());
               }

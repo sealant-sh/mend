@@ -2,43 +2,20 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-
 import { UserDotfilesRepo } from "@mend/db";
 import { type SessionRuntime, SessionRuntimeOffer } from "@mend/domain";
-import {
-  hostUserNamespacesRefusal,
-  Project,
-  type SessionDotfiles,
-  Worktree,
-} from "@mend/domain/workbench";
-import {
-  SealantClient,
-  SealantClients,
-  SealantClientsLive,
-  SealantSdkLayer,
-  SealantEnv,
-  SealantIdentityStore,
-  SealantPlatformError,
-  toPlatformError,
-} from "@mend/sealant";
-import { DotfilesCloner, SessionEngine, WorkspaceHostUserNamespaces } from "@mend/sessions";
+import { hostUserNamespacesRefusal, Project, type SessionDotfiles, Worktree } from "@mend/domain/workbench";
+import { SealantClient, SealantClients, SealantClientsLive, SealantSdkLayer, SealantEnv, SealantIdentityStore, SealantPlatformError, toPlatformError } from "@mend/sealant";
+import { DotfilesCloner, WorkspaceHostUserNamespaces, LaunchActions } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
 import { type CreateOptions, SealantError } from "@sealant/sdk";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { installScript } from "../src/dependency-cache.ts";
 import { DOTFILES_NOT_ON_BOAT_SHARED } from "../src/person-deliveries.ts";
 import { ResourceRuntime, ResourceRuntimeNone } from "../src/resources/runtime.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  failureText,
-  launchOnce,
-  lifecycleLayer,
-  provisionIn,
-  SNAPSHOT,
-  ubuntu,
-} from "./engine/capture-fixture.ts";
+import { failureText, launchOnce, lifecycleLayer, provisionIn, SNAPSHOT, ubuntu } from "./engine/capture-fixture.ts";
 import { makeWorld, withEngine } from "./engine/fixture.ts";
 
 describe("the server's session runtime choice", () => {
@@ -145,8 +122,8 @@ describe("the server's session runtime choice", () => {
         await withEngine(
           () =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              yield* engine.resumeSession(persistedSession.id, "shell");
+              const launchActions = yield* LaunchActions;
+              yield* launchActions.resumeSession(persistedSession.id, "shell");
               expect(created).toHaveLength(2);
               expect(created.map((request) => request.runtime)).toEqual(
                 legacy ? [undefined, undefined] : ["boat", "boat"],

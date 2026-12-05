@@ -1,59 +1,22 @@
 import { invitationsGroup, organizationGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import {
-  ResourceArchivesRepo,
-  AuditEventsRepo,
-  InstanceRolesRepo,
-  InvitationUnknownError,
-  LastOwnerError,
-  OrganizationNameTakenError,
-  OrganizationSettingsRepo,
-  OrganizationsRepo,
-  ProjectMountsRepo,
-  ProjectNotFoundError,
-  ProjectServiceRecipesRepo,
-  ProjectsRepo,
-  SettingsRepo,
-  UserFacts,
-  UsersRepo,
-  type NewAuditEvent,
-  type OrganizationMembership,
-} from "@mend/db";
-import {
-  defaultSettings,
-  InvitationId,
-  MendSettings,
-  OrganizationId,
-  OrganizationSettings,
-  ProjectId,
-  type SessionRuntime,
-  SessionRuntimeOffer,
-  newOrganizationSettings,
-  defaultWorkspaceImage,
-} from "@mend/domain";
+import { ResourceArchivesRepo, AuditEventsRepo, InstanceRolesRepo, InvitationUnknownError, LastOwnerError, OrganizationNameTakenError, OrganizationSettingsRepo, OrganizationsRepo, ProjectMountsRepo, ProjectNotFoundError, ProjectServiceRecipesRepo, ProjectsRepo, SettingsRepo, UserFacts, UsersRepo, type NewAuditEvent, type OrganizationMembership } from "@mend/db";
+import { defaultSettings, InvitationId, MendSettings, OrganizationId, OrganizationSettings, ProjectId, type SessionRuntime, SessionRuntimeOffer, newOrganizationSettings, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { Invitation, Organization, OrganizationMember, Project } from "@mend/domain/workbench";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterAll, beforeEach, describe, expect } from "vitest";
-
 import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { MemberRemoval, type RemoveMemberInput } from "../member-removal.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
-import {
-  InvitationsGroupLive,
-  OrganizationGroupLive,
-  auditPage,
-  invitationDays,
-  invitationEmail,
-} from "./organization.ts";
+import { InvitationsGroupLive, OrganizationGroupLive, auditPage, invitationDays, invitationEmail } from "./organization.ts";
 
 const NOW = new Date("2026-09-17T10:00:00.000Z");
 const acme = new Organization({

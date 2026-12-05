@@ -1,21 +1,12 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
-import { SessionEngine, startFromBase } from "@mend/sessions";
+import { startFromBase, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { worktreePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { expect, it } from "vitest";
-
 import { ProtocolHost } from "../src/protocol-host.ts";
-import {
-  makeWorld,
-  protocolHostStubLayer,
-  recordedTurnsLayer,
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-} from "./engine/fixture.ts";
+import { makeWorld, protocolHostStubLayer, recordedTurnsLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
 import { makeHistoryMemory } from "./session-history-memory.ts";
 
 // Ordinary trigger: Undo on a session's first message, including when it joins an older worktree.
@@ -34,8 +25,9 @@ it("seals this session's pre-prompt files before dispatch, rather than reusing w
       (world, directory) =>
         Effect.gen(function* () {
           const project = yield* setup(directory, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: "Origin",
@@ -45,7 +37,7 @@ it("seals this session's pre-prompt files before dispatch, rather than reusing w
           });
           const repository = worktreePathOf(project.storePath, session.worktree);
           fs.writeFileSync(path.join(repository, "before-prompt.txt"), "session-local baseline\n");
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
           const live = world.sessions.get(session.id);
           expect(world.executorLaunches.get(session.id)).toMatchObject({
             workspaceId: live?.sealantWorkspaceId,

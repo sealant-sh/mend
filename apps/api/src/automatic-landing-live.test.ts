@@ -1,52 +1,13 @@
-import {
-  type BusSignal,
-  MendPointer,
-  AgentConversationRepo,
-  AuditEventsRepo,
-  ChangeLandingsRepo,
-  ProjectsRepo,
-  SessionNotFoundError,
-  SessionsRepo,
-  SettingsRepo,
-  SlackInstallsRepo,
-  SlackThreadsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-  type NewAuditEvent,
-} from "@mend/db";
-import {
-  AgentTurnId,
-  ChangeId,
-  ChangeLandingId,
-  CheckpointId,
-  defaultSettings,
-  OrganizationId,
-  ProjectId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
+import { type BusSignal, MendPointer, AgentConversationRepo, AuditEventsRepo, ChangeLandingsRepo, ProjectsRepo, SessionNotFoundError, SessionsRepo, SettingsRepo, SlackInstallsRepo, SlackThreadsRepo, WorktreeChangesRepo, WorktreesRepo, type NewAuditEvent } from "@mend/db";
+import { AgentTurnId, ChangeId, ChangeLandingId, CheckpointId, defaultSettings, OrganizationId, ProjectId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
 import { AgentTurn, Change, ChangeLanding, Project, Worktree } from "@mend/domain/workbench";
 import { RequestIntentReader } from "@mend/inference";
 import { Landing, type LandInput } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { SessionEngine, WorkspaceGitHooks, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
+import { WorkspaceGitHooks, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
 import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
-import {
-  Cause,
-  Deferred,
-  Effect,
-  Exit,
-  Layer,
-  Logger,
-  Option,
-  Queue,
-  Schema,
-  Stream,
-} from "effect";
+import { Cause, Deferred, Effect, Exit, Layer, Logger, Option, Queue, Schema, Stream } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { automaticLanding } from "./automatic-landing.ts";

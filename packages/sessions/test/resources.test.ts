@@ -1,76 +1,19 @@
 import { PgClient } from "@effect/sql-pg";
-import {
-  MendDBLive,
-  ResourceArchivesRepo,
-  ResourceArchivesRepoLive,
-  ServicesRepoLive,
-  SessionProcessesRepo,
-  SessionProcessesRepoLive,
-  migrations,
-  OrganizationsRepoLive,
-  ProjectEnvironmentRepoLive,
-  ProjectSecretsRepoLive,
-  ProjectsRepo,
-  ProjectsRepoLive,
-  ResourcesRepo,
-  ResourcesRepoLive,
-  ResourceLoadsRepo,
-  SessionsRepo,
-  SessionsRepoLive,
-  type StoredResourceInstance,
-  type StoredResourceLoad,
-  UsersRepoLive,
-  WorktreesRepoLive,
-} from "@mend/db";
+import { MendDBLive, ResourceArchivesRepo, ResourceArchivesRepoLive, ServicesRepoLive, SessionProcessesRepo, SessionProcessesRepoLive, migrations, OrganizationsRepoLive, ProjectEnvironmentRepoLive, ProjectSecretsRepoLive, ProjectsRepo, ProjectsRepoLive, ResourcesRepo, ResourcesRepoLive, ResourceLoadsRepo, SessionsRepo, SessionsRepoLive, type StoredResourceInstance, type StoredResourceLoad, UsersRepoLive, WorktreesRepoLive } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
-import {
-  AgentTurnId,
-  OrganizationId,
-  ProjectId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionMessageId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
-import {
-  AgentTurn,
-  ImageDigest,
-  ownDatabaseName,
-  presetDefinition,
-  PresetVersion,
-  ResourceName,
-  SessionStatus,
-  type Viewer,
-  type ServiceDependency,
-} from "@mend/domain/workbench";
-import {
-  type ResourceScope,
-  ResourceScopes,
-  SealantClient,
-  SealantPlatformError,
-  type ScopeInstance,
-  type ScopeInstanceSpec,
-} from "@mend/sealant";
+import { AgentTurnId, OrganizationId, ProjectId, SealantWorkspaceId, SessionId, SessionMessageId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import { AgentTurn, ImageDigest, ownDatabaseName, presetDefinition, PresetVersion, ResourceName, SessionStatus, type Viewer, type ServiceDependency } from "@mend/domain/workbench";
+import { type ResourceScope, ResourceScopes, SealantClient, SealantPlatformError, type ScopeInstance, type ScopeInstanceSpec } from "@mend/sealant";
 import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-
 import { SessionTurnRefusedError } from "../src/engine/errors.ts";
-import { SessionEngine } from "../src/engine/service.ts";
-import {
-  type AppendResourceTableResult,
-  ResourceTableWrites,
-} from "../src/resources/append-table.ts";
+import { type AppendResourceTableResult, ResourceTableWrites } from "../src/resources/append-table.ts";
 import { ResourceImageResolver } from "../src/resources/image-resolver.ts";
 import { ResourceRemoval, ResourceRemovalLive } from "../src/resources/removal.ts";
 import { Resources, ResourcesChannelLive, ResourcesLive } from "../src/resources/resources.ts";
 import { ResourceRuntime, ResourceRuntimeLive } from "../src/resources/runtime.ts";
-import {
-  WorktreeServiceRestartsLive,
-  WorktreeServiceRestarts,
-} from "../src/resources/service-restarts.ts";
+import { WorktreeServiceRestartsLive, WorktreeServiceRestarts } from "../src/resources/service-restarts.ts";
 import { ResourceStatusReads, ResourceStatusReadsLive } from "../src/resources/status-reads.ts";
 import { ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
 import { SessionChannelRegistry, SessionChannelRegistryLive } from "../src/session-channel.ts";

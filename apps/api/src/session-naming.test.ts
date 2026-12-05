@@ -1,25 +1,10 @@
 import { AgentConversationRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
-import {
-  defaultSettings,
-  MendSettings,
-  OrganizationId,
-  ProjectId,
-  SessionId,
-  WorktreeId,
-} from "@mend/domain";
+import { defaultSettings, MendSettings, OrganizationId, ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import { Project, Session, withLandingGuard } from "@mend/domain/workbench";
-import {
-  InferenceProvider,
-  NameSessionJob,
-  SessionNamer,
-  SessionNamerLive,
-  type SessionNamingInput,
-} from "@mend/inference";
+import { InferenceProvider, NameSessionJob, SessionNamer, SessionNamerLive, type SessionNamingInput } from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
-import { SessionEngine } from "@mend/sessions";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { nameOnMessage, nameSession } from "./session-naming.ts";
 

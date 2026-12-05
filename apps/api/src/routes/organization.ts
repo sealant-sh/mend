@@ -1,57 +1,17 @@
-import {
-  AccessKeyRefused,
-  accessKeyIdOf,
-  AccountOrganization,
-  AuditEntry,
-  CurrentUser,
-  InvitationAccepted,
-  OneTimeLink,
-  InvitationCreated,
-  InvitationPreview,
-  InvitationSpent,
-  MendApi,
-  NotFound,
-  MemberRemoved,
-  OrganizationNameEmpty,
-  OrganizationNameNotAllowed,
-  OrganizationNameTaken,
-  OrganizationRejected,
-  OrganizationView,
-} from "@mend/api-contracts";
+import { AccessKeyRefused, accessKeyIdOf, AccountOrganization, AuditEntry, CurrentUser, InvitationAccepted, OneTimeLink, InvitationCreated, InvitationPreview, InvitationSpent, MendApi, NotFound, MemberRemoved, OrganizationNameEmpty, OrganizationNameNotAllowed, OrganizationNameTaken, OrganizationRejected, OrganizationView } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import {
-  ResourceArchivesRepo,
-  AuditEventsRepo,
-  UsersRepo,
-  InstanceRolesRepo,
-  OrganizationsRepo,
-  ProjectsRepo,
-  type OrganizationMembership,
-} from "@mend/db";
-import {
-  AUDIT_PAGE_MAX,
-  INVITATION_DEFAULT_DAYS,
-  INVITATION_MAX_DAYS,
-  organizationNameIssue,
-} from "@mend/domain/workbench";
+import { ResourceArchivesRepo, AuditEventsRepo, UsersRepo, InstanceRolesRepo, OrganizationsRepo, ProjectsRepo, type OrganizationMembership } from "@mend/db";
+import { AUDIT_PAGE_MAX, INVITATION_DEFAULT_DAYS, INVITATION_MAX_DAYS, organizationNameIssue } from "@mend/domain/workbench";
 import { handedLinkPath } from "@mend/network";
-import { SessionEngine } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Clock, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
-
 import { signInOf } from "../access.ts";
 import { MemberRemoval } from "../member-removal.ts";
 import { createOrganization } from "../organization-creation.ts";
 import { peopleCreateOrganizations, TenancyConfig } from "../tenancy.ts";
-import {
-  organizationRuntime,
-  organizationRuntimeSwitch,
-  organizationSettingsView,
-  saveOrganizationSessionRuntime,
-  saveOrganizationSettings,
-  saveOrganizationWorkspaceEnvironment,
-} from "./organization-settings.ts";
+import { organizationRuntime, organizationRuntimeSwitch, organizationSettingsView, saveOrganizationSessionRuntime, saveOrganizationSettings, saveOrganizationWorkspaceEnvironment } from "./organization-settings.ts";
+import { HotPoolReconciles } from "@mend/sessions";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -411,7 +371,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
           subjectId: params.id,
           data: { fromUserId: creator },
         });
-        yield* (yield* SessionEngine).reconcileHotSessions(params.id);
+        yield* (yield* HotPoolReconciles).requestHotReconcile(params.id);
         return taken;
       }),
     )

@@ -1,58 +1,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { AgentMemoryRepo, type AgentMemoryHomes } from "@mend/db";
-import {
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionProcessId,
-  SecretFileId,
-  WorktreeId,
-} from "@mend/domain";
+import { SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, SecretFileId, WorktreeId } from "@mend/domain";
 import { Project, Session, SessionProcess, SecretFile } from "@mend/domain/workbench";
-import {
-  CaptureGitVerifier,
-  type GitVerification,
-  planBlockedWords,
-  planWaitingWords,
-  HARNESS_HOME_MOUNT_PATH,
-  SessionEngine,
-  secretFilesRecordExec,
-} from "@mend/sessions";
+import { CaptureGitVerifier, type GitVerification, planBlockedWords, planWaitingWords, HARNESS_HOME_MOUNT_PATH, secretFilesRecordExec, SessionCreateActions, LaunchActions, TerminalActions, ChangeActions, CaptureReaper, HotPoolReconciles } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
-import {
-  configuredHarnessHomePath,
-  headFlush,
-  headReport,
-  memoryHotPool,
-  shipCapturedHarnessHome,
-  shipHarnessCapture,
-} from "./engine/capture-fixture.ts";
+import { configuredHarnessHomePath, headFlush, headReport, memoryHotPool, shipCapturedHarnessHome, shipHarnessCapture } from "./engine/capture-fixture.ts";
 import { makeEngineClock, signalled, signallingPool } from "./engine/clock-fixture.ts";
-import {
-  agentMemoryLayerOf,
-  captureAnswer,
-  drawnLine,
-  FIXTURE_ORIGIN,
-  isPickupExec,
-  now,
-  recordingProtocolHostLayer,
-  redeemPickupExec,
-  sealantLaunchLayer,
-  secretFilesLayerOf,
-  servedSocketApis,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { agentMemoryLayerOf, captureAnswer, drawnLine, FIXTURE_ORIGIN, isPickupExec, now, recordingProtocolHostLayer, redeemPickupExec, sealantLaunchLayer, secretFilesLayerOf, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /**
  * What an executor ships in these worlds: a capture whose workspace class carries the codex
@@ -150,8 +111,9 @@ describe("SessionEngine capture mode", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const first = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const first = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -159,15 +121,15 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(first.id, ["codex"]);
+              yield* launchActions.launch(first.id, ["codex"]);
               expect(created).toHaveLength(1);
 
-              const second = yield* engine.provisionSessionIn(first.worktreeId, {
+              const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
               });
-              yield* engine.launch(second.id, ["claude"]);
+              yield* launchActions.launch(second.id, ["claude"]);
               // One executor per worktree: the join is one more process in the holder's workspace.
               expect(created).toHaveLength(1);
               expect(spawned.at(-1)?.slice(0, 5)).toEqual([
@@ -187,7 +149,7 @@ describe("SessionEngine capture mode", () => {
               // checkpoint queues behind it on the worktree's writer, and each waits
               // `CHECKPOINT_WAIT` for the executor's capture, which never lands.
               const third = yield* clock.checkpointWait(
-                engine.provisionSessionIn(first.worktreeId, {
+                sessionCreateActions.provisionSessionIn(first.worktreeId, {
                   harness: "codex",
                   label: null,
                   ownerUserId: "user-fixture",
@@ -195,7 +157,7 @@ describe("SessionEngine capture mode", () => {
                 2,
               );
               const refused = yield* clock.leaseWaitOut(
-                engine.launch(third.id, ["codex"]).pipe(Effect.flip),
+                launchActions.launch(third.id, ["codex"]).pipe(Effect.flip),
                 () =>
                   (world.sessions.get(third.id)?.summary ?? "").includes(
                     "the platform did not find its workspace (404)",
@@ -237,8 +199,10 @@ describe("SessionEngine capture mode", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const first = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const terminalActions = yield* TerminalActions;
+              const first = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -246,17 +210,17 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(first.id, ["codex"]);
+              yield* launchActions.launch(first.id, ["codex"]);
               // The holder's shell keeps its executor retained between the joined session's runs.
-              yield* engine.openShell(first.id);
+              yield* terminalActions.openShell(first.id);
 
-              const second = yield* engine.provisionSessionIn(first.worktreeId, {
+              const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
                 harness: "codex",
                 label: null,
                 ownerUserId: "user-maria",
               });
               const converse = () =>
-                engine.launchProtocol(
+                launchActions.launchProtocol(
                   second.id,
                   { mode: "protocol", permissionMode: "bypass" },
                   "user-maria",
@@ -265,7 +229,7 @@ describe("SessionEngine capture mode", () => {
               expect(world.sessions.get(second.id)?.sealantWorkspaceId).toBe("workspace-1");
 
               // Its next conversation reuses the executor its row now names: still the holder's.
-              yield* engine.stop(second.id);
+              yield* launchActions.stop(second.id);
               yield* converse();
               expect(created).toHaveLength(1);
               expect(attached).toHaveLength(2);
@@ -281,7 +245,7 @@ describe("SessionEngine capture mode", () => {
               memory.leases.set(first.worktreeId, { ...lease, executorId: null });
               // A lease naming no executor has nobody to flush: the stop's checkpoint waits
               // `CHECKPOINT_WAIT` for a capture to register, and none does.
-              yield* clock.checkpointWait(engine.stop(second.id));
+              yield* clock.checkpointWait(launchActions.stop(second.id));
               yield* converse();
               expect(attached.at(-1)?.process.sealantWorkspaceId).toBe("workspace-1");
               expect(launchLogins.at(-1)).toBeNull();
@@ -331,8 +295,10 @@ describe("SessionEngine capture mode", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const first = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const terminalActions = yield* TerminalActions;
+              const first = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -341,19 +307,19 @@ describe("SessionEngine capture mode", () => {
                 start: { kind: "base", base: null },
               });
               holder = first.id;
-              yield* engine.launch(first.id, ["codex"]);
+              yield* launchActions.launch(first.id, ["codex"]);
               // The holder's own launch writes the holder's file into the holder's home.
               expect(writes).toEqual(["holder"]);
               // The holder's shell keeps its executor retained between the joined session's runs.
-              yield* engine.openShell(first.id);
+              yield* terminalActions.openShell(first.id);
 
-              const second = yield* engine.provisionSessionIn(first.worktreeId, {
+              const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
                 harness: "codex",
                 label: null,
                 ownerUserId: "user-maria",
               });
               const converse = () =>
-                engine.launchProtocol(
+                launchActions.launchProtocol(
                   second.id,
                   { mode: "protocol", permissionMode: "bypass" },
                   "user-maria",
@@ -361,7 +327,7 @@ describe("SessionEngine capture mode", () => {
               // The join, then a later run in the executor its row now names: the holder's.
               yield* converse();
               expect(world.sessions.get(second.id)?.sealantWorkspaceId).toBe("workspace-1");
-              yield* engine.stop(second.id);
+              yield* launchActions.stop(second.id);
               const writtenBefore = recordWrites.length;
               yield* converse();
               expect(created).toHaveLength(1);
@@ -374,8 +340,8 @@ describe("SessionEngine capture mode", () => {
               );
 
               // The holder's own later run in that executor still receives the holder's files.
-              yield* engine.stop(first.id);
-              yield* engine.launchProtocol(
+              yield* launchActions.stop(first.id);
+              yield* launchActions.launchProtocol(
                 first.id,
                 { mode: "protocol", permissionMode: "bypass" },
                 "user-fixture",
@@ -389,7 +355,7 @@ describe("SessionEngine capture mode", () => {
               memory.leases.set(first.worktreeId, { ...lease, executorId: null });
               // A lease naming no executor has nobody to flush: the stop's checkpoint waits
               // `CHECKPOINT_WAIT` for a capture to register, and none does.
-              yield* clock.checkpointWait(engine.stop(second.id));
+              yield* clock.checkpointWait(launchActions.stop(second.id));
               yield* converse();
               expect(writes).toEqual(["holder", "holder"]);
               expect(world.sessions.get(second.id)?.summary ?? "").toContain(
@@ -475,8 +441,9 @@ describe("SessionEngine capture mode", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const holder = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -484,13 +451,13 @@ describe("SessionEngine capture mode", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(holder.id, ["codex"]);
-            const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+            yield* launchActions.launch(holder.id, ["codex"]);
+            const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
               harness,
               label: null,
               ownerUserId: "user-fixture",
             });
-            yield* engine.launch(joined.id, [harness]);
+            yield* launchActions.launch(joined.id, [harness]);
             const agentOf = () =>
               [...world.processes.values()].findLast(
                 (process) =>
@@ -500,7 +467,7 @@ describe("SessionEngine capture mode", () => {
               );
             const agent = agentOf();
             if (agent === undefined) throw new Error("the join recorded no agent");
-            yield* engine.stop(joined.id);
+            yield* launchActions.stop(joined.id);
             const stateDir = processStatePathOf(project.storePath, joined.id, agent.id);
             fs.mkdirSync(stateDir, { recursive: true });
             fs.writeFileSync(
@@ -509,7 +476,7 @@ describe("SessionEngine capture mode", () => {
             );
 
             // The holder's agent keeps its executor; nothing of the joined session's retains it.
-            yield* engine.resumeSession(joined.id, null);
+            yield* launchActions.resumeSession(joined.id, null);
             const resumed = agentOf();
             expect(created).toHaveLength(1);
             expect(resumed?.sealantWorkspaceId).toBe("workspace-1");
@@ -559,8 +526,9 @@ describe("SessionEngine capture mode", () => {
           (world, tmp) => setup(tmp, world),
           (_world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const holder = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const holder = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -568,13 +536,13 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(holder.id, ["claude"]);
-              const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+              yield* launchActions.launch(holder.id, ["claude"]);
+              const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              yield* engine.launch(joined.id, ["claude"]);
+              yield* launchActions.launch(joined.id, ["claude"]);
               // One executor: Maria's agent runs in the holder's home.
               expect(created).toHaveLength(1);
               // Only the launch that made the executor delivers, and it records whose memory it is.
@@ -604,7 +572,7 @@ describe("SessionEngine capture mode", () => {
               );
 
               // Maria's agent ends: none of it is stored as hers, whatever the home's record says.
-              yield* engine.stop(joined.id);
+              yield* launchActions.stop(joined.id);
               yield* clock.untilChanged(
                 () =>
                   readBacks.length > 0 ||
@@ -616,7 +584,7 @@ describe("SessionEngine capture mode", () => {
               // The holder's agent ends: the home's memory reaches its owner. A record naming
               // someone else only withholds it: it stays in the worktree's capture.
               const refusals = logs.filter((line) => line.includes("agent memory not read back"));
-              yield* engine.stop(holder.id);
+              yield* launchActions.stop(holder.id);
               yield* clock.untilChanged(
                 () =>
                   readBacks.length > 0 ||
@@ -681,8 +649,9 @@ describe("SessionEngine capture mode", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const earlier = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const earlier = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -690,7 +659,7 @@ describe("SessionEngine capture mode", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const other = yield* engine.provisionSessionIn(earlier.worktreeId, {
+            const other = yield* sessionCreateActions.provisionSessionIn(earlier.worktreeId, {
               harness: "codex",
               label: null,
               ownerUserId: "user-maria",
@@ -729,12 +698,12 @@ describe("SessionEngine capture mode", () => {
                 }),
               );
             }
-            const session = yield* engine.provisionSessionIn(earlier.worktreeId, {
+            const session = yield* sessionCreateActions.provisionSessionIn(earlier.worktreeId, {
               harness: "codex",
               label: null,
               ownerUserId: "user-fixture",
             });
-            yield* engine.launch(session.id, ["codex"]);
+            yield* launchActions.launch(session.id, ["codex"]);
             // The launcher's own conversations stay in Codex's memory; Maria's do not.
             expect(withholds).toHaveLength(1);
             expect(JSON.parse(withholds[0]?.at(-1) ?? "[]")).toEqual([mine]);
@@ -788,8 +757,9 @@ describe("SessionEngine capture mode", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const holder = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const holder = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -802,14 +772,14 @@ describe("SessionEngine capture mode", () => {
                 settled: { userId: "user-maria", sessionId: null, workspaceId: "ws-earlier" },
                 pending: null,
               });
-              const launching = yield* engine.launch(holder.id, ["claude"]).pipe(Effect.forkChild);
+              const launching = yield* launchActions.launch(holder.id, ["claude"]).pipe(Effect.forkChild);
               yield* Deferred.await(handingOver);
-              const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+              const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
               });
-              const joining = yield* engine.launch(joined.id, ["claude"]).pipe(Effect.forkChild);
+              const joining = yield* launchActions.launch(joined.id, ["claude"]).pipe(Effect.forkChild);
               // The join looks at the holder every `LEASE_WAIT_INTERVAL` while the home is handed
               // over: 150 ms of looks, as long as the test once slept.
               yield* clock.leaseLooks(Duration.millis(150));
@@ -874,8 +844,10 @@ describe("SessionEngine capture mode", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const changeActions = yield* ChangeActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -883,14 +855,14 @@ describe("SessionEngine capture mode", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["claude"]);
+            yield* launchActions.launch(session.id, ["claude"]);
             const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
             const position = () => homes.get(session.worktreeId)?.pending?.n ?? null;
             expect(homes.get(session.worktreeId)?.pending?.epoch).toBe(epoch);
             const flushWith = (fields: Partial<WorkspaceCaptureStatus>) =>
               Effect.gen(function* () {
                 answer = { epoch, headN: 7, ...fields };
-                yield* engine.flushCaptures(session.id, "landing");
+                yield* changeActions.flushCaptures(session.id, "landing");
               });
             // Behind: the small class refused, or a memory path it could not read.
             yield* flushWith({ refused: ["small"] });
@@ -954,8 +926,9 @@ describe("SessionEngine capture mode", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               testRoot = tmp;
-              const engine = yield* SessionEngine;
-              const anna = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const anna = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -963,7 +936,7 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(anna.id, ["claude"]);
+              yield* launchActions.launch(anna.id, ["claude"]);
               const first = created[0];
               if (first === undefined) return yield* Effect.die("Anna's launch made no executor");
               const annaHome = configuredHarnessHomePath(first, relocation.executorRoot);
@@ -984,7 +957,7 @@ describe("SessionEngine capture mode", () => {
                 first,
                 relocation.executorRoot,
               );
-              yield* engine.stop(anna.id);
+              yield* launchActions.stop(anna.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(anna.id)?.settledAt != null,
                 "Anna's session settles",
@@ -993,7 +966,7 @@ describe("SessionEngine capture mode", () => {
               annaReadBackFails = false;
 
               // Maria starts a session in the same worktree once Anna's executor has ended.
-              const startMaria = engine.provisionSessionIn(anna.worktreeId, {
+              const startMaria = sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
@@ -1002,7 +975,7 @@ describe("SessionEngine capture mode", () => {
                 // The memory cannot be moved aside: the launch fails rather than start Maria's agent
                 // on Anna's memory, and the failed launch hands nothing to Maria.
                 const failed = yield* startMaria;
-                const refused = yield* engine.launch(failed.id, ["claude"]).pipe(Effect.flip);
+                const refused = yield* launchActions.launch(failed.id, ["claude"]).pipe(Effect.flip);
                 expect(refused).toMatchObject({
                   _tag: "LaunchStepFailedError",
                   reason: "agent-memory-not-handed-over",
@@ -1011,7 +984,7 @@ describe("SessionEngine capture mode", () => {
                 handoverFails = false;
               }
               const maria = yield* startMaria;
-              yield* engine.launch(maria.id, ["claude"]);
+              yield* launchActions.launch(maria.id, ["claude"]);
               expect(created).toHaveLength(firstHandoverFails ? 3 : 2);
               // Anna's unsaved memory reached Anna first, credited to her own session, once: a retried
               // hand-over of the same home does not save it over itself again.
@@ -1055,7 +1028,7 @@ describe("SessionEngine capture mode", () => {
                 second,
                 relocation.executorRoot,
               );
-              yield* engine.stop(maria.id);
+              yield* launchActions.stop(maria.id);
               yield* clock.untilChanged(() => readBacks.length > 1, "Maria's read-back");
               expect(readBacks[1]?.userId).toBe("user-maria");
               expect(readBacks[1]?.session.map((file) => file.path)).toEqual([`${root}/maria.md`]);
@@ -1142,8 +1115,9 @@ describe("SessionEngine capture mode", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               testRoot = tmp;
-              const engine = yield* SessionEngine;
-              const anna = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const anna = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -1151,7 +1125,7 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(anna.id, ["claude"]);
+              yield* launchActions.launch(anna.id, ["claude"]);
               const first = created.at(-1);
               if (first === undefined) return yield* Effect.die("Anna's launch made none");
               const annaHome = configuredHarnessHomePath(first, relocation.executorRoot);
@@ -1168,7 +1142,7 @@ describe("SessionEngine capture mode", () => {
                 first,
                 relocation.executorRoot,
               );
-              yield* engine.stop(anna.id);
+              yield* launchActions.stop(anna.id);
               yield* clock.untilChanged(() => readBacks.length > 0, "Anna's read-back");
               yield* clock.untilChanged(
                 () => world.sessions.get(anna.id)?.settledAt != null,
@@ -1176,13 +1150,13 @@ describe("SessionEngine capture mode", () => {
               );
 
               // Maria's executor hands the home over, then is lost before anything of it is saved.
-              const lost = yield* engine.provisionSessionIn(anna.worktreeId, {
+              const lost = yield* sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
               mariaLost = true;
-              yield* engine.launch(lost.id, ["claude"]);
+              yield* launchActions.launch(lost.id, ["claude"]);
               if (preMoveCapture) {
                 // A capture of Maria's epoch that sealantd staged before the move, with Anna's
                 // memory still in it, registers; the forced one never does.
@@ -1204,7 +1178,7 @@ describe("SessionEngine capture mode", () => {
                   relocation.executorRoot,
                 );
               }
-              yield* engine.stop(lost.id);
+              yield* launchActions.stop(lost.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(lost.id)?.settledAt != null,
                 "Maria settles",
@@ -1213,12 +1187,12 @@ describe("SessionEngine capture mode", () => {
 
               // The head is still Anna's executor's, with her memory in place: Maria's next launch
               // hands it over again rather than take it as hers.
-              const maria = yield* engine.provisionSessionIn(anna.worktreeId, {
+              const maria = yield* sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              yield* engine.launch(maria.id, ["claude"]);
+              yield* launchActions.launch(maria.id, ["claude"]);
               const last = created.at(-1);
               if (last === undefined) return yield* Effect.die("Maria's launch made none");
               const mariaHome = configuredHarnessHomePath(last, relocation.executorRoot);
@@ -1299,8 +1273,9 @@ describe("SessionEngine capture mode", () => {
           Effect.gen(function* () {
             testRoot = tmp;
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const holder = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -1308,15 +1283,15 @@ describe("SessionEngine capture mode", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(holder.id, ["codex"]);
+            yield* launchActions.launch(holder.id, ["codex"]);
             expect(withholds).toHaveLength(1);
             expect(spawned.at(-1)).toContain("features.memories=true");
-            const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+            const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
               harness: joinerHarness,
               label: null,
               ownerUserId: "user-maria",
             });
-            yield* engine.launch(joined.id, ["codex", "--enable", "memories"]);
+            yield* launchActions.launch(joined.id, ["codex", "--enable", "memories"]);
             expect(created).toHaveLength(1);
             // The holder's selection stands: the join ran no withholding.
             expect(withholds).toHaveLength(1);
@@ -1389,8 +1364,9 @@ describe("SessionEngine capture mode", () => {
           Effect.gen(function* () {
             testRoot = tmp;
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const holder = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -1398,16 +1374,16 @@ describe("SessionEngine capture mode", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(holder.id, ["codex"]);
+            yield* launchActions.launch(holder.id, ["codex"]);
             expect(withholds).toHaveLength(1);
             expect(spawned.at(-1)).toContain("features.memories=true");
-            const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+            const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
               harness: "codex",
               label: null,
               ownerUserId: "user-fixture",
             });
             // Nothing of the executor is saved yet: its hand-over is pending, naming it.
-            yield* engine.launch(joined.id, ["codex"]);
+            yield* launchActions.launch(joined.id, ["codex"]);
             expect(created).toHaveLength(1);
             expect(withholds).toHaveLength(2);
             const argv = spawned.at(-1) ?? [];
@@ -1478,9 +1454,10 @@ describe("SessionEngine capture mode", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               testRoot = tmp;
-              const engine = yield* SessionEngine;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
               // Anna used the worktree once; nothing of her memory is in its home.
-              const anna = yield* engine.provision({
+              const anna = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -1488,20 +1465,20 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(anna.id, ["claude"]);
-              yield* engine.stop(anna.id);
+              yield* launchActions.launch(anna.id, ["claude"]);
+              yield* launchActions.stop(anna.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(anna.id)?.settledAt != null,
                 "Anna settles",
               );
 
               // Maria is new: nothing stored. Her agent learns, and her read-back saves it.
-              const maria = yield* engine.provisionSessionIn(anna.worktreeId, {
+              const maria = yield* sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              yield* engine.launch(maria.id, ["claude"]);
+              yield* launchActions.launch(maria.id, ["claude"]);
               const mariaExecutor = created.at(-1);
               if (mariaExecutor === undefined) return yield* Effect.die("Maria's launch made none");
               const mariaHome = configuredHarnessHomePath(mariaExecutor, relocation.executorRoot);
@@ -1520,7 +1497,7 @@ describe("SessionEngine capture mode", () => {
                 mariaExecutor,
                 relocation.executorRoot,
               );
-              yield* engine.stop(maria.id);
+              yield* launchActions.stop(maria.id);
               yield* clock.untilChanged(() => readBacks.length > 0, "Maria's read-back");
               expect(readBacks.map((input) => input.userId)).toEqual(["user-maria"]);
               yield* clock.untilChanged(
@@ -1535,12 +1512,12 @@ describe("SessionEngine capture mode", () => {
               }
 
               // Anna starts again in the worktree. The server still knows the home is Maria's.
-              const again = yield* engine.provisionSessionIn(anna.worktreeId, {
+              const again = yield* sessionCreateActions.provisionSessionIn(anna.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
               });
-              yield* engine.launch(again.id, ["claude"]);
+              yield* launchActions.launch(again.id, ["claude"]);
               const annaExecutor = created.at(-1);
               if (annaExecutor === undefined) return yield* Effect.die("Anna's launch made none");
               const annaHome = configuredHarnessHomePath(annaExecutor, relocation.executorRoot);
@@ -1559,7 +1536,7 @@ describe("SessionEngine capture mode", () => {
                 annaExecutor,
                 relocation.executorRoot,
               );
-              yield* engine.stop(again.id);
+              yield* launchActions.stop(again.id);
               yield* clock.untilChanged(() => readBacks.length > 1, "Anna's read-back");
               expect(readBacks[1]?.userId).toBe("user-fixture");
               expect(readBacks[1]?.session.map((file) => file.path)).toEqual([`${root}/a.md`]);
@@ -1630,8 +1607,9 @@ describe("SessionEngine capture mode", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1639,7 +1617,7 @@ describe("SessionEngine capture mode", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
           expect(epoch).toBe(2);
           // The executor works and ships a turn capture carrying its rollout.
@@ -1647,7 +1625,7 @@ describe("SessionEngine capture mode", () => {
           yield* shipHarnessCapture(tmp, memory, session.worktreeId, epoch, rolloutId);
 
           // Lease live → attach, never a relaunch.
-          const active = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
+          const active = yield* launchActions.resumeSession(session.id, null).pipe(Effect.flip);
           expect(active._tag === "SessionResumeRefusedError" && active.reason).toBe("agent-live");
           expect(created).toHaveLength(1);
 
@@ -1655,7 +1633,7 @@ describe("SessionEngine capture mode", () => {
           const realNow = memory.clock.now;
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
           executorDead = true;
-          const resumed = yield* engine.resumeSession(session.id, null);
+          const resumed = yield* launchActions.resumeSession(session.id, null);
           yield* afterTheWatcherLooks;
           expect(resumed.status).toBe("running");
           // Pickup: a fresh capture-sourced workspace, launched as a NATIVE resume of the
@@ -1716,7 +1694,7 @@ describe("SessionEngine capture mode", () => {
       readonly lost: string;
       readonly answers: Map<string, GitVerification>;
       readonly headKey: string;
-    }) => Effect.Effect<void, unknown, SessionEngine>,
+    }) => Effect.Effect<void, unknown, SessionCreateActions | LaunchActions | TerminalActions | ChangeActions | CaptureReaper | HotPoolReconciles>,
   ) => {
     const created: Array<CreateOptions> = [];
     const memory = makeMemoryCaptureStore();
@@ -1736,8 +1714,10 @@ describe("SessionEngine capture mode", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const captureReaper = yield* CaptureReaper;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1745,7 +1725,7 @@ describe("SessionEngine capture mode", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const head = yield* shipHarnessCapture(
             tmp,
             memory,
@@ -1759,7 +1739,7 @@ describe("SessionEngine capture mode", () => {
           const realNow = memory.clock.now;
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
           executorDead = true;
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           const lost = world.sessions.get(session.id)?.summary ?? "";
           expect(lost).toContain("executor lost · lease expired");
           yield* body({
@@ -1793,8 +1773,8 @@ describe("SessionEngine capture mode", () => {
   it("review 14 #1, #3: a pickup plan that waits, then is refused, says so beside 'executor lost', never over it; once it goes ahead the words go and the replacement's heartbeat reads 'picked up · executor replaced'", async () => {
     await pickupAfterLoss(({ world, session, head, lost, answers, headKey }) =>
       Effect.gen(function* () {
-        const engine = yield* SessionEngine;
-        yield* engine.resumeSession(session.id, null);
+        const launchActions = yield* LaunchActions;
+        yield* launchActions.resumeSession(session.id, null);
         yield* afterTheWatcherLooks;
         expect(drawnLine(world.sessions.get(session.id)?.summary)).toBe(lost);
         const epoch = 0;
@@ -1862,8 +1842,10 @@ describe("SessionEngine capture mode", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const captureReaper = yield* CaptureReaper;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1871,7 +1853,7 @@ describe("SessionEngine capture mode", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           // The executor ships a turn capture carrying its rollout — what a pickup resumes.
           const rolloutId = crypto.randomUUID();
           yield* shipHarnessCapture(
@@ -1882,16 +1864,16 @@ describe("SessionEngine capture mode", () => {
             rolloutId,
           );
           // A live lease is left alone by the tick.
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           expect(world.sessions.get(session.id)?.status).toBe("running");
           // Expired lease, executor still answering: paused, not killed.
           const realNow = memory.clock.now;
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           expect(world.sessions.get(session.id)?.status).toBe("running");
           // Expired lease, platform silent: the session settles honestly.
           executorDead = true;
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           const settled = world.sessions.get(session.id);
           expect(settled?.status).toBe("failed");
           expect(settled?.settledAt).not.toBeNull();
@@ -1913,7 +1895,7 @@ describe("SessionEngine capture mode", () => {
           expect(lastCapture?.kind).toBe("turn");
           // Pickup: the replacement launches and claims epoch + 1. Until it answers, the
           // summary still reads the loss — that is what was last observed.
-          yield* engine.resumeSession(session.id, null);
+          yield* launchActions.resumeSession(session.id, null);
           yield* afterTheWatcherLooks;
           const pickedUp = world.sessions.get(session.id);
           expect(pickedUp?.status).toBe("running");
@@ -1965,8 +1947,8 @@ describe("SessionEngine capture mode", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-              const engine = yield* SessionEngine;
-              yield* engine.reconcileHotSessions(project.id);
+              const hotPoolReconciles = yield* HotPoolReconciles;
+              yield* hotPoolReconciles.requestHotReconcile(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",

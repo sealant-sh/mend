@@ -1,28 +1,12 @@
-import {
-  AgentConversationRepo,
-  FollowUpsRepo,
-  type FollowUpDeliveryAttempt,
-  ReviewCommentsRepo,
-  ReviewSlicesRepo,
-  WorktreeChangesRepo,
-  SessionProcessesRepo,
-  SessionsRepo,
-} from "@mend/db";
-import type { CheckpointId, ReviewCommentId, ReviewSliceId, SessionId } from "@mend/domain";
-import {
-  type DiffDigest,
-  type FollowUp,
-  FOLLOW_UP_INSTRUCTION_MAX,
-  isLiveAgentProcess,
-  noReviewFollowUpLine,
-  takesReviewFollowUp,
-} from "@mend/domain/workbench";
-import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
-
+import { AgentConversationRepo, FollowUpsRepo, type FollowUpDeliveryAttempt, ReviewCommentsRepo, ReviewSlicesRepo, WorktreeChangesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
+import type { CheckpointId, ReviewCommentId, ReviewSliceId, SessionId } from "@mend/domain";
+import { type DiffDigest, type FollowUp, FOLLOW_UP_INSTRUCTION_MAX, isLiveAgentProcess, noReviewFollowUpLine, takesReviewFollowUp } from "@mend/domain/workbench";
+import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import { SessionNotLiveError } from "./engine/errors.ts";
 import { isAgentLive } from "./engine/refusals.ts";
-import { SessionEngine } from "./engine/service.ts";
+import { LaunchActions } from "./engine/actions/launch-actions.ts";
+
 
 export interface DeliverFollowUpInput {
   readonly sessionId: SessionId;
@@ -52,12 +36,12 @@ export class FollowUpLauncher extends Context.Service<
   }
 >()("@mend/sessions/FollowUpLauncher") {}
 
-export const FollowUpLauncherLive: Layer.Layer<FollowUpLauncher, never, SessionEngine> =
+export const FollowUpLauncherLive: Layer.Layer<FollowUpLauncher, never, LaunchActions> =
   Layer.effect(
     FollowUpLauncher,
     Effect.gen(function* () {
-      const engine = yield* SessionEngine;
-      return { launch: engine.launchFollowUp };
+      const launchActions = yield* LaunchActions;
+      return { launch: launchActions.launchFollowUp };
     }),
   );
 

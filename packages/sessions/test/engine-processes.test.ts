@@ -1,54 +1,19 @@
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-import {
-  OrganizationId,
-  ProjectId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
-import {
-  currentAgentProcess,
-  Project,
-  Session,
-  SessionProcess,
-  SessionRun,
-  serviceStartCorrelation,
-} from "@mend/domain/workbench";
+import { execFileSync } from "node:child_process";
+import { OrganizationId, ProjectId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import { currentAgentProcess, Project, Session, SessionProcess, SessionRun, serviceStartCorrelation } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
-import {
-  HarnessStateNotFoundError,
-  LegacyBenchReadOnlyError,
-  ServiceHost,
-  SessionEngine,
-  SessionNotLiveError,
-} from "@mend/sessions";
+import { HarnessStateNotFoundError, LegacyBenchReadOnlyError, ServiceHost, SessionNotLiveError, SessionCreateActions, LaunchActions, TerminalActions, ServiceActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect } from "vitest";
-
 import { promptCommandOf } from "../src/agent-command.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  freeLaunchSlot,
-  invalidAccount,
-  now,
-  sealantLaunchLayer,
-  setup,
-  setupSibling,
-  withEngine,
-  withEngineEffect,
-  withPreparedEngineEffect,
-  type World,
-} from "./engine/fixture.ts";
+import { freeLaunchSlot, invalidAccount, now, sealantLaunchLayer, setup, setupSibling, withEngine, withEngineEffect, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
 import { adapterLayer, echo, fakeForward, scriptedSealant } from "./forward-fixture.ts";
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
@@ -69,8 +34,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "shell",
             label: "bench",
@@ -79,7 +45,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          const error = yield* engine.launch(session.id, ["bash"]).pipe(Effect.flip);
+          const error = yield* launchActions.launch(session.id, ["bash"]).pipe(Effect.flip);
           expect(error).toBeInstanceOf(LegacyBenchReadOnlyError);
           expect(created).toEqual([]);
         }),
@@ -94,8 +60,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "shell",
             label: null,
@@ -107,7 +74,7 @@ describe("SessionEngine", () => {
           // The UI's shell harness always requests ["bash"] — the sentinel for
           // "an interactive shell" — but the PTY must run the image's shell so
           // the owner's dotfiles actually load. Flags ride along.
-          yield* engine.launch(session.id, ["bash"]);
+          yield* launchActions.launch(session.id, ["bash"]);
           expect(spawned.at(-1)).toEqual(["zsh"]);
         }),
       {
@@ -133,8 +100,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "run",
             label: null,
@@ -145,7 +113,7 @@ describe("SessionEngine", () => {
 
           // Only the bare `["bash"]` sentinel is the login shell; a bash with arguments is the
           // person's own program.
-          yield* engine.launch(session.id, argv);
+          yield* launchActions.launch(session.id, argv);
           const ran = spawned.at(-1);
           expect(ran).toEqual(argv);
           const [program, ...args] = ran ?? [];
@@ -171,8 +139,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -181,7 +150,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(created.map((options) => options.credentials)).toEqual([
             { codex: true, claude: true, github: true },
@@ -213,8 +182,9 @@ describe("SessionEngine", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -222,7 +192,7 @@ describe("SessionEngine", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const launched = yield* engine.launch(session.id, [harness]).pipe(Effect.result);
+            const launched = yield* launchActions.launch(session.id, [harness]).pipe(Effect.result);
             return { created, launched, session: world.sessions.get(session.id) };
           }),
         {
@@ -291,8 +261,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "shell",
             label: null,
@@ -301,7 +272,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          yield* engine.launch(session.id, ["bash", "-i"]);
+          yield* launchActions.launch(session.id, ["bash", "-i"]);
 
           const attempts = created.map((options) => options.credentials);
           expect(attempts.at(-1)).toEqual({ codex: true });
@@ -732,8 +703,10 @@ describe("SessionEngine", () => {
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const terminalActions = yield* TerminalActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "shell",
                 label: null,
@@ -741,8 +714,8 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["bash"]);
-              const shell = yield* engine.openShell(session.id);
+              yield* launchActions.launch(session.id, ["bash"]);
+              const shell = yield* terminalActions.openShell(session.id);
               // What the observer records for a `claude` typed into it: an agent Mend did not start.
               const sessionShell = [...world.processes.values()].find(
                 (process) => process.kind === "agent-pty",
@@ -761,7 +734,7 @@ describe("SessionEngine", () => {
               });
               world.processes.set(observed.id, observed);
 
-              yield* engine.stop(session.id);
+              yield* launchActions.stop(session.id);
               for (const id of [sessionShell?.id, shell.id, observed.id]) {
                 const row = id === undefined ? undefined : world.processes.get(id);
                 expect(row?.status, id).toBe("stopped");
@@ -791,8 +764,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -800,8 +775,8 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
-          yield* engine.openShell(session.id);
+          yield* launchActions.launch(session.id, ["codex"]);
+          yield* terminalActions.openShell(session.id);
           // The agent exits on its own (Ctrl+C out of codex): scaffold the
           // post-exit world directly — process ended, run settled, fold idle.
           for (const [id, process] of world.processes) {
@@ -838,7 +813,7 @@ describe("SessionEngine", () => {
           // A stop with NO live agent is aimed at the session itself: the
           // orphan shell closes and the session settles — a 200 that leaves
           // it idle is the refuses-to-die bug.
-          yield* engine.stop(session.id);
+          yield* launchActions.stop(session.id);
           const after = world.sessions.get(session.id);
           expect(after?.status).toBe("stopped");
           expect(after?.settledAt).not.toBeNull();
@@ -970,8 +945,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -979,10 +956,9 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
-          yield* engine.openShell(session.id);
-          const failure = yield* engine
-            .launchFollowUp(session.id, "Address the comments.", "follow-up:while-live", null)
+          yield* launchActions.launch(session.id, ["codex"]);
+          yield* terminalActions.openShell(session.id);
+          const failure = yield* launchActions.launchFollowUp(session.id, "Address the comments.", "follow-up:while-live", null)
             .pipe(Effect.flip);
           expect(failure).toMatchObject({ _tag: "SessionBusyError", reason: "agent-live" });
           expect(
@@ -999,8 +975,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1008,23 +986,23 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
-          const first = yield* engine.openShell(session.id);
-          const second = yield* engine.openShell(session.id);
+          const first = yield* terminalActions.openShell(session.id);
+          const second = yield* terminalActions.openShell(session.id);
           expect(first.kind).toBe("shell");
           expect(first.label).toBe("shell 1");
           expect(second.label).toBe("shell 2");
           expect(first.sealantWorkspaceId).toBe("workspace-1");
 
-          const renamed = yield* engine.renameShell(first.id, "tests");
+          const renamed = yield* terminalActions.renameShell(first.id, "tests");
           expect(renamed.label).toBe("tests");
-          const duplicate = yield* engine.renameShell(second.id, "tests").pipe(Effect.flip);
+          const duplicate = yield* terminalActions.renameShell(second.id, "tests").pipe(Effect.flip);
           expect(duplicate.message).toContain("already exists");
 
-          const stopped = yield* engine.stopShell(first.id);
+          const stopped = yield* terminalActions.stopShell(first.id);
           expect(stopped.status).toBe("stopped");
-          const stoppedAgain = yield* engine.stopShell(first.id);
+          const stoppedAgain = yield* terminalActions.stopShell(first.id);
           expect(stoppedAgain.status).toBe("stopped");
           const live = [...world.processes.values()].filter((process) => process.exitedAt === null);
           expect(live.map((process) => process.kind).toSorted()).toEqual(["agent-pty", "shell"]);
@@ -1037,8 +1015,9 @@ describe("SessionEngine", () => {
     await withEngine((world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const terminalActions = yield* TerminalActions;
+        const session = yield* sessionCreateActions.provision({
           name: null,
           ownerUserId: "user-fixture",
           projectId: project.id,
@@ -1047,7 +1026,7 @@ describe("SessionEngine", () => {
           start: { kind: "base", base: null },
         });
 
-        const outcome = yield* engine.openShell(session.id).pipe(Effect.flip);
+        const outcome = yield* terminalActions.openShell(session.id).pipe(Effect.flip);
         expect(outcome).toBeInstanceOf(SessionNotLiveError);
       }),
     );
@@ -1061,8 +1040,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1071,7 +1051,7 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          const launched = yield* engine.launch(session.id, ["codex"]);
+          const launched = yield* launchActions.launch(session.id, ["codex"]);
 
           expect(renewals).toEqual([{ workspaceId: "workspace-1", ttlSeconds: 43_200 }]);
           expect(launched.workspaceExpiresAt).toEqual(exactExpiry);
@@ -1105,8 +1085,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1114,19 +1096,19 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const afterSuccess = world.sessions.get(session.id);
           const firstRenewedAt = afterSuccess?.workspaceTtlRenewedAt ?? null;
           expect(afterSuccess?.workspaceExpiresAt).toEqual(firstExpiry);
 
-          yield* engine.openShell(session.id);
+          yield* terminalActions.openShell(session.id);
           const afterFailure = world.sessions.get(session.id);
           expect(afterFailure?.workspaceExpiresAt).toEqual(firstExpiry);
           expect(afterFailure?.workspaceTtlRenewedAt).toEqual(firstRenewedAt);
           expect(afterFailure?.workspaceTtlRenewalFailedAt).not.toBeNull();
           expect(afterFailure?.workspaceTtlRenewalError).toBe("renewal unavailable");
 
-          yield* engine.openShell(session.id);
+          yield* terminalActions.openShell(session.id);
           const afterRecovery = world.sessions.get(session.id);
           expect(afterRecovery?.workspaceExpiresAt).toEqual(recoveredExpiry);
           expect(afterRecovery?.workspaceTtlRenewalFailedAt).toBeNull();
@@ -1418,8 +1400,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1427,9 +1411,9 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
-          const service = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          const service = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web");
           expect(service.service.name).toBe("web");
           expect(service.attempts).toHaveLength(1);
           expect(service.attempts[0]?.sealantSessionId).not.toBeNull();
@@ -1441,7 +1425,7 @@ describe("SessionEngine", () => {
           const firstAttemptId = service.attempts[0]?.id;
           const firstRunId = service.attempts[0]?.sealantRunId;
           const forwardId = service.currentForward?.id;
-          const restarted = yield* engine.restartService(service.service.id, {
+          const restarted = yield* serviceActions.restartService(service.service.id, {
             kind: "system",
             runsAs: null,
           });
@@ -1455,12 +1439,12 @@ describe("SessionEngine", () => {
           expect(restarted.attempts[1]?.status).toBe("running");
           expect(restarted.currentForward?.id).toBe(forwardId);
 
-          const stopped = yield* engine.stopService(service.service.id, ownerStop);
+          const stopped = yield* serviceActions.stopService(service.service.id, ownerStop);
           expect(stopped.service.currentAttemptId).toBeNull();
           expect(stopped.service.currentForwardId).toBeNull();
           expect(stopped.attempts.at(-1)?.status).toBe("stopped");
 
-          const rerun = yield* engine.runService(
+          const rerun = yield* serviceActions.runService(
             session.id,
             stopped.attempts.at(-1)?.argv ?? [],
             stopped.service.workspacePort,
@@ -1499,8 +1483,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1508,19 +1494,19 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
-          const service = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          yield* launchActions.launch(session.id, ["codex"]);
+          const service = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web");
           const first = service.attempts[0]?.sealantSessionId;
 
           log.length = 0;
-          const restarted = yield* engine.restartService(service.service.id, {
+          const restarted = yield* serviceActions.restartService(service.service.id, {
             kind: "system",
             runsAs: null,
           });
           expect(log).toEqual(["sever service-restarting", `close ${first}`]);
 
           log.length = 0;
-          yield* engine.stopService(service.service.id, ownerStop);
+          yield* serviceActions.stopService(service.service.id, ownerStop);
           expect(log).toEqual([
             "sever service-stopping",
             `close ${restarted.attempts[1]?.sealantSessionId}`,
@@ -1550,8 +1536,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1559,8 +1547,8 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
-          const service = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          yield* launchActions.launch(session.id, ["codex"]);
+          const service = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web");
           expect(service.latestObservation).toMatchObject({
             state: "unreachable",
             error: "not-found",
@@ -1581,8 +1569,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1590,10 +1580,10 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const startId = "5b3f0c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f";
 
-          const service = yield* engine.runService(
+          const service = yield* serviceActions.runService(
             session.id,
             ["pnpm", "dev"],
             3000,
@@ -1606,10 +1596,9 @@ describe("SessionEngine", () => {
           expect(service.attempts.at(-1)?.launchCorrelationId).toBe(
             serviceStartCorrelation(service.service.id, startId),
           );
-          yield* engine.stopService(service.service.id, ownerStop);
+          yield* serviceActions.stopService(service.service.id, ownerStop);
 
-          const again = yield* engine
-            .runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", null, undefined, startId)
+          const again = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", null, undefined, startId)
             .pipe(Effect.flip);
           expect(again._tag).toBe("ServiceStartError");
           expect(again.message).toContain(
@@ -1617,7 +1606,7 @@ describe("SessionEngine", () => {
           );
 
           // Another Service of the session takes the same id: the key is the Service and the id.
-          const api = yield* engine.runService(
+          const api = yield* serviceActions.runService(
             session.id,
             ["pnpm", "api"],
             4000,
@@ -1632,7 +1621,7 @@ describe("SessionEngine", () => {
           );
 
           // A start that names no id carries none: an older client's starts are as before.
-          const unnamed = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          const unnamed = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web");
           expect(unnamed.attempts.at(-1)?.launchCorrelationId).toBeNull();
           expect(unnamed.attempts).toHaveLength(2);
         }),
@@ -1684,10 +1673,12 @@ describe("SessionEngine", () => {
               createdByUserId: `user-${who}`,
             });
             world.projects.set(theirProject.id, theirProject);
-            const engine = yield* SessionEngine;
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const serviceActions = yield* ServiceActions;
             const startId = "5b3f0c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f";
 
-            const alice = yield* engine.provision({
+            const alice = yield* sessionCreateActions.provision({
               projectId: alicesProject.id,
               harness: "codex",
               label: null,
@@ -1695,8 +1686,8 @@ describe("SessionEngine", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(alice.id, ["codex"]);
-            const hers = yield* engine.runService(
+            yield* launchActions.launch(alice.id, ["codex"]);
+            const hers = yield* serviceActions.runService(
               alice.id,
               ["pnpm", "dev"],
               3000,
@@ -1706,9 +1697,9 @@ describe("SessionEngine", () => {
               { kind: "person", userId: "user-fixture" },
               startId,
             );
-            yield* engine.stopService(hers.service.id, ownerStop);
+            yield* serviceActions.stopService(hers.service.id, ownerStop);
 
-            const theirs = yield* engine.provision({
+            const theirs = yield* sessionCreateActions.provision({
               projectId: theirProject.id,
               harness: "codex",
               label: null,
@@ -1716,11 +1707,11 @@ describe("SessionEngine", () => {
               ownerUserId: `user-${who}`,
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(theirs.id, ["codex"]);
+            yield* launchActions.launch(theirs.id, ["codex"]);
             expect(world.sessions.get(alice.id)?.sealantWorkspaceId).toBe("workspace-1");
             expect(world.sessions.get(theirs.id)?.sealantWorkspaceId).toBe("workspace-2");
             // The same name too: nothing of Alice's Service decides theirs.
-            const started = yield* engine.runService(
+            const started = yield* serviceActions.runService(
               theirs.id,
               ["pnpm", "dev"],
               3001,
@@ -1751,8 +1742,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1760,14 +1753,14 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const worktree = path.join(tmp, "store", "fixture", "worktrees", session.worktree);
           fs.writeFileSync(
             path.join(worktree, "mend.toml"),
             '[service.web]\ncommand = "pnpm dev"\nport = 3000\n',
           );
           const startId = "0e1d2c3b-4a59-4687-9a6b-5c4d3e2f1a0b";
-          const service = yield* engine.runServiceRecipe(session.id, "web", ownerStart, startId);
+          const service = yield* serviceActions.runServiceRecipe(session.id, "web", ownerStart, startId);
           expect(service.attempts.at(-1)?.launchCorrelationId).toBe(
             serviceStartCorrelation(service.service.id, startId),
           );
@@ -1782,8 +1775,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1791,14 +1786,14 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const worktree = path.join(tmp, "store", "fixture", "worktrees", session.worktree);
           fs.writeFileSync(
             path.join(worktree, "mend.toml"),
             '[service.web]\ncommand = "pnpm dev"\nport = 3000\n',
           );
 
-          const service = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const service = yield* serviceActions.runServiceRecipe(session.id, "web", ownerStart);
           expect(service.service.name).toBe("web");
           expect(service.service.declarationSource).toBe("recipe-file");
           expect(service.attempts[0]?.argv).toEqual(["sh", "-c", "pnpm dev"]);
@@ -1905,8 +1900,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const serviceActions = yield* ServiceActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1914,11 +1911,10 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
-          const before = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web");
+          yield* launchActions.launch(session.id, ["codex"]);
+          const before = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web");
           rejectWorkspaceLookup = true;
-          const failure = yield* engine
-            .restartService(before.service.id, { kind: "system", runsAs: null })
+          const failure = yield* serviceActions.restartService(before.service.id, { kind: "system", runsAs: null })
             .pipe(Effect.flip);
           expect(failure).toBeInstanceOf(SealantPlatformError);
           const attempts = [...world.processes.values()].filter(
@@ -1945,9 +1941,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           // The editor's workbench flow: create only — no launch — then shell-resume.
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1957,7 +1954,7 @@ describe("SessionEngine", () => {
           });
           expect(session.status).toBe("starting");
 
-          const resumed = yield* engine.resumeSession(session.id, "shell");
+          const resumed = yield* launchActions.resumeSession(session.id, "shell");
           expect(resumed.status).toBe("running");
           const live = [...world.processes.values()].filter((process) => process.exitedAt === null);
           // The default image's login shell (zsh), not the `bash` request sentinel.
@@ -1974,8 +1971,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1983,7 +1981,7 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const held = yield* engine.holdWorkspace(session.id, freeLaunchSlot);
+          const held = yield* launchActions.holdWorkspace(session.id, freeLaunchSlot);
           expect(held.status).toBe("idle");
           expect(held.settledAt).toBeNull();
           const rows = [...world.processes.values()].filter(
@@ -2017,8 +2015,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2026,14 +2025,14 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const holding = yield* Effect.forkChild(engine.holdWorkspace(session.id, freeLaunchSlot));
+          const holding = yield* Effect.forkChild(launchActions.holdWorkspace(session.id, freeLaunchSlot));
           yield* Deferred.await(opening);
           expect(world.sessions.get(session.id)?.status).toBe("starting");
-          expect(engine.launchUnderWay(session.id)).toBe(true);
+          expect(launchActions.launchUnderWay(session.id)).toBe(true);
           yield* Deferred.succeed(release, undefined);
           const held = yield* Fiber.join(holding);
           expect(held.status).toBe("idle");
-          expect(engine.launchUnderWay(session.id)).toBe(false);
+          expect(launchActions.launchUnderWay(session.id)).toBe(false);
         }),
       {
         captured: makeMemoryCaptureStore(),
@@ -2064,8 +2063,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2073,8 +2073,7 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const outcome = yield* engine
-            .holdWorkspace(session.id, freeLaunchSlot)
+          const outcome = yield* launchActions.holdWorkspace(session.id, freeLaunchSlot)
             .pipe(Effect.result);
           expect(Result.isFailure(outcome)).toBe(true);
           expect(created).toHaveLength(1);
@@ -2111,8 +2110,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -2120,13 +2120,13 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["codex"]);
-          const joiner = yield* engine.provisionSessionIn(holder.worktreeId, {
+          yield* launchActions.launch(holder.id, ["codex"]);
+          const joiner = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
-          const held = yield* engine.holdWorkspace(joiner.id, freeLaunchSlot);
+          const held = yield* launchActions.holdWorkspace(joiner.id, freeLaunchSlot);
           expect(created).toHaveLength(1);
           expect(held.status).toBe("idle");
           expect(held.sealantWorkspaceId).toBe(world.sessions.get(holder.id)?.sealantWorkspaceId);
@@ -2153,8 +2153,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -2162,8 +2163,8 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launched = yield* engine.launch(session.id, ["codex", "finish the tests"]);
-          const held = yield* engine.holdWorkspace(session.id, freeLaunchSlot);
+          const launched = yield* launchActions.launch(session.id, ["codex", "finish the tests"]);
+          const held = yield* launchActions.holdWorkspace(session.id, freeLaunchSlot);
           expect(held.status).toBe("running");
           expect(held.sealantWorkspaceId).toBe(launched.sealantWorkspaceId);
           expect(held.sealantRunId).toBe(launched.sealantRunId);
@@ -2186,8 +2187,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -2196,10 +2198,10 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
           const launching = yield* Effect.forkChild(
-            engine.launch(session.id, ["codex", "finish the tests"]),
+            launchActions.launch(session.id, ["codex", "finish the tests"]),
           );
           yield* Deferred.await(opening);
-          const held = yield* engine.holdWorkspace(session.id, freeLaunchSlot);
+          const held = yield* launchActions.holdWorkspace(session.id, freeLaunchSlot);
           expect(held.status).toBe("starting");
           expect(held.settledAt).toBeNull();
           yield* Deferred.succeed(release, undefined);
@@ -2237,8 +2239,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2246,7 +2249,7 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const held = yield* engine.holdWorkspace(session.id, {
+          const held = yield* launchActions.holdWorkspace(session.id, {
             take: () => Effect.succeed(null),
             refused: "budget reached · 4 launches starting at once for one account",
           });
@@ -2266,8 +2269,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -2275,7 +2279,7 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const refused = yield* engine.holdWorkspace(session.id, freeLaunchSlot).pipe(Effect.flip);
+          const refused = yield* launchActions.holdWorkspace(session.id, freeLaunchSlot).pipe(Effect.flip);
           expect(refused._tag).toBe("HoldUnsupportedError");
           expect(created).toEqual([]);
           expect(world.sessions.get(session.id)?.status).toBe("starting");

@@ -2,16 +2,11 @@ import { PreviewsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { PreviewId, SessionProcessId } from "@mend/domain";
 import { PreviewStartRefusal, type PreviewStartRequest } from "@mend/domain/workbench";
-import { PreviewStartRefused, ResourceRuntimeNone, SessionEngine } from "@mend/sessions";
+import { PreviewStartRefused, ResourceRuntimeNone } from "@mend/sessions";
 import { Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
-import {
-  createPreviewDatabase,
-  type PreviewDatabase,
-  previewReposLayer,
-} from "../test/support/preview-database.ts";
+import { createPreviewDatabase, type PreviewDatabase, previewReposLayer } from "../test/support/preview-database.ts";
 import { PreviewStartFailed, PreviewTargets, PreviewTargetsLive } from "./preview-targets.ts";
 
 const postgres = postgresTestConfig();

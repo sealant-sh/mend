@@ -1,31 +1,16 @@
 import { AgentConversationRepo, makeHarnessLayoutsMemoryState } from "@mend/db";
-import {
-  SessionMessageId,
-  AgentTurnId,
-  AgentTurnSteerId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionProcessId,
-} from "@mend/domain";
-import {
-  MessageInput,
-  messageOutcome,
-  AgentTurn,
-  AgentTurnSteer,
-  Session,
-} from "@mend/domain/workbench";
+import { SessionMessageId, AgentTurnId, AgentTurnSteerId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
+import { MessageInput, messageOutcome, AgentTurn, AgentTurnSteer, Session } from "@mend/domain/workbench";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
-
-import { SessionEngine } from "../src/engine/service.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import { agentConversationStub, withEngineEffect } from "./engine/fixture.ts";
 import { MARIA, personPlatform } from "./engine/person-fixture.ts";
+import { ConversationActions } from "@mend/sessions";
 
 describe("SessionEngine turn selection", () => {
   it.effect.each([
@@ -42,8 +27,8 @@ describe("SessionEngine turn selection", () => {
             runId: SealantRunId.make("run-selection"),
             processLive: false,
           });
-          const engine = yield* SessionEngine;
-          const turn = yield* engine.submitTurn(sessionId, "next message", null, selection);
+          const conversationActions = yield* ConversationActions;
+          const turn = yield* conversationActions.submitTurn(sessionId, "next message", null, selection);
           expect(turn.selection).toEqual(selection);
         }),
       {
@@ -153,12 +138,11 @@ describe.each(["steer", "message"] as const)("SessionEngine %s admission", (via)
                 restart: [],
                 updatedAt: new Date(),
               });
-            const engine = yield* SessionEngine;
+            const conversationActions = yield* ConversationActions;
             const input = { turnId: turn.id, sender: MARIA, input: receipt.input, selection };
             const result = yield* via === "steer"
-              ? engine.steerTurn(input).pipe(Effect.result)
-              : engine
-                  .sendMessage({
+              ? conversationActions.steerTurn(input).pipe(Effect.result)
+              : conversationActions.sendMessage({
                     sessionId,
                     sender: MARIA,
                     input: MessageInput.make(receipt.input),

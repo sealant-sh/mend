@@ -1,34 +1,13 @@
-import {
-  ScreensRepo,
-  SessionControlEventsRepo,
-  SessionProcessesRepo,
-  SessionsRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import * as Context from "effect/Context";
+import { ScreensRepo, SessionControlEventsRepo, SessionProcessesRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
 import type { SessionId, SessionRuntime } from "@mend/domain";
-import {
-  currentAgentProcess,
-  isLiveProcess,
-  screenHeldByPerson,
-  terminalIdleReading,
-  terminalIdleStopDue,
-  terminalIdleStopSummary,
-  terminalProcesses,
-  type Session,
-  type SessionProcess,
-} from "@mend/domain/workbench";
+import { currentAgentProcess, isLiveProcess, screenHeldByPerson, terminalIdleReading, terminalIdleStopDue, terminalIdleStopSummary, terminalProcesses, type Session, type SessionProcess } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
-import * as Context from "effect/Context";
-
-import {
-  IDLE_STOP_CLAIM_RETRY,
-  PROTOCOL_IDLE_SWEEP_INTERVAL,
-  protocolIdleStopMinutes,
-} from "./protocol-idle-stop.ts";
+import { IDLE_STOP_CLAIM_RETRY, PROTOCOL_IDLE_SWEEP_INTERVAL, protocolIdleStopMinutes } from "./protocol-idle-stop.ts";
 import { makeTerminalOutput } from "./terminal-output.ts";
+import { ChangeActions, LaunchActions } from "@mend/sessions";
 
 /**
  * The terminal idle stop on Boat (docs: "When Boat VMs stop"). On Boat every session is
@@ -72,7 +51,7 @@ export const TerminalIdleStopLive: Layer.Layer<
   | ScreensRepo
   | SealantClient
   | SessionControlEventsRepo
-  | SessionEngine
+  | ChangeActions | LaunchActions
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo
@@ -85,7 +64,8 @@ export const TerminalIdleStopLive: Layer.Layer<
     const worktrees = yield* WorktreesRepo;
     const screens = yield* ScreensRepo;
     const controlEvents = yield* SessionControlEventsRepo;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
+    const launchActions = yield* LaunchActions;
     const sealant = yield* SealantClient;
     const terminalOutput = makeTerminalOutput(sealant, "terminal idle stop");
 
@@ -114,8 +94,7 @@ export const TerminalIdleStopLive: Layer.Layer<
       if (!terminalIdleStopDue(terminalIdleReading(facts), nowMs, minutes)) return false;
       // Capture mode: an executor with captures still to ship holds the stop, as it holds the
       // protocol idle stop. Asked only of a session otherwise due.
-      const captures = yield* engine
-        .readCaptures(session.id)
+      const captures = yield* changeActions.readCaptures(session.id)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       const reading = terminalIdleReading({
         ...facts,
@@ -140,8 +119,7 @@ export const TerminalIdleStopLive: Layer.Layer<
       }
       const retryBefore = new Date(nowMs - Duration.toMillis(IDLE_STOP_CLAIM_RETRY));
       if (!(yield* sessions.claimIdleStop(session.id, retryBefore))) return false;
-      const stopped = yield* engine
-        .stop(session.id, terminalIdleStopSummary(minutes, session.harness))
+      const stopped = yield* launchActions.stop(session.id, terminalIdleStopSummary(minutes, session.harness))
         .pipe(Effect.exit);
       if (stopped._tag === "Failure") {
         yield* sessions.releaseIdleStop(session.id);

@@ -1,18 +1,11 @@
 import { SealantPlatformError } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-
-import {
-  EXECUTOR_SOCKET_CHANNEL_URL,
-  type ExecutorSockets,
-  type ExecutorSocketsBinding,
-  executorScopeOf,
-  WORKSPACE_SESSION_SOCKET,
-} from "../src/executor-sockets.ts";
+import { EXECUTOR_SOCKET_CHANNEL_URL, type ExecutorSockets, type ExecutorSocketsBinding, executorScopeOf, WORKSPACE_SESSION_SOCKET } from "../src/executor-sockets.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /**
  * A capture launch where Mend serves the control root (SLNT-1332): the executor's `capture.sock`
@@ -49,8 +42,9 @@ const launchOn = (
     (world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const launchActions = yield* LaunchActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -58,7 +52,7 @@ const launchOn = (
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        return yield* engine.launch(session.id, ["codex"]).pipe(Effect.result);
+        return yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.result);
       }),
     {
       captured: makeMemoryCaptureStore(),

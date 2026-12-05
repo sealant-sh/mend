@@ -1,32 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { WorktreeId } from "@mend/domain";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Effect, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { OPENCODE_CAPTURED_SEED } from "../src/harness-seeds.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
 import { shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
-import {
-  EXECUTOR_END_LOOKS,
-  POLL_INTERVAL,
-  makeEngineClock,
-  statusLooks,
-} from "./engine/clock-fixture.ts";
-import {
-  sealantLaunchLayer,
-  setup,
-  withPreparedEngineEffect,
-  type World,
-} from "./engine/fixture.ts";
+import { EXECUTOR_END_LOOKS, POLL_INTERVAL, makeEngineClock, statusLooks } from "./engine/clock-fixture.ts";
+import { sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
 import { writeOpencodeDatabase } from "./opencode-db.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /**
  * What the engine does on its own once an agent's PTY exits, driven on the TestClock: the
@@ -122,8 +110,9 @@ const verifyOpencodeHarvest = (kind: "own" | "none" | "unattributed" | "unprompt
       (world, tmp, project) =>
         Effect.gen(function* () {
           testRoot = tmp;
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "opencode",
             label: null,
@@ -131,7 +120,7 @@ const verifyOpencodeHarvest = (kind: "own" | "none" | "unattributed" | "unprompt
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["opencode"]);
+          yield* launchActions.launch(session.id, ["opencode"]);
           const request = created[0];
           if (request === undefined) throw new Error("cold launch made no create request");
           const executorRoot = relocation.executorRoot;
@@ -180,13 +169,13 @@ const verifyOpencodeHarvest = (kind: "own" | "none" | "unattributed" | "unprompt
             );
             expect(world.sessions.get(session.id)?.hasTranscript).not.toBe(false);
             expect(fs.existsSync(path.join(stateDir, "manifest.json"))).toBe(false);
-            const refusal = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
+            const refusal = yield* launchActions.resumeSession(session.id, null).pipe(Effect.flip);
             expect(refusal.message).toContain(
               "opencode left no conversation Mend can tell is session",
             );
             expect(opens).toBe(1);
             // A shell opens no conversation: the same session resumes as a shell.
-            const shell = yield* engine.resumeSession(session.id, "shell");
+            const shell = yield* launchActions.resumeSession(session.id, "shell");
             expect(shell.status).toBe("running");
             const shellProcess = [...world.processes.values()].findLast(
               (process) => process.exitedAt === null && process.harness === "shell",
@@ -207,7 +196,7 @@ const verifyOpencodeHarvest = (kind: "own" | "none" | "unattributed" | "unprompt
               () => world.sessions.get(session.id)?.settledAt !== null,
               "the first process settle",
             );
-            const refusal = yield* engine.resumeSession(session.id, null).pipe(Effect.flip);
+            const refusal = yield* launchActions.resumeSession(session.id, null).pipe(Effect.flip);
             expect(refusal.message).toContain(
               "opencode left no conversation Mend can tell is session",
             );
@@ -230,7 +219,7 @@ const verifyOpencodeHarvest = (kind: "own" | "none" | "unattributed" | "unprompt
             () => world.sessions.get(session.id)?.settledAt !== null,
             "the first process settle",
           );
-          const resumed = yield* engine.resumeSession(session.id, null);
+          const resumed = yield* launchActions.resumeSession(session.id, null);
           expect(resumed.status).toBe("running");
           const resumedAgent = [...world.processes.values()].findLast(
             (process) => process.kind === "agent-pty" && process.exitedAt === null,

@@ -2,10 +2,9 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Stream } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
-
-import { SessionEngine } from "../src/engine/service.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { recordingProtocolHostLayer, setup, withEngineEffect } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /** What a query reads when Postgres restarts under it: the repos turn it into a defect. */
 const connectionLost = new SqlError.SqlError({
@@ -33,8 +32,9 @@ describe("supervising a session's run while storage blips", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -42,7 +42,7 @@ describe("supervising a session's run while storage blips", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-fixture",

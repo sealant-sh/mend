@@ -1,18 +1,16 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { composeLaunchArgv, type SessionProcess } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeWorld, recordingProtocolHostLayer, type World } from "./engine/fixture.ts";
 import { launched, type Platform, screenRows, withScreens } from "./engine/screen-fixture.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /** The engine's own fibers run on the event loop: give them turns until `done` holds. */
 const until = (done: () => Effect.Effect<boolean>, what: string) =>
@@ -73,10 +71,11 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
     withScreens(
       (world, platform) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "run",
             label: null,
@@ -84,10 +83,10 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["bash"]);
+          yield* launchActions.launch(session.id, ["bash"]);
           yield* screenRuns(world, session.id, "the run session's screen");
-          yield* engine.stop(session.id);
-          yield* engine.resumeSession(session.id, "shell");
+          yield* launchActions.stop(session.id);
+          yield* launchActions.resumeSession(session.id, "shell");
           yield* screenRuns(world, session.id, "the resumed run session's screen");
           expect(screenStarts(platform)).toBe(2);
           const agent = platform.opened
@@ -162,10 +161,11 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
     return withScreens(
       (world) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           const [project] = [...world.projects.values()];
           if (project === undefined) throw new Error("no project");
-          const session = yield* engine.provision({
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -173,9 +173,9 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, composeLaunchArgv("claude", { mode: "pty" }));
+          yield* launchActions.launch(session.id, composeLaunchArgv("claude", { mode: "pty" }));
           yield* screenRuns(world, session.id, "the screen at launch");
-          yield* engine.switchMode(session.id, "protocol", { mode: "protocol" }, null);
+          yield* launchActions.switchMode(session.id, "protocol", { mode: "protocol" }, null);
           expect(attached.at(-1)?.process.kind).toBe("agent-protocol");
           yield* screenRuns(world, session.id, "the screen after the switch");
         }),

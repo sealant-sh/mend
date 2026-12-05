@@ -1,17 +1,9 @@
+import * as Context from "effect/Context";
 import { OrganizationsRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
 import { ProjectId, type SessionId, type WorktreeId } from "@mend/domain";
-import {
-  CaptureRuntime,
-  INSTALL_SESSION_LABEL,
-  mayRunIn,
-  promoteBulkToCache,
-  SessionEngine,
-  startFromBase,
-} from "@mend/sessions";
+import { CaptureRuntime, INSTALL_SESSION_LABEL, mayRunIn, promoteBulkToCache, startFromBase, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { BlobStore, decodeManifest } from "@mend/store";
 import { Duration, Effect, Layer, Schedule, Schema } from "effect";
-import * as Context from "effect/Context";
-
 import { JobRunner } from "./job-runner.ts";
 
 /**
@@ -157,11 +149,12 @@ export { INSTALL_SESSION_LABEL };
 export const InstallRunnerEngineLive: Layer.Layer<
   InstallRunner,
   never,
-  SessionEngine | SessionsRepo
+  SessionCreateActions | LaunchActions | SessionsRepo
 > = Layer.effect(
   InstallRunner,
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
     const sessions = yield* SessionsRepo;
     const settled = (sessionId: SessionId) =>
       sessions
@@ -173,8 +166,7 @@ export const InstallRunnerEngineLive: Layer.Layer<
       ownerUserId: string,
     ) {
       const failure = (message: string) => new InstallRunError({ projectId, message });
-      const session = yield* engine
-        .provision({
+      const session = yield* sessionCreateActions.provision({
           projectId,
           harness: "shell",
           label: INSTALL_SESSION_LABEL,
@@ -183,8 +175,7 @@ export const InstallRunnerEngineLive: Layer.Layer<
           ownerUserId,
         })
         .pipe(Effect.mapError((error) => failure(`provision: ${error._tag}`)));
-      yield* engine
-        .launch(session.id, INSTALL_SESSION_ARGV)
+      yield* launchActions.launch(session.id, INSTALL_SESSION_ARGV)
         .pipe(Effect.mapError((error) => failure(`launch: ${error._tag}`)));
       const done = yield* settled(session.id).pipe(
         Effect.repeat({

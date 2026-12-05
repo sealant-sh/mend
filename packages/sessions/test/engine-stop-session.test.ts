@@ -1,18 +1,13 @@
-import { SessionEngine } from "@mend/sessions";
+
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { headFlush, provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import {
-  sealantLaunchLayer,
-  setup,
-  withPreparedEngineEffect,
-  type World,
-} from "./engine/fixture.ts";
+import { sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
 
 /**
  * Stop session (docs/adr/0026, decision 7): the session's agent stops; when no other session in
@@ -95,8 +90,10 @@ describe("SessionEngine stopSession", () => {
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const first = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const serviceActions = yield* ServiceActions;
+              const first = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -104,25 +101,25 @@ describe("SessionEngine stopSession", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(first.id, ["codex"]);
-              const db = yield* engine.addService(first.id, 5432, "db");
-              const second = yield* engine.provisionSessionIn(first.worktreeId, {
+              yield* launchActions.launch(first.id, ["codex"]);
+              const db = yield* serviceActions.addService(first.id, 5432, "db");
+              const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              yield* engine.launch(second.id, ["claude"]);
+              yield* launchActions.launch(second.id, ["claude"]);
               // One executor per worktree: Maria's session joined the holder's workspace.
               expect(world.sessions.get(second.id)?.sealantWorkspaceId).toBe("workspace-1");
 
-              const firstReach = yield* engine.stopSessionReach(first.id);
+              const firstReach = yield* launchActions.stopSessionReach(first.id);
               expect(firstReach.workspace).toBe("keeps-running");
               expect(firstReach.runningSessions).toEqual([second.id]);
               expect(firstReach.services.map((service) => service.name)).toEqual(["db"]);
 
               // The holder stops while Maria's agent runs: her session, the Service and the
               // workspace stay.
-              const kept = yield* engine.stopSession(first.id, ownerStop);
+              const kept = yield* launchActions.stopSession(first.id, ownerStop);
               expect(kept.workspace).toBe("keeps-running");
               expect(kept.runningSessions).toEqual([second.id]);
               const agentOf = (sessionId: string) =>
@@ -136,9 +133,9 @@ describe("SessionEngine stopSession", () => {
 
               // Maria's session is now the last one running: her Stop takes the holder's Service
               // and the workspace with it, saved first.
-              const secondReach = yield* engine.stopSessionReach(second.id);
+              const secondReach = yield* launchActions.stopSessionReach(second.id);
               expect(secondReach.workspace).toBe("stops");
-              const ended = yield* engine.stopSession(second.id, {
+              const ended = yield* launchActions.stopSession(second.id, {
                 kind: "person",
                 userId: "user-maria",
               });
@@ -186,8 +183,10 @@ describe("SessionEngine stopSession", () => {
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const first = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const serviceActions = yield* ServiceActions;
+              const first = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -195,22 +194,22 @@ describe("SessionEngine stopSession", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(first.id, ["codex"]);
-              const db = yield* engine.addService(first.id, 5432, "db");
-              const second = yield* engine.provisionSessionIn(first.worktreeId, {
+              yield* launchActions.launch(first.id, ["codex"]);
+              const db = yield* serviceActions.addService(first.id, 5432, "db");
+              const second = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-maria",
               });
-              yield* engine.launch(second.id, ["claude"]);
+              yield* launchActions.launch(second.id, ["claude"]);
 
               // Each reads the other as running before either stops.
-              expect((yield* engine.stopSessionReach(first.id)).workspace).toBe("keeps-running");
-              expect((yield* engine.stopSessionReach(second.id)).workspace).toBe("keeps-running");
+              expect((yield* launchActions.stopSessionReach(first.id)).workspace).toBe("keeps-running");
+              expect((yield* launchActions.stopSessionReach(second.id)).workspace).toBe("keeps-running");
               const answers = yield* Effect.all(
                 [
-                  engine.stopSession(first.id, ownerStop),
-                  engine.stopSession(second.id, { kind: "person", userId: "user-maria" }),
+                  launchActions.stopSession(first.id, ownerStop),
+                  launchActions.stopSession(second.id, { kind: "person", userId: "user-maria" }),
                 ],
                 { concurrency: "unbounded" },
               );

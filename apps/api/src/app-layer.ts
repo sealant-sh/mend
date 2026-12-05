@@ -1,326 +1,24 @@
 import { createServer } from "node:http";
 import { extname } from "node:path";
-
 import { NodeCrypto, NodeHttpServer } from "@effect/platform-node";
 import type { PgClient } from "@effect/sql-pg";
-import {
-  Auth,
-  AuthLive,
-  ExecutorIdentity,
-  ExecutorIdentityLive,
-  sessionCookiePolicy,
-} from "@mend/auth";
-import type { ExecutorIdentityFailure } from "@mend/auth";
-import {
-  AgentConversationRepoLive,
-  SessionHistoryRepoLive,
-  ImportedConversationsRepoLive,
-  McpAppsRepoLive,
-  BriefCommentsRepoLive,
-  BriefsRepoLive,
-  CaptureStoreRepo,
-  CaptureStoreRepoLive,
-  type StoreRefsRepo,
-  StoreRefsRepoLive,
-  type MendDB,
-  ChangePassesRepo,
-  ChangePassesRepoLive,
-  ProjectsRepo,
-  SessionsRepo,
-  SealantIdentityStoreLive,
-  SettingsRepo,
-  ChangesRepoLive,
-  type CheckpointsRepo,
-  ChangeLandingsRepoLive,
-  ChangeToursRepoLive,
-  CheckpointsRepoLive,
-  FollowUpsRepoLive,
-  HotWorkspacesRepoLive,
-  BoatKeysRepoLive,
-  InferenceCallsRepoLive,
-  IssuesRepoLive,
-  MendDBLive,
-  MigratorLive,
-  PgLive,
-  EngineLease,
-  type EngineLeaseHeldError,
-  EngineLeaseLost,
-  ProjectClusterBindingsRepoLive,
-  ProjectLocalWorktreesRepoLive,
-  ProjectEnvironmentRepoLive,
-  ProjectMountsRepoLive,
-  ProjectLinksRepoLive,
-  ProjectSecretsRepoLive,
-  ProjectServiceRecipesRepoLive,
-  ResourceArchivesRepoLive,
-  ResourcesRepoLive,
-  ResourceLoadsRepoLive,
-  SessionRepositoriesRepoLive,
-  AccessPoliciesRepoLive,
-  AuditEventsRepoLive,
-  SessionControlEventsRepoLive,
-  SessionSharedControlRepoLive,
-  FoldersRepoLive,
-  OrganizationsRepoLive,
-  OrganizationSettingsRepoLive,
-  InstanceRolesRepoLive,
-  ProjectsRepoLive,
-  NotificationSettingsRepoLive,
-  SessionInboxMarksRepoLive,
-  QueuedSessionsRepoLive,
-  SessionStartsRepoLive,
-  UserAgentLoginsRepoLive,
-  MessageSettingsRepoLive,
-  SettleSettingsRepoLive,
-  PersonSettingsRepoLive,
-  SessionDefaultsRepoLive,
-  PiProfilesRepoLive,
-  AgentMemoryRepoLive,
-  SecretFilesRepoLive,
-  SavedLayoutsRepoLive,
-  McpServersRepoLive,
-  DopplerRepoLive,
-  GithubLoginsRepoLive,
-  ExecutorRepoLive,
-  ExecutorInstancesRepoLive,
-  SshKeyRevocationsRepoLive,
-  HarnessModelsRepoLive,
-  PushDevicesRepoLive,
-  DevicesRepoLive,
-  AccessKeysRepoLive,
-  ReferencesRepoLive,
-  ReviewCommentsRepoLive,
-  ReviewSlicesRepoLive,
-  RunsRepoLive,
-  ServiceForwardsRepoLive,
-  ServiceObservationsRepoLive,
-  SetupRunsRepoLive,
-  ServicesRepoLive,
-  PreviewsRepoLive,
-  ScreensRepoLive,
-  PreviewGrantsRepoLive,
-  PreviewPreparationsRepoLive,
-  SkillsRepoLive,
-  SlackDefaultsRepoLive,
-  SlackEventClaimsRepoLive,
-  SlackInstallsRepoLive,
-  SlackLinksRepoLive,
-  SlackThreadsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  RemovalFencesRepoLive,
-  SessionGitOpsRepoLive,
-  type SessionProcessesRepo,
-  SessionProcessesRepoLive,
-  SessionRunsRepoLive,
-  SessionChannelTokensRepoLive,
-  type SessionPagesRepo,
-  SessionPagesRepoLive,
-  ProofArtifactsRepoLive,
-  PullRequestProofUploadsRepoLive,
-  PullRequestProofUploadsRepo,
-  ProofArtifactsRepo,
-  type ScreensRepo,
-  type WorktreeChangesRepo,
-  type AgentConversationRepo,
-  SessionsRepoLive,
-  BuiltInSettings,
-  SettingsRepoLive,
-  UserDotfilesRepoLive,
-  UserGitAccessRepoLive,
-  UserGitAuthorRepoLive,
-  HarnessLayoutsRepoLive,
-  UserEventsLive,
-  EventPublisherLive,
-  MemberRevocationsRepoLive,
-  type UsersRepo,
-  UsersRepoLive,
-  UpgradeTicketsRepoLive,
-  EventBusLive,
-} from "@mend/db";
-import type { SessionNotFoundError } from "@mend/db";
+import { Auth, AuthLive, ExecutorIdentity, ExecutorIdentityLive, sessionCookiePolicy, type ExecutorIdentityFailure } from "@mend/auth";
+import { AgentConversationRepoLive, SessionHistoryRepoLive, ImportedConversationsRepoLive, McpAppsRepoLive, BriefCommentsRepoLive, BriefsRepoLive, CaptureStoreRepo, CaptureStoreRepoLive, type StoreRefsRepo, StoreRefsRepoLive, type MendDB, ChangePassesRepo, ChangePassesRepoLive, ProjectsRepo, SessionsRepo, SealantIdentityStoreLive, SettingsRepo, ChangesRepoLive, type CheckpointsRepo, ChangeLandingsRepoLive, ChangeToursRepoLive, CheckpointsRepoLive, FollowUpsRepoLive, HotWorkspacesRepoLive, BoatKeysRepoLive, InferenceCallsRepoLive, IssuesRepoLive, MendDBLive, MigratorLive, PgLive, EngineLease, type EngineLeaseHeldError, EngineLeaseLost, ProjectClusterBindingsRepoLive, ProjectLocalWorktreesRepoLive, ProjectEnvironmentRepoLive, ProjectMountsRepoLive, ProjectLinksRepoLive, ProjectSecretsRepoLive, ProjectServiceRecipesRepoLive, ResourceArchivesRepoLive, ResourcesRepoLive, ResourceLoadsRepoLive, SessionRepositoriesRepoLive, AccessPoliciesRepoLive, AuditEventsRepoLive, SessionControlEventsRepoLive, SessionSharedControlRepoLive, FoldersRepoLive, OrganizationsRepoLive, OrganizationSettingsRepoLive, InstanceRolesRepoLive, ProjectsRepoLive, NotificationSettingsRepoLive, SessionInboxMarksRepoLive, QueuedSessionsRepoLive, SessionStartsRepoLive, UserAgentLoginsRepoLive, MessageSettingsRepoLive, SettleSettingsRepoLive, PersonSettingsRepoLive, SessionDefaultsRepoLive, PiProfilesRepoLive, AgentMemoryRepoLive, SecretFilesRepoLive, SavedLayoutsRepoLive, McpServersRepoLive, DopplerRepoLive, GithubLoginsRepoLive, ExecutorRepoLive, ExecutorInstancesRepoLive, SshKeyRevocationsRepoLive, HarnessModelsRepoLive, PushDevicesRepoLive, DevicesRepoLive, AccessKeysRepoLive, ReferencesRepoLive, ReviewCommentsRepoLive, ReviewSlicesRepoLive, RunsRepoLive, ServiceForwardsRepoLive, ServiceObservationsRepoLive, SetupRunsRepoLive, ServicesRepoLive, PreviewsRepoLive, ScreensRepoLive, PreviewGrantsRepoLive, PreviewPreparationsRepoLive, SkillsRepoLive, SlackDefaultsRepoLive, SlackEventClaimsRepoLive, SlackInstallsRepoLive, SlackLinksRepoLive, SlackThreadsRepoLive, SlackProofDeliveriesRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive, RemovalFencesRepoLive, SessionGitOpsRepoLive, type SessionProcessesRepo, SessionProcessesRepoLive, SessionRunsRepoLive, SessionChannelTokensRepoLive, type SessionPagesRepo, SessionPagesRepoLive, ProofArtifactsRepoLive, PullRequestProofUploadsRepoLive, PullRequestProofUploadsRepo, ProofArtifactsRepo, type ScreensRepo, type WorktreeChangesRepo, type AgentConversationRepo, SessionsRepoLive, BuiltInSettings, SettingsRepoLive, UserDotfilesRepoLive, UserGitAccessRepoLive, UserGitAuthorRepoLive, HarnessLayoutsRepoLive, UserEventsLive, EventPublisherLive, MemberRevocationsRepoLive, type UsersRepo, UsersRepoLive, UpgradeTicketsRepoLive, EventBusLive, type SessionNotFoundError } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
-import {
-  BriefCompiler,
-  ChangeReader,
-  ChangeSuggester,
-  ChangeSuggesterLive,
-  ComposeTourJob,
-  type InferenceError,
-  CommentRouter,
-  CompileBriefJob,
-  FailureSummarizer,
-  liveToolsLayer,
-  NameSessionJob,
-  ReadChangeJob,
-  RequestIntentReaderLive,
-  RouteCommentJob,
-  sealantProviderLayer,
-  SessionNamer,
-  SessionNamerLive,
-  SuggestChangeJob,
-  SummarizeFailureJob,
-  ThreadProjectReaderLive,
-  TourComposer,
-} from "@mend/inference";
-import {
-  CaptureRetentionLive,
-  CaptureRetentionScheduleLive,
-  DependencyInstallerLive,
-  DependencyInstallWorkerLive,
-  ExpoPushSenderLive,
-  InstallRunnerEngineLive,
-  Dispatcher,
-  JobRunner,
-  ProofArtifactsWithSlackDeliveryLive,
-  SlackProofWorkerLive,
-  ProtocolIdleStopLive,
-  ProtocolIdleStopScheduleLive,
-  TerminalIdleStopLive,
-  TerminalIdleStopScheduleLive,
-  ReviewPrepLive,
-  runStarterLayer,
-  SessionNotifierLive,
-  SlackReportsLive,
-  startRunToolLayer,
-  SummaryObserverLive,
-  SummaryObserveWorkerLive,
-} from "@mend/jobs";
-import type { PushSendError } from "@mend/jobs";
-import {
-  LandingDescriptions,
-  LandingDescriptionsLive,
-  type LandingGit,
-  LandingGitCapturedLive,
-  LandingGitColocatedLive,
-  LandingLive,
-  type PullRequests,
-  PullRequestsLive,
-  PullRequestWorkspaces,
-  PullRequestWorkspacesLive,
-} from "@mend/landing";
-import {
-  NetworkConfig,
-  NetworkConfigLive,
-  previewFrameAncestors,
-  trustedProxyCidrs,
-} from "@mend/network";
+import { BriefCompiler, ChangeReader, ChangeSuggester, ChangeSuggesterLive, ComposeTourJob, type InferenceError, CommentRouter, CompileBriefJob, FailureSummarizer, liveToolsLayer, NameSessionJob, ReadChangeJob, RequestIntentReaderLive, RouteCommentJob, sealantProviderLayer, SessionNamer, SessionNamerLive, SuggestChangeJob, SummarizeFailureJob, ThreadProjectReaderLive, TourComposer } from "@mend/inference";
+import { CaptureRetentionLive, CaptureRetentionScheduleLive, DependencyInstallerLive, DependencyInstallWorkerLive, ExpoPushSenderLive, InstallRunnerEngineLive, Dispatcher, JobRunner, ProofArtifactsWithSlackDeliveryLive, SlackProofWorkerLive, ProtocolIdleStopLive, ProtocolIdleStopScheduleLive, TerminalIdleStopLive, TerminalIdleStopScheduleLive, ReviewPrepLive, runStarterLayer, SessionNotifierLive, SlackReportsLive, startRunToolLayer, SummaryObserverLive, SummaryObserveWorkerLive, type PushSendError } from "@mend/jobs";
+import { LandingDescriptions, LandingDescriptionsLive, type LandingGit, LandingGitCapturedLive, LandingGitColocatedLive, LandingLive, type PullRequests, PullRequestsLive, PullRequestWorkspaces, PullRequestWorkspacesLive } from "@mend/landing";
+import { NetworkConfig, NetworkConfigLive, previewFrameAncestors, trustedProxyCidrs } from "@mend/network";
 import { serveObserved } from "@mend/network/http-observation";
-import {
-  asSealantUser,
-  PersonLayoutPlatformLive,
-  ResourceScopesLive,
-  CallerServicesLive,
-  type SealantClients,
-  SealantEnv,
-  SealantLiveFromEnv,
-  WorkspaceRuntimesReportLive,
-} from "@mend/sealant";
-import { ProofCapturesLive } from "@mend/sessions";
-import {
-  CaptureChannelLive,
-  CaptureGitVerifierLive,
-  CaptureRemotesLive,
-  CaptureSourcesLive,
-  CaptureDrainPolicyLive,
-  CaptureRuntimeLive,
-  CaptureUploadPolicyLive,
-  CaptureRuntimeOff,
-  CaptureSeals,
-  CaptureSealsNone,
-  CaptureSealsStoreLive,
-  DotfilesClonerLive,
-  FollowUpDeliveryLive,
-  ForwardAdapterLive,
-  HarnessLayoutConfigLive,
-  FollowUpLauncherLive,
-  OrganizationExecutor,
-  OrganizationExecutorLive,
-  MendRunExecutorLive,
-  ExecutorTransportLive,
-  type MendMcp,
-  MendMcpLive,
-  MendMcpWithoutScreensLive,
-  ResourceImageResolverLive,
-  ResourcesChannelLive,
-  ResourcesLive,
-  ResourceTableWritesLive,
-  ResourceTableReadsLive,
-  ResourceStatusReadsLive,
-  ResourceLoadsLive,
-  ResourceLoadsChannelLive,
-  ResourceLoads,
-  ResourceRemovalLive,
-  ResourceRuntimeLive,
-  WorktreeServiceRestartsLive,
-  ProtocolHost,
-  type AccessPolicies,
-  AccessPoliciesFromDatabase,
-  LaunchExecutorSocketsFromEnv,
-  AccessPolicyEnforcementLive,
-  McpAppRequestsLive,
-  ScreenHostLive,
-  type Screens,
-  ScreensLive,
-  ScreenRecorder,
-  ScreenWorkerModule,
-  ScreenWorkersLive,
-  ServiceHostLive,
-  PageCheckWorker,
-  SessionPagesLive,
-  SessionEngine,
-  SessionEngineLive as SessionEngineBaseLive,
-  SessionScopeRegistry,
-  ProjectLocalWorktreesLive,
-  SessionChannelNetworkHostLive,
-  SessionChannelRegistryLive,
-  SessionSocketHostLive,
-  SessionRepositoryCapturedLive,
-  SessionRepositoryLocalLive,
-  SealantClientByWorkspaceCreator,
-  WorkspaceCallerLive,
-  WorkspaceGitHooksLive,
-  type WorktreeReads,
-  WorktreeReadsCapturedLive,
-  WorktreeReadsColocatedLive,
-} from "@mend/sessions";
+import { asSealantUser, PersonLayoutPlatformLive, ResourceScopesLive, CallerServicesLive, type SealantClients, SealantEnv, SealantLiveFromEnv, WorkspaceRuntimesReportLive } from "@mend/sealant";
+import { ProofCapturesLive, CaptureChannelLive, CaptureGitVerifierLive, CaptureRemotesLive, CaptureSourcesLive, CaptureDrainPolicyLive, CaptureRuntimeLive, CaptureUploadPolicyLive, CaptureRuntimeOff, CaptureSeals, CaptureSealsNone, CaptureSealsStoreLive, DotfilesClonerLive, FollowUpDeliveryLive, ForwardAdapterLive, HarnessLayoutConfigLive, FollowUpLauncherLive, OrganizationExecutor, OrganizationExecutorLive, MendRunExecutorLive, ExecutorTransportLive, type MendMcp, MendMcpLive, MendMcpWithoutScreensLive, ResourceImageResolverLive, ResourcesChannelLive, ResourcesLive, ResourceTableWritesLive, ResourceTableReadsLive, ResourceStatusReadsLive, ResourceLoadsLive, ResourceLoadsChannelLive, ResourceLoads, ResourceRemovalLive, ResourceRuntimeLive, WorktreeServiceRestartsLive, ProtocolHost, type AccessPolicies, AccessPoliciesFromDatabase, LaunchExecutorSocketsFromEnv, AccessPolicyEnforcementLive, McpAppRequestsLive, ScreenHostLive, type Screens, ScreensLive, ScreenRecorder, ScreenWorkerModule, ScreenWorkersLive, ServiceHostLive, PageCheckWorker, SessionPagesLive, SessionEngineLayer as SessionEngineBaseLive, SessionScopeRegistry, ProjectLocalWorktreesLive, SessionChannelNetworkHostLive, SessionChannelRegistryLive, SessionSocketHostLive, SessionRepositoryCapturedLive, SessionRepositoryLocalLive, SealantClientByWorkspaceCreator, WorkspaceCallerLive, WorkspaceGitHooksLive, type WorktreeReads, WorktreeReadsCapturedLive, WorktreeReadsColocatedLive, type SessionEngineServices } from "@mend/sessions";
 import { SlackApiLive } from "@mend/slack/client";
 import { SlackSocketLive } from "@mend/slack/socket";
-import {
-  type AgentBridge,
-  AgentBridgeLive,
-  type BlobStore,
-  BlobStoreConfigLive,
-  BlobStoreLive,
-  DeploymentConfig,
-  type DotfilesStore,
-  DotfilesStoreLive,
-  FolderStore,
-  FolderStoreLive,
-  type MendKeys,
-  type RawBlobCache,
-  RawBlobCacheLive,
-  RawBlobCacheOff,
-  MendKeysConfigLive,
-  MendKeysLive,
-  type SecretCipher,
-  SecretCipherLive,
-  type GitOpsRunner,
-  GitOpsRunnerLive,
-  Store,
-  StoreConfig,
-  COLOCATED_STORE_DEPRECATION,
-  DeploymentConfigLive,
-  sessionRuntimeOfferOf,
-  SourcePolicyLive,
-} from "@mend/store";
+import { type AgentBridge, AgentBridgeLive, type BlobStore, BlobStoreConfigLive, BlobStoreLive, DeploymentConfig, type DotfilesStore, DotfilesStoreLive, FolderStore, FolderStoreLive, type MendKeys, type RawBlobCache, RawBlobCacheLive, RawBlobCacheOff, MendKeysConfigLive, MendKeysLive, type SecretCipher, SecretCipherLive, type GitOpsRunner, GitOpsRunnerLive, Store, StoreConfig, COLOCATED_STORE_DEPRECATION, DeploymentConfigLive, sessionRuntimeOfferOf, SourcePolicyLive } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
-import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
-import type { HttpServerError } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServerResponse, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
-
 import { ProjectAccessLive } from "./access.ts";
 import { AdoptionsLive } from "./adoptions.ts";
 import { AutomaticLandingLive } from "./automatic-landing.ts";
@@ -328,8 +26,7 @@ import { Budgets, BudgetsLive } from "./budgets.ts";
 import { ConnectionRegistryLive } from "./connections.ts";
 import { ConversationImportLive } from "./conversation-import.ts";
 import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
-import { ExposureConfigLive } from "./exposure.ts";
-import type { ExposureRefused } from "./exposure.ts";
+import { ExposureConfigLive, type ExposureRefused } from "./exposure.ts";
 import { GithubIdentityLive } from "./github-identity.ts";
 import { HandoffStartLive } from "./handoff-start.ts";
 import { apiMiddleware } from "./http-middleware.ts";
@@ -338,8 +35,7 @@ import { MachineBoatReportLive } from "./machine-boat.ts";
 import { MemberRemovalLive } from "./member-removal.ts";
 import { OwnerLandingLive } from "./owner-landing.ts";
 import { PageViewTokensLive } from "./page-view-tokens.ts";
-import { PreviewSetupConfig, PreviewSetupConfigLive } from "./preview-config.ts";
-import type { PreviewConfigRefused } from "./preview-config.ts";
+import { PreviewSetupConfig, PreviewSetupConfigLive, type PreviewConfigRefused } from "./preview-config.ts";
 import type { PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewIdentityLive } from "./preview-identity.ts";
 import { PreviewPreparationLive } from "./preview-preparation.ts";
@@ -363,8 +59,7 @@ import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
-import { TerminalProjectsLive } from "./routes/upgrade-tickets.ts";
-import { UrlBearersLive } from "./routes/upgrade-tickets.ts";
+import { TerminalProjectsLive, UrlBearersLive } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
 import { ScreenRecorderLive } from "./screen-recorder.ts";
 import { ScreenRtcLive } from "./screen-rtc.ts";
@@ -382,8 +77,7 @@ import { SlackReportEventsLive } from "./slack-report-events.ts";
 import { SlackRunnerLive } from "./slack-runner.ts";
 import { SlackLinkedMentionWorkerLive, SlackSocketsLive } from "./slack-worker.ts";
 import { SshKeyRevocationScheduleLive, SshKeyRevokerLive } from "./ssh-key-revocation.ts";
-import { TenancyConfigLive } from "./tenancy.ts";
-import type { TenancyRefused } from "./tenancy.ts";
+import { TenancyConfigLive, type TenancyRefused } from "./tenancy.ts";
 import { WorkspaceLandingLive } from "./workspace-landing.ts";
 
 /**
@@ -612,7 +306,7 @@ const MendMcpLayer: Layer.Layer<
   | ScreenRecorder
   | ScreensRepo
   | UsersRepo
-  | SessionEngine
+  | SessionEngineServices
   | ProofArtifactsRepo
   | WorktreeChangesRepo
   | AgentConversationRepo
@@ -908,7 +602,7 @@ const InferenceWorkersLive = Layer.effectDiscard(
       | SessionsRepo
       | ProjectsRepo
       | SettingsRepo
-      | SessionEngine
+      | SessionEngineServices
       | SessionNamer
       | AgentConversationRepo
     >();
@@ -1223,7 +917,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const landingGit: Layer.Layer<
     LandingGit,
     Layer.Error<typeof captureStore>,
-    SessionEngine | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
+    SessionEngineServices | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
   > = captured ? LandingGitCapturedLive.pipe(Layer.provide(captureStore)) : LandingGitColocatedLive;
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).

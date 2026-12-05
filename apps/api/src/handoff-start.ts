@@ -1,37 +1,11 @@
-import {
-  BudgetExceeded,
-  HandoffReceived,
-  HandoffRefused,
-  HandoffTerms,
-  NotFound,
-  StoreFailure,
-} from "@mend/api-contracts";
+import * as Context from "effect/Context";
+import { BudgetExceeded, HandoffReceived, HandoffRefused, HandoffTerms, NotFound, StoreFailure } from "@mend/api-contracts";
 import { AuditEventsRepo, SessionsRepo, type SignIn, StoreRefsRepo, WorktreesRepo } from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
-import {
-  handoffWorktreeName,
-  type Project,
-  type Session,
-  type Worktree,
-  type WorktreeHandoff,
-} from "@mend/domain/workbench";
-import { SessionEngine, type LaunchSlot } from "@mend/sessions";
-import {
-  AgentBridge,
-  DeploymentConfig,
-  MendKeys,
-  parseBundleHeader,
-  preparedRemoteEnvironment,
-  sha256Hex,
-  skippedFreshen,
-  SourcePolicy,
-  Store,
-  unsupportedRepositoryReason,
-  type AdmittedHandoff,
-} from "@mend/store";
+import { handoffWorktreeName, type Project, type Session, type Worktree, type WorktreeHandoff } from "@mend/domain/workbench";
+import { type LaunchSlot, SessionPrincipals, LaunchActions, SessionCreateActions } from "@mend/sessions";
+import { AgentBridge, DeploymentConfig, MendKeys, parseBundleHeader, preparedRemoteEnvironment, sha256Hex, skippedFreshen, SourcePolicy, Store, unsupportedRepositoryReason, type AdmittedHandoff } from "@mend/store";
 import { Clock, Deferred, Effect, Fiber, Layer, Option } from "effect";
-import * as Context from "effect/Context";
-
 import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 import { budgetMessage, Budgets } from "./budgets.ts";
 import { budgetExceeded, requireSessionRoom } from "./session-budgets.ts";
@@ -96,7 +70,9 @@ const previousOf = (
 
 export const makeHandoffStart = Effect.gen(function* () {
   const access = yield* ProjectAccess;
-  const engine = yield* SessionEngine;
+  const sessionPrincipals = yield* SessionPrincipals;
+  const launchActions = yield* LaunchActions;
+  const sessionCreateActions = yield* SessionCreateActions;
   const budgets = yield* Budgets;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
@@ -214,8 +190,8 @@ export const makeHandoffStart = Effect.gen(function* () {
       take: (effect) => budgets.withLaunchSlot(userId, effect),
       refused: budgetMessage("accountLaunchesInFlight", budgets.limits.accountLaunchesInFlight),
     };
-    const fiber = yield* engine.detach(
-      engine.holdWorkspace(session.id, slot).pipe(
+    const fiber = yield* sessionPrincipals.detach(
+      launchActions.holdWorkspace(session.id, slot).pipe(
         Effect.catch((error) =>
           Effect.logWarning("handoff: the hold failed").pipe(
             Effect.annotateLogs({
@@ -245,8 +221,7 @@ export const makeHandoffStart = Effect.gen(function* () {
       .at(-1);
     return (
       own ??
-      (yield* engine
-        .provisionSessionIn(worktree.id, {
+      (yield* sessionCreateActions.provisionSessionIn(worktree.id, {
           harness: query.harness,
           label: null,
           ownerUserId: userId,
@@ -313,8 +288,7 @@ export const makeHandoffStart = Effect.gen(function* () {
         return passed.has(candidate);
       });
       const previous = previousOf(rows, passed, userId, localBranch);
-      const outcome = yield* engine
-        .provision({
+      const outcome = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: query.harness,
           label: null,
@@ -434,7 +408,7 @@ export const makeHandoffStart = Effect.gen(function* () {
     if (joined !== undefined) return yield* Deferred.await(joined);
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
-    yield* engine.detach(
+    yield* sessionPrincipals.detach(
       budgets.withHandoffSlot(userId, receive(project, userId, query, bytes, snapshot)).pipe(
         Effect.flatMap((received) =>
           received === null
@@ -464,7 +438,7 @@ export const HandoffStartLive: Layer.Layer<
   | DeploymentConfig
   | MendKeys
   | ProjectAccess
-  | SessionEngine
+  | SessionPrincipals | LaunchActions | SessionCreateActions
   | SessionsRepo
   | SourcePolicy
   | Store

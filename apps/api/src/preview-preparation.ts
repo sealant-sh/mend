@@ -1,40 +1,10 @@
-import {
-  AgentConversationRepo,
-  CheckpointsRepo,
-  MendPointer,
-  type PreviewPreparationClaim,
-  PreviewPreparationsRepo,
-  SessionsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-  busPayloads,
-  EventBus,
-} from "@mend/db";
+import { AgentConversationRepo, CheckpointsRepo, MendPointer, type PreviewPreparationClaim, PreviewPreparationsRepo, SessionsRepo, WorktreeChangesRepo, WorktreesRepo, busPayloads, EventBus } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import {
-  type AgentTurn,
-  coveredTurns,
-  type PreviewPreparationDecision,
-  type PreviewPreparationHold,
-  previewTurnStartId,
-  type Session,
-} from "@mend/domain/workbench";
+import { type AgentTurn, coveredTurns, type PreviewPreparationDecision, type PreviewPreparationHold, previewTurnStartId, type Session } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
-import { SessionEngine, WorktreeReads } from "@mend/sessions";
+import { WorktreeReads, ChangeActions, ServiceActions } from "@mend/sessions";
 import { logFailureByName, quietWhenIdle, survivePass } from "@mend/telemetry";
-import {
-  Cause,
-  Clock,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Layer, Option, Schedule, Schema, Stream } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 const TURN_FRESHNESS_MS = 15 * 60_000;
@@ -67,7 +37,8 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
     const changes = yield* WorktreeChangesRepo;
     const checkpoints = yield* CheckpointsRepo;
     const reads = yield* WorktreeReads;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
+    const serviceActions = yield* ServiceActions;
     const clock = yield* Clock.Clock;
     const now = options.now ?? (() => clock.currentTimeMillisUnsafe());
     const flushAttempts = options.flushAttempts ?? FLUSH_ATTEMPTS;
@@ -77,8 +48,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
     const caughtUp = (session: Session, turn: AgentTurn) =>
       Effect.gen(function* () {
         for (let attempt = 1; attempt <= flushAttempts; attempt += 1) {
-          const observed = yield* engine
-            .flushCaptures(session.id, `preview · turn ${turn.ordinal}`)
+          const observed = yield* changeActions.flushCaptures(session.id, `preview · turn ${turn.ordinal}`)
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed("none" as const)));
           if (observed !== "incomplete") return true;
           if (attempt < flushAttempts) yield* Effect.sleep(flushPause);
@@ -138,7 +108,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
       const unchanged = yield* changeOf(session, turn, first.startedAt ?? first.createdAt);
       if (unchanged !== null) return unchanged;
       if (yield* laterTurn(session, turn)) return SUPERSEDED;
-      return yield* engine.preparePreview(session.id, turn.id, hold).pipe(
+      return yield* serviceActions.preparePreview(session.id, turn.id, hold).pipe(
         Effect.catchTags({
           SessionNotFoundError: () => Effect.succeed(skipped("the session is gone")),
           ProjectNotFoundError: () => Effect.succeed(skipped("the project is gone")),
@@ -310,7 +280,7 @@ export const PreviewPreparationLive: Layer.Layer<
   | AgentConversationRepo
   | CheckpointsRepo
   | PreviewPreparationsRepo
-  | SessionEngine
+  | ChangeActions | ServiceActions
   | SessionsRepo
   | WorktreeChangesRepo
   | WorktreeReads

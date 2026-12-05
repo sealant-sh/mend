@@ -1,21 +1,10 @@
-import {
-  type HarnessLayoutsMemoryState,
-  linuxLoginNameOf,
-  type SessionChannelTokensRepo,
-} from "@mend/db";
+import { type HarnessLayoutsMemoryState, linuxLoginNameOf, type SessionChannelTokensRepo } from "@mend/db";
 import { defaultWorkspaceImage } from "@mend/domain";
 import type { HarnessLayout } from "@mend/domain/workbench";
-import {
-  type PersonExecOptions,
-  type PersonSessionOptions,
-  SealantPlatformError,
-  SealantClient,
-} from "@mend/sealant";
-import type { ProtocolHost } from "@mend/sessions";
-import { ServiceHost, SessionEngine } from "@mend/sessions";
+import { type PersonExecOptions, type PersonSessionOptions, SealantPlatformError, SealantClient } from "@mend/sealant";
+import { type ProtocolHost, ServiceHost, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
-
 import { SCREEN_REKEYED } from "../../src/screen/script.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
 import { sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./fixture.ts";
@@ -38,7 +27,7 @@ export interface Platform {
 
 /** A person-layout launch of `claude` with a screen beside it, Xvnc's output scripted. */
 export const withScreens = <A, E>(
-  work: (world: World, platform: Platform) => Effect.Effect<A, E, SessionEngine>,
+  work: (world: World, platform: Platform) => Effect.Effect<A, E, SessionCreateActions | LaunchActions>,
   options: {
     readonly openFails?: (argv: ReadonlyArray<string>) => boolean;
     readonly aroundOpen?: (
@@ -179,10 +168,11 @@ export const lostStart = (failures: number) => {
 
 export const launched = (world: World) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
     const [project] = [...world.projects.values()];
     if (project === undefined) throw new Error("no project");
-    const session = yield* engine.provision({
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "claude",
       label: null,
@@ -190,6 +180,6 @@ export const launched = (world: World) =>
       ownerUserId: "user-fixture",
       start: { kind: "base", base: null },
     });
-    yield* engine.launch(session.id, ["claude"]);
+    yield* launchActions.launch(session.id, ["claude"]);
     return { engine, session };
   });

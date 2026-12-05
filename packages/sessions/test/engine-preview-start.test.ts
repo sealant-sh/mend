@@ -1,42 +1,14 @@
 import { PreviewsRepo } from "@mend/db";
 import { PreviewId, PreviewLabel, SessionProcessId } from "@mend/domain";
-import {
-  type Preview,
-  PREVIEW_CONTROL_INITIAL,
-  isWakeShell,
-  protocolIdleReading,
-  protocolIdleStopDue,
-  previewStartId,
-  type PreviewStartRequest,
-  serviceStartCorrelation,
-  Session,
-  SessionProcess,
-  type ServiceStopCause,
-} from "@mend/domain/workbench";
+import { type Preview, PREVIEW_CONTROL_INITIAL, isWakeShell, protocolIdleReading, protocolIdleStopDue, previewStartId, type PreviewStartRequest, serviceStartCorrelation, Session, SessionProcess, type ServiceStopCause } from "@mend/domain/workbench";
 import { SealantPlatformError, SealantClient, SealantPrincipal } from "@mend/sealant";
-import {
-  PreviewStartDeclined,
-  type PreviewStartRefused,
-  ServiceBindError,
-  ServiceHost,
-  SessionEngine,
-} from "@mend/sessions";
+import { PreviewStartDeclined, type PreviewStartRefused, ServiceBindError, ServiceHost, SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { shipCaptureFiles } from "./engine/capture-fixture.ts";
-import {
-  now,
-  previewsRepoOf,
-  sealantLaunchLayer,
-  servedSocketApis,
-  serviceHostStubLayer,
-  setup,
-  withEngine,
-  type World,
-} from "./engine/fixture.ts";
+import { now, previewsRepoOf, sealantLaunchLayer, servedSocketApis, serviceHostStubLayer, setup, withEngine, type World } from "./engine/fixture.ts";
 import { adapterLayer, echo, fakeForward, refusal, scriptedSealant } from "./forward-fixture.ts";
 
 const OWNER = "user-fixture";
@@ -186,8 +158,10 @@ const listeningPort = (dead: ReadonlySet<string>) => {
 const preparePreview = (world: World, tmp: string, creatorRecorded = false) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const serviceActions = yield* ServiceActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "codex",
       label: null,
@@ -198,8 +172,8 @@ const preparePreview = (world: World, tmp: string, creatorRecorded = false) =>
     if (creatorRecorded) {
       world.executorLaunches.set(session.id, { workspaceId: "workspace-1", launchId: "launch-1" });
     }
-    yield* engine.launch(session.id, ["codex"]);
-    const web = yield* engine.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
+    yield* launchActions.launch(session.id, ["codex"]);
+    const web = yield* serviceActions.runService(session.id, ["pnpm", "dev"], 3000, "web", "tcp", "http", {
       kind: "person",
       userId: OWNER,
     });

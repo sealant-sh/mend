@@ -1,18 +1,10 @@
 import { CheckpointsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
-import {
-  git as gitIn,
-  type GitError,
-  holdsCommitOn,
-  PushRefusedError,
-  Store,
-  worktreePathOf,
-} from "@mend/store";
+import { git as gitIn, type GitError, holdsCommitOn, PushRefusedError, Store, worktreePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
-
 import { branchWords, gitWords, landingPushWords, missingWords } from "./git-words.ts";
 import { LandingGit, LandingStepError, type LandingPlace } from "./landing.ts";
+import { SessionProvisioning, ChangeActions } from "@mend/sessions";
 
 /**
  * `LandingGit` for a co-located session: the worktree is a linked worktree of the project's bare
@@ -48,22 +40,23 @@ const agentHeadAsOf = (
 export const LandingGitColocatedLive: Layer.Layer<
   LandingGit,
   never,
-  Store | SessionEngine | CheckpointsRepo
+  Store | SessionProvisioning | ChangeActions | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
     const store = yield* Store;
-    const engine = yield* SessionEngine;
+    const sessionProvisioning = yield* SessionProvisioning;
+    const changeActions = yield* ChangeActions;
     const checkpoints = yield* CheckpointsRepo;
 
     return {
-      withMutation: engine.withWorktreeGit,
+      withMutation: sessionProvisioning.withWorktreeGit,
       checkpoint: (scope, trigger) =>
         Effect.gen(function* () {
           // Read before the snapshot, so everything H holds is in the checkpoint's tree: a
           // commit the agent makes in between is in the tree and joins at the next landing.
           const agentHead = yield* store.headSha(worktreeDir(scope));
-          const checkpoint = yield* engine.checkpointNow(scope.session.id, trigger);
+          const checkpoint = yield* changeActions.checkpointNow(scope.session.id, trigger);
           return { checkpoint, agentHead };
         }).pipe(
           Effect.tapError((error) =>

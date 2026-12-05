@@ -1,22 +1,15 @@
-import { type SessionId } from "@mend/domain";
+import type { SessionId } from "@mend/domain";
 import { HotWorkspace, Project } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Clock, Duration, Effect, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer, memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock, signalled, signalWrites, watched } from "./engine/clock-fixture.ts";
-import {
-  captureAnswer,
-  servedSocketApis,
-  setup,
-  type World,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { captureAnswer, servedSocketApis, setup, type World, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { HotPoolReconciles, SessionCreateActions, LaunchActions, CaptureReaper } from "@mend/sessions";
 
 /**
  * SLNT-1044: a status read that lands between a claimed standby's acceptance and its re-plan's
@@ -98,7 +91,7 @@ const run = (scenario: Scenario) =>
     let replanned = false;
     let executor: SessionId | null = null;
     let finalSaves = scenario.final === "saved";
-    let engine: SessionEngine["Service"] | null = null;
+    let engine: HotPoolReconciles | SessionCreateActions | LaunchActions | CaptureReaper["Service"] | null = null;
     let world: World | null = null;
     const stamped = (epoch: number) => ({
       epoch,
@@ -182,10 +175,13 @@ const run = (scenario: Scenario) =>
             project.id,
             new Project({ ...project, hotSessions: scenario.hot ? 1 : 0 }),
           );
-          const sessions = yield* SessionEngine;
+          const hotPoolReconciles = yield* HotPoolReconciles;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const captureReaper = yield* CaptureReaper;
           engine = sessions;
           if (scenario.hot) {
-            yield* sessions.reconcileHotSessions(project.id);
+            yield* hotPoolReconciles.requestHotReconcile(project.id);
             yield* clock.untilReady(
               () => pool.entries.some((entry) => entry.status === "ready"),
               "a standby",
@@ -204,7 +200,7 @@ const run = (scenario: Scenario) =>
             placeholder = standby.createdAt.getTime();
             launch = `standby:${standby.id}`;
           }
-          const provision = sessions.provision({
+          const provision = sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -214,13 +210,13 @@ const run = (scenario: Scenario) =>
           });
           const session = scenario.hot ? yield* clock.claim(provision) : yield* provision;
           executor = session.id;
-          yield* sessions.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           if (!scenario.hot) {
             launch = testWorld.executorLaunches.get(session.id)?.launchId ?? "";
             claimEpoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
           }
           if (scenario.read === "after-launch") yield* readStatus;
-          yield* sessions.stop(session.id);
+          yield* launchActions.stop(session.id);
           // The stop's drain harvests (real file work) before its first pass, which stops the
           // workspace or keeps it at once (`stallSeconds: 0`): woken by either, not by the clock.
           yield* untilChanged(
@@ -236,7 +232,7 @@ const run = (scenario: Scenario) =>
             // Past the kept drain's first wait (10 s): what a restart's empty memory skips.
             yield* TestClock.adjust(Duration.seconds(10));
             const unsavedBefore = unsavedReadings().length;
-            yield* sessions.reapCaptureLeases();
+            yield* captureReaper.captureReaper();
             // This pass, not a later one, took the drain up.
             expect(logs.filter((line) => line.includes(DRAIN_TAKEN_UP))).toHaveLength(1);
             // The drain it forked harvests (real file work) before it stops the workspace, or

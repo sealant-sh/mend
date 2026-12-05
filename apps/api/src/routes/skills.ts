@@ -1,25 +1,10 @@
-import {
-  CurrentUser,
-  MendApi,
-  NotFound,
-  SkillRejected,
-  SkillStaleWrite,
-  SkillsSyncReport,
-} from "@mend/api-contracts";
-import {
-  ProjectsRepo,
-  SkillsRepo,
-  type SkillDuplicateNameError,
-  type SkillInvalidError,
-  type SkillLimitError,
-  type SkillOwner,
-} from "@mend/db";
+import { CurrentUser, MendApi, NotFound, SkillRejected, SkillStaleWrite, SkillsSyncReport } from "@mend/api-contracts";
+import { ProjectsRepo, SkillsRepo, type SkillDuplicateNameError, type SkillInvalidError, type SkillLimitError, type SkillOwner } from "@mend/db";
 import type { ProjectId, SkillId } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
-
 import { ProjectAccess } from "../access.ts";
+import { HotPoolReconciles } from "@mend/sessions";
 
 /**
  * Skill libraries over `SkillsRepo`. Authorization is by scope: user skills
@@ -44,10 +29,10 @@ const rejected = (
 /** New sessions read skills at provision, so pooled skeletons rebake on a library change. */
 const rewarmForOwner = (owner: SkillOwner) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const hotPoolReconciles = yield* HotPoolReconciles;
     const projects = yield* ProjectsRepo;
     if (owner.scope === "project") {
-      yield* engine.reconcileHotSessions(owner.projectId);
+      yield* hotPoolReconciles.requestHotReconcile(owner.projectId);
       return;
     }
     // A user's library feeds sessions in their own organization only.
@@ -56,7 +41,7 @@ const rewarmForOwner = (owner: SkillOwner) =>
     const all = yield* projects.listForOrganization(viewer.organizationId);
     yield* Effect.forEach(
       all.filter((project) => project.hotSessions > 0),
-      (project) => engine.reconcileHotSessions(project.id),
+      (project) => hotPoolReconciles.requestHotReconcile(project.id),
     );
   });
 

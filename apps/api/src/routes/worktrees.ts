@@ -1,48 +1,13 @@
-import {
-  CurrentUser,
-  RawFileNotFound,
-  MendApi,
-  NotFound,
-  SessionAnnotation,
-  StoreFailure,
-  WorktreeAnnotation,
-  WorktreeDetail,
-  WorktreeListing,
-  WorktreeNameTaken,
-  WorktreeNotFound,
-  WorktreeContents,
-  WorktreeFile,
-  WorktreeMatch,
-  WorktreeRangeDiff,
-  WorktreeRangeFile,
-} from "@mend/api-contracts";
-import {
-  PreviewsRepo,
-  SessionsRepo,
-  ServicesRepo,
-  SessionProcessesRepo,
-  CheckpointsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import { CurrentUser, RawFileNotFound, MendApi, NotFound, SessionAnnotation, StoreFailure, WorktreeAnnotation, WorktreeDetail, WorktreeListing, WorktreeNameTaken, WorktreeNotFound, WorktreeContents, WorktreeFile, WorktreeMatch, WorktreeRangeDiff, WorktreeRangeFile } from "@mend/api-contracts";
+import { PreviewsRepo, SessionsRepo, ServicesRepo, SessionProcessesRepo, CheckpointsRepo, WorktreeChangesRepo, WorktreesRepo } from "@mend/db";
 import type { CheckpointId, WorktreeId } from "@mend/domain";
-import { worktreesByViewerActivity } from "@mend/domain/workbench";
-import { WorktreeGitRefused } from "@mend/domain/workbench";
-import { currentAgentProcess, previewStatusLine } from "@mend/domain/workbench";
+import { worktreesByViewerActivity, WorktreeGitRefused, currentAgentProcess, previewStatusLine } from "@mend/domain/workbench";
 import { InferenceProvider } from "@mend/inference";
 import { NetworkConfig, previewFrameSite } from "@mend/network";
-import {
-  SessionEngine,
-  startFromBase,
-  WorktreeReads,
-  readWorktreeBranchRefs,
-  readWorktreeGitStatus,
-  type RawView,
-} from "@mend/sessions";
+import { startFromBase, WorktreeReads, readWorktreeBranchRefs, readWorktreeGitStatus, type RawView, WorktreeGitActions, SessionCreateActions, RetirementChecks, ChangeActions } from "@mend/sessions";
 import { type DiffFileFact, isWorktreeRelativePath } from "@mend/store";
 import { Clock, Duration, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
-
 import { ProjectAccess, signInOf } from "../access.ts";
 import { LIVE_STATES } from "../live-states.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
@@ -226,7 +191,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "unavailable",
             message: "Open a conversation in this worktree before pulling.",
           });
-        return yield* (yield* SessionEngine).pullWorktree(session.id, caller.user.id);
+        return yield* (yield* WorktreeGitActions).pullWorktree(session.id, caller.user.id);
       }),
     )
     .handle("gitStatus", ({ params }) =>
@@ -259,7 +224,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             message: "Open a conversation in this worktree before committing.",
           });
         const inference = yield* InferenceProvider;
-        return yield* (yield* SessionEngine).commitWorktree(
+        return yield* (yield* WorktreeGitActions).commitWorktree(
           session.id,
           caller.user.id,
           payload,
@@ -302,7 +267,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "unavailable",
             message: "Open a conversation in this worktree before changing its branch.",
           });
-        return yield* (yield* SessionEngine).changeWorktreeBranch(
+        return yield* (yield* WorktreeGitActions).changeWorktreeBranch(
           session.id,
           caller.user.id,
           payload,
@@ -312,7 +277,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
     .handle("create", ({ params, payload }) =>
       Effect.gen(function* () {
         const worktrees = yield* WorktreesRepo;
-        const engine = yield* SessionEngine;
+        const sessionCreateActions = yield* SessionCreateActions;
         yield* (yield* ProjectAccess).project(params.id);
         // This verb PROVISIONS; joining an existing name is the sessions verb.
         if (payload.name !== null) {
@@ -322,8 +287,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
           }
         }
         const caller = yield* CurrentUser;
-        return yield* engine
-          .ensureWorktree(
+        return yield* sessionCreateActions.ensureWorktree(
             params.id,
             { name: payload.name, start: startFromBase(payload.base, payload.targetBranch) },
             caller.user.id,
@@ -612,7 +576,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
           if (list === undefined) bySession.set(row.sessionId, [row]);
           else list.push(row);
         }
-        const preReleaseMemory = yield* (yield* SessionEngine).preReleaseMemory(worktree.id);
+        const preReleaseMemory = yield* (yield* RetirementChecks).preReleaseMemory(worktree.id);
         return new WorktreeDetail({
           worktree,
           change,
@@ -705,7 +669,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
       Effect.gen(function* () {
         const worktrees = yield* WorktreesRepo;
         const changes = yield* WorktreeChangesRepo;
-        const engine = yield* SessionEngine;
+        const changeActions = yield* ChangeActions;
         const worktree = yield* (yield* ProjectAccess)
           .worktree(params.id)
           .pipe(
@@ -721,7 +685,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             message: "No conversation has inhabited this worktree yet — start a session first.",
           });
         }
-        return yield* engine.checkpointNow(viaSessionId, payload.trigger).pipe(
+        return yield* changeActions.checkpointNow(viaSessionId, payload.trigger).pipe(
           Effect.catchTags({
             SessionNotFoundError: () => Effect.fail(new WorktreeNotFound({ id: params.id })),
             ProjectNotFoundError: () => Effect.fail(new WorktreeNotFound({ id: params.id })),

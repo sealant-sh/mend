@@ -1,49 +1,10 @@
-import {
-  BoatKeyCheck,
-  BoatKeyConflict,
-  BoatKeyDetails,
-  BoatKeyFullCheck,
-  BoatKeyOwnersOnly,
-  BoatKeyPerson,
-  BoatKeyRefused,
-  BoatKeyRemoval,
-  BoatKeyStatus,
-  BoatUnavailable,
-  CurrentUser,
-  MendApi,
-  PersonBoatKeyStatus,
-} from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  type BoatKey,
-  BoatKeysRepo,
-  type OrganizationMembership,
-  ProjectsRepo,
-  UsersRepo,
-} from "@mend/db";
-import {
-  type AuditData,
-  type BoatFailure,
-  type BoatKeyHolder,
-  boatKeyAccountWords,
-  type BoatKeyAccountRefusal,
-  boatFailureLogLine,
-  type BoatKeyOwner,
-  type BoatKeyReport,
-  boatKeyShapeProblem,
-  boatProblemText,
-  permissionsTheCommandLacks,
-} from "@mend/domain/workbench";
-import {
-  type BoatAccountRefusal,
-  type PlatformBoatAccount,
-  SealantClients,
-  type SealantPlatformError,
-} from "@mend/sealant";
-import { type BoatAccountStandbys, SessionEngine, type StandbyDrain } from "@mend/sessions";
+import { BoatKeyCheck, BoatKeyConflict, BoatKeyDetails, BoatKeyFullCheck, BoatKeyOwnersOnly, BoatKeyPerson, BoatKeyRefused, BoatKeyRemoval, BoatKeyStatus, BoatUnavailable, CurrentUser, MendApi, PersonBoatKeyStatus } from "@mend/api-contracts";
+import { AuditEventsRepo, type BoatKey, BoatKeysRepo, type OrganizationMembership, ProjectsRepo, UsersRepo } from "@mend/db";
+import { type AuditData, type BoatFailure, type BoatKeyHolder, boatKeyAccountWords, type BoatKeyAccountRefusal, boatFailureLogLine, type BoatKeyOwner, type BoatKeyReport, boatKeyShapeProblem, boatProblemText, permissionsTheCommandLacks } from "@mend/domain/workbench";
+import { type BoatAccountRefusal, type PlatformBoatAccount, SealantClients, type SealantPlatformError } from "@mend/sealant";
+import { type BoatAccountStandbys, type StandbyDrain, HotPoolReconciles } from "@mend/sessions";
 import { Clock, Context, DateTime, Duration, Effect, Redacted, Result } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
-
 import { BoatKeyFullChecks } from "../boat-key-full-checks.ts";
 import { organizationSessionRuntime } from "./organization-settings.ts";
 import { membership } from "./organization.ts";
@@ -441,10 +402,10 @@ const personStatusOf = (
  */
 const rewarmStandbys = (found: OrganizationMembership) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const hotPoolReconciles = yield* HotPoolReconciles;
     const projects = yield* (yield* ProjectsRepo).listForOrganization(found.organization.id);
     for (const project of projects) {
-      if (project.hotSessions > 0) yield* engine.reconcileHotSessions(project.id);
+      if (project.hotSessions > 0) yield* hotPoolReconciles.requestHotReconcile(project.id);
     }
   });
 
@@ -718,7 +679,7 @@ const checkKey = (holder: KeyHolder) =>
 const removeKey = (holder: KeyHolder) =>
   Effect.gen(function* () {
     const keys = yield* BoatKeysRepo;
-    return yield* (yield* SessionEngine).changingBoatKey(holder.found.organization.id, (standbys) =>
+    return yield* (yield* HotPoolReconciles).changingBoatKey(holder.found.organization.id, (standbys) =>
       Effect.gen(function* () {
         const existing = yield* keys.byOwner(holder.owner);
         if (existing === null) return null;

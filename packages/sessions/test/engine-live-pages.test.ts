@@ -1,31 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { SessionPagesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
-import { defaultWorkspaceImage } from "@mend/domain";
-import {
-  PageId,
-  SessionId,
-  ProjectId,
-  OrganizationId,
-  SealantWorkspaceId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
+import { defaultWorkspaceImage, PageId, SessionId, ProjectId, OrganizationId, SealantWorkspaceId, Sha, WorktreeId } from "@mend/domain";
 import { PageRef, Project, Session } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
 import { sessionStatePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
-import { SessionEngine } from "../src/engine/service.ts";
-import {
-  sealantDeadLayer,
-  sessionProcessesLayer,
-  sessionsLayer,
-  withEngine,
-} from "./engine/fixture.ts";
+import { sealantDeadLayer, sessionProcessesLayer, sessionsLayer, withEngine } from "./engine/fixture.ts";
 import { execAnswer } from "./fake-workspace.ts";
+import { Transcripts } from "@mend/sessions";
 
 const jsonl = (entries: ReadonlyArray<unknown>) =>
   entries.map((entry) => JSON.stringify(entry)).join("\n");
@@ -72,7 +56,7 @@ describe("pages in a live and a settled transcript", () => {
             updatedAt: new Date(),
           });
           world.projects.set(project.id, project);
-          const engine = yield* SessionEngine;
+          const transcripts = yield* Transcripts;
           const session = yield* Effect.flatMap(SessionsRepo, (repo) =>
             repo.create({
               id: SessionId.make("s-pages"),
@@ -110,7 +94,7 @@ describe("pages in a live and a settled transcript", () => {
           pages.push(
             new PageRef({ ...ref("foreign"), sessionId: SessionId.make("another-session") }),
           );
-          const withoutNative = yield* engine.transcript(session.id);
+          const withoutNative = yield* transcripts.transcript(session.id);
           expect(withoutNative.events.map((event) => event.kind)).toEqual(["page", "page"]);
           const call = { html: "<p>PRIVATE PAGE BYTES</p>", title: "Page", height: 400 };
           const native =
@@ -198,7 +182,7 @@ describe("pages in a live and a settled transcript", () => {
             fs.mkdirSync(state, { recursive: true });
             fs.writeFileSync(path.join(state, "transcript.native"), native);
           }
-          const transcript = yield* engine.transcript(session.id);
+          const transcript = yield* transcripts.transcript(session.id);
           expect(transcript.events.map((event) => event.kind)).toEqual([
             "user",
             "page",
@@ -209,7 +193,7 @@ describe("pages in a live and a settled transcript", () => {
           expect(
             transcript.events.flatMap((event) => (event.kind === "page" ? [event.page.id] : [])),
           ).toEqual(["placed", "unplaced"]);
-          expect(yield* engine.transcript(session.id)).toEqual(transcript);
+          expect(yield* transcripts.transcript(session.id)).toEqual(transcript);
           expect(liveReads).toBe(source === "live" ? 2 : 0);
         }),
       {

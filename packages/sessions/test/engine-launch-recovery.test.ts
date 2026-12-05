@@ -1,47 +1,16 @@
 import { CaptureStoreRepo } from "@mend/db";
-import {
-  ProjectId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
+import { ProjectId, SealantRunId, SealantWorkspaceId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { Session, SessionProcess, SessionRun, captureStatusLine } from "@mend/domain/workbench";
-import {
-  type CaptureFlushKind,
-  SealantClient,
-  SealantPlatformError,
-  SealantPrincipal,
-  type WorkspaceStopOptions,
-} from "@mend/sealant";
-import { type CaptureCompletionSeal, SessionEngine } from "@mend/sessions";
+import { type CaptureFlushKind, SealantClient, SealantPlatformError, SealantPrincipal, type WorkspaceStopOptions } from "@mend/sealant";
+import { type CaptureCompletionSeal, CaptureReaper } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { makeLaunchClock } from "./engine-launch-recovery-fixtures.ts";
-import {
-  CUSTOM_BASE,
-  flushReport,
-  launchOnce,
-  lifecycleLayer,
-  memorySeals,
-  provisionIn,
-  seedStoppedBeforeRestart,
-  shipHarnessCapture,
-} from "./engine/capture-fixture.ts";
-import {
-  now,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  type World,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { CUSTOM_BASE, flushReport, launchOnce, lifecycleLayer, memorySeals, provisionIn, seedStoppedBeforeRestart, shipHarnessCapture } from "./engine/capture-fixture.ts";
+import { now, sealantLaunchLayer, servedSocketApis, setup, type World, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /** A create the platform took and whose answer never came back. */
 const lostAnswer = () =>
@@ -1344,7 +1313,7 @@ describe("SessionEngine a session and its run settle together (2026-10-03)", () 
 
           // The reaper: a pair that became inconsistent since boot is settled on its tick, said
           // once, and the next tick has nothing left to say.
-          const engine = yield* SessionEngine;
+          const captureReaper = yield* CaptureReaper;
           const settledAt = new Date();
           seedSettledWithOpenRun(world, {
             ...later,
@@ -1352,11 +1321,11 @@ describe("SessionEngine a session and its run settle together (2026-10-03)", () 
             settledAt,
             runCreatedAt: new Date(settledAt.getTime() - 60_000),
           });
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           expect(world.sessionRuns.get(later.runId)?.status).toBe("failed");
           expect(world.sessionRuns.get(later.runId)?.summary).toBe("executor lost · lease expired");
           expect(staleRunsSaid(logs)).toBe(2);
-          yield* engine.reapCaptureLeases();
+          yield* captureReaper.captureReaper();
           expect(staleRunsSaid(logs)).toBe(2);
           expect(world.sessionRuns.get(next.runId)?.status).toBe("running");
         }),

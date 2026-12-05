@@ -3,74 +3,28 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-import {
-  WorktreesRepo,
-  AgentMemoryRepo,
-  type HarnessLayoutsMemoryState,
-  makeHarnessLayoutsMemoryState,
-  type AgentMemoryHomes,
-  type PreReleaseMigrationRecord,
-} from "@mend/db";
+import { WorktreesRepo, AgentMemoryRepo, type HarnessLayoutsMemoryState, makeHarnessLayoutsMemoryState, type AgentMemoryHomes, type PreReleaseMigrationRecord } from "@mend/db";
 import { AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
-import {
-  AgentTurn,
-  type HostUserNamespaces,
-  type WorkspaceRetirement,
-  Session,
-} from "@mend/domain/workbench";
-import { type CaptureFlushKind } from "@mend/sealant";
-import {
-  ProtocolHost,
-  Restart,
-  SessionEngine,
-  SessionTurnRefusedError,
-  WorkspaceHostUserNamespaces,
-  WorkspaceReplaceRefusedError,
-} from "@mend/sessions";
+import { AgentTurn, type HostUserNamespaces, type WorkspaceRetirement, Session } from "@mend/domain/workbench";
+import type { CaptureFlushKind } from "@mend/sealant";
+import { ProtocolHost, Restart, SessionTurnRefusedError, WorkspaceHostUserNamespaces, WorkspaceReplaceRefusedError, SessionCreateActions, LaunchActions, PreReleaseMigration, ExternalAgentObserver } from "@mend/sessions";
 import { Store } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect, Fiber, Layer, Queue, type Scope } from "effect";
 import { describe, expect } from "vitest";
-
 import { WorkspaceRetiringError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  claudeLine,
-  peopleDir,
-  PROJECT_DIR,
-  writeUnder,
-} from "./engine-person-runtime-fixtures.ts";
-import {
-  configuredHarnessHomePath,
-  headFlush,
-  headReport,
-  shipCapturedHarnessHome,
-} from "./engine/capture-fixture.ts";
+import { claudeLine, peopleDir, PROJECT_DIR, writeUnder } from "./engine-person-runtime-fixtures.ts";
+import { configuredHarnessHomePath, headFlush, headReport, shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
 import { signalled } from "./engine/clock-fixture.ts";
-import {
-  agentMemoryLayerOf,
-  captureAnswer,
-  now,
-  sealantLaunchLayer,
-  setup,
-  type World,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
-import {
-  LAYOUT_READY,
-  MARIA,
-  answerLayout,
-  isPrepare,
-  personPlatform,
-} from "./engine/person-fixture.ts";
+import { agentMemoryLayerOf, captureAnswer, now, sealantLaunchLayer, setup, type World, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { LAYOUT_READY, MARIA, answerLayout, isPrepare, personPlatform } from "./engine/person-fixture.ts";
 
 const isRetireCheck = (argv: ReadonlyArray<string>) => (argv[2] ?? "").includes("mend-retire");
 
 /** What the change's owner is shown, and its fingerprint. */
-const shownTo = (engine: SessionEngine["Service"], session: Session, viewer = "user-fixture") =>
+const shownTo = (engine: SessionCreateActions | LaunchActions | PreReleaseMigration | ExternalAgentObserver["Service"], session: Session, viewer = "user-fixture") =>
   engine
     .workspaceRetirement(session.id, viewer)
     .pipe(
@@ -83,7 +37,7 @@ const ioTurn = Effect.promise(() => new Promise<void>((resolve) => setImmediate(
 
 const slowAgentOpen = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 
-const pickupCarriedOut = (engine: SessionEngine["Service"], world: World, sessionId: SessionId) =>
+const pickupCarriedOut = (engine: SessionCreateActions | LaunchActions | PreReleaseMigration | ExternalAgentObserver["Service"], world: World, sessionId: SessionId) =>
   Effect.gen(function* () {
     while (world.relaunches.has(sessionId) || engine.launchUnderWay(sessionId)) {
       yield* TestClock.adjust("100 millis");
@@ -145,10 +99,10 @@ describe("pre-release executors and the migration of their shared home (docs/adr
    * one makes the launcher.
    */
   type RetiringRun = (
-    engine: SessionEngine["Service"],
+    engine: SessionCreateActions | LaunchActions | PreReleaseMigration | ExternalAgentObserver["Service"],
     world: World,
     ids: { readonly session: Session; readonly order: ReadonlyArray<string> },
-  ) => Effect.Effect<void, unknown, Store | WorktreesRepo | Scope.Scope | SessionEngine>;
+  ) => Effect.Effect<void, unknown, Store | WorktreesRepo | Scope.Scope | SessionCreateActions | LaunchActions | PreReleaseMigration | ExternalAgentObserver>;
   interface RetiringOptions {
     readonly busy?: () => boolean;
     readonly saved?: () => boolean;
@@ -181,8 +135,9 @@ describe("pre-release executors and the migration of their shared home (docs/adr
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -190,7 +145,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launchProtocol(
+            yield* launchActions.launchProtocol(
               session.id,
               { mode: "protocol", prompt: "fix it", permissionMode: "bypass" },
               "user-fixture",
@@ -947,8 +902,10 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const preReleaseMigration = yield* PreReleaseMigration;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -956,7 +913,7 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
+          yield* launchActions.launch(session.id, ["claude"]);
           // Who ever had a session in the worktree, as the durable record keeps it.
           state.sessionOwners.set(session.worktreeId, {
             owners: options.maria ? ["user-fixture", MARIA] : ["user-fixture"],
@@ -964,12 +921,12 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
           });
           if (options.maria) {
             // Maria joined the shared home before 0.36: whose lines are whose cannot be told.
-            const joined = yield* engine.provisionSessionIn(session.worktreeId, {
+            const joined = yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: MARIA,
             });
-            yield* engine.launch(joined.id, ["claude"]);
+            yield* launchActions.launch(joined.id, ["claude"]);
           }
           const request = created[0];
           if (request === undefined) return yield* Effect.die("the launch made no executor");
@@ -993,7 +950,7 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
             }
           };
           recorded();
-          records.push(yield* engine.migratePreReleaseMemory(session.worktreeId));
+          records.push(yield* preReleaseMigration.migratePreReleaseMemory(session.worktreeId));
           // The shared executor goes on writing after the provisional run.
           writeUnder(home, MEMORY, "- first\n- second\n");
           writeUnder(home, NOTES, "codex learned\n");
@@ -1011,8 +968,8 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
           const chain = memory.chains.get(session.worktreeId);
           chainBefore.push(chain?.headN ?? -1);
           execsBefore = execCalls.length;
-          records.push(yield* engine.migratePreReleaseMemory(session.worktreeId));
-          records.push(yield* engine.migratePreReleaseMemory(session.worktreeId));
+          records.push(yield* preReleaseMigration.migratePreReleaseMemory(session.worktreeId));
+          records.push(yield* preReleaseMigration.migratePreReleaseMemory(session.worktreeId));
           execsAfter = execCalls
             .slice(execsBefore)
             .filter((argv) => argv.join(" ").includes("memor")).length;
@@ -1198,8 +1155,9 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
           (world, tmp) => setup(tmp, world),
           (_world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -1207,7 +1165,7 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               launched = true;
               // The launch ran per person and returned; the migration it started is still waiting.
               yield* Deferred.await(entered);
@@ -1298,8 +1256,9 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
   ) =>
     Effect.gen(function* () {
       const project = yield* setup(tmp, world);
-      const engine = yield* SessionEngine;
-      const session = yield* engine.provision({
+      const sessionCreateActions = yield* SessionCreateActions;
+      const launchActions = yield* LaunchActions;
+      const session = yield* sessionCreateActions.provision({
         projectId: project.id,
         harness: "claude",
         label: null,
@@ -1307,7 +1266,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         ownerUserId: "user-fixture",
         start: { kind: "base", base: null },
       });
-      yield* engine.launch(session.id, ["bash"]);
+      yield* launchActions.launch(session.id, ["bash"]);
       const request = created[0];
       if (request === undefined) return yield* Effect.die("the launch made no executor");
       const executorRoot = path.join(tmp, "person-executor");
@@ -1456,8 +1415,10 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const externalAgentObserver = yield* ExternalAgentObserver;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1466,7 +1427,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               start: { kind: "base", base: null },
             });
             // The open workbench: a shell holds the workspace; no engine agent runs.
-            yield* engine.launch(session.id, ["bash"]);
+            yield* launchActions.launch(session.id, ["bash"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "person-executor");
@@ -1486,7 +1447,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             expect(externalRowsOf(world, session.id)).toHaveLength(0);
 
             // Her `claude` in the terminal writes through her home's link into her saved directory.
@@ -1500,7 +1461,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             const observed = externalRowsOf(world, session.id);
             expect(observed).toHaveLength(1);
             expect(observed[0]?.harness).toBe("claude");
@@ -1510,7 +1471,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             expect(world.sessions.get(session.id)?.status).toBe("running");
 
             // A second pass over the same head observes nothing new.
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             expect(externalRowsOf(world, session.id)).toHaveLength(1);
 
             // The writes go quiet: the next capture carries the old mtime, and the end is recorded.
@@ -1524,7 +1485,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             expect(externalRowsOf(world, session.id)[0]?.exitedAt).not.toBeNull();
           }),
         personLayers(created, memory),
@@ -1544,8 +1505,10 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const holder = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const externalAgentObserver = yield* ExternalAgentObserver;
+            const holder = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1553,13 +1516,13 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(holder.id, ["bash"]);
-            const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+            yield* launchActions.launch(holder.id, ["bash"]);
+            const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: MARIA,
             });
-            yield* engine.launch(joined.id, ["bash"]);
+            yield* launchActions.launch(joined.id, ["bash"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "person-executor");
@@ -1582,7 +1545,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
 
             const alices = externalRowsOf(world, holder.id);
             expect(alices.map((row) => [row.providerSessionId, row.runsAs])).toEqual([
@@ -1609,8 +1572,10 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const agent = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const externalAgentObserver = yield* ExternalAgentObserver;
+            const agent = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1618,13 +1583,13 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(agent.id, ["claude"]);
-            const workbench = yield* engine.provisionSessionIn(agent.worktreeId, {
+            yield* launchActions.launch(agent.id, ["claude"]);
+            const workbench = yield* sessionCreateActions.provisionSessionIn(agent.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: "user-fixture",
             });
-            yield* engine.launch(workbench.id, ["bash"]);
+            yield* launchActions.launch(workbench.id, ["bash"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "person-executor");
@@ -1643,7 +1608,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             expect(
               [...world.processes.values()].filter((row) => row.kind === "agent-external"),
             ).toHaveLength(0);
@@ -1665,8 +1630,10 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const workbench = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const externalAgentObserver = yield* ExternalAgentObserver;
+            const workbench = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1674,7 +1641,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(workbench.id, ["bash"]);
+            yield* launchActions.launch(workbench.id, ["bash"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "person-executor");
@@ -1691,19 +1658,19 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             const handTranscript = `${peopleDir("user-fixture")}/${PROJECT_DIR}/${byHand}.jsonl`;
             writeUnder(home, handTranscript, claudeLine(byHand, "by hand"));
             yield* ship;
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             expect(externalRowsOf(world, workbench.id).map((row) => row.providerSessionId)).toEqual(
               [byHand],
             );
 
             // Then she starts an agent from Mend in a second session of the worktree; it writes
             // into the same saved directory, newer than her own conversation, which goes quiet.
-            const agent = yield* engine.provisionSessionIn(workbench.worktreeId, {
+            const agent = yield* sessionCreateActions.provisionSessionIn(workbench.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: "user-fixture",
             });
-            yield* engine.launch(agent.id, ["claude"]);
+            yield* launchActions.launch(agent.id, ["claude"]);
             const past = new Date(Date.now() - 10 * 60_000);
             fs.utimesSync(path.join(home, handTranscript), past, past);
             writeUnder(
@@ -1712,7 +1679,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               claudeLine(mends, "mend's agent"),
             );
             yield* ship;
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             const rows = externalRowsOf(world, workbench.id);
             expect(rows.map((row) => row.providerSessionId)).toEqual([byHand]);
             expect(rows[0]?.exitedAt).not.toBeNull();
@@ -1734,8 +1701,10 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const externalAgentObserver = yield* ExternalAgentObserver;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -1743,7 +1712,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["bash"]);
+            yield* launchActions.launch(session.id, ["bash"]);
             const request = created[0];
             if (request === undefined) return yield* Effect.die("the launch made no executor");
             const executorRoot = path.join(tmp, "shared-executor");
@@ -1761,7 +1730,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.observeExternalAgents();
+            yield* externalAgentObserver.observeExternalAgents();
             const observed = externalRowsOf(world, session.id);
             expect(observed.map((row) => [row.harness, row.providerSessionId, row.runsAs])).toEqual(
               [["codex", id, null]],

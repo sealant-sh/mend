@@ -1,46 +1,25 @@
 // What a resume lays down again: setup commands only on a worktree laid down fresh, a saved
 // dependency patch, skill and directory metadata through relocation, and a home's secret files.
 
-import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
+import { execFileSync, spawnSync } from "node:child_process";
 import { SessionId } from "@mend/domain";
 import { Project, Session, SkillWithFiles } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import { SessionEngine, secretFilesDeliveredExec } from "@mend/sessions";
+import { secretFilesDeliveredExec, HotPoolReconciles, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureReplanned } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { makeLaunchClock } from "./engine-launch-recovery-fixtures.ts";
-import {
-  CUSTOM_BASE,
-  lifecycleLayer,
-  memoryHotPool,
-  provisionIn,
-  until,
-} from "./engine/capture-fixture.ts";
+import { CUSTOM_BASE, lifecycleLayer, memoryHotPool, provisionIn, until } from "./engine/capture-fixture.ts";
 import { signallingPool } from "./engine/clock-fixture.ts";
-import {
-  captureAnswer,
-  drawnLine,
-  isPickupExec,
-  launchSkill,
-  now,
-  redeemPickupExec,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  skillsForLaunchLayer,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { captureAnswer, drawnLine, isPickupExec, launchSkill, now, redeemPickupExec, sealantLaunchLayer, servedSocketApis, setup, skillsForLaunchLayer, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /** What the pickup writer does with what it redeemed: each file 0644, its directory 0755. */
 const writePickedUp = (
@@ -277,8 +256,10 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
             (world, tmp, project) =>
               Effect.gen(function* () {
                 world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-                const engine = yield* SessionEngine;
-                yield* engine.reconcileHotSessions(project.id);
+                const hotPoolReconciles = yield* HotPoolReconciles;
+                const sessionCreateActions = yield* SessionCreateActions;
+                const launchActions = yield* LaunchActions;
+                yield* hotPoolReconciles.requestHotReconcile(project.id);
                 yield* clock.untilChanged(
                   () => pool.entries.some((entry) => entry.status === "ready"),
                   "a standby",
@@ -289,7 +270,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                 expect(execCalls).toEqual([]);
                 // The claim waits out one checkpoint for the standby's capture 0 to register.
                 const session = yield* clock.checkpointWait(
-                  engine.provision({
+                  sessionCreateActions.provision({
                     projectId: project.id,
                     harness: "codex",
                     label: null,
@@ -346,7 +327,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                   });
                   savedN = 1;
                 }
-                yield* engine.launch(session.id, ["codex"]);
+                yield* launchActions.launch(session.id, ["codex"]);
                 expect(order[0]).toBe("replan");
                 const setups = order.filter((entry) => entry === "setup");
                 const helper = order.indexOf("helper");
@@ -936,8 +917,9 @@ describe("secret files under a directory sessions now save (review 2026-10-04)",
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "opencode",
               label: null,
@@ -945,7 +927,7 @@ describe("secret files under a directory sessions now save (review 2026-10-04)",
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const refusal = yield* engine.launch(session.id, ["opencode"]).pipe(Effect.flip);
+            const refusal = yield* launchActions.launch(session.id, ["opencode"]).pipe(Effect.flip);
             expect(refusal.message, answer).toContain(
               "a secret file under a directory sessions now save could not be taken out of it",
             );

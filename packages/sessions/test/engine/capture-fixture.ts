@@ -1,42 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { CaptureStoreRepo, HotWorkspacesRepo } from "@mend/db";
-import {
-  defaultWorkspaceImage,
-  type FamilyWorkspaceImage,
-  OrganizationId,
-  ProjectId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-  defaultSettings,
-} from "@mend/domain";
-import {
-  HotWorkspace,
-  Project,
-  RepositoryCloneUrl,
-  Session,
-  SessionProcess,
-  SessionRun,
-} from "@mend/domain/workbench";
-import { type CaptureCompletionSeal, CaptureSeals, SessionEngine } from "@mend/sessions";
-import {
-  BlobStoreFsLive,
-  type CaptureKind,
-  captureKeys,
-  DotfilesStore,
-  type GitSection,
-  decodeManifest,
-} from "@mend/store";
+import { defaultWorkspaceImage, type FamilyWorkspaceImage, OrganizationId, ProjectId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, Sha, WorktreeId, defaultSettings } from "@mend/domain";
+import { HotWorkspace, Project, RepositoryCloneUrl, Session, SessionProcess, SessionRun } from "@mend/domain/workbench";
+import { type CaptureCompletionSeal, CaptureSeals, SessionCreateActions } from "@mend/sessions";
+import { BlobStoreFsLive, type CaptureKind, captureKeys, DotfilesStore, type GitSection, decodeManifest } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Cause, Duration, Effect, Exit, Layer, Schedule, Schema } from "effect";
-
-import { type MemoryCaptureStore } from ".././capture-store-memory.ts";
+import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
 import { captureAnswer, now, sealantLaunchLayer, setup, type World } from "./fixture.ts";
 
 /** Ubuntu without the Docker service: the image a Boat launch in these tests asks for. */
@@ -340,8 +312,8 @@ export const launchOnce = (world: World, tmp: string) =>
 /** `launchOnce` after its `setup`: the half that needs the engine (`withPreparedEngineEffect`). */
 export const provisionIn = (project: Project) =>
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "codex",
       label: null,

@@ -1,16 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { PageId, type SessionId } from "@mend/domain";
 import { PageRef } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-
 import type { TranscriptEntry } from "../src/transcript-pages.ts";
 import { sessionPagesLayerOf, setup, withEngine, type World } from "./engine/fixture.ts";
 import { CODEX_OUTPUTS, claudePageTranscript, codexPageTranscript } from "./page-transcripts.ts";
+import { SessionCreateActions } from "@mend/sessions";
 
 const PLACED = PageId.make("0b9e2f4a-6c1d-4f3e-8a7b-2d5c9e1f0a63");
 const UNPLACED = PageId.make("7d1a3c5e-9f2b-4a6d-8c0e-4b3f1a2d5c97");
@@ -25,8 +23,8 @@ const shape = (events: ReadonlyArray<TranscriptEntry>) =>
 const provision = (tmp: string, world: World, harness: "claude" | "codex") =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness,
       label: null,

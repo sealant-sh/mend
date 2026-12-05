@@ -1,13 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import type { WorktreeId } from "@mend/domain";
 import type { PersonSessionOptions } from "@mend/sealant";
-import { parseMendToml, recipeDigestsOf, resolveDeclarations, SessionEngine } from "@mend/sessions";
+import { parseMendToml, recipeDigestsOf, resolveDeclarations, type SessionEngineServices } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { sealantLaunchLayer, setup, withEngine, type World } from "./engine/fixture.ts";
 
@@ -38,15 +36,15 @@ const digestsOf = (toml: string) =>
 
 const withRecipes = (
   run: (input: {
-    readonly engine: SessionEngine["Service"];
+    readonly engine: SessionEngineServices["Service"];
     readonly world: World;
-    readonly sessionId: Parameters<SessionEngine["Service"]["runServiceRecipe"]>[0];
+    readonly sessionId: Parameters<SessionEngineServices["Service"]["runServiceRecipe"]>[0];
     readonly worktreeId: WorktreeId;
     readonly write: (toml: string) => void;
     readonly spawned: ReadonlyArray<ReadonlyArray<string>>;
     readonly opened: ReadonlyArray<SessionOptions | PersonSessionOptions>;
     readonly setupSteps: ReadonlyArray<string>;
-  }) => Effect.Effect<void, unknown, SessionEngine>,
+  }) => Effect.Effect<void, unknown, SessionEngineServices>,
 ) => {
   const created: CreateOptions[] = [];
   const spawned: ReadonlyArray<string>[] = [];

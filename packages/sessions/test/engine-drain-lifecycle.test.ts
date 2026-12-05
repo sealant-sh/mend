@@ -1,58 +1,16 @@
 import type { SessionsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import {
-  type HostUserNamespaces,
-  Session,
-  SessionProcess,
-  SessionRun,
-  captureStatusLine,
-} from "@mend/domain/workbench";
-import { holdWords, LAUNCH_WAITING_PREFIX, LAUNCH_WAITING_SAVING } from "@mend/domain/workbench";
-import {
-  type CaptureFlushKind,
-  SealantClient,
-  type SealantClientShape,
-  SealantPlatformError,
-} from "@mend/sealant";
-import {
-  NoLiveAgent,
-  ProtocolHost,
-  ProtocolHostNotLiveError,
-  Restart,
-  SessionEngine,
-  WorkspaceHostUserNamespaces,
-} from "@mend/sessions";
+import { type HostUserNamespaces, Session, SessionProcess, SessionRun, captureStatusLine, holdWords, LAUNCH_WAITING_PREFIX, LAUNCH_WAITING_SAVING } from "@mend/domain/workbench";
+import { type CaptureFlushKind, SealantClient, type SealantClientShape, SealantPlatformError } from "@mend/sealant";
+import { NoLiveAgent, ProtocolHost, ProtocolHostNotLiveError, Restart, WorkspaceHostUserNamespaces, CaptureReaper } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Exit, Fiber, Layer, Logger, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  flushReport,
-  launchOnce,
-  provisionIn,
-  leaseHeld,
-  lifecycleLayer,
-  shipHarnessCapture,
-  until,
-} from "./engine/capture-fixture.ts";
-import {
-  driveRegistration,
-  drivingUntilChanged,
-  registrationWaits,
-  signalledFixture,
-} from "./engine/clock-fixture.ts";
-import {
-  drawnLine,
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  type World,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { flushReport, launchOnce, provisionIn, leaseHeld, lifecycleLayer, shipHarnessCapture, until } from "./engine/capture-fixture.ts";
+import { driveRegistration, drivingUntilChanged, registrationWaits, signalledFixture } from "./engine/clock-fixture.ts";
+import { drawnLine, recordingProtocolHostLayer, sealantLaunchLayer, servedSocketApis, setup, type World, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 const sessionSettled = (world: World, sessionId: SessionId) =>
   world.sessions.get(sessionId)?.settledAt != null;
@@ -1718,13 +1676,13 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
     captureOps: Parameters<typeof sealantLaunchLayer>[11],
     body: (at: {
       readonly world: World;
-      readonly engine: SessionEngine["Service"];
+      readonly engine: CaptureReaper["Service"];
       readonly session: Session;
       readonly memory: MemoryCaptureStore;
       readonly created: Array<CreateOptions>;
       readonly epoch: number;
       readonly launchId: string;
-    }) => Effect.Effect<void, unknown, SessionEngine>,
+    }) => Effect.Effect<void, unknown, CaptureReaper>,
     dead: () => boolean = () => false,
   ) =>
     Effect.gen(function* () {
@@ -2491,8 +2449,8 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
       readonly created: ReadonlyArray<CreateOptions>;
       readonly untilChanged: (condition: () => boolean, label: string) => Effect.Effect<void>;
       readonly drivingCheckpointWaits: <A, E>(
-        self: Effect.Effect<A, E, SessionEngine>,
-      ) => Effect.Effect<A, E, SessionEngine>;
+        self: Effect.Effect<A, E, CaptureReaper>,
+      ) => Effect.Effect<A, E, CaptureReaper>;
       readonly save: Effect.Effect<void>;
       readonly holdNextLaunch: Effect.Effect<{
         readonly held: Effect.Effect<void>;
@@ -2506,7 +2464,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
       readonly endExecutor: Effect.Effect<void>;
       /** The host refuses the next turn it is given: a protocol agent that took no opening turn. */
       readonly refuseNextTurn: Effect.Effect<void>;
-    }) => Effect.Effect<void, never, SessionEngine>,
+    }) => Effect.Effect<void, never, CaptureReaper>,
   ) =>
     Effect.gen(function* () {
       const {
@@ -3610,7 +3568,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
           () => Effect.void,
           () =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const captureReaper = yield* CaptureReaper;
               const id = sessionId;
               // The boot's own sweep takes the relaunch's drain up: its first round's final flush
               // answers complete, and the executor's evidence of it is read by the next round
@@ -3619,7 +3577,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 () => flushes() > flushesBefore,
                 "the relaunch drain's first flush",
               );
-              yield* engine.reapCaptureLeases();
+              yield* captureReaper.captureReaper();
               yield* TestClock.adjust(Duration.millis(10));
               yield* untilChanged(() => created.length === 2, "the relaunch");
               const stopAt = events.lastIndexOf("workspace-1");
@@ -3631,7 +3589,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               // A restart after the launch but before the plan was cleared: the process already
               // carries the correlation id, so nothing launches a second time.
               if (planned !== undefined) world.relaunches.set(id, planned);
-              yield* engine.reapCaptureLeases();
+              yield* captureReaper.captureReaper();
               yield* untilChanged(() => !world.relaunches.has(id), "the replayed plan's end");
               yield* TestClock.adjust(Duration.millis(300));
               expect(created).toHaveLength(2);

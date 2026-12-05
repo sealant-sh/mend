@@ -1,52 +1,21 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-import {
-  type HarnessLayoutsMemoryState,
-  linuxLoginNameOf,
-  makeHarnessLayoutsMemoryState,
-} from "@mend/db";
-import { LinuxIdentity } from "@mend/domain/workbench";
-import type { HarnessLayout } from "@mend/domain/workbench";
-import {
-  PersonLayoutPlatform,
-  type PersonSessionOptions,
-  SealantClient,
-  SealantPlatformError,
-  SealantPrincipal,
-  type WorkspaceRef,
-} from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
+import { type HarnessLayoutsMemoryState, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
+import { LinuxIdentity, type HarnessLayout } from "@mend/domain/workbench";
+import { PersonLayoutPlatform, type PersonSessionOptions, SealantClient, SealantPlatformError, SealantPrincipal, type WorkspaceRef } from "@mend/sealant";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { LEASE_REAPER_INTERVAL_SECONDS } from "../src/capture-runtime.ts";
-import {
-  REMOTE_SSH_RESET_PENDING_WORDS,
-  REMOTE_SSH_ROOT_UNSUPPORTED_WORDS,
-  REMOTE_SSH_ROOT_WORDS,
-} from "../src/harness-layout-steps.ts";
+import { REMOTE_SSH_RESET_PENDING_WORDS, REMOTE_SSH_ROOT_UNSUPPORTED_WORDS, REMOTE_SSH_ROOT_WORDS } from "../src/harness-layout-steps.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { signal, signalWrites, signalled, watched, parkingClock } from "./engine/clock-fixture.ts";
-import {
-  now,
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
-import {
-  LAYOUT_READY,
-  MARIA,
-  answerLayout,
-  isPrepare,
-  personPlatform,
-} from "./engine/person-fixture.ts";
+import { now, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { LAYOUT_READY, MARIA, answerLayout, isPrepare, personPlatform } from "./engine/person-fixture.ts";
 import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
+import { SessionCreateActions, LaunchActions, ConversationActions, AccessWindDown } from "@mend/sessions";
 
 /**
  * The platform as the dispatching client serves it on an install (`SealantClients.forPrincipal`):
@@ -140,8 +109,9 @@ const coldJoinResume = (options: {
       (world, tmp) => setup(tmp, world),
       (world, _tmp, project) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -150,16 +120,16 @@ const coldJoinResume = (options: {
             start: { kind: "base", base: null },
           });
           options.before?.(holder.worktreeId);
-          yield* engine.launch(holder.id, ["claude"]);
+          yield* launchActions.launch(holder.id, ["claude"]);
           yield* warmupsFinished(1);
           const cold = execCalls.length;
           options.onStage?.("cold");
-          const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+          const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: options.joiner,
           });
-          yield* engine.launch(joined.id, ["claude"]);
+          yield* launchActions.launch(joined.id, ["claude"]);
           // Another person's process in a person executor: the worktree repair runs beside the
           // join, never awaited by it, and their logins are released beside their stop, never
           // awaited by it. The engine says when each ran. A same-person join starts neither.
@@ -181,7 +151,7 @@ const coldJoinResume = (options: {
           const agent = [...world.processes.values()].findLast(
             (process) => process.sessionId === holder.id && process.kind === "agent-pty",
           );
-          yield* engine.stop(joined.id);
+          yield* launchActions.stop(joined.id);
           if (another) {
             yield* signalled(logged)(
               said("a person's logins released", "a person's logins were not released"),
@@ -189,7 +159,7 @@ const coldJoinResume = (options: {
             );
           }
           options.onStage?.("joinerStopped");
-          yield* engine.stop(holder.id);
+          yield* launchActions.stop(holder.id);
           if (agent !== undefined) {
             const stateDir = processStatePathOf(project.storePath, holder.id, agent.id);
             fs.mkdirSync(stateDir, { recursive: true });
@@ -203,7 +173,7 @@ const coldJoinResume = (options: {
             );
           }
           const beforeResume = execCalls.length;
-          yield* engine.resumeSession(holder.id, null);
+          yield* launchActions.resumeSession(holder.id, null);
           yield* warmupsFinished(2);
           result = {
             cold,
@@ -306,8 +276,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const first = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const first = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -315,14 +286,14 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(first.id, ["claude"]);
-          yield* engine.stop(first.id);
-          const next = yield* engine.provisionSessionIn(first.worktreeId, {
+          yield* launchActions.launch(first.id, ["claude"]);
+          yield* launchActions.stop(first.id);
+          const next = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          yield* engine.launch(next.id, ["claude"]);
+          yield* launchActions.launch(next.id, ["claude"]);
         }),
       {
         captured: makeMemoryCaptureStore(),
@@ -538,8 +509,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -547,14 +519,14 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["claude"]);
+          yield* launchActions.launch(holder.id, ["claude"]);
           const before = opened.length;
-          const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+          const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          const refused = yield* engine.launch(joined.id, ["claude"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(joined.id, ["claude"]).pipe(Effect.flip);
           return {
             message: refused.message,
             openedForJoin: opened.length - before,
@@ -604,8 +576,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -613,7 +586,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const refused = yield* engine.launch(session.id, ["claude"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.flip);
           return {
             message: refused.message,
             summary: world.sessions.get(session.id)?.summary ?? null,
@@ -728,8 +701,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness,
               label: null,
@@ -737,8 +711,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const launched = yield* engine
-              .launch(session.id, [harness === "shell" ? "bash" : harness])
+            const launched = yield* launchActions.launch(session.id, [harness === "shell" ? "bash" : harness])
               .pipe(Effect.result);
             return {
               outcome: launched._tag === "Success" ? "launched" : launched.failure.message,
@@ -828,9 +801,10 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           // Maria's session made the worktree; Alice's is the first to launch in it.
-          const first = yield* engine.provision({
+          const first = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -838,12 +812,12 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: MARIA,
             start: { kind: "base", base: null },
           });
-          const alices = yield* engine.provisionSessionIn(first.worktreeId, {
+          const alices = yield* sessionCreateActions.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
-          yield* engine.launch(alices.id, ["claude"]);
+          yield* launchActions.launch(alices.id, ["claude"]);
         }),
       {
         captured: makeMemoryCaptureStore(),
@@ -884,8 +858,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -893,7 +868,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launched = yield* engine.launch(session.id, ["claude"]).pipe(Effect.result);
+          const launched = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.result);
           if (launched._tag === "Failure") failure = launched.failure.message;
         }),
       {
@@ -1030,8 +1005,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
         (world, tmp) => setup(tmp, world),
         (world, _tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1044,7 +1020,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             });
             worktreeId = session.worktreeId;
             options.before?.(session.worktreeId);
-            const launched = yield* engine.launch(session.id, ["claude"]).pipe(Effect.result);
+            const launched = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.result);
             if (launched._tag === "Failure") failure = launched.failure.message;
             const words = options.summarySaying;
             if (words !== undefined) {
@@ -1308,7 +1284,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
           (world, tmp) => setup(tmp, world),
           (_world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
               const start = {
                 projectId: project.id,
                 harness: "claude",
@@ -1317,8 +1294,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               } as const;
-              const interrupted = yield* engine
-                .provision({ ...start, harnessLayout: "person" })
+              const interrupted = yield* sessionCreateActions.provision({ ...start, harnessLayout: "person" })
                 .pipe(Effect.forkChild);
               yield* signalled(requests)(
                 () =>
@@ -1326,8 +1302,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
                 "the operator's request written",
               );
               yield* Fiber.interrupt(interrupted);
-              const joined = yield* engine.provision(start);
-              yield* engine.launch(joined.id, ["claude"]);
+              const joined = yield* sessionCreateActions.provision(start);
+              yield* launchActions.launch(joined.id, ["claude"]);
             }),
           {
             captured: makeMemoryCaptureStore(),
@@ -1383,8 +1359,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const first = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const first = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1393,8 +1369,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             start: { kind: "base", base: null },
           });
           state.worktrees.set(first.worktreeId, { layout: "person", requested: null });
-          return yield* engine
-            .provision({
+          return yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -1428,8 +1403,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1438,7 +1414,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             start: { kind: "base", base: null },
             harnessLayout: "person",
           });
-          const launched = yield* engine.launch(session.id, ["claude"]).pipe(Effect.exit);
+          const launched = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.exit);
           expect(launched._tag).toBe("Failure");
           const row = world.sessions.get(session.id);
           expect(row?.status).toBe("failed");
@@ -1477,8 +1453,10 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const conversationActions = yield* ConversationActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -1486,9 +1464,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["claude"]);
-          yield* engine.submitTurn(session.id, "hi", MARIA);
-          yield* engine.submitTurn(session.id, "mine", "user-fixture");
+          yield* launchActions.launch(session.id, ["claude"]);
+          yield* conversationActions.submitTurn(session.id, "hi", MARIA);
+          yield* conversationActions.submitTurn(session.id, "mine", "user-fixture");
           return "taken";
         }),
       {
@@ -1531,8 +1509,11 @@ describe("per-person harness homes (docs/adr/0016)", () => {
           (world, tmp) => setup(tmp, world),
           (_world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const accessWindDown = yield* AccessWindDown;
+              const conversationActions = yield* ConversationActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -1540,16 +1521,16 @@ describe("per-person harness homes (docs/adr/0016)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               // The capture reaper's first tick runs as the engine starts: it has ended once the
               // reaper parks until its next.
               yield* parking.untilParked(Duration.seconds(LEASE_REAPER_INTERVAL_SECONDS));
               // The access reconciliation of the reaper's minute tick (mend#558), over the live
               // session: it reads sessions and access, never a layout.
-              yield* engine.reconcileAccess();
+              yield* accessWindDown.reconcileAccess();
               const before = sessionReads.length;
               for (const author of [MARIA, "user-fixture", MARIA]) {
-                yield* engine.submitTurn(session.id, `from ${author}`, author);
+                yield* conversationActions.submitTurn(session.id, `from ${author}`, author);
               }
               return sessionReads.length - before;
             }),

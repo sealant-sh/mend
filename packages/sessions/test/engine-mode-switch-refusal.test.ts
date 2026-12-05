@@ -1,37 +1,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { SessionProcessId } from "@mend/domain";
 import { AgentTurn, Session, SessionProcess } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
-import {
-  HARNESS_STATE,
-  harvestHarnessStateScript,
-  ProtocolHost,
-  ProtocolHostNotLiveError,
-  SessionEngine,
-} from "@mend/sessions";
+import { HARNESS_STATE, harvestHarnessStateScript, ProtocolHost, ProtocolHostNotLiveError, SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { harnessHomePathOf, processStatePathOf } from "@mend/store";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { ModeSwitchFailedError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  completedTurnOf,
-  fakeExecRun,
-  harvestExecOf,
-  now,
-  recordedTurnsLayer,
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-  transcriptIn,
-  type World,
-  writeHomeTranscript,
-} from "./engine/fixture.ts";
+import { completedTurnOf, fakeExecRun, harvestExecOf, now, recordedTurnsLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, transcriptIn, type World, writeHomeTranscript } from "./engine/fixture.ts";
 
 const detachingProtocolHostLayer = (
   attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }>,
@@ -183,8 +162,9 @@ const conversationWorld = (
 const launchConversation = (world: World, tmp: string, prompt?: string) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "claude",
       label: null,
@@ -192,7 +172,7 @@ const launchConversation = (world: World, tmp: string, prompt?: string) =>
       ownerUserId: "user-fixture",
       start: { kind: "base", base: null },
     });
-    yield* engine.launchProtocol(
+    yield* launchActions.launchProtocol(
       session.id,
       prompt === undefined ? { mode: "protocol" } : { mode: "protocol", prompt },
       "user-fixture",
@@ -254,8 +234,10 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const conversationActions = yield* ConversationActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -263,16 +245,14 @@ describe("a mode switch to the terminal the conversation cannot make (SLNT-142)"
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
-          refusal = yield* engine
-            .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          refusal = yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           after = world.sessions.get(session.id);
           conversation = [...world.processes.values()].find(
             (process) => process.sessionId === session.id && process.kind === "agent-protocol",
           );
-          const turn = yield* engine
-            .submitTurn(session.id, "still here?", "user-fixture")
+          const turn = yield* conversationActions.submitTurn(session.id, "still here?", "user-fixture")
             .pipe(Effect.result);
           laterTurn = Result.isSuccess(turn) ? "delivered" : turn.failure._tag;
         }),

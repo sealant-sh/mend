@@ -1,39 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { AgentConversationRepo } from "@mend/db";
-import {
-  AgentTurnId,
-  type PreviewId,
-  type ServiceId,
-  SessionId,
-  SessionProcessId,
-} from "@mend/domain";
-import {
-  AgentTurn,
-  type PreviewPhase,
-  type PreviewPreparationHold,
-  previewTurnStartId,
-  type ServiceStopCause,
-} from "@mend/domain/workbench";
-import {
-  ForwardAdapter,
-  type ForwardReady,
-  type ForwardTarget,
-  SessionEngine,
-} from "@mend/sessions";
+import { AgentTurnId, type PreviewId, type ServiceId, SessionId, SessionProcessId } from "@mend/domain";
+import { AgentTurn, type PreviewPhase, type PreviewPreparationHold, previewTurnStartId, type ServiceStopCause } from "@mend/domain/workbench";
+import { ForwardAdapter, type ForwardReady, type ForwardTarget, type SessionEngineServices } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { provisionIn } from "./engine/capture-fixture.ts";
-import {
-  agentConversationStub,
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-  type World,
-} from "./engine/fixture.ts";
+import { agentConversationStub, sealantLaunchLayer, setup, withEngine, type World } from "./engine/fixture.ts";
 
 const OWNER = "user-fixture";
 const STEERER = "user-maria";
@@ -103,10 +78,10 @@ const answers200: Layer.Layer<ForwardAdapter> = Layer.succeed(ForwardAdapter, {
     }),
 });
 
-type Prepared = Effect.Success<ReturnType<SessionEngine["Service"]["preparePreview"]>>;
+type Prepared = Effect.Success<ReturnType<SessionEngineServices["Service"]["preparePreview"]>>;
 
 interface Harness {
-  readonly engine: SessionEngine["Service"];
+  readonly engine: SessionEngineServices["Service"];
   readonly world: World;
   readonly sessionId: SessionId;
   readonly write: (file: string, text: string) => void;
@@ -133,7 +108,7 @@ interface Harness {
   readonly senderByTurn: Map<number, string>;
 }
 
-const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, SessionEngine>) => {
+const withPreview = (run: (harness: Harness) => Effect.Effect<void, unknown, SessionEngineServices>) => {
   const created: CreateOptions[] = [];
   const timeline: string[] = [];
   const spawned: ReadonlyArray<string>[] = [];

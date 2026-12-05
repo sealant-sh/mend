@@ -1,55 +1,12 @@
-import {
-  OrganizationRuntimeSwitchView,
-  OrganizationRuntimeView,
-  OrganizationSessionRuntimeView,
-  OrganizationSettingsView,
-  OrganizationWorkspaceEnvironmentSaveResult,
-  SettingsFailure,
-  WorkspacePackageResolutionView,
-  type OrganizationSettingsRequest,
-  type OrganizationWorkspaceEnvironmentRequest,
-} from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  OrganizationSettingsRepo,
-  ProjectMountsRepo,
-  ProjectServiceRecipesRepo,
-  ProjectsRepo,
-  SettingsRepo,
-  type OrganizationMembership,
-} from "@mend/db";
-import {
-  environmentRefusal,
-  movesAnything,
-  newProjectWorkspaceImage,
-  observedSupport,
-  ORGANIZATION_SETTING_KEYS,
-  organizationDefaults,
-  type OrganizationId,
-  OrganizationSettings,
-  reservedPortRefusal,
-  runtimeName,
-  runtimeSupportFor,
-  type RuntimeSupportReading,
-  runtimeSwitchImpact,
-  type RuntimeSwitchImpact,
-  type RuntimeSwitchMoves,
-  type SessionRuntime,
-  type SessionRuntimeOffer,
-  sessionRuntimeFor,
-  workspaceImagesEqual,
-  type WorkspaceImage,
-} from "@mend/domain";
+import { OrganizationRuntimeSwitchView, OrganizationRuntimeView, OrganizationSessionRuntimeView, OrganizationSettingsView, OrganizationWorkspaceEnvironmentSaveResult, SettingsFailure, WorkspacePackageResolutionView, type OrganizationSettingsRequest, type OrganizationWorkspaceEnvironmentRequest } from "@mend/api-contracts";
+import { AuditEventsRepo, OrganizationSettingsRepo, ProjectMountsRepo, ProjectServiceRecipesRepo, ProjectsRepo, SettingsRepo, type OrganizationMembership } from "@mend/db";
+import { environmentRefusal, movesAnything, newProjectWorkspaceImage, observedSupport, ORGANIZATION_SETTING_KEYS, organizationDefaults, type OrganizationId, OrganizationSettings, reservedPortRefusal, runtimeName, runtimeSupportFor, type RuntimeSupportReading, runtimeSwitchImpact, type RuntimeSwitchImpact, type RuntimeSwitchMoves, type SessionRuntime, type SessionRuntimeOffer, sessionRuntimeFor, workspaceImagesEqual, type WorkspaceImage } from "@mend/domain";
 import { type AuditData, canSeeProject } from "@mend/domain/workbench";
 import { WorkspaceRuntimesReport } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
 import { Effect } from "effect";
-
-import {
-  resolveWorkspaceEnvironmentWithSealant,
-  unresolvedPackagesMessage,
-} from "../services/workspace-environment.ts";
+import { resolveWorkspaceEnvironmentWithSealant, unresolvedPackagesMessage } from "../services/workspace-environment.ts";
+import { HotPoolReconciles } from "@mend/sessions";
 
 /**
  * An organization's own defaults (docs/adr/0003-organizations-and-tenancy.md, "Resources that were
@@ -180,10 +137,10 @@ export const organizationSettingsView = (
 const rewarmProjects = (organizationId: OrganizationId) =>
   Effect.gen(function* () {
     const projects = yield* (yield* ProjectsRepo).listForOrganization(organizationId);
-    const engine = yield* SessionEngine;
+    const hotPoolReconciles = yield* HotPoolReconciles;
     yield* Effect.forEach(
       projects.filter((project) => project.hotSessions > 0),
-      (project) => engine.reconcileHotSessions(project.id),
+      (project) => hotPoolReconciles.requestHotReconcile(project.id),
       { discard: true },
     );
   });

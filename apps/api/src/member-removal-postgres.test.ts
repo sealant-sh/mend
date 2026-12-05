@@ -1,39 +1,10 @@
 import { PgClient } from "@effect/sql-pg";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-  AuditEventsRepoLive,
-  DevicesRepo,
-  DevicesRepoLive,
-  MendDBLive,
-  MemberRevocationsRepoLive,
-  MemberRevocationsRepo,
-  OrganizationsRepoLive,
-  ProjectsRepoLive,
-  SessionControlEventsRepoLive,
-  SessionsRepoLive,
-  SlackLinksRepoLive,
-  UserEvents,
-  UsersRepoLive,
-  migrations,
-} from "@mend/db";
+import { AgentConversationRepo, AgentConversationRepoLive, AuditEventsRepoLive, DevicesRepo, DevicesRepoLive, MendDBLive, MemberRevocationsRepoLive, MemberRevocationsRepo, OrganizationsRepoLive, ProjectsRepoLive, SessionControlEventsRepoLive, SessionsRepoLive, SlackLinksRepoLive, UserEvents, UsersRepoLive, migrations } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
-import { SessionEngine } from "@mend/sessions";
-import {
-  Cause,
-  Deferred,
-  Effect,
-  Exit,
-  Layer,
-  ManagedRuntime,
-  Redacted,
-  Schema,
-  String as Str,
-} from "effect";
+import { Cause, Deferred, Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, String as Str } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-
 import { ConnectionRegistry } from "./connections.ts";
 import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
 import { SshKeyRevoker } from "./ssh-key-revocation.ts";

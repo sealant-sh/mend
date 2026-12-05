@@ -1,45 +1,13 @@
-import {
-  AgentConversationRepo,
-  type BusSignal,
-  ChangeLandingsRepo,
-  EventBus,
-  ProjectsRepo,
-  SessionsRepo,
-  SettingsRepo,
-  SlackInstallsRepo,
-  SlackThreadsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import { AgentConversationRepo, type BusSignal, ChangeLandingsRepo, EventBus, ProjectsRepo, SessionsRepo, SettingsRepo, SlackInstallsRepo, SlackThreadsRepo, WorktreeChangesRepo, WorktreesRepo } from "@mend/db";
 import { type ChangeLandingId, SessionId } from "@mend/domain";
-import {
-  type AgentTurn,
-  type NotLandedReason,
-  notLandedLine,
-  type Project,
-  type RequestIntentReading,
-  requestOfTurn,
-  resolveAutoLand,
-  type Session,
-  type TurnLanding,
-} from "@mend/domain/workbench";
+import { type AgentTurn, type NotLandedReason, notLandedLine, type Project, type RequestIntentReading, requestOfTurn, resolveAutoLand, type Session, type TurnLanding } from "@mend/domain/workbench";
 import { RequestIntentReader } from "@mend/inference";
-import {
-  afterTheIntent,
-  type ChangeFacts,
-  heldBack,
-  planTurn,
-  pullRequestUrlsOpenedIn,
-  recordedIntent,
-  type HeldBack,
-  withTheChange,
-} from "@mend/landing";
+import { afterTheIntent, type ChangeFacts, heldBack, planTurn, pullRequestUrlsOpenedIn, recordedIntent, type HeldBack, withTheChange } from "@mend/landing";
 import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
-import { SessionEngine, WorkspaceGitHooks, WorktreeReads } from "@mend/sessions";
+import { WorkspaceGitHooks, WorktreeReads, ChangeActions } from "@mend/sessions";
 import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
-
 import { OwnerLanding } from "./owner-landing.ts";
 
 /**
@@ -154,7 +122,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const reader = yield* RequestIntentReader;
     const lander = yield* OwnerLanding;
     const network = yield* NetworkConfig;
-    const engine = yield* SessionEngine;
+    const changeActions = yield* ChangeActions;
     const hooks = yield* WorkspaceGitHooks;
     const clock = yield* Clock.Clock;
     const now = options.now ?? (() => clock.currentTimeMillisUnsafe());
@@ -264,8 +232,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const caughtUp = (session: Session, turn: AgentTurn) =>
       Effect.gen(function* () {
         for (let attempt = 1; attempt <= flushAttempts; attempt += 1) {
-          const observed = yield* engine
-            .flushCaptures(session.id, `automatic landing · turn ${turn.ordinal}`)
+          const observed = yield* changeActions.flushCaptures(session.id, `automatic landing · turn ${turn.ordinal}`)
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed("none" as const)));
           if (observed !== "incomplete") return true;
           yield* Effect.logInfo("automatic landing: the captures have not caught up").pipe(
@@ -545,7 +512,7 @@ export const AutomaticLandingLive: Layer.Layer<
   | OwnerLanding
   | ProjectsRepo
   | RequestIntentReader
-  | SessionEngine
+  | ChangeActions
   | SessionsRepo
   | SettingsRepo
   | SlackInstallsRepo

@@ -1,23 +1,11 @@
-import {
-  type BudgetExceeded,
-  type HarnessLayoutRefused,
-  type NotFound,
-  type RemovalInProgress,
-  type SessionAgentLive,
-  type SessionMovedOn,
-  SessionStartRead,
-  type StartSessionRequest,
-  StoreFailure,
-  WorktreeNotFound,
-} from "@mend/api-contracts";
+import { type BudgetExceeded, type HarnessLayoutRefused, type NotFound, type RemovalInProgress, type SessionAgentLive, type SessionMovedOn, SessionStartRead, type StartSessionRequest, StoreFailure, WorktreeNotFound } from "@mend/api-contracts";
 import { SessionsRepo, SessionStartsRepo } from "@mend/db";
 import type { Session, Worktree } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import { reportCause } from "@mend/telemetry";
 import { Cause, Context, DateTime, Deferred, Duration, Effect, Layer, Option } from "effect";
-
 import type { Actor } from "./access.ts";
 import { LAUNCH_ANSWER_WINDOW, SessionStart } from "./session-start.ts";
+import { SessionPrincipals } from "@mend/sessions";
 
 /** A start's key is kept this long, so a page that was away a while reads which session it made. */
 export const SESSION_STARTS_KEPT = Duration.days(7);
@@ -79,9 +67,9 @@ export class SessionStarts extends Context.Service<
 const make: Effect.Effect<
   SessionStarts["Service"],
   never,
-  SessionEngine | SessionStart | SessionStartsRepo | SessionsRepo
+  SessionPrincipals | SessionStart | SessionStartsRepo | SessionsRepo
 > = Effect.gen(function* () {
-  const engine = yield* SessionEngine;
+  const sessionPrincipals = yield* SessionPrincipals;
   const sessionStart = yield* SessionStart;
   const repo = yield* SessionStartsRepo;
   const sessions = yield* SessionsRepo;
@@ -212,7 +200,7 @@ const make: Effect.Effect<
     // start is one span that outlives the request, parented on it explicitly (SLNT-1349), so the
     // engine's provisioning and every sealant call beneath it join the request's trace.
     const requestSpan = yield* Effect.option(Effect.currentParentSpan);
-    yield* engine.detach(
+    yield* sessionPrincipals.detach(
       work.pipe(
         Effect.withSpan("mend.session.start", {
           ...(Option.isSome(requestSpan) ? { parent: requestSpan.value } : {}),
@@ -242,5 +230,5 @@ const make: Effect.Effect<
 export const SessionStartsLive: Layer.Layer<
   SessionStarts,
   never,
-  SessionEngine | SessionStart | SessionStartsRepo | SessionsRepo
+  SessionPrincipals | SessionStart | SessionStartsRepo | SessionsRepo
 > = Layer.effect(SessionStarts, make);

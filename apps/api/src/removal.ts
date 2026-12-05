@@ -1,79 +1,14 @@
-import {
-  NotFound,
-  ProjectRemovalReport,
-  ProjectPurgeReport,
-  ProjectNameConflict,
-  ProjectRetentionForbidden,
-  ProjectRestoreUnavailable,
-  PurgeNotConfirmed,
-  ProjectPurgeIncomplete,
-  RemovalForbidden,
-  RemovalRefused,
-  RemovalReport,
-  RemovedProjectsDisk,
-  WorktreeNotFound,
-} from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  type FencedRow,
-  type RemovalFenceId,
-  ProjectsRepo,
-  REMOVAL_FENCE_RENEW_EVERY,
-  RemovalFenced,
-  RemovalFencesRepo,
-  ServiceForwardsRepo,
-  ServicesRepo,
-  SessionProcessesRepo,
-  SessionRepositoriesRepo,
-  SessionsRepo,
-  SetupRunsRepo,
-  UsersRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-} from "@mend/db";
-import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
-import { proofBlobPrefix } from "@mend/domain/workbench";
-import {
-  type ChangeStanding,
-  decideRemoval,
-  type HoldFact,
-  type NonEmptyBlockers,
-  notChangeOwnerWords,
-  type Person,
-  type Project,
-  ProjectVisibility,
-  type Viewer,
-  RemovedProject,
-  canSeeProject,
-  canRemoveProject,
-  projectRetentionRights,
-  projectRefusalWords,
-  type Session,
-  type SessionActivity,
-  type SessionFact,
-  type SessionRole,
-  underway,
-  underwayWith,
-  type Worktree,
-  type WorktreeFacts,
-  type WorktreeHolds,
-  worktreeRefusalWords,
-  worktreeRemovalRight,
-} from "@mend/domain/workbench";
-import { SessionEngine, CaptureRuntime, ResourceRemoval } from "@mend/sessions";
-import { BlobStore } from "@mend/store";
-import { Store } from "@mend/store";
-import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
-
+import { NotFound, ProjectRemovalReport, ProjectPurgeReport, ProjectNameConflict, ProjectRetentionForbidden, ProjectRestoreUnavailable, PurgeNotConfirmed, ProjectPurgeIncomplete, RemovalForbidden, RemovalRefused, RemovalReport, RemovedProjectsDisk, WorktreeNotFound } from "@mend/api-contracts";
+import { AuditEventsRepo, type FencedRow, type RemovalFenceId, ProjectsRepo, REMOVAL_FENCE_RENEW_EVERY, RemovalFenced, RemovalFencesRepo, ServiceForwardsRepo, ServicesRepo, SessionProcessesRepo, SessionRepositoriesRepo, SessionsRepo, SetupRunsRepo, UsersRepo, WorktreeChangesRepo, WorktreesRepo } from "@mend/db";
+import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
+import { proofBlobPrefix, type ChangeStanding, decideRemoval, type HoldFact, type NonEmptyBlockers, notChangeOwnerWords, type Person, type Project, ProjectVisibility, type Viewer, RemovedProject, canSeeProject, canRemoveProject, projectRetentionRights, projectRefusalWords, type Session, type SessionActivity, type SessionFact, type SessionRole, underway, underwayWith, type Worktree, type WorktreeFacts, type WorktreeHolds, worktreeRefusalWords, worktreeRemovalRight } from "@mend/domain/workbench";
+import { CaptureRuntime, ResourceRemoval, CaptureStatusReads, HotPoolReconciles } from "@mend/sessions";
+import { BlobStore, Store } from "@mend/store";
+import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import { changeStandingOf } from "./landing-state.ts";
 import { LIVE_STATES } from "./live-states.ts";
-import {
-  keptObjectBytes,
-  purgeProjectBlobs,
-  type UploadAuthorityOpen,
-  uploadsLanded,
-} from "./project-purge-blobs.ts";
+import { keptObjectBytes, purgeProjectBlobs, type UploadAuthorityOpen, uploadsLanded } from "./project-purge-blobs.ts";
 
 /** Who asks for a removal, as the route resolved them. */
 export interface RemovalCaller {
@@ -211,7 +146,7 @@ export const RemovalLive: Layer.Layer<
   | ResourceRemoval
   | ServiceForwardsRepo
   | ServicesRepo
-  | SessionEngine
+  | CaptureStatusReads | HotPoolReconciles
   | SessionProcessesRepo
   | SessionRepositoriesRepo
   | SessionsRepo
@@ -237,7 +172,8 @@ export const RemovalLive: Layer.Layer<
     const setupRuns = yield* SetupRunsRepo;
     const changes = yield* WorktreeChangesRepo;
     const users = yield* UsersRepo;
-    const engine = yield* SessionEngine;
+    const captureStatusReads = yield* CaptureStatusReads;
+    const hotPoolReconciles = yield* HotPoolReconciles;
     const store = yield* Store;
     const resources = yield* ResourceRemoval;
     const blobs = yield* BlobStore;
@@ -337,13 +273,13 @@ export const RemovalLive: Layer.Layer<
           } satisfies SessionFact;
         }),
       );
-      const own = (yield* engine.captureHolds(worktree.id)).map(
+      const own = (yield* captureStatusReads.captureHolds(worktree.id)).map(
         (hold): HoldFact => ({ ...hold, via: "own" }),
       );
       // A holder's files for this repository travel with its own worktree's captures.
       const viaHolders = (yield* Effect.forEach(
         members.filter((member) => member.role === "holder"),
-        ({ session }) => engine.captureHolds(session.worktreeId),
+        ({ session }) => captureStatusReads.captureHolds(session.worktreeId),
       ))
         .flat()
         .map((hold): HoldFact => ({ ...hold, via: "holder" }));
@@ -585,7 +521,7 @@ export const RemovalLive: Layer.Layer<
           }
           // Hot workspaces hold nobody's work: the pool drains a removed project's standbys,
           // and its sweep retries any it could not stop.
-          yield* engine.reconcileHotSessions(target.id);
+          yield* hotPoolReconciles.requestHotReconcile(target.id);
           return new ProjectRemovalReport({
             removed: true,
             leftover: null,

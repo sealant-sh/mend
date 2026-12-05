@@ -1,25 +1,11 @@
-import {
-  AuditEventsRepo,
-  type LastOwnerError,
-  type MemberNotFoundError,
-  MemberRevocationsRepo,
-  ProjectsRepo,
-  SessionControlEventsRepo,
-  UserEvents,
-} from "@mend/db";
+import * as Context from "effect/Context";
+import { AuditEventsRepo, type LastOwnerError, type MemberNotFoundError, MemberRevocationsRepo, ProjectsRepo, SessionControlEventsRepo, UserEvents } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { forkSealantBackground } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { Cause, Duration, Effect, Layer } from "effect";
-import * as Context from "effect/Context";
-
 import { ConnectionRegistry } from "./connections.ts";
-import {
-  SSH_KEY_REVOCATION_LEASE,
-  SshKeyFirstAttemptLimit,
-  type SshKeyRevocationOutcome,
-  SshKeyRevoker,
-} from "./ssh-key-revocation.ts";
+import { SSH_KEY_REVOCATION_LEASE, SshKeyFirstAttemptLimit, type SshKeyRevocationOutcome, SshKeyRevoker } from "./ssh-key-revocation.ts";
+import { AccessWindDown, HotPoolReconciles } from "@mend/sessions";
 
 export interface RemoveMemberInput {
   readonly organizationId: OrganizationId;
@@ -64,7 +50,7 @@ export const MemberRemovalLive: Layer.Layer<
   | MemberRevocationsRepo
   | ProjectsRepo
   | SessionControlEventsRepo
-  | SessionEngine
+  | AccessWindDown | HotPoolReconciles
   | SshKeyRevoker
   | UserEvents
 > = Layer.effect(
@@ -76,7 +62,8 @@ export const MemberRemovalLive: Layer.Layer<
     const revocations = yield* MemberRevocationsRepo;
     const projects = yield* ProjectsRepo;
     const revoker = yield* SshKeyRevoker;
-    const engine = yield* SessionEngine;
+    const accessWindDown = yield* AccessWindDown;
+    const hotPoolReconciles = yield* HotPoolReconciles;
     const userEvents = yield* UserEvents;
     const scope = yield* Effect.scope;
 
@@ -88,7 +75,7 @@ export const MemberRemovalLive: Layer.Layer<
      */
     const windDown = (input: RemoveMemberInput) =>
       Effect.gen(function* () {
-        const done = yield* engine.windDownPerson(input.userId, input.organizationId);
+        const done = yield* accessWindDown.windDownPerson(input.userId, input.organizationId);
         if (done.remaining > 0) {
           yield* Effect.logWarning(
             "member removal: some of the account's processes are still running",
@@ -97,7 +84,7 @@ export const MemberRemovalLive: Layer.Layer<
         const inOrganization = yield* projects.listForOrganization(input.organizationId);
         yield* Effect.forEach(
           inOrganization,
-          (project) => engine.reconcileHotSessions(project.id),
+          (project) => hotPoolReconciles.requestHotReconcile(project.id),
           { discard: true },
         );
       });

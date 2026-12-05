@@ -1,60 +1,23 @@
-import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
-
-import {
-  HotWorkspacesRepo,
-  ReferenceNotFoundError,
-  ReferencesRepo,
-  WorktreesRepo,
-  UserDotfilesRepo,
-  UserGitAuthorRepo,
-  InstanceRolesRepo,
-} from "@mend/db";
-import {
-  ProjectId,
-  SealantWorkspaceId,
-  SessionId,
-  defaultSettings,
-  type DotfilesRepository,
-  ReferenceId,
-} from "@mend/domain";
+import { HotWorkspacesRepo, ReferenceNotFoundError, ReferencesRepo, WorktreesRepo, UserDotfilesRepo, UserGitAuthorRepo, InstanceRolesRepo } from "@mend/db";
+import { ProjectId, SealantWorkspaceId, SessionId, defaultSettings, type DotfilesRepository, ReferenceId } from "@mend/domain";
 import { HotWorkspace, Project, ResolvedGitAuthor, Reference } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine, WorkspaceGitHooks } from "@mend/sessions";
+import { WorkspaceGitHooks, SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { DotfilesStore, DotfilesStoreError, harnessHomePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect, Exit, Layer } from "effect";
 import { describe, expect, vi } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import {
-  CUSTOM_BASE,
-  NEWER_SNAPSHOT,
-  SNAPSHOT,
-  dotfilesStoreLayer,
-  isShellProfileExec,
-  launchOnce,
-  provisionIn,
-  type LaunchImage,
-} from "./engine/capture-fixture.ts";
+import { CUSTOM_BASE, NEWER_SNAPSHOT, SNAPSHOT, dotfilesStoreLayer, isShellProfileExec, launchOnce, provisionIn, type LaunchImage } from "./engine/capture-fixture.ts";
 import { signalledFixture } from "./engine/clock-fixture.ts";
-import {
-  dotfilesClonerLayer,
-  launchSkill,
-  now,
-  pickedUpWrites,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  skillsForLaunchLayer,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { dotfilesClonerLayer, launchSkill, now, pickedUpWrites, sealantLaunchLayer, servedSocketApis, setup, skillsForLaunchLayer, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /** No machine key and no transport log in these worlds. */
 // Dotfiles resolve per owner; the engine fixtures run without any configured, so launches
@@ -247,8 +210,9 @@ describe("SessionEngine workspace git hooks", () => {
           (world, dir) => setup(dir, world),
           (_world, _dir, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -256,8 +220,8 @@ describe("SessionEngine workspace git hooks", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* launchActions.launch(session.id, ["codex"]);
+              yield* launchActions.stop(session.id);
               yield* Deferred.await(workspaceStopped);
               expect(heard).toEqual([{ sessionId: session.id, stoppedYet: 0 }]);
               expect(stopped).toEqual(["workspace-1"]);
@@ -286,8 +250,9 @@ describe("SessionEngine workspace git hooks: pushes", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -295,7 +260,7 @@ describe("SessionEngine workspace git hooks: pushes", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const api = servedSocketApis.get(session.id);
           if (api === undefined) return yield* Effect.die("no socket api served");
           yield* api.gitTransportDone("op-tag", 0, [`${zero} ${next} refs/tags/v1`]);
@@ -336,8 +301,9 @@ describe("SessionEngine git author", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -345,7 +311,7 @@ describe("SessionEngine git author", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
         }),
       {
         ...(captured === undefined ? {} : { captured }),
@@ -443,8 +409,9 @@ describe("SessionEngine default shell profile", () => {
               new Project({ ...project, defaultShellProfile: options.defaultShellProfile }),
             );
           }
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -452,7 +419,7 @@ describe("SessionEngine default shell profile", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
         }),
       {
         ...(options.captured === undefined ? {} : { captured: options.captured }),
@@ -587,8 +554,10 @@ describe("SessionEngine files into a captured workspace", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const conversationActions = yield* ConversationActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -597,13 +566,12 @@ describe("SessionEngine files into a captured workspace", () => {
             start: { kind: "base", base: null },
           });
           // No workspace yet: nowhere a harness would read the file, so nothing is stored.
-          const early = yield* engine
-            .storePastedImage(session.id, PNG, "user-fixture")
+          const early = yield* conversationActions.storePastedImage(session.id, PNG, "user-fixture")
             .pipe(Effect.flip);
           expect(early._tag).toBe("SessionNotLiveError");
 
-          yield* engine.launch(session.id, ["codex"]);
-          const placed = yield* engine.storePastedImage(session.id, PNG, "user-fixture");
+          yield* launchActions.launch(session.id, ["codex"]);
+          const placed = yield* conversationActions.storePastedImage(session.id, PNG, "user-fixture");
           expect(placed.path).toMatch(
             /^\/workspace\/harness-home\/paste\/\d{8}-\d{6}-[0-9a-f]{8}\.png$/,
           );
@@ -613,8 +581,7 @@ describe("SessionEngine files into a captured workspace", () => {
             fs.existsSync(path.join(harnessHomePathOf(project.storePath, session.id), "paste")),
           ).toBe(false);
 
-          const refused = yield* engine
-            .storePastedImage(session.id, new TextEncoder().encode("not an image"), "user-fixture")
+          const refused = yield* conversationActions.storePastedImage(session.id, new TextEncoder().encode("not an image"), "user-fixture")
             .pipe(Effect.flip);
           expect(refused._tag).toBe("PastedImageError");
         }),
@@ -630,8 +597,10 @@ describe("SessionEngine files into a captured workspace", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const conversationActions = yield* ConversationActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -639,7 +608,7 @@ describe("SessionEngine files into a captured workspace", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           // Both pastes in the same second, and a draw that repeats: what made two names one.
           const live = yield* Clock.Clock;
           const second = 1_789_000_000_000;
@@ -654,8 +623,8 @@ describe("SessionEngine files into a captured workspace", () => {
           };
           const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
           const [first, then] = yield* Effect.all([
-            engine.storePastedImage(session.id, PNG, "user-fixture"),
-            engine.storePastedImage(session.id, otherPng, "user-fixture"),
+            conversationActions.storePastedImage(session.id, PNG, "user-fixture"),
+            conversationActions.storePastedImage(session.id, otherPng, "user-fixture"),
           ]).pipe(
             Effect.provideService(Clock.Clock, oneSecond),
             Effect.ensuring(Effect.sync(() => random.mockRestore())),
@@ -674,8 +643,9 @@ describe("SessionEngine files into a captured workspace", () => {
     await withEngine((world, tmp) =>
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
-        const engine = yield* SessionEngine;
-        const session = yield* engine.provision({
+        const sessionCreateActions = yield* SessionCreateActions;
+        const conversationActions = yield* ConversationActions;
+        const session = yield* sessionCreateActions.provision({
           projectId: project.id,
           harness: "codex",
           label: null,
@@ -683,7 +653,7 @@ describe("SessionEngine files into a captured workspace", () => {
           ownerUserId: "user-fixture",
           start: { kind: "base", base: null },
         });
-        const placed = yield* engine.storePastedImage(session.id, PNG, "user-fixture");
+        const placed = yield* conversationActions.storePastedImage(session.id, PNG, "user-fixture");
         const hostPath = path.join(
           harnessHomePathOf(project.storePath, session.id),
           "paste",
@@ -712,8 +682,9 @@ describe("SessionEngine files into a captured workspace", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -721,7 +692,7 @@ describe("SessionEngine files into a captured workspace", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           const written = writtenFiles(execCalls);
           const text = (file: string) => written.get(file)?.toString("utf8");
           for (const target of [
@@ -849,8 +820,9 @@ describe("SessionEngine hot sessions", () => {
             }),
           );
 
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -865,7 +837,7 @@ describe("SessionEngine hot sessions", () => {
           const worktreesRepo = yield* WorktreesRepo;
           expect((yield* worktreesRepo.byId(session.worktreeId))?.directory).toBe(session.worktree);
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(created).toHaveLength(0);
           expect(spawned.length).toBeGreaterThan(0);
@@ -943,8 +915,9 @@ describe("SessionEngine hot sessions", () => {
             }),
           );
 
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -953,7 +926,7 @@ describe("SessionEngine hot sessions", () => {
             start: { kind: "base", base: null },
           });
           expect(session.id).not.toBe(skeletonId);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(created.map((options) => options.credentials)).toEqual([
             { codex: true, github: true },
@@ -1009,8 +982,9 @@ describe("SessionEngine hot sessions", () => {
             }),
           );
 
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1021,7 +995,7 @@ describe("SessionEngine hot sessions", () => {
           // Claimed while the owner gave every login.
           expect(session.id).toBe(skeletonId);
           selectedOnly.add("user-fixture");
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           // The standby went; the launch made its own workspace naming Codex and GitHub only.
           expect(pool.removed).toContain(skeletonId);
@@ -1080,15 +1054,16 @@ describe("SessionEngine hot sessions", () => {
             }),
           );
 
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           // The worktree already exists (a durable place, or one holding other sessions): the
           // worktree-scoped verb — "s session here", the web's new conversation — claims too.
-          const place = yield* engine.ensureWorktree(
+          const place = yield* sessionCreateActions.ensureWorktree(
             project.id,
             { name: "shared-place", start: { kind: "base", base: null } },
             "user-fixture",
           );
-          const session = yield* engine.provisionSessionIn(place.id, {
+          const session = yield* sessionCreateActions.provisionSessionIn(place.id, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -1099,7 +1074,7 @@ describe("SessionEngine hot sessions", () => {
           const worktreesRepo = yield* WorktreesRepo;
           expect((yield* worktreesRepo.byId(session.worktreeId))?.directory).toBe(session.worktree);
 
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(created).toHaveLength(0);
           expect(spawned.length).toBeGreaterThan(0);
@@ -1161,14 +1136,15 @@ describe("SessionEngine hot sessions", () => {
           world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
           const skeletonId = SessionId.make(crypto.randomUUID());
           pool.entries.push(readyStandby(project.id, skeletonId));
-          const engine = yield* SessionEngine;
-          const place = yield* engine.ensureWorktree(
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const place = yield* sessionCreateActions.ensureWorktree(
             project.id,
             { name: "legacy-place", start: { kind: "base", base: null } },
             "user-fixture",
           );
           execFileSync("git", ["-C", project.storePath, "config", "remote.origin.url", LEGACY_URL]);
-          const session = yield* engine.provisionSessionIn(place.id, {
+          const session = yield* sessionCreateActions.provisionSessionIn(place.id, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -1178,7 +1154,7 @@ describe("SessionEngine hot sessions", () => {
           expect(pool.entries.map((entry) => [entry.id, entry.status])).toEqual([
             [skeletonId, "ready"],
           ]);
-          const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.flip);
           expect(
             refused._tag === "DotfilesResolveError" ? refused.message : refused._tag,
           ).toContain("remote.origin.url (a login or token");
@@ -1204,14 +1180,15 @@ describe("SessionEngine hot sessions", () => {
           world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
           const skeletonId = SessionId.make(crypto.randomUUID());
           pool.entries.push(readyStandby(project.id, skeletonId));
-          const engine = yield* SessionEngine;
-          const place = yield* engine.ensureWorktree(
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const place = yield* sessionCreateActions.ensureWorktree(
             project.id,
             { name: "claimed-place", start: { kind: "base", base: null } },
             "user-fixture",
           );
           // Claimed while the store was clean (before an upgrade, say)…
-          const session = yield* engine.provisionSessionIn(place.id, {
+          const session = yield* sessionCreateActions.provisionSessionIn(place.id, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -1219,7 +1196,7 @@ describe("SessionEngine hot sessions", () => {
           expect(session.id).toBe(skeletonId);
           // …and launched once it is not.
           execFileSync("git", ["-C", project.storePath, "config", "remote.origin.url", LEGACY_URL]);
-          const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.flip);
           expect(
             refused._tag === "DotfilesResolveError" ? refused.message : refused._tag,
           ).toContain("remote.origin.url (a login or token");
@@ -1265,19 +1242,20 @@ describe("SessionEngine hot sessions", () => {
           );
           const skeletonId = SessionId.make(crypto.randomUUID());
           pool.entries.push(readyStandby(project.id, skeletonId));
-          const engine = yield* SessionEngine;
-          const place = yield* engine.ensureWorktree(
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const place = yield* sessionCreateActions.ensureWorktree(
             project.id,
             { name: "reference-place", start: { kind: "base", base: null } },
             "user-fixture",
           );
-          const session = yield* engine.provisionSessionIn(place.id, {
+          const session = yield* sessionCreateActions.provisionSessionIn(place.id, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
           });
           expect(session.id).not.toBe(skeletonId);
-          const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+          const refused = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.flip);
           expect(
             refused._tag === "DotfilesResolveError" ? refused.message : refused._tag,
           ).toContain("a login or token");
@@ -1588,8 +1566,9 @@ describe("SessionEngine dotfiles", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           world.projects.set(project.id, new Project({ ...project, applyDotfiles: false }));
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -1597,7 +1576,7 @@ describe("SessionEngine dotfiles", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
 
           expect(reads).toEqual([]);
           expect(created[0]?.dotfiles).toBeUndefined();
@@ -1644,8 +1623,9 @@ describe("SessionEngine dotfiles gate", () => {
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
             world.projects.set(project.id, new Project({ ...project, applyDotfiles }));
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -1653,7 +1633,7 @@ describe("SessionEngine dotfiles gate", () => {
               ownerUserId: owner,
               start: { kind: "base", base: null },
             });
-            const launched = yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+            const launched = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
 
             if (owner === null) {
               // Nobody to run as: the launch settles before anything of anyone's is read.
@@ -1762,10 +1742,11 @@ describe("SessionEngine dotfiles gate", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           world.members.set("user-other", "member");
-          const engine = yield* SessionEngine;
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
           const launchAs = (ownerUserId: string) =>
             Effect.gen(function* () {
-              const session = yield* engine.provision({
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -1773,7 +1754,7 @@ describe("SessionEngine dotfiles gate", () => {
                 ownerUserId,
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["codex"]);
+              yield* launchActions.launch(session.id, ["codex"]);
               return session;
             });
 

@@ -1,30 +1,13 @@
 import { Auth } from "@mend/auth";
-import {
-  OrganizationsRepo,
-  SessionControlEventsRepo,
-  SessionProcessesRepo,
-  SessionsRepo,
-  UpgradeTicketsRepo,
-} from "@mend/db";
+import { OrganizationsRepo, SessionControlEventsRepo, SessionProcessesRepo, SessionsRepo, UpgradeTicketsRepo } from "@mend/db";
 import { SessionId, SessionProcessId, type SealantWorkspaceId } from "@mend/domain";
-import {
-  currentAgentProcess,
-  isLiveProcess,
-  TERMINAL_CLIENT_TOUCH_EVERY_MS,
-} from "@mend/domain/workbench";
+import { currentAgentProcess, isLiveProcess, TERMINAL_CLIENT_TOUCH_EVERY_MS } from "@mend/domain/workbench";
 import { requestOpened } from "@mend/network/http-observation";
-import { withSealantRequestPriority } from "@mend/sealant";
-import {
-  asSealantUser,
-  type PlatformSession,
-  SealantClient,
-  SealantPlatformError,
-} from "@mend/sealant";
-import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import { withSealantRequestPriority, asSealantUser, type PlatformSession, SealantClient, SealantPlatformError } from "@mend/sealant";
+import { WorkspaceCaller, SessionShells, TerminalActions } from "@mend/sessions";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
-
 import { Budgets } from "../budgets.ts";
 import { ConnectionRegistry, guardSocket } from "../connections.ts";
 import { SessionSteering } from "../session-steering.ts";
@@ -189,7 +172,8 @@ export const TtyRoutes = HttpRouter.use((router) =>
     const sealant = yield* SealantClient;
     const workspaces = yield* WorkspaceCaller;
     const controlEvents = yield* SessionControlEventsRepo;
-    const engine = yield* SessionEngine;
+    const sessionShells = yield* SessionShells;
+    const terminalActions = yield* TerminalActions;
 
     yield* router.add("GET", "/api/tty", (request) =>
       Effect.gen(function* () {
@@ -433,7 +417,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
             const agentProcessId = target.terminalAgentId;
             // The owner's terminal open on a terminal agent (SLNT-1235): once the last one
             // closes, a session taken over from a conversation goes back to being one.
-            if (agentProcessId !== null && typing) yield* engine.terminalClient(agentProcessId);
+            if (agentProcessId !== null && typing) yield* sessionShells.terminalClient(agentProcessId);
             // The terminal idle stop's clock on Boat (`terminalIdleReading`): stamped on attach,
             // every minute while the client stays, on typing at most every few seconds, and when
             // it leaves. A stamp that fails is said and skipped; the next one lands.
@@ -465,8 +449,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
                 ? Effect.void
                 : makeKeystrokeClear(
                     (typedAt) =>
-                      engine
-                        .personTyped(agentProcessId, typedAt)
+                      terminalActions.personTyped(agentProcessId, typedAt)
                         .pipe(Effect.catchCause(() => Effect.succeed(false))),
                     scope,
                   );

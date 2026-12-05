@@ -1,35 +1,15 @@
 import { AgentConversationRepo } from "@mend/db";
-import {
-  AgentTurnId,
-  ClientMessageId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionId,
-  SessionProcessId,
-} from "@mend/domain";
+import { AgentTurnId, ClientMessageId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { AgentTurn, MessageInput, type SendMessageInput } from "@mend/domain/workbench";
-import {
-  currentSealantRequestPriority,
-  facadeRequestPriority,
-  SealantClient,
-  SealantPlatformError,
-} from "@mend/sealant";
+import { currentSealantRequestPriority, facadeRequestPriority, SealantClient, SealantPlatformError } from "@mend/sealant";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
-
-import { SessionEngine } from "../src/engine/service.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { lifecycleLayer, seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
-import {
-  agentConversationStub,
-  protocolHostStubLayer,
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  setup,
-  withEngineEffect,
-} from "./engine/fixture.ts";
+import { agentConversationStub, protocolHostStubLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngineEffect } from "./engine/fixture.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
+import { SessionCreateActions, LaunchActions, SessionPrincipals, ConversationActions } from "@mend/sessions";
 
 const exhausted = () =>
   new SealantPlatformError({
@@ -101,8 +81,9 @@ describe("person workflows with normal owner allowance exhausted", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "codex",
               label: null,
@@ -110,7 +91,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launchProtocol(
+            yield* launchActions.launchProtocol(
               session.id,
               { mode: "protocol", permissionMode: "bypass" },
               "user-fixture",
@@ -129,7 +110,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
             yield* read(1);
             active = "interactive";
             yield* read(2);
-            yield* engine.stop(session.id);
+            yield* launchActions.stop(session.id);
             yield* read(3);
             expect(readings).toEqual(["interactive", "normal", "interactive", "normal"]);
           }),
@@ -163,8 +144,10 @@ describe("person workflows with normal owner allowance exhausted", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const sessionPrincipals = yield* SessionPrincipals;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "shell",
               label: null,
@@ -172,14 +155,14 @@ describe("person workflows with normal owner allowance exhausted", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["bash"]);
+            yield* launchActions.launch(session.id, ["bash"]);
             const process = [...world.processes.values()].find(
               (row) => row.sessionId === session.id && row.exitedAt === null,
             );
             if (process === undefined) return yield* Effect.die("missing live process");
             spent = true;
-            const background = yield* engine.detach(platformRead(platform));
-            yield* engine.stop(session.id);
+            const background = yield* sessionPrincipals.detach(platformRead(platform));
+            yield* launchActions.stop(session.id);
             expect((yield* Fiber.join(background))._tag).toBe("Failure");
             expect(closed).toContain(process.sealantSessionId);
             expect(world.processes.get(process.id)?.status).toBe("stopped");
@@ -256,7 +239,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
               runId: SealantRunId.make("priority-run"),
               processLive: false,
             });
-            const engine = yield* SessionEngine;
+            const sessionPrincipals = yield* SessionPrincipals;
+            const conversationActions = yield* ConversationActions;
             const request: SendMessageInput = {
               sessionId,
               sender: "user-fixture",
@@ -264,8 +248,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
               clientMessageId: ClientMessageId.make(crypto.randomUUID()),
               intent: "queue",
             };
-            startRecord = engine
-              .detach(
+            startRecord = sessionPrincipals.detach(
                 Stream.runDrain(
                   Stream.fromEffect(
                     Effect.gen(function* () {
@@ -279,11 +262,11 @@ describe("person workflows with normal owner allowance exhausted", () => {
                 ),
               )
               .pipe(Effect.asVoid);
-            const first = yield* engine.sendMessage(request);
-            const replay = yield* engine.sendMessage(request);
+            const first = yield* conversationActions.sendMessage(request);
+            const replay = yield* conversationActions.sendMessage(request);
             expect(replay.messageId).toBe(first.messageId);
-            yield* engine.interruptTurn(turn.id);
-            const steered = yield* engine.steerTurn({
+            yield* conversationActions.interruptTurn(turn.id);
+            const steered = yield* conversationActions.steerTurn({
               turnId: turn.id,
               sender: "user-fixture",
               input: "steer",

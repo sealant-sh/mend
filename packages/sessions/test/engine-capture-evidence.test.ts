@@ -1,49 +1,19 @@
 import * as http from "node:http";
-
 import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { Session, withUnsavedAnswer } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
-import {
-  type CaptureCompletionSeal,
-  SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
-  SessionChannelRegistry,
-  SessionChannelRegistryLive,
-  SessionSocketHost,
-} from "@mend/sessions";
+import { type CaptureCompletionSeal, SessionChannelNetworkHost, SessionChannelNetworkHostLive, SessionChannelRegistry, SessionChannelRegistryLive, SessionSocketHost } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Context, Duration, Effect, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { SEAL_STAMP } from "./engine-capture-evidence-fixtures.ts";
-import {
-  CUSTOM_BASE,
-  flushReport,
-  launchOnce,
-  lifecycleLayer,
-  memorySeals,
-  provisionIn,
-  shipHarnessCapture,
-} from "./engine/capture-fixture.ts";
-import {
-  EXECUTOR_END_LOOKS,
-  POLL_INTERVAL,
-  makeEngineClock,
-  statusLooks,
-} from "./engine/clock-fixture.ts";
-import {
-  drawnLine,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  type World,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { CUSTOM_BASE, flushReport, launchOnce, lifecycleLayer, memorySeals, provisionIn, shipHarnessCapture } from "./engine/capture-fixture.ts";
+import { EXECUTOR_END_LOOKS, POLL_INTERVAL, makeEngineClock, statusLooks } from "./engine/clock-fixture.ts";
+import { drawnLine, sealantLaunchLayer, servedSocketApis, setup, type World, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 /**
  * An answer the executor gave after `seal`, kept as the repository keeps it: the next number in

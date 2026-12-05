@@ -1,26 +1,10 @@
-import {
-  type PreviewIdleCandidate,
-  type PreviewReadError,
-  PreviewsRepo,
-  SessionsRepo,
-  SessionProcessesRepo,
-} from "@mend/db";
-import type { PreviewId, SessionProcessId } from "@mend/domain";
-import {
-  type PreviewGatewayResolution,
-  PreviewStartRefusal,
-  ResourceDependencyStopped,
-  type PreviewStartRequest,
-} from "@mend/domain/workbench";
-import { withSealantRequestPriority } from "@mend/sealant";
-import {
-  type PreviewStartDeclined,
-  type PreviewStartRefused,
-  ResourceRuntime,
-  SessionEngine,
-} from "@mend/sessions";
-import { Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
+import { type PreviewIdleCandidate, type PreviewReadError, PreviewsRepo, SessionsRepo, SessionProcessesRepo } from "@mend/db";
+import type { PreviewId, SessionProcessId } from "@mend/domain";
+import { type PreviewGatewayResolution, PreviewStartRefusal, ResourceDependencyStopped, type PreviewStartRequest } from "@mend/domain/workbench";
+import { withSealantRequestPriority } from "@mend/sealant";
+import { type PreviewStartDeclined, type PreviewStartRefused, ResourceRuntime, IdlePreviewStops, ServiceActions } from "@mend/sessions";
+import { Effect, Layer, Schema, type Scope } from "effect";
 
 export class PreviewStartFailed extends Schema.TaggedError<PreviewStartFailed>()(
   "PreviewStartFailed",
@@ -72,12 +56,13 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
 export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
-  PreviewsRepo | SessionEngine | SessionProcessesRepo | SessionsRepo | ResourceRuntime
+  PreviewsRepo | IdlePreviewStops | ServiceActions | SessionProcessesRepo | SessionsRepo | ResourceRuntime
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
-    const engine = yield* SessionEngine;
+    const idlePreviewStops = yield* IdlePreviewStops;
+    const serviceActions = yield* ServiceActions;
     const processes = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
     const resources = yield* ResourceRuntime;
@@ -101,7 +86,7 @@ export const PreviewTargetsLive: Layer.Layer<
         }),
       touchActivity: previews.touchActivity,
       idleCandidates: previews.idleCandidates,
-      stopIdle: engine.stopIdlePreview,
+      stopIdle: idlePreviewStops.stopIdlePreview,
       snapshot: (id) =>
         previews
           .gatewaySnapshot(id)
@@ -124,7 +109,7 @@ export const PreviewTargetsLive: Layer.Layer<
             ),
           ),
       ensureRunning: (request, claim) =>
-        engine.ensurePreviewRunning(request, claim).pipe(
+        serviceActions.ensurePreviewRunning(request, claim).pipe(
           withSealantRequestPriority("interactive"),
           Effect.catchTag("PreviewStartRefused", (refused) =>
             Effect.logWarning("preview: a request-triggered start was refused").pipe(

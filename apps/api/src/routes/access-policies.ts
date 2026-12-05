@@ -1,57 +1,10 @@
-import {
-  AccessPoliciesView,
-  AccessPolicyBuiltIn,
-  AccessPolicyNameTaken,
-  AccessPolicyNotApplied,
-  AccessPolicyOwnersOnly,
-  AccessPolicyRejected,
-  AccessPolicyStaleWrite,
-  AccessRevoked,
-  AppliedAccessPolicyView,
-  CurrentUser,
-  MendApi,
-  NotFound,
-  ProjectAccessPolicyView,
-  type RevokeAccessRequest,
-  WorkspaceEnforcementView,
-  WorktreeAccessPolicyView,
-} from "@mend/api-contracts";
-import {
-  type AccessPolicyBuiltInError,
-  type AccessPolicyNameTakenError,
-  type AccessPolicyStaleWriteError,
-  accessPolicyHash,
-  AccessPoliciesRepo,
-  AuditEventsRepo,
-  type OrganizationMembership,
-  ProjectsRepo,
-} from "@mend/db";
+import { AccessPoliciesView, AccessPolicyBuiltIn, AccessPolicyNameTaken, AccessPolicyNotApplied, AccessPolicyOwnersOnly, AccessPolicyRejected, AccessPolicyStaleWrite, AccessRevoked, AppliedAccessPolicyView, CurrentUser, MendApi, NotFound, ProjectAccessPolicyView, type RevokeAccessRequest, WorkspaceEnforcementView, WorktreeAccessPolicyView } from "@mend/api-contracts";
+import { type AccessPolicyBuiltInError, type AccessPolicyNameTakenError, type AccessPolicyStaleWriteError, accessPolicyHash, AccessPoliciesRepo, AuditEventsRepo, type OrganizationMembership, ProjectsRepo } from "@mend/db";
 import { AccessPolicyId, type OrganizationId, type ProjectId } from "@mend/domain";
-import {
-  type AccessPolicy,
-  type AccessPolicyRules,
-  accessPolicyNameProblem,
-  accessPolicyRulesProblems,
-  canonicalPolicyHost,
-  effectiveAccessPolicyRules,
-  isElevatedAccessPolicy,
-  parseOperatorPrivateEgressCeiling,
-  parsePrivateEgressEntry,
-  type ProjectAccessPolicy,
-  revocationReaches,
-  STANDARD_ACCESS_POLICY_ID,
-  STANDARD_ACCESS_POLICY_RULES,
-  STANDARD_PROJECT_ACCESS_POLICY,
-} from "@mend/domain/workbench";
-import {
-  AccessPolicyEnforcement,
-  pinOrStandard,
-  SessionEngine,
-  type WorkspaceEnforcement,
-} from "@mend/sessions";
+import { type AccessPolicy, type AccessPolicyRules, accessPolicyNameProblem, accessPolicyRulesProblems, canonicalPolicyHost, effectiveAccessPolicyRules, isElevatedAccessPolicy, parseOperatorPrivateEgressCeiling, parsePrivateEgressEntry, type ProjectAccessPolicy, revocationReaches, STANDARD_ACCESS_POLICY_ID, STANDARD_ACCESS_POLICY_RULES, STANDARD_PROJECT_ACCESS_POLICY } from "@mend/domain/workbench";
+import { AccessPolicyEnforcement, pinOrStandard, type WorkspaceEnforcement, HotPoolReconciles } from "@mend/sessions";
 import { Config, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
-
 import { ProjectAccess } from "../access.ts";
 import { membership } from "./organization.ts";
 
@@ -302,11 +255,11 @@ export const AccessPoliciesGroupLive = HttpApiBuilder.group(MendApi, "accessPoli
         });
         // A standby holds the grants it was made with: each project's pool drains the ones the
         // revocation reaches (their fingerprint names it) before any is claimed.
-        const engine = yield* SessionEngine;
+        const hotPoolReconciles = yield* HotPoolReconciles;
         for (const project of yield* (yield* ProjectsRepo).listForOrganization(
           found.organization.id,
         )) {
-          yield* engine.reconcileHotSessions(project.id);
+          yield* hotPoolReconciles.requestHotReconcile(project.id);
         }
         const workspaces = yield* pushed;
         return new AccessRevoked({ revocation, workspaces: workspaces.map(enforcementView) });
@@ -399,7 +352,7 @@ export const ProjectAccessPolicyGroupLive = HttpApiBuilder.group(
             },
           });
           // A standby holds the policy it was made under; the pool makes new ones under this.
-          yield* (yield* SessionEngine).reconcileHotSessions(project.id);
+          yield* (yield* HotPoolReconciles).requestHotReconcile(project.id);
           return yield* projectPolicyView(project.organizationId, policy);
         }),
       ),

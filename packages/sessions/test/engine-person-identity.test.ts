@@ -1,62 +1,21 @@
-import {
-  type McpServersRepo,
-  type McpSignInObserved,
-  type SealedMcpServer,
-  UserGitAuthorRepo,
-  linuxLoginNameOf,
-  makeHarnessLayoutsMemoryState,
-} from "@mend/db";
+import { type McpServersRepo, type McpSignInObserved, type SealedMcpServer, UserGitAuthorRepo, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
 import { McpServerId, PreviewId, PreviewLabel, SessionId } from "@mend/domain";
-import {
-  isAgentProcessKind,
-  AgentHookReport,
-  type GitAuthMode,
-  type Preview,
-  Project,
-  ResolvedGitAuthor,
-  Session,
-  SessionProcess,
-  currentAgentProcess,
-} from "@mend/domain/workbench";
-import { LinuxIdentity, McpServerName, McpServerUrl } from "@mend/domain/workbench";
-import type { HarnessLayout } from "@mend/domain/workbench";
+import { isAgentProcessKind, AgentHookReport, type GitAuthMode, type Preview, Project, ResolvedGitAuthor, Session, SessionProcess, currentAgentProcess, LinuxIdentity, McpServerName, McpServerUrl, type HarnessLayout } from "@mend/domain/workbench";
 import { type PersonSessionOptions, SealantClient } from "@mend/sealant";
-import {
-  SessionEngine,
-  WORKSPACE_MEND_TOML_SCRIPT,
-  WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
-} from "@mend/sessions";
+import { WORKSPACE_MEND_TOML_SCRIPT, WorkspaceGitHooks, WorkspaceGitHooksLive, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { AgentBridge } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Exit, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
-
 import { CONTAINER_TOKEN_REFUSED } from "../src/channel-identity.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../src/mend-mcp/caller.ts";
 import { type HarvestedSignIns, SIGN_INS_ONLY_IN_OWN_HOME } from "../src/mend-mcp/sign-ins.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { failureText } from "./engine/capture-fixture.ts";
 import { signalled, watched, parkingClock } from "./engine/clock-fixture.ts";
-import {
-  mcpServersLayerOf,
-  now,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  type World,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
-import {
-  LAYOUT_READY,
-  MARIA,
-  answerLayout,
-  isPrepare,
-  perAccountKeys,
-  personPlatform,
-  workspacesPerOwner,
-} from "./engine/person-fixture.ts";
+import { mcpServersLayerOf, now, sealantLaunchLayer, servedSocketApis, setup, type World, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { LAYOUT_READY, MARIA, answerLayout, isPrepare, perAccountKeys, personPlatform, workspacesPerOwner } from "./engine/person-fixture.ts";
 
 /** Every account's own signer is connected; whose was asked for is recorded. */
 const perAccountBridge = (asked: Array<string>): Layer.Layer<AgentBridge> =>
@@ -274,9 +233,9 @@ interface LivePersonJoinOptions<A> {
    */
   readonly drive?: (pickups: IdentityPickups) => Effect.Effect<void>;
   readonly inspect: (
-    engine: SessionEngine["Service"],
+    engine: SessionCreateActions | LaunchActions["Service"],
     join: LiveJoin,
-  ) => Effect.Effect<A, unknown, SessionEngine>;
+  ) => Effect.Effect<A, unknown, SessionCreateActions | LaunchActions>;
 }
 
 const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effect<A> =>
@@ -317,8 +276,9 @@ const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effe
               new Project({ ...project, gitAuthMode: options.gitAuthMode }),
             );
           }
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -327,13 +287,13 @@ const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effe
             start: { kind: "base", base: null },
           });
           const launches = Effect.gen(function* () {
-            yield* engine.launch(holder.id, ["claude"]);
-            const joinedRow = yield* engine.provisionSessionIn(holder.worktreeId, {
+            yield* launchActions.launch(holder.id, ["claude"]);
+            const joinedRow = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: MARIA,
             });
-            const joinExit = yield* engine.launch(joinedRow.id, ["claude"]).pipe(Effect.exit);
+            const joinExit = yield* launchActions.launch(joinedRow.id, ["claude"]).pipe(Effect.exit);
             return { joinedRow, joinExit };
           });
           const drive = options.drive;

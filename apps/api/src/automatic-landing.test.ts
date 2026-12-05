@@ -1,72 +1,13 @@
-import {
-  AgentConversationRepo,
-  AuditEventsRepo,
-  ChangeLandingsRepo,
-  ProjectsRepo,
-  SessionNotFoundError,
-  SessionsRepo,
-  SettingsRepo,
-  SlackInstallsRepo,
-  SlackThreadsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-  type NewAuditEvent,
-  type SealedSlackInstall,
-  type SlackThreadSession,
-} from "@mend/db";
-import {
-  AgentItemId,
-  AgentTurnId,
-  ChangeId,
-  ChangeLandingId,
-  CheckpointId,
-  defaultSettings,
-  MendSettings,
-  OrganizationId,
-  ProjectId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  WorktreeId,
-} from "@mend/domain";
-import {
-  AgentItem,
-  AgentTurn,
-  Change,
-  ChangeLanding,
-  LANDING_GUARD,
-  Project,
-  Session,
-  Worktree,
-  type AgentTurnOrigin,
-  type AgentTurnStatus,
-  type AutomationChoice,
-  type RequestIntent,
-  type RequestIntentReading,
-  type SessionOrigin,
-  type SessionPurpose,
-  type TurnLanding,
-} from "@mend/domain/workbench";
+import { AgentConversationRepo, AuditEventsRepo, ChangeLandingsRepo, ProjectsRepo, SessionNotFoundError, SessionsRepo, SettingsRepo, SlackInstallsRepo, SlackThreadsRepo, WorktreeChangesRepo, WorktreesRepo, type NewAuditEvent, type SealedSlackInstall, type SlackThreadSession } from "@mend/db";
+import { AgentItemId, AgentTurnId, ChangeId, ChangeLandingId, CheckpointId, defaultSettings, MendSettings, OrganizationId, ProjectId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import { AgentItem, AgentTurn, Change, ChangeLanding, LANDING_GUARD, Project, Session, Worktree, type AgentTurnOrigin, type AgentTurnStatus, type AutomationChoice, type RequestIntent, type RequestIntentReading, type SessionOrigin, type SessionPurpose, type TurnLanding } from "@mend/domain/workbench";
 import { InferenceError, RequestIntentReader, type RequestIntentInput } from "@mend/inference";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import {
-  type CaptureFlushObservation,
-  type PullRequestOpenedEvent,
-  SessionEngine,
-  WorkspaceGitHooks,
-  WorktreeReads,
-} from "@mend/sessions";
-import {
-  AgentBridge,
-  type ChangedFile,
-  makeSourcePolicy,
-  MendKeys,
-  SourcePolicy,
-} from "@mend/store";
+import { type CaptureFlushObservation, type PullRequestOpenedEvent, WorkspaceGitHooks, WorktreeReads } from "@mend/sessions";
+import { AgentBridge, type ChangedFile, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
 import { Deferred, Duration, Effect, Fiber, Layer, Schema } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
-
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { makeAutomaticLanding } from "./automatic-landing.ts";

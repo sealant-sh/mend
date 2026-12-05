@@ -1,292 +1,25 @@
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-
-import { DopplerRepo } from "@mend/db";
-import {
-  AgentConversationRepo,
-  CheckpointOrdinalTakenError,
-  BoatKeysRepo,
-  OrganizationSettingsRepo,
-  CheckpointsRepo,
-  HotWorkspacesRepo,
-  ProjectNotFoundError,
-  ProjectEnvironmentRepo,
-  ProjectMountNotFoundError,
-  ProjectClusterBindingsRepo,
-  ProjectMountsRepo,
-  ProjectLinksRepo,
-  OrganizationsRepo,
-  FoldersRepo,
-  type PreviewGatewaySnapshot,
-  PreviewsRepo,
-  ProjectLinkNotFoundError,
-  SessionRepositoriesRepoMemory,
-  ProjectSecretsRepo,
-  ProjectServiceRecipesRepo,
-  ProjectsRepo,
-  ReferenceNotFoundError,
-  ReferencesRepo,
-  ServiceForwardsRepo,
-  ServiceObservationsRepo,
-  ServicesRepo,
-  decideSetupClaim,
-  SetupRunsRepo,
-  WorktreeChangesRepo,
-  WorktreesRepo,
-  SessionGitOpsRepo,
-  SessionNotFoundError,
-  SessionPagesRepo,
-  SessionProcessesRepo,
-  type ImportedConversationsRepo,
-  type SessionHistoryRepo,
-  SessionRunActiveError,
-  SessionRunsRepo,
-  SessionsRepo,
-  SettingsRepo,
-  AgentMemoryRepo,
-  AuditEventsRepo,
-  type NewAuditEvent,
-  McpServersRepo,
-  PiProfilesRepo,
-  SecretFilesRepo,
-  SkillsRepo,
-  UserDotfilesRepo,
-  UserAgentLoginsRepo,
-  MessageSettingsRepo,
-  UserGitAuthorRepo,
-  type GitAccessMode,
-  type CaptureObservation,
-  type ExecutorCaptureAnswer,
-  InstanceRolesRepo,
-  UserGitAccessRepo,
-  type NewCheckpoint,
-  type NewSession,
-  type NewSessionProcess,
-  type NewSessionRun,
-  SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
-  HarnessLayoutsRepo,
-  type HarnessLayoutsMemoryState,
-  harnessLayoutsRepoMemory,
-  WorktreeNotFoundError,
-  type ExecutorCaptureEvidence,
-  type AgentMemoryHomes,
-  makeScreensMemory,
-  ScreensRepo,
-  RemovalFenced,
-  RemovalFencedError,
-  RemovalFencesRepo,
-  SessionAdmissionId,
-  makeEventPublisherMemory,
-  EngineLease,
-} from "@mend/db";
-import { defaultWorkspaceImage, type WorkspaceImage } from "@mend/domain";
-import {
-  AgentTurnId,
-  ChangeId,
-  CheckpointId,
-  CheckpointRestoreId,
-  ProjectClusterBindingId,
-  ProjectEnvironmentVariableId,
-  ProjectSecretId,
-  OrganizationId,
-  ProjectId,
-  PreviewId,
-  PreviewLabel,
-  ServiceForwardId,
-  ServiceId,
-  ServiceObservationId,
-  SessionGitOpId,
-  SkillId,
-  SessionId,
-  SessionProcessId,
-  Sha,
-  MendSettings,
-  type SessionRuntime,
-  SessionRuntimeOffer,
-  WorktreeId,
-  defaultSettings,
-  type DotfilesRepository,
-} from "@mend/domain";
-import {
-  type BrokeredSecretBinding,
-  CheckpointRestore,
-  DEFAULT_MESSAGE_SETTINGS,
-  type MessageSettings,
-} from "@mend/domain/workbench";
-import {
-  AgentTurn,
-  Change,
-  Checkpoint,
-  Organization,
-  OrganizationMember,
-  Project,
-  ProjectClusterBinding,
-  ProjectClusterBindingsSnapshot,
-  ProjectEnvironmentSnapshot,
-  ProjectEnvironmentVariable,
-  ProjectSecretsSnapshot,
-  RepositoryCloneUrl,
-  ResolvedGitAuthor,
-  AgentLogins,
-  changePreviewControl,
-  type Preview,
-  PREVIEW_CONTROL_INITIAL,
-  type PreviewControl,
-  type PreviewControlRead,
-  previewGatewayResolution,
-  previewResumeCandidate,
-  type PreviewTarget,
-  resolvePreviewBinding,
-  selectPreviewTarget,
-  Service,
-  ServiceForward,
-  ServiceObservation,
-  Session,
-  SessionProcess,
-  SessionRun,
-  Skill,
-  SkillWithFiles,
-  Worktree,
-  type PageRef,
-  type SessionExtraMount,
-  type SessionReferenceMount,
-  captureAnswerReplaces,
-  withUnsavedAnswer,
-  type CapturePosition,
-  withoutAgentStarting,
-} from "@mend/domain/workbench";
-import type {
-  AgentWait,
-  BoatLaunchKey,
-  HarnessLayout,
-  ServiceLaunch,
-} from "@mend/domain/workbench";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { DopplerRepo, AgentConversationRepo, CheckpointOrdinalTakenError, BoatKeysRepo, OrganizationSettingsRepo, CheckpointsRepo, HotWorkspacesRepo, ProjectNotFoundError, ProjectEnvironmentRepo, ProjectMountNotFoundError, ProjectClusterBindingsRepo, ProjectMountsRepo, ProjectLinksRepo, OrganizationsRepo, FoldersRepo, type PreviewGatewaySnapshot, PreviewsRepo, ProjectLinkNotFoundError, SessionRepositoriesRepoMemory, ProjectSecretsRepo, ProjectServiceRecipesRepo, ProjectsRepo, ReferenceNotFoundError, ReferencesRepo, ServiceForwardsRepo, ServiceObservationsRepo, ServicesRepo, decideSetupClaim, SetupRunsRepo, WorktreeChangesRepo, WorktreesRepo, SessionGitOpsRepo, SessionNotFoundError, SessionPagesRepo, SessionProcessesRepo, type ImportedConversationsRepo, type SessionHistoryRepo, SessionRunActiveError, SessionRunsRepo, SessionsRepo, SettingsRepo, AgentMemoryRepo, AuditEventsRepo, type NewAuditEvent, McpServersRepo, PiProfilesRepo, SecretFilesRepo, SkillsRepo, UserDotfilesRepo, UserAgentLoginsRepo, MessageSettingsRepo, UserGitAuthorRepo, type GitAccessMode, type CaptureObservation, type ExecutorCaptureAnswer, InstanceRolesRepo, UserGitAccessRepo, type NewCheckpoint, type NewSession, type NewSessionProcess, type NewSessionRun, SessionChannelTokensRepo, SessionChannelTokensRepoMemory, HarnessLayoutsRepo, type HarnessLayoutsMemoryState, harnessLayoutsRepoMemory, WorktreeNotFoundError, type ExecutorCaptureEvidence, type AgentMemoryHomes, makeScreensMemory, ScreensRepo, RemovalFenced, RemovalFencedError, RemovalFencesRepo, SessionAdmissionId, makeEventPublisherMemory, EngineLease } from "@mend/db";
+import { defaultWorkspaceImage, type WorkspaceImage, AgentTurnId, ChangeId, CheckpointId, CheckpointRestoreId, ProjectClusterBindingId, ProjectEnvironmentVariableId, ProjectSecretId, OrganizationId, ProjectId, PreviewId, PreviewLabel, ServiceForwardId, ServiceId, ServiceObservationId, SessionGitOpId, SkillId, SessionId, SessionProcessId, Sha, MendSettings, type SessionRuntime, SessionRuntimeOffer, WorktreeId, defaultSettings, type DotfilesRepository } from "@mend/domain";
+import { type BrokeredSecretBinding, CheckpointRestore, DEFAULT_MESSAGE_SETTINGS, type MessageSettings, AgentTurn, Change, Checkpoint, Organization, OrganizationMember, Project, ProjectClusterBinding, ProjectClusterBindingsSnapshot, ProjectEnvironmentSnapshot, ProjectEnvironmentVariable, ProjectSecretsSnapshot, RepositoryCloneUrl, ResolvedGitAuthor, AgentLogins, changePreviewControl, type Preview, PREVIEW_CONTROL_INITIAL, type PreviewControl, type PreviewControlRead, previewGatewayResolution, previewResumeCandidate, type PreviewTarget, resolvePreviewBinding, selectPreviewTarget, Service, ServiceForward, ServiceObservation, Session, SessionProcess, SessionRun, Skill, SkillWithFiles, Worktree, type PageRef, type SessionExtraMount, type SessionReferenceMount, captureAnswerReplaces, withUnsavedAnswer, type CapturePosition, withoutAgentStarting, type AgentWait, type BoatLaunchKey, type HarnessLayout, type ServiceLaunch } from "@mend/domain/workbench";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import {
-  type CaptureFlushKind,
-  PersonLayoutPlatform,
-  PersonLayoutPlatformNone,
-  type PersonExecOptions,
-  type PersonSessionOptions,
-  PrincipalSealantClient,
-  SealantClient,
-  type SealantClientShape,
-  SealantPlatformError,
-  type WorkspaceByKey,
-  type WorkspaceCreateFence,
-  type LaunchedRuntime,
-  type WorkspaceStopOptions,
-  type CreatedWorkspace,
-  type OpenedSession,
-  type PlatformRun,
-  type WorkspaceCaptureDrainReading,
-  type WorkspaceRef,
-} from "@mend/sealant";
+import { type CaptureFlushKind, PersonLayoutPlatform, PersonLayoutPlatformNone, type PersonExecOptions, type PersonSessionOptions, PrincipalSealantClient, SealantClient, type SealantClientShape, SealantPlatformError, type WorkspaceByKey, type WorkspaceCreateFence, type LaunchedRuntime, type WorkspaceStopOptions, type CreatedWorkspace, type OpenedSession, type PlatformRun, type WorkspaceCaptureDrainReading, type WorkspaceRef } from "@mend/sealant";
 import { deadSealantClient } from "@mend/sealant/test-client";
-import {
-  CaptureChannel,
-  CaptureChannelLive,
-  CaptureDrainPolicy,
-  type CaptureDrainPolicyShape,
-  CaptureGitVerifier,
-  CaptureGitVerifierOff,
-  CaptureRemotesOff,
-  CaptureSourcesOff,
-  CaptureRuntimeLive,
-  CaptureSeals,
-  CaptureSealsNone,
-  type PreviewUrls,
-  PreviewUrlsNone,
-  CaptureRuntimeOff,
-  CaptureUploadPolicyDefault,
-  DotfilesCloner,
-  DotfilesClonerLive,
-  HARNESS_HOME_MOUNT_PATH,
-  HARNESS_STATE,
-  harvestHarnessStateScript,
-  ProtocolHost,
-  ForwardAdapter,
-  ServiceHost,
-  SessionEngine,
-  SessionEngineLive,
-  ResourceRuntimeNone,
-  type ResourceRuntime,
-  SealantClientByWorkspaceCreator,
-  SessionRepositoryCapturedLive,
-  SessionRepositoryLocalLive,
-  type LaunchSlot,
-  type SessionSocketApi,
-  SessionSocketHost,
-  WorkspaceCaller,
-  WorkspaceCallerLive,
-  WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
-  WorkspaceHostUserNamespaces,
-  WorkspaceHostUserNamespacesUnobserved,
-  secretFilesDeliveredExec,
-} from "@mend/sessions";
-import {
-  AgentBridge,
-  BlobStore,
-  BlobStoreFsLive,
-  DeploymentConfig,
-  type ExecutorTransport,
-  DotfilesStore,
-  GitOpsRunnerLive,
-  MendKeys,
-  SecretCipher,
-  Store,
-  StoreConfig,
-  harnessHomePathOf,
-  makeSourcePolicy,
-  SourcePolicy,
-} from "@mend/store";
-import type {
-  CreateOptions,
-  InteractiveSession,
-  InteractiveSessionStatus,
-  SessionOptions,
-  TimelineEntry,
-  WorkspaceCaptureDrain,
-  WorkspaceCaptureOwnerMap,
-  WorkspaceCaptureReplanned,
-  WorkspaceCaptureStatus,
-  WorkspacePhase,
-  WorkspaceStatus,
-  ApplyNetworkPolicyOptions,
-  RevokeAccessOptions,
-} from "@sealant/sdk";
-import {
-  Clock,
-  type Config,
-  ConfigProvider,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Stream,
-  type Scope,
-} from "effect";
-
-import {
-  AccessPolicies,
-  type AccessPolicySource,
-  AccessPolicyStore,
-  type AccessPolicyStoreShape,
-  STANDARD_POLICY_SOURCE,
-  STANDARD_POLICY_STORE,
-} from "../../src/access-policy.ts";
+import { CaptureChannel, CaptureChannelLive, CaptureDrainPolicy, type CaptureDrainPolicyShape, CaptureGitVerifier, CaptureGitVerifierOff, CaptureRemotesOff, CaptureSourcesOff, CaptureRuntimeLive, CaptureSeals, CaptureSealsNone, type PreviewUrls, PreviewUrlsNone, CaptureRuntimeOff, CaptureUploadPolicyDefault, DotfilesCloner, DotfilesClonerLive, HARNESS_HOME_MOUNT_PATH, HARNESS_STATE, harvestHarnessStateScript, ProtocolHost, ForwardAdapter, ServiceHost, SessionEngineLayer, ResourceRuntimeNone, type ResourceRuntime, SealantClientByWorkspaceCreator, SessionRepositoryCapturedLive, SessionRepositoryLocalLive, type LaunchSlot, type SessionSocketApi, SessionSocketHost, WorkspaceCaller, WorkspaceCallerLive, WorkspaceGitHooks, WorkspaceGitHooksLive, WorkspaceHostUserNamespaces, WorkspaceHostUserNamespacesUnobserved, secretFilesDeliveredExec, type SessionEngineServices } from "@mend/sessions";
+import { AgentBridge, BlobStore, BlobStoreFsLive, DeploymentConfig, type ExecutorTransport, DotfilesStore, GitOpsRunnerLive, MendKeys, SecretCipher, Store, StoreConfig, harnessHomePathOf, makeSourcePolicy, SourcePolicy } from "@mend/store";
+import type { CreateOptions, InteractiveSession, InteractiveSessionStatus, SessionOptions, TimelineEntry, WorkspaceCaptureDrain, WorkspaceCaptureOwnerMap, WorkspaceCaptureReplanned, WorkspaceCaptureStatus, WorkspacePhase, WorkspaceStatus, ApplyNetworkPolicyOptions, RevokeAccessOptions } from "@sealant/sdk";
+import { Clock, type Config, ConfigProvider, Duration, Effect, Fiber, Layer, Logger, Stream, type Scope } from "effect";
+import { AccessPolicies, type AccessPolicySource, AccessPolicyStore, type AccessPolicyStoreShape, STANDARD_POLICY_SOURCE, STANDARD_POLICY_STORE } from "../../src/access-policy.ts";
 import { type ExecutorSockets, LaunchExecutorSockets } from "../../src/executor-sockets.ts";
 import { HarnessLayoutConfig } from "../../src/harness-layout-steps.ts";
 import { ResourceStatusReads, ResourceStatusReadsNone } from "../../src/resources/status-reads.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../../src/worktree-reads.ts";
-import { type MemoryCaptureStore } from ".././capture-store-memory.ts";
+import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
 import { memoryStoreRefs } from ".././capture-world.ts";
 import { adapterLayer, echo, fakeForward, scriptedSealant } from "../forward-fixture.ts";
 import { makeImportedConversationsMemory } from "../imported-conversations-memory.ts";
@@ -4310,7 +4043,7 @@ export const withEngine = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions & { readonly signal?: AbortSignal } = {},
 ): Promise<A> =>
   Effect.runPromise(
@@ -4323,7 +4056,7 @@ export const withEngineEffect = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   withPreparedEngineEffect(
@@ -4348,7 +4081,7 @@ export const withPreparedEngineEffect = <B, A, E>(
     world: World,
     tmp: string,
     prepared: B,
-  ) => Effect.Effect<A, E, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   Effect.gen(function* () {
@@ -4461,7 +4194,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           });
     const preferences = options.messageSettings ?? new Map<string, MessageSettings>();
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLive.pipe(Layer.provide(EngineLease.unshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
       Layer.provide(
         Layer.mock(RemovalFencesRepo, {
           admit: (sessionId) =>

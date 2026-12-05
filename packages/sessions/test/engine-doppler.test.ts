@@ -1,24 +1,16 @@
 import { DopplerRepo, linuxLoginNameOf } from "@mend/db";
 import { ProjectId, SessionId } from "@mend/domain";
 import { DOPPLER_CONFIG_PATH, Session } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
-import {
-  isPickupExec,
-  redeemPickupExec,
-  recordingProtocolHostLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-} from "./engine/fixture.ts";
+import { isPickupExec, redeemPickupExec, recordingProtocolHostLayer, servedSocketApis, setup, withEngine } from "./engine/fixture.ts";
 import { answerLayout, LAYOUT_READY, MARIA, personPlatform } from "./engine/person-fixture.ts";
 import { secretForms } from "./pickup-channel.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const tokens = {
   "user-fixture": "dp.ct.fake-launcher-canary",
@@ -53,8 +45,9 @@ describe("Doppler launch through personal secret-file delivery", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           projectId = project.id;
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId,
             harness: "codex",
             label: null,
@@ -63,8 +56,8 @@ describe("Doppler launch through personal secret-file delivery", () => {
             start: { kind: "base", base: null },
           });
           active = session.id;
-          yield* engine.launch(session.id, ["codex"]);
-          const steered = yield* engine.provisionSessionIn(session.worktreeId, {
+          yield* launchActions.launch(session.id, ["codex"]);
+          const steered = yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: "user-fixture",
@@ -74,7 +67,7 @@ describe("Doppler launch through personal secret-file delivery", () => {
             steered.id,
             new Session({ ...steered, sharedControlEnabledAt: new Date() }),
           );
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             steered.id,
             { mode: "protocol", prompt: "follow up" },
             MARIA,

@@ -1,63 +1,16 @@
 import { LaunchRequest, NotFound, StoreFailure } from "@mend/api-contracts";
-import {
-  AgentConversationRepo,
-  HarnessModelsRepo,
-  ProjectsRepo,
-  PreviewsRepo,
-  RemovalFencesRepo,
-  SessionsRepo,
-  SessionNotFoundError,
-  SettingsRepo,
-} from "@mend/db";
-import {
-  AgentTurnId,
-  defaultSettings,
-  MendSettings,
-  OrganizationId,
-  ProjectId,
-  PreviewId,
-  PreviewLabel,
-  SessionId,
-  SealantRunId,
-  SealantWorkspaceId,
-  SessionProcessId,
-  WorktreeId,
-} from "@mend/domain";
-import {
-  AgentTurn,
-  HARNESS_MODEL_SEED,
-  HarnessModel,
-  harnessModelCatalog,
-  LANDING_GUARD,
-  SETUP_SESSION_PROMPT,
-  Project,
-  Session,
-  type AutomationChoice,
-  type SessionOrigin,
-} from "@mend/domain/workbench";
+import { AgentConversationRepo, HarnessModelsRepo, ProjectsRepo, PreviewsRepo, RemovalFencesRepo, SessionsRepo, SessionNotFoundError, SettingsRepo } from "@mend/db";
+import { AgentTurnId, defaultSettings, MendSettings, OrganizationId, ProjectId, PreviewId, PreviewLabel, SessionId, SealantRunId, SealantWorkspaceId, SessionProcessId, WorktreeId } from "@mend/domain";
+import { AgentTurn, HARNESS_MODEL_SEED, HarnessModel, harnessModelCatalog, LANDING_GUARD, SETUP_SESSION_PROMPT, Project, Session, type AutomationChoice, type SessionOrigin } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
-import {
-  SessionAgentLiveError,
-  SessionEngine,
-  SessionLaunchSetupError,
-  SessionMovedOnError,
-  type LaunchAdmission,
-  type LaunchOver,
-} from "@mend/sessions";
+import { SessionAgentLiveError, SessionLaunchSetupError, SessionMovedOnError, type LaunchAdmission, type LaunchOver, type SessionEngineServices } from "@mend/sessions";
 import { GitError } from "@mend/store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import {
-  Budgets,
-  budgetMessage,
-  DEFAULT_BUDGET_LIMITS,
-  makeBudgets,
-  type BudgetLimits,
-} from "./budgets.ts";
+import { Budgets, budgetMessage, DEFAULT_BUDGET_LIMITS, makeBudgets, type BudgetLimits } from "./budgets.ts";
 import { PreviewSetupConfig, type PreviewSetup } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
 import { SessionStart, SessionStartLive, type StartSessionInput } from "./session-start.ts";
@@ -167,7 +120,7 @@ const startWorld = (
   } = {},
 ) => {
   const effects: Array<string> = [];
-  const provisions: Array<Parameters<SessionEngine["Service"]["provision"]>[0]> = [];
+  const provisions: Array<Parameters<SessionEngineServices["Service"]["provision"]>[0]> = [];
   const settlements: Array<Parameters<SessionsRepo["Service"]["settle"]>> = [];
   const fibers: Array<Fiber.Fiber<unknown, unknown>> = [];
   /** What each engine launch was asked to launch over. */

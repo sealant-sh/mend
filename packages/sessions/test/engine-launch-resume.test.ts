@@ -1,23 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-
 import { SessionProcess } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
-
 import { signalledFixture } from "./engine/clock-fixture.ts";
-import {
-  recordingProtocolHostLayer,
-  sealantLaunchLayer,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 
 describe("SessionEngine", () => {
   it("brings an ask session back asking: resume, follow-up and a relaunch that names no mode", async () => {
@@ -30,8 +22,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -39,7 +32,7 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             {
               mode: "protocol",
@@ -52,14 +45,14 @@ describe("SessionEngine", () => {
           );
 
           // POST /sessions/:id/resume after a stop (an idle stop included).
-          yield* engine.stop(session.id, "idle · stopped after 15 min · reply to resume");
-          yield* engine.resumeSession(session.id, null);
+          yield* launchActions.stop(session.id, "idle · stopped after 15 min · reply to resume");
+          yield* launchActions.resumeSession(session.id, null);
           // A follow-up to the stopped session relaunches it.
-          yield* engine.stop(session.id);
-          yield* engine.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
           // POST /sessions/:id/launch with no permission mode, as the Slack runner sends it.
-          yield* engine.stop(session.id);
-          yield* engine.launchProtocol(
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", prompt: "and the other test" },
             "user-2",
@@ -77,8 +70,8 @@ describe("SessionEngine", () => {
           }
 
           // A relaunch that names a mode is taken as given.
-          yield* engine.stop(session.id);
-          yield* engine.launchProtocol(
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             null,
@@ -86,8 +79,8 @@ describe("SessionEngine", () => {
           expect(permissionModes.at(-1)).toBe("bypass");
           expect(attached.at(-1)?.process.protocolOptions?.permissionMode).toBe("bypass");
           // ...and is what the next resume keeps.
-          yield* engine.stop(session.id);
-          yield* engine.resumeSession(session.id, null);
+          yield* launchActions.stop(session.id);
+          yield* launchActions.resumeSession(session.id, null);
           expect(permissionModes.at(-1)).toBe("bypass");
         }),
       {
@@ -111,8 +104,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -120,15 +114,15 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", prompt: "inspect replay", permissionMode: "ask" },
             "user-1",
           );
-          yield* engine.stop(session.id);
-          yield* engine.resumeSession(session.id, null);
-          yield* engine.stop(session.id);
-          yield* engine.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.stop(session.id);
+          yield* launchActions.resumeSession(session.id, null);
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
 
           expect(attached).toHaveLength(3);
           expect(permissionModes).toEqual(["ask", "ask", "ask"]);
@@ -153,8 +147,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -163,11 +158,11 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
           // A first launch that names no mode runs on the default.
-          yield* engine.launchProtocol(session.id, { mode: "protocol", prompt: "go" }, "user-1");
-          yield* engine.stop(session.id);
-          yield* engine.resumeSession(session.id, null);
-          yield* engine.stop(session.id);
-          yield* engine.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.launchProtocol(session.id, { mode: "protocol", prompt: "go" }, "user-1");
+          yield* launchActions.stop(session.id);
+          yield* launchActions.resumeSession(session.id, null);
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
 
           expect(permissionModes).toEqual(["bypass", "bypass", "bypass"]);
           expect(attached.map(({ process }) => process.protocolOptions?.permissionMode)).toEqual([
@@ -191,8 +186,9 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -200,13 +196,13 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", prompt: "inspect replay", permissionMode: "bypass" },
             "user-1",
           );
 
-          yield* engine.stop(session.id, "idle · stopped after 15 min · reply to resume");
+          yield* launchActions.stop(session.id, "idle · stopped after 15 min · reply to resume");
 
           const settled = world.sessions.get(session.id);
           expect(settled?.status).toBe("stopped");
@@ -218,7 +214,7 @@ describe("SessionEngine", () => {
           expect(agent?.exitedAt).not.toBeNull();
 
           // Resume works as after any stop.
-          yield* engine.resumeSession(session.id, null);
+          yield* launchActions.resumeSession(session.id, null);
           expect(attached[1]?.process.kind).toBe("agent-protocol");
         }),
       {
@@ -238,8 +234,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -247,16 +245,16 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-1",
           );
-          const shell = yield* engine.openShell(session.id);
-          yield* engine.stop(session.id);
+          const shell = yield* terminalActions.openShell(session.id);
+          yield* launchActions.stop(session.id);
           expect(world.sessions.get(session.id)?.status).toBe("idle");
 
-          const resumed = yield* engine.resumeSession(session.id, null);
+          const resumed = yield* launchActions.resumeSession(session.id, null);
 
           expect(resumed.status).toBe("running");
           expect(created).toHaveLength(1);
@@ -292,8 +290,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -301,16 +301,16 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-1",
           );
-          const shell = yield* engine.openShell(session.id);
-          yield* engine.stop(session.id);
+          const shell = yield* terminalActions.openShell(session.id);
+          yield* launchActions.stop(session.id);
           expect(world.sessions.get(session.id)?.status).toBe("idle");
 
-          const resumed = yield* engine.resumeSession(session.id, null, true);
+          const resumed = yield* launchActions.resumeSession(session.id, null, true);
 
           expect(resumed.status).toBe("running");
           expect(created).toHaveLength(2);
@@ -367,8 +367,9 @@ describe("SessionEngine", () => {
         (_world, dir) => setup(dir, world),
         (_world, _dir, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -376,7 +377,7 @@ describe("SessionEngine", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launchProtocol(
+            yield* launchActions.launchProtocol(
               session.id,
               { mode: "protocol", permissionMode: "bypass" },
               "user-1",
@@ -387,7 +388,7 @@ describe("SessionEngine", () => {
             if (agent === undefined || agent.providerSessionId === null) {
               throw new Error("the protocol launch recorded no provider session id");
             }
-            yield* engine.stop(session.id);
+            yield* launchActions.stop(session.id);
             // The settle-path harvest (forked) clears the manifest before its capture fails
             // against the empty exec output; wait for its pack attempt before planting state.
             const packRan = () =>
@@ -406,7 +407,7 @@ describe("SessionEngine", () => {
             );
             fs.writeFileSync(path.join(stateDir, "harness-state.tar.gz"), "fake-archive");
 
-            const resumed = yield* engine.resumeSession(session.id, null);
+            const resumed = yield* launchActions.resumeSession(session.id, null);
             expect(resumed.status).toBe("running");
             expect(created).toHaveLength(2);
             // The saved state was staged into the worktree and unpacked in the NEW workspace
@@ -440,8 +441,10 @@ describe("SessionEngine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const terminalActions = yield* TerminalActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -449,17 +452,17 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launchProtocol(
+          yield* launchActions.launchProtocol(
             session.id,
             { mode: "protocol", permissionMode: "bypass" },
             "user-1",
           );
-          yield* engine.openShell(session.id);
-          yield* engine.stop(session.id);
+          yield* terminalActions.openShell(session.id);
+          yield* launchActions.stop(session.id);
           expect(world.sessions.get(session.id)?.status).toBe("idle");
           simulateDisappearance = true;
 
-          const resumed = yield* engine.resumeSession(session.id, null);
+          const resumed = yield* launchActions.resumeSession(session.id, null);
 
           expect(resumed.status).toBe("running");
           expect(created).toHaveLength(2);

@@ -1,39 +1,24 @@
 // What a launch installs and first shows: the automatic install, the workspace note, and an
 // agent's first screen.
 
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-
+import { spawnSync } from "node:child_process";
 import { Project, noResumeLine } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import { SessionEngine } from "@mend/sessions";
 import { BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, TimelineEntry } from "@sealant/sdk";
 import { ConfigProvider, Deferred, Duration, Effect, Stream } from "effect";
 import { describe, expect } from "vitest";
-
 import { installScript } from "../src/dependency-cache.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { makeLaunchClock } from "./engine-launch-recovery-fixtures.ts";
-import {
-  CUSTOM_BASE,
-  isWarmup,
-  launchOnce,
-  lifecycleLayer,
-  provisionIn,
-} from "./engine/capture-fixture.ts";
-import {
-  fakeExecRun,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { CUSTOM_BASE, isWarmup, launchOnce, lifecycleLayer, provisionIn } from "./engine/capture-fixture.ts";
+import { fakeExecRun, sealantLaunchLayer, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 
 // "Automatic install": on (the default), a fresh worktree's launch runs the project's install
 // command before the harness; off, the launch runs none, saved command or detected.
@@ -454,8 +439,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -463,7 +449,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launched = yield* engine.launch(session.id, ["claude"]);
+          const launched = yield* launchActions.launch(session.id, ["claude"]);
 
           // The warm-up never answered, and the agent started anyway.
           expect(launched.status).toBe("running");
@@ -510,8 +496,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "codex",
                 label: null,
@@ -519,7 +506,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const launched = yield* engine.launch(session.id, ["codex"]);
+              const launched = yield* launchActions.launch(session.id, ["codex"]);
               expect(launched.status).toBe("running");
               const ended = () =>
                 logs.some((line) => line.includes("harness warm-up · not finished"));
@@ -579,8 +566,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "run",
             label: null,
@@ -588,7 +576,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launched = yield* engine.launch(session.id, ["make", "test"]);
+          const launched = yield* launchActions.launch(session.id, ["make", "test"]);
           expect(launched.status).toBe("running");
           expect(execCalls.filter(isWarmup)).toEqual([]);
           expect(world.sessions.get(session.id)?.summary ?? null).toBeNull();
@@ -603,8 +591,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "run",
             label: null,
@@ -612,12 +601,12 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(session.id, ["make", "test"]);
-          yield* engine.stop(session.id);
+          yield* launchActions.launch(session.id, ["make", "test"]);
+          yield* launchActions.stop(session.id);
           const launches = created.length;
 
           for (const harness of [null, "run"]) {
-            const refused = yield* engine.resumeSession(session.id, harness).pipe(Effect.flip);
+            const refused = yield* launchActions.resumeSession(session.id, harness).pipe(Effect.flip);
             expect(refused).toMatchObject({ _tag: "HarnessUnsupportedError", harness: "run" });
             expect(refused.message).toBe(noResumeLine("run"));
           }
@@ -639,8 +628,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -648,7 +638,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               const agent = () =>
                 [...world.processes.values()].find(
                   (process) => process.sessionId === session.id && process.kind === "agent-pty",
@@ -704,8 +694,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -713,7 +704,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.settledAt != null,
                 "the session to settle from its run",
@@ -762,8 +753,9 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
           (world, tmp) => setup(tmp, world),
           (world, tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const session = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -771,7 +763,7 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(session.id, ["claude"]);
+              yield* launchActions.launch(session.id, ["claude"]);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.settledAt != null,
                 "the session to settle from its run",
@@ -806,8 +798,10 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
         (world, tmp) => setup(tmp, world),
         (world, tmp, project) =>
           Effect.gen(function* () {
-            const engine = yield* SessionEngine;
-            const session = yield* engine.provision({
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const terminalActions = yield* TerminalActions;
+            const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -815,8 +809,8 @@ describe("an agent's first screen (alpha 2026-09-30)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            yield* engine.launch(session.id, ["claude"]);
-            yield* engine.openShell(session.id);
+            yield* launchActions.launch(session.id, ["claude"]);
+            yield* terminalActions.openShell(session.id);
             expect(world.sessions.get(session.id)?.summary).toBe(
               "claude is starting on the new machine",
             );

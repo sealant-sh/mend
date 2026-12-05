@@ -1,40 +1,11 @@
-import { createHash } from "node:crypto";
-
-import {
-  BudgetExceeded,
-  ConversationImported,
-  ConversationImportLookup,
-  ConversationImportRefused,
-  NotFound,
-  StoreFailure,
-} from "@mend/api-contracts";
-import {
-  AgentConversationRepo,
-  AuditEventsRepo,
-  ImportedConversationsRepo,
-  RemovalFencesRepo,
-  SessionProcessesRepo,
-  SessionsRepo,
-  type SignIn,
-  WorktreesRepo,
-  type BackfillTurnInput,
-} from "@mend/db";
-import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
-import {
-  type ConversationArchiveEntry,
-  type ConversationArchiveHeader,
-  decodeConversationArchive,
-  type ImportedHarness,
-  isAgentProcessKind,
-  isConversationTranscript,
-  isImportedConversationPath,
-  isTextConversationFile,
-  type Project,
-} from "@mend/domain/workbench";
-import { backfillFromNative, SessionEngine } from "@mend/sessions";
-import { Deferred, Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
-
+import { createHash } from "node:crypto";
+import { BudgetExceeded, ConversationImported, ConversationImportLookup, ConversationImportRefused, NotFound, StoreFailure } from "@mend/api-contracts";
+import { AgentConversationRepo, AuditEventsRepo, ImportedConversationsRepo, RemovalFencesRepo, SessionProcessesRepo, SessionsRepo, type SignIn, WorktreesRepo, type BackfillTurnInput } from "@mend/db";
+import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
+import { type ConversationArchiveEntry, type ConversationArchiveHeader, decodeConversationArchive, type ImportedHarness, isAgentProcessKind, isConversationTranscript, isImportedConversationPath, isTextConversationFile, type Project } from "@mend/domain/workbench";
+import { backfillFromNative, SessionCreateActions, SessionPrincipals } from "@mend/sessions";
+import { Deferred, Effect, Layer, Result } from "effect";
 import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 import { budgetMessage, Budgets } from "./budgets.ts";
 import { refuseStartWhileRemoving } from "./removal.ts";
@@ -264,7 +235,8 @@ export class ConversationImport extends Context.Service<
 
 export const makeConversationImport = Effect.gen(function* () {
   const access = yield* ProjectAccess;
-  const engine = yield* SessionEngine;
+  const sessionCreateActions = yield* SessionCreateActions;
+  const sessionPrincipals = yield* SessionPrincipals;
   const budgets = yield* Budgets;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
@@ -366,8 +338,7 @@ export const makeConversationImport = Effect.gen(function* () {
       Effect.provideService(Budgets, budgets),
       Effect.provideService(SessionsRepo, sessions),
     );
-    return yield* engine
-      .provisionSessionIn(worktreeId, {
+    return yield* sessionCreateActions.provisionSessionIn(worktreeId, {
         harness: header.harness,
         label: header.title ?? null,
         ownerUserId: userId,
@@ -484,7 +455,7 @@ export const makeConversationImport = Effect.gen(function* () {
     }
     const deferred = Deferred.makeUnsafe<ConversationImported, ImportError>();
     inFlight.set(key, deferred);
-    yield* engine.detach(
+    yield* sessionPrincipals.detach(
       budgets.withHandoffSlot(userId, land(project, userId, target, checked)).pipe(
         Effect.flatMap((landed) =>
           landed === null
@@ -514,7 +485,7 @@ export const ConversationImportLive: Layer.Layer<
   | RemovalFencesRepo
   | ImportedConversationsRepo
   | ProjectAccess
-  | SessionEngine
+  | SessionCreateActions | SessionPrincipals
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo

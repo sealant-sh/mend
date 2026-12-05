@@ -1,23 +1,15 @@
 import { piProfileDigest } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { PiProfile } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
-import {
-  isPickupExec,
-  piProfilesLayerOf,
-  redeemPickupExec,
-  secretFilesLayerOf,
-  setup,
-  withEngine,
-} from "./engine/fixture.ts";
+import { isPickupExec, piProfilesLayerOf, redeemPickupExec, secretFilesLayerOf, setup, withEngine } from "./engine/fixture.ts";
 import { secretForms } from "./pickup-channel.ts";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 describe("no secret rides an exec's arguments (review of mend#552/#553, P1-1)", () => {
   // sealant keeps every exec's argv, in plaintext, for good. A person's secret files and their pi
@@ -61,8 +53,9 @@ describe("no secret rides an exec's arguments (review of mend#552/#553, P1-1)", 
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "pi",
             label: null,
@@ -71,7 +64,7 @@ describe("no secret rides an exec's arguments (review of mend#552/#553, P1-1)", 
             start: { kind: "base", base: null },
           });
           sessionId = session.id;
-          yield* engine.launch(session.id, ["pi"]);
+          yield* launchActions.launch(session.id, ["pi"]);
 
           // Both deliveries happened, each in one exec, and each redeemed exactly what it carries.
           const secretExecs = execCalls.filter(
@@ -182,8 +175,9 @@ describe("no secret rides an exec's arguments (review of mend#552/#553, P1-1)", 
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -192,7 +186,7 @@ describe("no secret rides an exec's arguments (review of mend#552/#553, P1-1)", 
             start: { kind: "base", base: null },
           });
           sessionId = session.id;
-          yield* engine.launch(session.id, ["codex"]);
+          yield* launchActions.launch(session.id, ["codex"]);
           expect(answers).toEqual([
             "refused: this pickup ticket is another executor's",
             "refused: this pickup ticket was already redeemed, perhaps through another channel",

@@ -1,28 +1,13 @@
 import * as http from "node:http";
-
 import { SessionsRepo, SessionProcessesRepo } from "@mend/db";
 import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
-import { ResourceRuntimeNone, SessionEngine } from "@mend/sessions";
-import {
-  makeMemoryCaptureStore,
-  adapterLayer,
-  echo,
-  fakeForward,
-  previewsRepoOf,
-  refusal,
-  scriptedSealant,
-  sealantLaunchLayer,
-  servedSocketApis,
-  setup,
-  withEngine,
-  type World,
-} from "@mend/sessions/testing";
+import { ResourceRuntimeNone, SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
+import { makeMemoryCaptureStore, adapterLayer, echo, fakeForward, previewsRepoOf, refusal, scriptedSealant, sealantLaunchLayer, servedSocketApis, setup, withEngine, type World } from "@mend/sessions/testing";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer, Schedule } from "effect";
 import { expect, it } from "vitest";
-
 import { PreviewTargetsLive } from "../src/preview-targets.ts";
 import { localForwards } from "./support/preview-forward.ts";
 import { APP_PORT, gatewayWorld, PREVIEWS, send } from "./support/preview-gateway-world.ts";
@@ -115,8 +100,10 @@ const serveApp = Effect.acquireRelease(
 const stagePreview = (world: World, tmp: string) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const engine = yield* SessionEngine;
-    const session = yield* engine.provision({
+    const sessionCreateActions = yield* SessionCreateActions;
+    const launchActions = yield* LaunchActions;
+    const serviceActions = yield* ServiceActions;
+    const session = yield* sessionCreateActions.provision({
       projectId: project.id,
       harness: "codex",
       label: null,
@@ -124,8 +111,8 @@ const stagePreview = (world: World, tmp: string) =>
       ownerUserId: OWNER,
       start: { kind: "base", base: null },
     });
-    yield* engine.launch(session.id, ["codex"]);
-    const web = yield* engine.runService(
+    yield* launchActions.launch(session.id, ["codex"]);
+    const web = yield* serviceActions.runService(
       session.id,
       ["pnpm", "dev"],
       APP_PORT,

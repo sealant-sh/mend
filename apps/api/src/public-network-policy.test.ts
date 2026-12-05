@@ -4,40 +4,18 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
-
 import { NodeHttpServer } from "@effect/platform-node";
 import { gitKeysGroup } from "@mend/api-contracts";
 import { Auth, createAuthHandler } from "@mend/auth";
-import {
-  AgentConversationRepo,
-  OrganizationsRepo,
-  ProjectsRepo,
-  ServiceForwardsRepo,
-  ServicesRepo,
-  SessionProcessesRepo,
-  SessionsRepo,
-  SessionControlEventsRepo,
-  UpgradeTicketsRepo,
-  UserDotfilesRepo,
-  UserEvents,
-  UserGitAccessRepo,
-  UserGitAuthorRepo,
-} from "@mend/db";
+import { AgentConversationRepo, OrganizationsRepo, ProjectsRepo, ServiceForwardsRepo, ServicesRepo, SessionProcessesRepo, SessionsRepo, SessionControlEventsRepo, UpgradeTicketsRepo, UserDotfilesRepo, UserEvents, UserGitAccessRepo, UserGitAuthorRepo } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantClient } from "@mend/sealant";
-import {
-  ForwardAdapter,
-  Screens,
-  ServiceHost,
-  SessionEngine,
-  WorkspaceCaller,
-} from "@mend/sessions";
+import { ForwardAdapter, Screens, ServiceHost, WorkspaceCaller } from "@mend/sessions";
 import { AgentBridge, AgentBridgeLive, MendKeys, MendKeysConfig, MendKeysLive } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
 import { ProjectAccess } from "./access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "./connections.ts";

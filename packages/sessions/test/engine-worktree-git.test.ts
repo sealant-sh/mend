@@ -1,14 +1,13 @@
 import { AgentConversationRepo, linuxLoginNameOf } from "@mend/db";
 import { AgentTurnId, SessionProcessId } from "@mend/domain";
 import { AgentTurn, Worktree } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { agentConversationStub, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
 import { answerLayout, LAYOUT_READY, personPlatform } from "./engine/person-fixture.ts";
+import { SessionCreateActions, WorktreeGitActions } from "@mend/sessions";
 
 const owner = "user-fixture";
 
@@ -56,8 +55,9 @@ describe("owner branch operations in the session engine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const worktreeGitActions = yield* WorktreeGitActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -68,7 +68,7 @@ describe("owner branch operations in the session engine", () => {
           const worktree = world.worktrees.get(session.worktreeId);
           if (!worktree) return yield* Effect.die("missing worktree");
           world.worktrees.set(worktree.id, new Worktree({ ...worktree, changeOwnerProven: true }));
-          const result = yield* engine.changeWorktreeBranch(session.id, owner, {
+          const result = yield* worktreeGitActions.changeWorktreeBranch(session.id, owner, {
             kind: "create",
             refName: "feature/owner",
             switchRef: true,
@@ -103,20 +103,20 @@ describe("owner branch operations in the session engine", () => {
             { kind: "create", refName: "feature/busy", switchRef: true },
           ] satisfies import("@mend/domain/workbench").WorktreeBranchAction[]) {
             const refusal = yield* Effect.flip(
-              engine.changeWorktreeBranch(session.id, owner, action),
+              worktreeGitActions.changeWorktreeBranch(session.id, owner, action),
             );
             expect(refusal.code).toBe("busy");
             expect(refusal.message).toMatch(/wait.*turn|stop.*turn/i);
             expect(world.worktrees.get(session.worktreeId)?.branch).toBe("feature/owner");
             expect(gitCalls).toHaveLength(1);
           }
-          yield* engine.changeWorktreeBranch(session.id, owner, {
+          yield* worktreeGitActions.changeWorktreeBranch(session.id, owner, {
             kind: "create",
             refName: "feature/no-checkout",
             switchRef: false,
           });
           expect(gitCalls).toHaveLength(2);
-          const sibling = yield* engine.provisionSessionIn(session.worktreeId, {
+          const sibling = yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: owner,
@@ -127,7 +127,7 @@ describe("owner branch operations in the session engine", () => {
             ...openTurns.map((turn) => new AgentTurn({ ...turn, sessionId: sibling.id })),
           );
           const refusal = yield* Effect.flip(
-            engine.changeWorktreeBranch(session.id, owner, {
+            worktreeGitActions.changeWorktreeBranch(session.id, owner, {
               kind: "switch",
               refName: "main",
             }),
@@ -153,8 +153,9 @@ describe("owner branch operations in the session engine", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const engine = yield* SessionEngine;
-          const session = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const worktreeGitActions = yield* WorktreeGitActions;
+          const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -167,22 +168,22 @@ describe("owner branch operations in the session engine", () => {
             refName: "main",
           } satisfies import("@mend/domain/workbench").WorktreeBranchAction;
           expect(
-            (yield* Effect.flip(engine.changeWorktreeBranch(session.id, "someone-else", action)))
+            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, "someone-else", action)))
               .code,
           ).toBe("forbidden");
           expect(
-            (yield* Effect.flip(engine.changeWorktreeBranch(session.id, owner, action))).code,
+            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action))).code,
           ).toBe("forbidden");
           const worktree = world.worktrees.get(session.worktreeId);
           if (!worktree) return yield* Effect.die("missing worktree");
           world.worktrees.set(worktree.id, new Worktree({ ...worktree, changeOwnerProven: true }));
-          yield* engine.provisionSessionIn(session.worktreeId, {
+          yield* sessionCreateActions.provisionSessionIn(session.worktreeId, {
             harness: "codex",
             label: null,
             ownerUserId: owner,
           });
           expect(
-            (yield* Effect.flip(engine.changeWorktreeBranch(session.id, owner, action))).code,
+            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action))).code,
           ).toBe("busy");
           expect(created).toHaveLength(0);
         }),

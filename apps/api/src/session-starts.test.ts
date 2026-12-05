@@ -1,35 +1,12 @@
 import { PgClient } from "@effect/sql-pg";
-import {
-  BudgetExceeded,
-  LaunchRequest,
-  NewWorkbenchSession,
-  NotFound,
-  StartSessionRequest,
-} from "@mend/api-contracts";
-import {
-  MendDBLive,
-  SessionStartsRepoLive,
-  SessionsRepo,
-  SessionsRepoLive,
-  migrations,
-} from "@mend/db";
+import { BudgetExceeded, LaunchRequest, NewWorkbenchSession, NotFound, StartSessionRequest } from "@mend/api-contracts";
+import { MendDBLive, SessionStartsRepoLive, SessionsRepo, SessionsRepoLive, migrations } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
-import {
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Redacted,
-  String as Str,
-} from "effect";
+import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts, SessionStartsLive } from "./session-starts.ts";
 

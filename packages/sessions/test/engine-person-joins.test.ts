@@ -1,38 +1,17 @@
 import { WorktreesRepo } from "@mend/db";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { Project, Session, SessionProcess } from "@mend/domain/workbench";
-import {
-  asSealantUser,
-  SealantClient,
-  type SealantClientShape,
-  SealantPlatformError,
-} from "@mend/sealant";
-import {
-  type CaptureHold,
-  STOPPED_LOST_SIGHT,
-  STOPPED_NOT_MEMBER,
-  EXECUTOR_RETIRED,
-  SessionEngine,
-  WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
-} from "@mend/sessions";
+import { asSealantUser, SealantClient, type SealantClientShape, SealantPlatformError } from "@mend/sealant";
+import { type CaptureHold, STOPPED_LOST_SIGHT, STOPPED_NOT_MEMBER, EXECUTOR_RETIRED, WorkspaceGitHooks, WorkspaceGitHooksLive, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { Store } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Queue, type Scope } from "effect";
 import { describe, expect } from "vitest";
-
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
-import {
-  now,
-  sealantLaunchLayer,
-  setup,
-  setupSibling,
-  type World,
-  withPreparedEngineEffect,
-} from "./engine/fixture.ts";
+import { now, sealantLaunchLayer, setup, setupSibling, type World, withPreparedEngineEffect } from "./engine/fixture.ts";
 import { MARIA, workspacesPerOwner } from "./engine/person-fixture.ts";
 
 /** What a test after a join by another person is handed. */
@@ -91,10 +70,10 @@ const refusedCloses = (refuses: () => boolean) => {
  */
 const joinByAnotherPersonEffect = (
   then: (
-    engine: SessionEngine["Service"],
+    engine: SessionCreateActions | LaunchActions["Service"],
     world: World,
     join: JoinByAnother,
-  ) => Effect.Effect<void, unknown, SessionEngine | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<void, unknown, SessionCreateActions | LaunchActions | Store | WorktreesRepo | Scope.Scope>,
   options: {
     readonly closeFails?: () => boolean;
     readonly getSessionDefect?: (ptyId: string) => boolean;
@@ -222,8 +201,9 @@ const joinByAnotherPersonEffect = (
         ),
       (world, tmp, project) =>
         Effect.gen(function* () {
-          const engine = yield* SessionEngine;
-          const holder = yield* engine.provision({
+          const sessionCreateActions = yield* SessionCreateActions;
+          const launchActions = yield* LaunchActions;
+          const holder = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -231,14 +211,14 @@ const joinByAnotherPersonEffect = (
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(holder.id, ["claude"]);
+          yield* launchActions.launch(holder.id, ["claude"]);
           holderWorkspace = world.sessions.get(holder.id)?.sealantWorkspaceId ?? null;
-          const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+          const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: MARIA,
           });
-          const launched = yield* engine.launch(joined.id, ["claude"]).pipe(Effect.result);
+          const launched = yield* launchActions.launch(joined.id, ["claude"]).pipe(Effect.result);
           if (launched._tag === "Failure") failure = launched.failure.message;
           expect(failure, "the successful join required by this scenario").toBeNull();
           joinedWorkspace = world.sessions.get(joined.id)?.sealantWorkspaceId ?? null;
@@ -491,8 +471,9 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const engine = yield* SessionEngine;
-              const holder = yield* engine.provision({
+              const sessionCreateActions = yield* SessionCreateActions;
+              const launchActions = yield* LaunchActions;
+              const holder = yield* sessionCreateActions.provision({
                 projectId: project.id,
                 harness: "claude",
                 label: null,
@@ -500,8 +481,8 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.launch(holder.id, ["claude"]);
-              const joined = yield* engine.provisionSessionIn(holder.worktreeId, {
+              yield* launchActions.launch(holder.id, ["claude"]);
+              const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: MARIA,
@@ -509,7 +490,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               // The holder's lease stays live; sealant answers 404 for its workspace, whoever asks.
               lookupsRejected = true;
               const launch = yield* Effect.forkChild(
-                engine.launch(joined.id, ["claude"]).pipe(Effect.result),
+                launchActions.launch(joined.id, ["claude"]).pipe(Effect.result),
               );
               yield* untilChanged(() => {
                 const summary = world.sessions.get(joined.id)?.summary ?? "";

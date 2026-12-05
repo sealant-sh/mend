@@ -1,15 +1,12 @@
+import * as Context from "effect/Context";
 import { ServicesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
 import type { SessionId, SessionProcessId, WorktreeId } from "@mend/domain";
-import {
-  LIVE_PROCESS_STATUSES,
-  isAgentProcessKind,
-  MessageInput,
-  type ResourceServiceRestart,
-} from "@mend/domain/workbench";
+import { LIVE_PROCESS_STATUSES, isAgentProcessKind, MessageInput, type ResourceServiceRestart } from "@mend/domain/workbench";
 import { Cause, Effect, Layer } from "effect";
-import * as Context from "effect/Context";
+import { ServiceActions } from "../engine/actions/service-actions.ts";
+import { ConversationActions } from "../engine/actions/conversation-actions.ts";
 
-import { SessionEngine } from "../engine/service.ts";
+
 
 /**
  * Restarts the Services running in a worktree, so they open again with its resources' current env
@@ -43,11 +40,12 @@ export const WorktreeServiceRestartsNone: Layer.Layer<WorktreeServiceRestarts> =
 export const WorktreeServiceRestartsLive: Layer.Layer<
   WorktreeServiceRestarts,
   never,
-  SessionEngine | SessionsRepo | ServicesRepo | SessionProcessesRepo
+  ServiceActions | ConversationActions | SessionsRepo | ServicesRepo | SessionProcessesRepo
 > = Layer.effect(
   WorktreeServiceRestarts,
   Effect.gen(function* () {
-    const engine = yield* SessionEngine;
+    const serviceActions = yield* ServiceActions;
+    const conversationActions = yield* ConversationActions;
     const sessions = yield* SessionsRepo;
     const services = yield* ServicesRepo;
     const processes = yield* SessionProcessesRepo;
@@ -72,8 +70,7 @@ export const WorktreeServiceRestartsLive: Layer.Layer<
       for (const session of yield* sessions.listForWorktree(worktreeId)) {
         for (const service of yield* services.listForSession(session.id)) {
           if (!(yield* running(service.currentAttemptId))) continue;
-          const outcome = yield* engine
-            .restartService(service.id, { kind: "person", userId: by })
+          const outcome = yield* serviceActions.restartService(service.id, { kind: "person", userId: by })
             .pipe(Effect.result);
           if (outcome._tag === "Success") restarted.push({ name: service.name, kind: "restarted" });
           else {
@@ -121,8 +118,7 @@ export const WorktreeServiceRestartsLive: Layer.Layer<
           );
           continue;
         }
-        const answer = yield* engine
-          .sendMessage({
+        const answer = yield* conversationActions.sendMessage({
             sessionId: session.id,
             sender: by,
             input: MessageInput.make(message),

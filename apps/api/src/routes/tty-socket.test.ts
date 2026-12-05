@@ -1,42 +1,15 @@
 import { createServer } from "node:http";
-
 import { NodeHttpServer } from "@effect/platform-node";
-import {
-  SessionControlEventsRepo,
-  SessionsRepo,
-  UpgradeTicketsRepo,
-  makeUpgradeTicketsMemory,
-} from "@mend/db";
+import { SessionControlEventsRepo, SessionsRepo, UpgradeTicketsRepo, makeUpgradeTicketsMemory } from "@mend/db";
 import { SealantWorkspaceId, SessionProcessId } from "@mend/domain";
 import { SessionProcess } from "@mend/domain/workbench";
-import {
-  SealantClient,
-  SealantPlatformError,
-  SealantPrincipal,
-  currentSealantRequestPriority,
-} from "@mend/sealant";
-import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
+import { SealantClient, SealantPlatformError, SealantPrincipal, currentSealantRequestPriority } from "@mend/sealant";
+import { WorkspaceCaller } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
-import {
-  type Cause,
-  Deferred,
-  Effect,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Queue,
-  type Scope,
-  Stream,
-} from "effect";
+import { type Cause, Deferred, Effect, Layer, ManagedRuntime, Option, Queue, type Scope, Stream } from "effect";
 import { HttpRouter } from "effect/http";
 import { describe, expect, it } from "vitest";
-
-import {
-  CAROL_SESSION_IN_SHARED_A,
-  CAROL_SHELL_IN_SHARED_A,
-  createTenancyWorld,
-  type HarnessUser,
-} from "../../test/support/tenancy-harness.ts";
+import { CAROL_SESSION_IN_SHARED_A, CAROL_SHELL_IN_SHARED_A, createTenancyWorld, type HarnessUser } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccessLive } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "../connections.ts";
