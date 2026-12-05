@@ -112,12 +112,9 @@ export class MaintenanceActions extends Context.Service<
     never,
     | import("@mend/sealant").SealantClient
     | import("@mend/store").DeploymentConfig
-    | import("@mend/db").SessionsRepo
     | import("@mend/db").HotWorkspacesRepo
     | import("@mend/db").BoatKeysRepo
     | import("../../session-socket.ts").SessionSocketHost
-    | import("@mend/db").ProjectsRepo
-    | import("@mend/db").OrganizationsRepo
     | import("@mend/db").ProjectClusterBindingsRepo
     | import("@mend/db").SessionChannelTokensRepo
     | import("@mend/db").WorktreesRepo
@@ -128,12 +125,9 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/network").NetworkConfig
     | import("../../capture-runtime.ts").CaptureDrainPolicy
     | import("@mend/db").UserAgentLoginsRepo
-    | import("@mend/db").AgentMemoryRepo
-    | import("@mend/db").SessionProcessesRepo
     | import("@mend/db").SetupRunsRepo
     | import("@mend/db").ServiceForwardsRepo
     | import("../../resources/runtime.ts").ResourceRuntime
-    | import("@mend/db").AgentConversationRepo
     | import("@mend/db").UserGitAuthorRepo
     | import("@mend/db").McpServersRepo
     | import("@mend/db").DopplerRepo
@@ -141,18 +135,15 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionPagesRepo
     | import("@mend/db").ServicesRepo
     | import("@mend/db").ServiceObservationsRepo
-    | import("@mend/db").PreviewsRepo
     | import("../../service-host.ts").ServiceHost
     | import("@mend/db").WorktreeChangesRepo
     | import("../../worktree-reads.ts").WorktreeReads
     | import("@mend/db").RemovalFencesRepo
     | import("@mend/db").CheckpointsRepo
-    | import("@mend/db").SessionHistoryRepo
     | import("@mend/store").SourcePolicy
     | import("@mend/db").InstanceRolesRepo
     | import("@mend/store").MendKeys
     | import("@mend/store").AgentBridge
-    | import("@mend/db").HarnessLayoutsRepo
     | import("../../harness-layout-steps.ts").HarnessLayoutConfig
     | import("@mend/sealant").PersonLayoutPlatform
     | import("@mend/db").EventPublisher
@@ -185,6 +176,38 @@ export class MaintenanceActions extends Context.Service<
     | import("../../forward.ts").ForwardAdapter
     | import("@mend/db").MessageSettingsRepo
     | import("@mend/db").AuditEventsRepo
+    | import("@mend/db").OrganizationsRepo
+    | import("@mend/db").OrganizationMembersRepo
+    | import("@mend/db").PreviewsRepo
+    | import("@mend/db").PreviewControlsRepo
+    | import("@mend/db").HarnessLayoutsRepo
+    | import("@mend/db").ExecutorRetirementsRepo
+    | import("@mend/db").LinuxIdentitiesRepo
+    | import("@mend/db").SharedConversationsRepo
+    | import("@mend/db").AgentMemoryRepo
+    | import("@mend/db").AgentMemoryHomesRepo
+    | import("@mend/db").SessionHistoryRepo
+    | import("@mend/db").SessionRollbacksRepo
+    | import("@mend/db").CaptureRetentionRepo
+    | import("@mend/db").SessionExecutorsRepo
+    | import("@mend/db").SessionLifecycleRepo
+    | import("@mend/db").SessionsRepo
+    | import("@mend/db").SessionLaunchRecordsRepo
+    | import("@mend/db").SessionListsRepo
+    | import("@mend/db").SessionCaptureDrainsRepo
+    | import("@mend/db").SessionCaptureObservationsRepo
+    | import("@mend/db").SessionExecutorEvidenceRepo
+    | import("@mend/db").ConversationAdmissionsRepo
+    | import("@mend/db").ConversationDispatchRepo
+    | import("@mend/db").ConversationItemsRepo
+    | import("@mend/db").ConversationProtocolStateRepo
+    | import("@mend/db").ConversationRequestsRepo
+    | import("@mend/db").ConversationSteersRepo
+    | import("@mend/db").ConversationTerminalTurnsRepo
+    | import("@mend/db").ConversationTurnsRepo
+    | import("@mend/db").ProjectsRepo
+    | import("@mend/db").SessionProcessesRepo
+    | import("@mend/db").SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

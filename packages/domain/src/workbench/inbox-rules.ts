@@ -86,7 +86,7 @@ const TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What a running agent is doing, from its newest item (`AgentConversationRepo.newestItems`): Codex
+ * What a running agent is doing, from its newest item (`ConversationItemsRepo.newestItems`): Codex
  * puts the command or the file in the item's title; Claude names the tool there and puts the
  * command or the file in the tool's input (`data.input`). Null for an item that says nothing about
  * work under way: the person's own message, an error, a page, a proof, a screen.

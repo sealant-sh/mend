@@ -1,9 +1,17 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
-  AgentMemoryRepo,
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
 } from "@mend/db";
@@ -60,13 +68,13 @@ export class LeaseHolderFlushes extends Context.Service<
   static readonly make: Effect.Effect<
     LeaseHolderFlushesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
     | WorktreeLeases
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -109,7 +117,7 @@ export class LeaseHolderFlushes extends Context.Service<
       purpose: "checkpoint" | "barrier",
     ): Effect.fn.Return<CaptureFlushObservation | SourcedObservation> {
       if (capture === null) return "none" satisfies CaptureFlushObservation;
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       // Never claimed, or released after its holder ended: the registered head is everything.
       if (lease === null || lease.executorId === null) {
         return "none" satisfies CaptureFlushObservation;
@@ -259,18 +267,17 @@ export class LeaseHolderFlushes extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     LeaseHolderFlushes,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
     | WorktreeLeases
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LeaseHolderFlushes,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -280,11 +287,18 @@ export class LeaseHolderFlushes extends Context.Service<
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
+    | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

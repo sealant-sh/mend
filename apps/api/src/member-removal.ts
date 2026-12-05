@@ -62,11 +62,11 @@ export const MemberRemovalLive: Layer.Layer<
   | AuditEventsRepo
   | ConnectionRegistry
   | MemberRevocationsRepo
-  | ProjectsRepo
   | SessionControlEventsRepo
   | MaintenanceActions
   | SshKeyRevoker
   | UserEvents
+  | ProjectsRepo
 > = Layer.effect(
   MemberRemoval,
   Effect.gen(function* () {

@@ -2,7 +2,9 @@ import {
   SessionsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
@@ -14,7 +16,14 @@ import {
   type ServicesRepo,
   type CheckpointsRepo,
   type EventPublisher,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type DopplerRepo,
   type ServiceForwardsRepo,
   type ServiceObservationsRepo,
@@ -45,6 +54,21 @@ import {
   type ProjectClusterBindingsRepo,
   type MessageSettingsRepo,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -535,10 +559,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -546,13 +566,21 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | EvidenceFences
     | ExecutorLayouts
     | RollbackRuns
+    | OrganizationMembersRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
+    const sessionRollbacks = yield* SessionRollbacksRepo;
+    const sessionRollbackWorkers = yield* SessionRollbackWorkersRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture, owned } = yield* SessionPrincipals;
     const { lookupWorkspace } = yield* WorkspaceLookups;
@@ -599,7 +627,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
                 "Connect and select your own provider login before rolling back this conversation.",
               );
           }
-          const operation = yield* history.admitRollback({
+          const operation = yield* sessionRollbacks.admitRollback({
             actorId: input.actor,
             commandId: input.commandId,
             request: input.request,
@@ -611,13 +639,14 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
           )
             return operation;
           const token = crypto.randomUUID();
-          const claimed = yield* history.claimRollback({
+          const claimed = yield* sessionRollbackWorkers.claimRollback({
             operationId: operation.id,
             token,
             expectedVersion: operation.version,
             previousWorkerExited: false,
           });
-          if (claimed === null) return (yield* history.rollback(operation.id)) ?? operation;
+          if (claimed === null)
+            return (yield* sessionRollbacks.rollback(operation.id)) ?? operation;
           return yield* runRollback(claimed, token, input.actor);
         }).pipe(
           Effect.mapError((error) =>
@@ -636,7 +665,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     }) =>
       recoverSessionRollback(
         input,
-        history,
+        { rollbacks: sessionRollbacks, workers: sessionRollbackWorkers },
         (operation, recheck) =>
           owned(operation.intent.sessionId)(
             Effect.gen(function* () {
@@ -707,10 +736,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -718,15 +743,18 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | EvidenceFences
     | ExecutorLayouts
     | RollbackRuns
+    | OrganizationMembersRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRollbacks,
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | (
         | SessionsRepo
@@ -740,22 +768,17 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | UserAgentLoginsRepo
     | UserGitAuthorRepo
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
     | CheckpointsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | SecretCipher
@@ -798,6 +821,38 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbackWorkersRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

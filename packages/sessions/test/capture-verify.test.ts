@@ -3,7 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureSummariesRepo,
+  CaptureSealsRepo,
+  CaptureUploadAuthorityRepo,
+} from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import {
   BlobStore,
@@ -183,7 +188,15 @@ describe("capture git verification", () => {
     WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | WorktreeReads | CaptureStoreRepo | CaptureChannel | BlobStore;
+  type Services =
+    | SessionRepository
+    | WorktreeReads
+    | CaptureChainsRepo
+    | CaptureSummariesRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureChannel
+    | BlobStore;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -225,7 +238,7 @@ describe("capture git verification", () => {
       // The executor claims the worktree; the routes are its own, scoped to this worktree.
       const { epoch, api } = await run(
         Effect.gen(function* () {
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           const claimed = yield* captures.claim(worktreeId, "executor-1", 300);
           const channel = yield* CaptureChannel;
           const routes: SessionCaptureApi = channel.apiFor({
@@ -351,7 +364,7 @@ describe("capture git verification", () => {
       // The holder ended; the next launch's boot plan lays the head down.
       const plan3 = await run(
         Effect.gen(function* () {
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           yield* captures.release(worktreeId, epoch);
           const channel = yield* CaptureChannel;
           return yield* channel
@@ -515,7 +528,15 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
     WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | WorktreeReads | CaptureStoreRepo | CaptureChannel | BlobStore;
+  type Services =
+    | SessionRepository
+    | WorktreeReads
+    | CaptureChainsRepo
+    | CaptureSummariesRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureChannel
+    | BlobStore;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -569,7 +590,7 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
       );
     const { epoch, api } = await run(
       Effect.gen(function* () {
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         const claimed = yield* captures.claim(worktreeId, "executor-1", 300, "launch-1");
         return { epoch: claimed.epoch, api: yield* routesFor("launch-1") };
       }),
@@ -620,7 +641,7 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
     const resumePlanExit = () =>
       run(
         Effect.gen(function* () {
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           const lease = yield* captures.leaseOf(worktreeId);
           if (lease !== null && lease.executorId !== null) {
             yield* captures.release(worktreeId, lease.epoch);
@@ -746,7 +767,9 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
       const v2 = await at.capture(2, v1.built.id, "turn", "recheck v2 (latest)");
       expect((await run(at.register(v2.built))).head_n).toBe(2);
       // What an older Mend recorded when one git step was OOM-killed.
-      await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.setGitFsck(v2.built.id, "failed")));
+      await run(
+        Effect.flatMap(CaptureSummariesRepo, (repo) => repo.setGitFsck(v2.built.id, "failed")),
+      );
       const plan = await at.plan();
       expect(plan.head?.manifest.sections.git.refs[WORKTREE_TREE_REF]).toBe(v2.tree);
       expect(world.memory.captures.get(v2.built.id)?.gitFsck).toBe("verified");
@@ -803,7 +826,7 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
       );
       // Nothing was claimed: the refused launch holds no epoch.
       const lease = await run(
-        Effect.flatMap(CaptureStoreRepo, (repo) => repo.leaseOf(at.worktreeId)),
+        Effect.flatMap(CaptureChainsRepo, (repo) => repo.leaseOf(at.worktreeId)),
       );
       expect(lease?.executorId ?? null).toBeNull();
       // Still git's word on its bytes: checked again, still `failed`.
@@ -930,7 +953,14 @@ describe("a seal rests only on sections Mend observed restore", () => {
     SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | CaptureStoreRepo | CaptureChannel | BlobStore;
+  type Services =
+    | SessionRepository
+    | CaptureChainsRepo
+    | CaptureSummariesRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureChannel
+    | BlobStore;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -967,7 +997,7 @@ describe("a seal rests only on sections Mend observed restore", () => {
     if (cap0 === undefined) throw new Error("capture 0 did not register");
     const { epoch, api } = await run(
       Effect.gen(function* () {
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         const claimed = yield* captures.claim(worktreeId, "executor-1", 300);
         const routes: SessionCaptureApi = (yield* CaptureChannel).apiFor({
           worktreeId,
@@ -1001,7 +1031,7 @@ describe("a seal rests only on sections Mend observed restore", () => {
 
   const sealOf = (worktreeId: WorktreeId, epoch: number) =>
     run(
-      Effect.flatMap(CaptureStoreRepo, (repo) =>
+      Effect.flatMap(CaptureSealsRepo, (repo) =>
         repo.sealedCompletion(worktreeId, "executor-1", epoch),
       ),
     );
@@ -1039,7 +1069,7 @@ describe("a seal rests only on sections Mend observed restore", () => {
       });
       fs.rmSync(emptyDir, { recursive: true, force: true });
       const head = await run(
-        Effect.flatMap(CaptureStoreRepo, (repo) => repo.headOf(at.worktreeId)),
+        Effect.flatMap(CaptureChainsRepo, (repo) => repo.headOf(at.worktreeId)),
       );
       const cap = sealing(
         at.worktreeId,
@@ -1767,7 +1797,7 @@ describe("a seal rests only on sections Mend observed restore", () => {
       );
       await run(uploadObjects(new Map([...objects, [cap.key, cap.bytes]])));
       await run(registerOn(at.worktreeId, at.epoch, at.api)(cap));
-      const row = await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.captureById(cap.id)));
+      const row = await run(Effect.flatMap(CaptureChainsRepo, (repo) => repo.captureById(cap.id)));
       return { cap, gitFsck: row?.gitFsck, seal: await sealOf(at.worktreeId, at.epoch) };
     };
 
@@ -2265,7 +2295,15 @@ describe("git sections that name their trees (git_trees)", () => {
     WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | WorktreeReads | CaptureStoreRepo | CaptureChannel | BlobStore;
+  type Services =
+    | SessionRepository
+    | WorktreeReads
+    | CaptureChainsRepo
+    | CaptureSummariesRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureChannel
+    | BlobStore;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -2301,7 +2339,7 @@ describe("git sections that name their trees (git_trees)", () => {
     if (cap0 === undefined) throw new Error("capture 0 did not register");
     const { epoch, api } = await run(
       Effect.gen(function* () {
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         const claim = yield* captures.claim(worktreeId, "executor-1", 300);
         const routes: SessionCaptureApi = (yield* CaptureChannel).apiFor({
           worktreeId,
@@ -2405,7 +2443,17 @@ describe("git sections that name their trees (git_trees)", () => {
 interface SealHarness {
   readonly world: ReturnType<typeof makeCaptureWorld>;
   readonly run: <A, E>(
-    effect: Effect.Effect<A, E, SessionRepository | CaptureStoreRepo | CaptureChannel | BlobStore>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | SessionRepository
+      | CaptureChainsRepo
+      | CaptureSummariesRepo
+      | CaptureSealsRepo
+      | CaptureUploadAuthorityRepo
+      | CaptureChannel
+      | BlobStore
+    >,
   ) => Promise<A>;
   readonly claimed: () => Promise<{
     readonly worktreeId: WorktreeId;
@@ -2436,7 +2484,14 @@ const describeSeals = (
       SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
       world.layer,
     );
-    type Services = SessionRepository | CaptureStoreRepo | CaptureChannel | BlobStore;
+    type Services =
+      | SessionRepository
+      | CaptureChainsRepo
+      | CaptureSummariesRepo
+      | CaptureSealsRepo
+      | CaptureUploadAuthorityRepo
+      | CaptureChannel
+      | BlobStore;
     const scope = Scope.makeUnsafe();
     let context: Context.Context<Services>;
     const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -2472,7 +2527,7 @@ const describeSeals = (
       if (cap0 === undefined) throw new Error("capture 0 did not register");
       const { epoch, api } = await run(
         Effect.gen(function* () {
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           const lease = yield* captures.claim(worktreeId, "executor-1", 300);
           const routes: SessionCaptureApi = (yield* CaptureChannel).apiFor({
             worktreeId,
@@ -2563,7 +2618,7 @@ describeSeals(
         );
       const recorded = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
         run(
-          Effect.flatMap(CaptureStoreRepo, (repo) =>
+          Effect.flatMap(CaptureSealsRepo, (repo) =>
             repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
           ),
         );
@@ -2673,7 +2728,7 @@ describeSeals(
         );
       const recorded = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
         run(
-          Effect.flatMap(CaptureStoreRepo, (repo) =>
+          Effect.flatMap(CaptureSealsRepo, (repo) =>
             repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
           ),
         );
@@ -2784,7 +2839,7 @@ describeSeals(
       // channel that mints below stays on the wall clock).
       const expires = Date.now() + 60_000;
       await run(
-        Effect.flatMap(CaptureStoreRepo, (repo) =>
+        Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
           repo.recordPutAuthority(at.worktreeId, at.epoch, new Date(expires)),
         ),
       );
@@ -2815,7 +2870,7 @@ describeSeals(
       expect(accepted).toBeNull();
       expect(await standing(at)).toBeNull();
       const recorded = await run(
-        Effect.flatMap(CaptureStoreRepo, (repo) =>
+        Effect.flatMap(CaptureSealsRepo, (repo) =>
           repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
         ),
       );
@@ -3132,7 +3187,7 @@ describeSeals(
       );
     const recordedSeal = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
       run(
-        Effect.flatMap(CaptureStoreRepo, (repo) =>
+        Effect.flatMap(CaptureSealsRepo, (repo) =>
           repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
         ),
       );
@@ -3184,7 +3239,9 @@ describeSeals(
       );
       expect(authority(at)).toBeUndefined();
       const landsUntil = await run(
-        Effect.flatMap(CaptureStoreRepo, (repo) => repo.putAuthorityUntilFor([at.worktreeId])),
+        Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
+          repo.putAuthorityUntilFor([at.worktreeId]),
+        ),
       );
       expect(landsUntil?.getTime() ?? 0).toBeGreaterThan(before);
     });
@@ -3268,7 +3325,7 @@ describeSeals(
       // A bound URL's reservation, as a channel call at `now` makes it: it lives 300 ms.
       const reserve = (sha256: string, now: number) =>
         run(
-          Effect.flatMap(CaptureStoreRepo, (repo) =>
+          Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
             repo.reserveBoundIndex(index.key, sha256, new Date(now), new Date(now + 300)),
           ),
         );
@@ -3730,7 +3787,7 @@ describeSeals(
     const nextLaunch = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
       run(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.release(at.worktreeId, at.epoch);
           const lease = yield* repo.claim(at.worktreeId, "executor-next", 3600, "launch-next");
           const api = (yield* CaptureChannel).apiFor({
@@ -3988,7 +4045,7 @@ describeSeals(
       await run(registerOn(at.worktreeId, at.epoch, at.api)(cap1));
       const next = await run(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.release(at.worktreeId, at.epoch);
           const lease = yield* repo.claim(at.worktreeId, "executor-next", 3600, "launch-next");
           const api = (yield* CaptureChannel).apiFor({
@@ -4419,7 +4476,7 @@ describeSeals(
       expect(
         (
           await run(
-            Effect.flatMap(CaptureStoreRepo, (repo) =>
+            Effect.flatMap(CaptureSealsRepo, (repo) =>
               repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
             ),
           )
@@ -4453,7 +4510,7 @@ describeSeals(
         expect(
           (
             await run(
-              Effect.flatMap(CaptureStoreRepo, (repo) =>
+              Effect.flatMap(CaptureSealsRepo, (repo) =>
                 repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
               ),
             )
@@ -4483,7 +4540,9 @@ describeSeals(
         expect(first.seal).toEqual({ state: "withheld", reason: "unavailable" });
         // An older Mend's word on the row; this process's check cannot finish again.
         await run(
-          Effect.flatMap(CaptureStoreRepo, (repo) => repo.setGitFsck(capture.built.id, "failed")),
+          Effect.flatMap(CaptureSummariesRepo, (repo) =>
+            repo.setGitFsck(capture.built.id, "failed"),
+          ),
         );
         faults.arm("index-pack", "kill");
         const current = await run(register);
@@ -4553,7 +4612,7 @@ describeSeals(
       expect(
         (
           await run(
-            Effect.flatMap(CaptureStoreRepo, (repo) =>
+            Effect.flatMap(CaptureSealsRepo, (repo) =>
               repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
             ),
           )
@@ -4591,7 +4650,7 @@ describeSeals(
       const capture = sharedLinksCapture(at, "transient-record");
       await run(uploadObjects(capture.objects));
       resetReads();
-      const repo = await run(CaptureStoreRepo);
+      const repo = await run(CaptureSealsRepo);
       const original = repo.recordSeal;
       let attempts = 0;
       // The first record dies (the database connection reset, as `.orDie` surfaces it). The
@@ -4652,7 +4711,7 @@ describeSeals(
       await parked.promise;
       expect(
         await run(
-          Effect.flatMap(CaptureStoreRepo, (repo) =>
+          Effect.flatMap(CaptureSealsRepo, (repo) =>
             repo.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
           ),
         ),

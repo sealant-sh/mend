@@ -9,9 +9,9 @@ import {
   SessionChannelTokensRepoMemory,
   SessionPagesRepoLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionReposLayer,
   UsersRepo,
   migrations,
 } from "@mend/db";
@@ -84,7 +84,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       Layer.provide(SessionChannelTokensRepoMemory),
     ),
     SessionChannelTokensRepoMemory,
-    SessionProcessesRepoLive,
+    SessionProcessReposLayer,
     MendMcpLive.pipe(
       Layer.provide(SessionPagesLive),
       Layer.provide(SessionPagesRepoLive),
@@ -363,7 +363,7 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
             origin: "mend",
           });
         }
-      }).pipe(Effect.provide(SessionsRepoLive.pipe(Layer.provideMerge(dbLayer))), Effect.scoped),
+      }).pipe(Effect.provide(SessionReposLayer.pipe(Layer.provideMerge(dbLayer))), Effect.scoped),
     );
   }, 60_000);
 

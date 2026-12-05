@@ -28,7 +28,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MEND_EVENTS_CHANNEL, MendPointer, notifyEvent } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
+import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
+import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -38,7 +39,7 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer: Layer.Layer<SessionHistoryRepo | PgClient.PgClient | SqlClient.SqlClient, SqlError> =
-  SessionHistoryRepoLive.pipe(Layer.provideMerge(connection));
+  SessionHistoryReposLayer.pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<A, E, SessionHistoryRepo | SqlClient.SqlClient | PgClient.PgClient>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));

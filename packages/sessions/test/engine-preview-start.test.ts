@@ -1,4 +1,4 @@
-import { PreviewsRepo } from "@mend/db";
+import { PreviewControlsRepo, PreviewsRepo } from "@mend/db";
 import { PreviewId, PreviewLabel, SessionProcessId } from "@mend/domain";
 import {
   type Preview,
@@ -309,7 +309,7 @@ describe("a preview's idle deadline", () => {
             "tcp",
             null,
           );
-          const repo = yield* PreviewsRepo.pipe(Effect.provide(previewsRepoOf(world)));
+          const repo = yield* PreviewControlsRepo.pipe(Effect.provide(previewsRepoOf(world)));
           const idleMs = 30 * 60_000;
           for (const [id, process] of world.processes) {
             world.processes.set(

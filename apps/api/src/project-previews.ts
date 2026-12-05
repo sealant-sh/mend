@@ -5,9 +5,11 @@ import {
 } from "@mend/api-contracts";
 import {
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
+  PreviewControlsRepo,
   ProjectsRepo,
   ProjectServiceRecipesRepo,
-  SessionsRepo,
+  SessionListsRepo,
   WorktreesRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
@@ -63,10 +65,7 @@ const SESSION_LABEL = "Project preview";
 const make: Effect.Effect<
   ProjectPreviews["Service"],
   never,
-  | PreviewsRepo
-  | ProjectsRepo
   | ProjectServiceRecipesRepo
-  | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
   | SessionCreateActions
@@ -77,11 +76,16 @@ const make: Effect.Effect<
   | PreviewReadNeeds
   | Budgets
   | Scope.Scope
+  | PreviewTailnetPortsRepo
+  | SessionListsRepo
+  | ProjectsRepo
 > = Effect.gen(function* () {
   const previews = yield* PreviewsRepo;
+  const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
+  const previewControls = yield* PreviewControlsRepo;
   const projects = yield* ProjectsRepo;
   const recipes = yield* ProjectServiceRecipesRepo;
-  const sessions = yield* SessionsRepo;
+  const sessions = yield* SessionListsRepo;
   const worktrees = yield* WorktreesRepo;
   const local = yield* ProjectLocalWorktrees;
   const sessionCreateActions = yield* SessionCreateActions;
@@ -89,7 +93,7 @@ const make: Effect.Effect<
   const serviceActions = yield* ServiceActions;
   const reads = yield* WorktreeReads;
   const { setup } = yield* PreviewSetupConfig;
-  const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionsRepo>();
+  const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionListsRepo>();
   const operations = yield* makeKeyedLocks<ProjectId>();
   const serialize = <A, E, R>(id: ProjectId, effect: Effect.Effect<A, E, R>) =>
     operations.withLock(id)(effect);
@@ -142,7 +146,10 @@ const make: Effect.Effect<
       .ensureProject(id, declared.service)
       .pipe(Effect.mapError(() => refused("The project is no longer available.")));
     if (setup._tag === "On" && setup.routing.mode === "tailnet-https") {
-      const port = yield* previews.assignTailnetPort(fixed.preview.id, setup.routing.ports);
+      const port = yield* previewTailnetPorts.assignTailnetPort(
+        fixed.preview.id,
+        setup.routing.ports,
+      );
       switch (port._tag) {
         case "Assigned":
           break;
@@ -172,7 +179,7 @@ const make: Effect.Effect<
     const port =
       preview === null
         ? null
-        : ((yield* previews.tailnetPorts([preview.id])).get(preview.id) ?? null);
+        : ((yield* previewTailnetPorts.tailnetPorts([preview.id])).get(preview.id) ?? null);
     const url =
       setup._tag !== "On" || preview === null
         ? null
@@ -268,9 +275,9 @@ const make: Effect.Effect<
           );
         const binding = (yield* previews.resolveById(fixed.preview.id))?.binding;
         if (binding?._tag === "Bound") {
-          yield* previews.changeControl(fixed.preview.id, {
+          yield* previewControls.changeControl(fixed.preview.id, {
             _tag: "Start",
-            seq: yield* previews.nextControlSeq(),
+            seq: yield* previewControls.nextControlSeq(),
           });
           return yield* read(id);
         }
@@ -347,10 +354,7 @@ const make: Effect.Effect<
 export const ProjectPreviewsLive: Layer.Layer<
   ProjectPreviews,
   never,
-  | PreviewsRepo
-  | ProjectsRepo
   | ProjectServiceRecipesRepo
-  | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
   | SessionCreateActions
@@ -360,4 +364,7 @@ export const ProjectPreviewsLive: Layer.Layer<
   | PreviewSetupConfig
   | PreviewReadNeeds
   | Budgets
+  | PreviewTailnetPortsRepo
+  | SessionListsRepo
+  | ProjectsRepo
 > = Layer.effect(ProjectPreviews, make);

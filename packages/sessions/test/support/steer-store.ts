@@ -1,4 +1,11 @@
-import { SessionStoppingError, AgentTurnNotFoundError, type AgentConversationRepo } from "@mend/db";
+import {
+  AgentTurnNotFoundError,
+  type ConversationAdmissionsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  SessionStoppingError,
+} from "@mend/db";
 import {
   SessionMessageId,
   AgentTurnId,
@@ -23,13 +30,16 @@ import {
 } from "@mend/domain/workbench";
 import { Effect } from "effect";
 
-type SteerMethods = Pick<
-  AgentConversationRepo["Service"],
+type AdmissionMethods = Pick<
+  ConversationAdmissionsRepo["Service"],
   | "messageByClientId"
   | "messageById"
   | "admitSteerMessage"
   | "admitTurnMessage"
   | "withdrawMessageTurn"
+>;
+type SteerMethods = Pick<
+  ConversationSteersRepo["Service"],
   | "admitTurnSteer"
   | "steerByClientId"
   | "settleTurnSteer"
@@ -37,15 +47,24 @@ type SteerMethods = Pick<
   | "queueTurnSteer"
   | "withdrawTurnSteer"
   | "recoverSendingSteers"
-  | "recordProtocolControl"
-  | "protocolControls"
-  | "listConversationTurns"
 >;
+type ProtocolStateMethods = Pick<
+  ConversationProtocolStateRepo["Service"],
+  "recordProtocolControl" | "protocolControls"
+>;
+
+/** The store's moves, by the conversation repo each belongs to (`conversationStubLayer`'s keys). */
+export interface SteerStore {
+  readonly admissions: AdmissionMethods;
+  readonly steers: SteerMethods;
+  readonly protocolState: ProtocolStateMethods;
+  readonly turns: Pick<ConversationTurnsRepo["Service"], "listConversationTurns">;
+}
 
 export const makeSteerStore = (
   turns: Map<AgentTurnId, AgentTurn>,
   stopping: () => boolean = () => false,
-): SteerMethods => {
+): SteerStore => {
   const steers = new Map<AgentTurnSteerId, AgentTurnSteer>();
   const journal = new Map<SessionProcessId, Array<AgentProtocolControl>>();
   const get = (id: AgentTurnSteerId) => {
@@ -79,7 +98,10 @@ export const makeSteerStore = (
     turns.set(id, new AgentTurn({ ...turn, status: "cancelled", endedAt: new Date() }));
     return true;
   };
-  const methods: SteerMethods = {
+  const methods: AdmissionMethods &
+    SteerMethods &
+    ProtocolStateMethods &
+    Pick<ConversationTurnsRepo["Service"], "listConversationTurns"> = {
     messageById: (id) => Effect.sync(() => readMessage(id)),
     messageByClientId: (input) =>
       Effect.suspend(() => {
@@ -311,5 +333,27 @@ export const makeSteerStore = (
       }),
     protocolControls: (processId) => Effect.sync(() => journal.get(processId) ?? []),
   };
-  return methods;
+  return {
+    admissions: {
+      messageByClientId: methods.messageByClientId,
+      messageById: methods.messageById,
+      admitSteerMessage: methods.admitSteerMessage,
+      admitTurnMessage: methods.admitTurnMessage,
+      withdrawMessageTurn: methods.withdrawMessageTurn,
+    },
+    steers: {
+      admitTurnSteer: methods.admitTurnSteer,
+      steerByClientId: methods.steerByClientId,
+      settleTurnSteer: methods.settleTurnSteer,
+      markTurnSteerTaken: methods.markTurnSteerTaken,
+      queueTurnSteer: methods.queueTurnSteer,
+      withdrawTurnSteer: methods.withdrawTurnSteer,
+      recoverSendingSteers: methods.recoverSendingSteers,
+    },
+    protocolState: {
+      recordProtocolControl: methods.recordProtocolControl,
+      protocolControls: methods.protocolControls,
+    },
+    turns: { listConversationTurns: methods.listConversationTurns },
+  };
 };

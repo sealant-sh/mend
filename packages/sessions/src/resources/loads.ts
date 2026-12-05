@@ -1,5 +1,5 @@
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ResourceLoadsRepo,
   ResourcesRepo,
@@ -129,7 +129,7 @@ type Needs =
   | WorktreesRepo
   | SessionsRepo
   | ProjectsRepo
-  | OrganizationsRepo;
+  | OrganizationMembersRepo;
 export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer.effect(
   ResourceLoads,
   Effect.gen(function* () {
@@ -140,7 +140,7 @@ export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer
     const worktrees = yield* WorktreesRepo;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const lifetime = yield* Effect.scope;
     const feeding = new Set<ResourceLoadId>();
 

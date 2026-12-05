@@ -1,6 +1,7 @@
 import {
   type PreviewIdleCandidate,
   type PreviewReadError,
+  PreviewControlsRepo,
   PreviewsRepo,
   SessionsRepo,
   SessionProcessesRepo,
@@ -72,10 +73,16 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
 export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
-  PreviewsRepo | ServiceActions | SessionProcessesRepo | SessionsRepo | ResourceRuntime
+  | ServiceActions
+  | ResourceRuntime
+  | PreviewControlsRepo
+  | PreviewsRepo
+  | SessionsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {
+    const previewControls = yield* PreviewControlsRepo;
     const previews = yield* PreviewsRepo;
     const engineServiceActions = yield* ServiceActions;
     const serviceActions = yield* ServiceActions;
@@ -100,8 +107,8 @@ export const PreviewTargetsLive: Layer.Layer<
                 launch.depends,
               );
         }),
-      touchActivity: previews.touchActivity,
-      idleCandidates: previews.idleCandidates,
+      touchActivity: previewControls.touchActivity,
+      idleCandidates: previewControls.idleCandidates,
       stopIdle: engineServiceActions.stopIdlePreview,
       snapshot: (id) =>
         previews

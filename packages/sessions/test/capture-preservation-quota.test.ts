@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import { BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
@@ -68,7 +68,7 @@ describe("review 10 #6 byte quotas never refuse preservation", () => {
     const w = world("cumulative");
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const channel = yield* CaptureChannel;
         yield* repo.init(wt);
         const first = yield* repo.claim(wt, "session", 300, "launch-one");
@@ -158,7 +158,7 @@ describe("review 10 #6 byte quotas never refuse preservation", () => {
       const w = world(name);
       return Effect.runPromise(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           const channel = yield* CaptureChannel;
           yield* repo.init(wt);
           const held = yield* repo.claim(wt, "session-final", 300, "launch-final");

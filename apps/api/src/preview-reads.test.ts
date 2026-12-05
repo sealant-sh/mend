@@ -1,6 +1,8 @@
 import {
   PreviewPreparationsRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
+  PreviewTailnetPortsRepo,
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
@@ -43,6 +45,8 @@ const read = (setup: PreviewSetup, previews: Layer.PartialEffectful<PreviewsRepo
           Layer.provide(
             Layer.mergeAll(
               Layer.mock(PreviewsRepo, previews),
+              Layer.mock(PreviewTailnetPortsRepo, {}),
+              Layer.mock(PreviewControlsRepo, {}),
               Layer.mock(PreviewPreparationsRepo, {}),
               Layer.mock(ServiceObservationsRepo, {}),
               Layer.mock(ServicesRepo, {}),
@@ -122,25 +126,31 @@ it("withholds Open from every worktree reader after an explicit stop, preserving
       workspaceId: null,
     };
     const repos = Layer.mergeAll(
-      Layer.mock(PreviewsRepo, {
-        readForWorktree: () => Effect.succeed([before]),
-        gatewaySnapshots: () =>
-          Effect.succeed(new Map([[before.preview.id, { preview: before.preview, resolution }]])),
-        activityOf: () =>
-          Effect.succeed(
-            idle
-              ? {
-                  previewId: before.preview.id,
-                  lastAdmittedAt: null,
-                  idleStoppedAttemptId: sourceAttemptId,
-                  idleMinutes: 30,
-                  idleStoppedAt: new Date(0),
-                }
-              : null,
-          ),
-      }),
+      Layer.mergeAll(
+        Layer.mock(PreviewsRepo, {
+          readForWorktree: () => Effect.succeed([before]),
+          gatewaySnapshots: () =>
+            Effect.succeed(new Map([[before.preview.id, { preview: before.preview, resolution }]])),
+        }),
+        Layer.mock(PreviewControlsRepo, {
+          activityOf: () =>
+            Effect.succeed(
+              idle
+                ? {
+                    previewId: before.preview.id,
+                    lastAdmittedAt: null,
+                    idleStoppedAttemptId: sourceAttemptId,
+                    idleMinutes: 30,
+                    idleStoppedAt: new Date(0),
+                  }
+                : null,
+            ),
+        }),
+      ),
       Layer.mock(ServicesRepo, { byId: () => Effect.succeed(service) }),
-      Layer.mock(SessionProcessesRepo, { byId: () => Effect.succeed(null) }),
+      Layer.mock(SessionProcessesRepo, {
+        byId: () => Effect.succeed(null),
+      }),
       Layer.mock(ServiceObservationsRepo, {}),
       Layer.mock(PreviewPreparationsRepo, { latestForWorktree: () => Effect.succeed(null) }),
     );

@@ -2,8 +2,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import {
-  SessionsRepo,
+  SessionListsRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
   type OrganizationSettingsRepo,
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
@@ -13,9 +14,20 @@ import {
   type ProjectsRepo,
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type HarnessLayoutsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -152,8 +164,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | WorkspaceFiles
     | Scope.Scope
     | SealantClient
-    | SessionsRepo
-    | AgentMemoryRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -161,6 +171,9 @@ export class AgentMemoryDelivery extends Context.Service<
     | ExecutorPickups
     | AgentMemoryReads
     | CapturedHomes
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -169,8 +182,9 @@ export class AgentMemoryDelivery extends Context.Service<
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
+    const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
     const { nodelessImages, memoryHandovers } = yield* AgentMemoryMarks;
     const { workspaceFinalFlushed } = yield* ExecutorIdentity;
@@ -365,13 +379,13 @@ export class AgentMemoryDelivery extends Context.Service<
         if (capture === null) return;
         const owner = session.ownerUserId;
         // Pending until a caught-up flush of this executor places it and its capture is saved.
-        const epoch = (yield* capture.repo.leaseOf(session.worktreeId))?.epoch ?? null;
+        const epoch = (yield* capture.chains.leaseOf(session.worktreeId))?.epoch ?? null;
         const recordHome =
           epoch === null
             ? Effect.logWarning(
                 "session engine: agent memory · the hand-over was not recorded · no lease",
               ).pipe(Effect.annotateLogs({ sessionId: session.id }))
-            : agentMemory.recordPendingHome(
+            : agentMemoryHomes.recordPendingHome(
                 session.worktreeId,
                 { userId: owner, sessionId: session.id, workspaceId: workspace.id },
                 epoch,
@@ -482,8 +496,6 @@ export class AgentMemoryDelivery extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
-    | AgentMemoryRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -491,6 +503,9 @@ export class AgentMemoryDelivery extends Context.Service<
     | ExecutorPickups
     | AgentMemoryReads
     | CapturedHomes
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
@@ -502,26 +517,38 @@ export class AgentMemoryDelivery extends Context.Service<
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
     | (
-        | SessionsRepo
+        | SessionListsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
       )
-    | ProjectsRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -9,7 +9,8 @@ import {
   type RemovalInProgress,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
   AuditEventsRepo,
   SessionControlEventsRepo,
   SessionProcessesRepo,
@@ -717,7 +718,8 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const launchActions = yield* LaunchActions;
     const engineConversationActions = yield* ConversationActions;
     const steering = yield* SessionSteering;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
     const controls = yield* SessionControlEventsRepo;
     const processes = yield* SessionProcessesRepo;
     const ownerLanding = yield* OwnerLanding;
@@ -1092,7 +1094,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const switchRefusal = (thread: SlackThreadSession) =>
       Effect.gen(function* () {
         if (isStoppedState(thread.reportedState)) return "the session is stopped";
-        const turns = yield* conversations.listTurns(thread.sessionId);
+        const turns = yield* conversationTurns.listTurns(thread.sessionId);
         return switchOffered(thread.reportedState ?? "starting", turns)
           ? null
           : "the session's first turn has completed";
@@ -1239,13 +1241,13 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         if (reading === null) return;
         const target =
           turn ??
-          (yield* conversations.listTurns(sessionId)).reduce<AgentTurn | null>(
+          (yield* conversationTurns.listTurns(sessionId)).reduce<AgentTurn | null>(
             (newest, candidate) =>
               newest === null || candidate.ordinal > newest.ordinal ? candidate : newest,
             null,
           );
         if (target === null || target.intentSource !== null || target.landing !== null) return;
-        yield* conversations
+        yield* conversationTurns
           .setTurnIntent(target.id, reading)
           .pipe(Effect.catchTag("AgentTurnNotFoundError", () => Effect.void));
       });
@@ -1692,7 +1694,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
 
       // The owner's mention answers the agent's question, when it asked one.
       if (session.ownerUserId === userId) {
-        const [question] = (yield* conversations.listRequests(session.id, true)).filter(
+        const [question] = (yield* conversationRequests.listRequests(session.id, true)).filter(
           (request) => request.kind === "user-input",
         );
         if (question !== undefined) {
@@ -2297,7 +2299,6 @@ const runnerOptions = Config.all({
 export const SlackRunnerLive: Layer.Layer<
   SlackRunner,
   Config.ConfigError,
-  | AgentConversationRepo
   | AuditEventsRepo
   | OwnerLanding
   | ProjectAccess
@@ -2307,10 +2308,8 @@ export const SlackRunnerLive: Layer.Layer<
   | ConversationActions
   | LaunchActions
   | ResourceStatusReads
-  | SessionProcessesRepo
   | SessionStart
   | SessionSteering
-  | SessionsRepo
   | SlackApi
   | SlackDefaultsRepo
   | SlackEventClaimsRepo
@@ -2321,6 +2320,10 @@ export const SlackRunnerLive: Layer.Layer<
   | Store
   | ThreadProjectReader
   | WorktreesRepo
+  | SessionsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   SlackRunner,
   Effect.gen(function* () {

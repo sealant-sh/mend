@@ -15,7 +15,14 @@ import {
   type HarnessLayoutsRepo,
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -45,6 +52,22 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -131,11 +154,8 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     never,
     | AgentHooks
     | SessionStops
-    | SessionsRepo
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
@@ -157,6 +177,9 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServicePlanRuns
     | ServiceAttempts
     | ServiceStops
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { agentHook } = yield* AgentHooks;
     const { stopSession } = yield* SessionStops;
@@ -517,11 +540,8 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     never,
     | AgentHooks
     | SessionStops
-    | SessionsRepo
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
@@ -543,22 +563,21 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServicePlanRuns
     | ServiceAttempts
     | ServiceStops
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketClosures,
     never,
-    | SessionsRepo
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
     | SessionGitOpsRepo
     | MendKeys
     | AgentBridge
-    | OrganizationsRepo
     | DopplerRepo
     | SealantClient
     | SessionScopeRegistry
@@ -572,20 +591,16 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | UserGitAuthorRepo
     | HotWorkspacesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | ScreensRepo
@@ -608,7 +623,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -620,6 +634,38 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | WorkspaceCaller
     | SessionSocketHost
     | WorkspaceHostUserNamespaces
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

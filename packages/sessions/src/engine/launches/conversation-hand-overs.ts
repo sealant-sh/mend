@@ -1,14 +1,14 @@
 import {
   SessionProcessesRepo,
   SessionsRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
   SessionRunsRepo,
-  ProjectsRepo,
-  SessionHistoryRepo,
-  OrganizationsRepo,
-  HarnessLayoutsRepo,
+  type ProjectsRepo,
+  type SessionHistoryRepo,
+  type OrganizationsRepo,
+  type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
   type UserGitAuthorRepo,
@@ -45,6 +45,29 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLifecycleRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -162,10 +185,7 @@ export class ConversationHandOvers extends Context.Service<
     | RetainedLaunches
     | Scope.Scope
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
     | SteeringRefusals
@@ -174,12 +194,15 @@ export class ConversationHandOvers extends Context.Service<
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { gatedLaunch } = yield* LaunchGating;
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -488,10 +511,7 @@ export class ConversationHandOvers extends Context.Service<
     | LaunchGating
     | RetainedLaunches
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
     | SteeringRefusals
@@ -500,19 +520,17 @@ export class ConversationHandOvers extends Context.Service<
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationHandOvers,
     never,
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionProcessesRepo
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -523,13 +541,11 @@ export class ConversationHandOvers extends Context.Service<
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
     | ServicesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -553,7 +569,6 @@ export class ConversationHandOvers extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -576,6 +591,37 @@ export class ConversationHandOvers extends Context.Service<
         | CaptureDrainPolicy
         | ResourceRuntime
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLifecycleRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

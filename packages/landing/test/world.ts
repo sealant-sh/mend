@@ -8,6 +8,7 @@ import {
   SessionGitOpsRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   UsersRepo,
   UserFacts,
   WorktreeChangesRepo,
@@ -257,12 +258,18 @@ export const makeWorld = (options: WorldOptions = {}) => {
       renewAdmission: () => Effect.void,
       endAdmission: () => Effect.void,
     }),
-    Layer.mock(SessionsRepo, {
-      byId: (id) =>
-        Effect.succeed(worktreeSessions.find((candidate) => candidate.id === id) ?? session),
-      listForWorktree: () => Effect.succeed(worktreeSessions),
+    Layer.mergeAll(
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          Effect.succeed(worktreeSessions.find((candidate) => candidate.id === id) ?? session),
+      }),
+      Layer.mock(SessionListsRepo, {
+        listForWorktree: () => Effect.succeed(worktreeSessions),
+      }),
+    ),
+    Layer.mock(ProjectsRepo, {
+      byId: () => Effect.succeed(project),
     }),
-    Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) }),
     Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
     Layer.mock(WorktreeChangesRepo, {
       byWorktree: () => Effect.succeed(change),

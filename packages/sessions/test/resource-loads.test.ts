@@ -1,5 +1,5 @@
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ResourceLoadsRepo,
   ResourcesRepo,
@@ -150,7 +150,7 @@ const world = (
     Layer.mock(WorktreesRepo, { changeOwnerOf: () => Effect.succeed("alice") }),
     Layer.mock(SessionsRepo, {}),
     Layer.mock(ProjectsRepo, {}),
-    Layer.mock(OrganizationsRepo, {}),
+    Layer.mock(OrganizationMembersRepo, {}),
   );
   const runtime = ManagedRuntime.make(
     ResourceLoadsLive.pipe(

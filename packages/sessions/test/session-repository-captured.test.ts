@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, StoreRefsRepo } from "@mend/db";
+import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
 import {
   AgentTurnId,
   CheckpointId,
@@ -57,7 +57,7 @@ describe("SessionRepositoryCapturedLive", () => {
   type Services =
     | SessionRepository
     | WorktreeReads
-    | CaptureStoreRepo
+    | CaptureChainsRepo
     | StoreRefsRepo
     | BlobStore
     | CaptureChannel;
@@ -135,7 +135,7 @@ describe("SessionRepositoryCapturedLive", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         const refs = yield* StoreRefsRepo;
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         yield* repo.attachWorktree!(world.project.id, worktreeId);
         // Idempotent: a retry after a crash between the row and capture 0 changes nothing.
         yield* repo.attachWorktree!(world.project.id, worktreeId);
@@ -273,7 +273,7 @@ describe("SessionRepositoryCapturedLive", () => {
       const cap0 = world.memory.chains.get(worktreeId)?.headCapture ?? "";
       const epoch = await run(
         Effect.gen(function* () {
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           return (yield* captures.claim(worktreeId, "executor-1")).epoch;
         }),
       );
@@ -313,7 +313,7 @@ describe("SessionRepositoryCapturedLive", () => {
       await run(
         Effect.gen(function* () {
           yield* uploadObjects(new Map([...edited.objects, [cap1.key, cap1.bytes]]));
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           yield* captures.register({
             worktreeId,
             id: cap1.id,
@@ -411,7 +411,7 @@ describe("SessionRepositoryCapturedLive", () => {
       const fromExecutor = await run(
         Effect.gen(function* () {
           yield* uploadObjects(new Map([[cap2.key, cap2.bytes]]));
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           yield* captures.register({
             worktreeId,
             id: cap2.id,
@@ -459,7 +459,7 @@ describe("SessionRepositoryCapturedLive", () => {
         Effect.gen(function* () {
           yield* uploadObjects(new Map([[cap3.key, cap3.bytes]]));
           const repo = yield* SessionRepository;
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           const channel = yield* CaptureChannel;
           const waiting = yield* Effect.forkChild(
             repo.checkpoint({
@@ -560,7 +560,7 @@ describe("SessionRepositoryCapturedLive", () => {
           world.worktrees.set(childId, worktreeRowFor(world, childId, made.branch));
           if (repo.attachWorktree !== undefined)
             yield* repo.attachWorktree(world.project.id, childId);
-          const head = (yield* (yield* CaptureStoreRepo).headOf(childId))?.head;
+          const head = (yield* (yield* CaptureChainsRepo).headOf(childId))?.head;
           if (head === null || head === undefined)
             return yield* Effect.die("Child capture zero missing");
           return yield* decodeManifest(
@@ -593,7 +593,7 @@ describe("SessionRepositoryCapturedLive", () => {
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
           yield* repo.removeWorktreeForce(world.project.id, worktreeId);
-          const captures = yield* CaptureStoreRepo;
+          const captures = yield* CaptureChainsRepo;
           return yield* captures.leaseOf(worktreeId);
         }),
       );
@@ -619,7 +619,7 @@ describe("SessionRepositoryCapturedLive", () => {
       Effect.gen(function* () {
         const repo = yield* SessionRepository;
         const refs = yield* StoreRefsRepo;
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         yield* repo.attachWorktree!(world.project.id, worktreeId);
         const chain = yield* captures.headOf(worktreeId);
         const branchRef = yield* refs.get(world.project.id, `refs/heads/${branch}`);
@@ -660,7 +660,7 @@ describe("SessionRepositoryCapturedLive over a SHA-256 project", () => {
     SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | CaptureStoreRepo;
+  type Services = SessionRepository | CaptureChainsRepo;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -691,7 +691,7 @@ describe("SessionRepositoryCapturedLive over a SHA-256 project", () => {
           null,
         );
         yield* repo.attachWorktree!(world.project.id, worktreeId);
-        return (yield* (yield* CaptureStoreRepo).headOf(worktreeId))?.head ?? null;
+        return (yield* (yield* CaptureChainsRepo).headOf(worktreeId))?.head ?? null;
       }),
     );
     const manifestKey = head?.manifestKey ?? "";

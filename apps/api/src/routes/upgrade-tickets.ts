@@ -11,7 +11,7 @@ import {
 import { ACCESS_KEY_PREFIX, type Auth } from "@mend/auth";
 import {
   isRemovedProject,
-  OrganizationsRepo,
+  type OrganizationMembersRepo,
   ProjectsRepo,
   SessionProcessesRepo,
   SessionsRepo,
@@ -140,7 +140,7 @@ export class TerminalProjects extends Context.Service<
 export const TerminalProjectsLive: Layer.Layer<
   TerminalProjects,
   never,
-  ProjectsRepo | SessionProcessesRepo | SessionsRepo
+  SessionsRepo | ProjectsRepo | SessionProcessesRepo
 > = Layer.effect(
   TerminalProjects,
   Effect.gen(function* () {
@@ -272,7 +272,7 @@ export interface UpgradeCaller {
 export const resolveUpgradeCaller = (input: {
   readonly auth: Auth["Service"];
   readonly tickets: UpgradeTicketsRepo["Service"];
-  readonly organizations: OrganizationsRepo["Service"];
+  readonly organizations: OrganizationMembersRepo["Service"];
   readonly urlBearers: UrlBearers["Service"];
   readonly headers: Headers;
   readonly url: URL;

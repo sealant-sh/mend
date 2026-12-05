@@ -195,7 +195,7 @@ export const workspaceMissing = (error: unknown): boolean => {
 
 /**
  * What a relaunch launches once its old executor has drained, kept beside the drain so a restart
- * in between finishes it (`SessionsRepo.planRelaunch`):
+ * in between finishes it (`SessionCaptureDrainsRepo.planRelaunch`):
  * - `resume`: a plain resume with the harness (or `shell`); nothing was asked of the agent;
  * - `launch`: the exact launch that was asked — its argv (a PTY follow-up's prompt rides in it),
  *   the protocol start with its opening prompt, who asked, and the correlation id the process and
@@ -204,7 +204,7 @@ export const workspaceMissing = (error: unknown): boolean => {
  *   held off (SLNT-167).
  *
  * The column holds one plan, and every writer but the owner's Stop swaps it only from what it
- * read (`SessionsRepo.swapRelaunch`). `id` is whose plan it is: the launch that wrote it ends only
+ * read (`SessionCaptureDrainsRepo.swapRelaunch`). `id` is whose plan it is: the launch that wrote it ends only
  * its own (`endPlannedLaunch`). `pickup` is a replacement's pickup this plan owes: a pickup held
  * off by a launch is added to that launch's plan rather than written over it, and is left as a
  * plan of its own if that launch starts nothing.

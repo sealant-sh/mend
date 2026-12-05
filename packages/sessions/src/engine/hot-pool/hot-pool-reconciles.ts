@@ -2,6 +2,7 @@ import {
   ProjectClusterBindingsRepo,
   BoatKeysRepo,
   HotWorkspacesRepo,
+  SessionListsRepo,
   SessionsRepo,
   OrganizationsRepo,
   ProjectsRepo,
@@ -13,7 +14,14 @@ import {
   type SessionProcessesRepo,
   type SetupRunsRepo,
   type ServiceForwardsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type UserGitAuthorRepo,
   type McpServersRepo,
   type DopplerRepo,
@@ -44,6 +52,21 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type ProjectId, type OrganizationId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -121,18 +144,19 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | Scope.Scope
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
     | SocketApis
     | HotWorkspaceInputs
+    | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -140,12 +164,13 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const deployment = yield* DeploymentConfig;
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const boatKeys = yield* BoatKeysRepo;
     const socketHost = yield* SessionSocketHost;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const projectClusterBindings = yield* ProjectClusterBindingsRepo;
     const { newWorktreeRuntime } = yield* SessionPrincipals;
     const { WORKSPACE_TTL_SECONDS } = yield* ExecutorWiring;
@@ -161,7 +186,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
       const since = new Date(
         clock.currentTimeMillisUnsafe() - Duration.toMillis(HOT_POOL_RECENT_OWNER_WINDOW),
       );
-      const recent = yield* sessions.recentOwnersForProject(
+      const recent = yield* sessionLists.recentOwnersForProject(
         project.id,
         since,
         INSTALL_SESSION_LABEL,
@@ -509,30 +534,28 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     never,
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
     | SocketApis
     | HotWorkspaceInputs
+    | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotPoolReconciles,
     never,
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionChannelTokensRepo
     | WorktreesRepo
@@ -543,12 +566,9 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | NetworkConfig
     | CaptureDrainPolicy
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SetupRunsRepo
     | ServiceForwardsRepo
     | ResourceRuntime
-    | AgentConversationRepo
     | UserGitAuthorRepo
     | McpServersRepo
     | DopplerRepo
@@ -556,18 +576,15 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionPagesRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | EventPublisher
@@ -598,6 +615,38 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

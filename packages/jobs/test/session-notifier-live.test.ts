@@ -1,14 +1,15 @@
-import { ExecutorRepo } from "@mend/db";
+import { ExecutorCallsRepo } from "@mend/db";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   NotificationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ProjectNotFoundError,
   PushDevice,
   PushDevicesRepo,
   SessionNotFoundError,
   SessionProcessesRepo,
+  SessionListsRepo,
   SessionsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
@@ -183,13 +184,17 @@ const makeWorld = (
   const queried: Array<ReadonlyArray<string>> = [];
   let failNext = options.failure ?? false;
   const dependencies = Layer.mergeAll(
-    Layer.mock(SessionsRepo, {
-      listActive: () => Effect.sync(() => (options.unknown ? [] : [session])),
-      byId: (id) =>
-        id === SESSION
-          ? Effect.sync(() => session)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionListsRepo, {
+        listActive: () => Effect.sync(() => (options.unknown ? [] : [session])),
+      }),
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          id === SESSION
+            ? Effect.sync(() => session)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => processRows),
     }),
@@ -199,10 +204,10 @@ const makeWorld = (
           ? Effect.succeed(project)
           : Effect.fail(new ProjectNotFoundError({ projectId: id })),
     }),
-    Layer.mock(ExecutorRepo, {
+    Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: executorCalls, olderCursor: null })),
     }),
-    Layer.mock(AgentConversationRepo, {
+    Layer.mock(ConversationTurnsRepo, {
       listTurns: (id) =>
         id === SESSION ? Effect.sync(() => turns) : Effect.die("wrong conversation session"),
       openTurns: (id) =>
@@ -211,7 +216,7 @@ const makeWorld = (
           : Effect.die("wrong open-turn session"),
       byTurnId: (id) => Effect.sync(() => turns.find((t) => t.id === id) ?? null),
     }),
-    Layer.mock(OrganizationsRepo, {
+    Layer.mock(OrganizationMembersRepo, {
       membershipIn: (_organizationId, userId) =>
         Effect.sync(() =>
           members.has(userId)

@@ -1,6 +1,6 @@
 import { Auth } from "@mend/auth";
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ServiceForwardsRepo,
   ServicesRepo,
   SessionsRepo,
@@ -104,7 +104,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
     const auth = yield* Auth;
     const connections = yield* ConnectionRegistry;
     const tickets = yield* UpgradeTicketsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const urlBearers = yield* UrlBearers;
     const budgets = yield* Budgets;
     const services = yield* ServicesRepo;

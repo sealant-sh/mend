@@ -1,5 +1,17 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, SessionProcessesRepo, ServiceForwardsRepo, SetupRunsRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
+} from "@mend/db";
+import {
+  SessionExecutorsRepo,
+  SessionsRepo,
+  type SessionProcessesRepo,
+  ServiceForwardsRepo,
+  SetupRunsRepo,
+} from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, leaseWaitWords } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -175,7 +187,6 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     WorktreeLeasesShape,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
@@ -187,6 +198,8 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | SessionWords
     | SessionGates
     | WorkspaceLookups
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -195,6 +208,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
     const { capture } = yield* SessionPrincipals;
     const { sayLaunchPhase } = yield* SessionWords;
@@ -218,7 +232,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       if (session.sealantWorkspaceId !== null && !(yield* createUnanswered(session.id))) {
         return false;
       }
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId !== session.id) return false;
       // A lapsed one is resolved by the one judge: a launch the platform fenced made nothing,
       // and an executor confirmed gone holds nothing.
@@ -234,7 +248,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     const createUnanswered = (sessionId: SessionId) =>
       capture === null
         ? Effect.succeed(false)
-        : sessions.executorCreateOf(sessionId).pipe(Effect.map((key) => key !== null));
+        : sessionExecutors.executorCreateOf(sessionId).pipe(Effect.map((key) => key !== null));
 
     /**
      * The workspace of the executor a lease is bound to, as its holder's row names it: a lease
@@ -250,7 +264,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       lease: { readonly launchId?: string | null },
     ) {
       if ((lease.launchId ?? null) === null) return holder.sealantWorkspaceId;
-      const named = yield* sessions.executorLaunchOf(holder.id);
+      const named = yield* sessionExecutors.executorLaunchOf(holder.id);
       return named !== null && named.launchId === lease.launchId ? named.workspaceId : null;
     });
 
@@ -373,7 +387,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       ownLaunch: string | null,
     ) {
       if (capture === null) return { kind: "free" as const };
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       const ownEarlierLaunch =
         lease !== null &&
         lease.executorId === session.id &&
@@ -409,7 +423,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
           if (workspaceId !== null && workOwed(workspaceId)) {
             return { kind: "ending" as const, sessionId: lease.executorId, epoch: lease.epoch };
           }
-          yield* capture.repo.release(session.worktreeId, lease.epoch);
+          yield* capture.chains.release(session.worktreeId, lease.epoch);
           yield* Effect.logInfo(
             "session engine: capture mode · the previous holder ended · lease released",
           ).pipe(
@@ -587,7 +601,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return;
       }
@@ -604,7 +618,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
         return;
       }
       yield* owedBeforeRelease(workspaceId);
-      const released = yield* capture.repo.release(session.worktreeId, lease.epoch);
+      const released = yield* capture.chains.release(session.worktreeId, lease.epoch);
       if (released) {
         yield* Effect.logInfo("session engine: worktree lease released").pipe(
           Effect.annotateLogs({
@@ -630,7 +644,6 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     WorktreeLeases,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
@@ -642,11 +655,12 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | SessionWords
     | SessionGates
     | WorkspaceLookups
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeLeases,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -654,10 +668,16 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | NetworkConfig
     | SealantClient
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

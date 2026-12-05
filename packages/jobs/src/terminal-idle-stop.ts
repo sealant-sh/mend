@@ -2,7 +2,8 @@ import {
   ScreensRepo,
   SessionControlEventsRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionLifecycleRepo,
+  SessionListsRepo,
   WorktreesRepo,
 } from "@mend/db";
 import type { SessionId, SessionRuntime } from "@mend/domain";
@@ -74,14 +75,16 @@ export const TerminalIdleStopLive: Layer.Layer<
   | SessionControlEventsRepo
   | ChangeActions
   | LaunchActions
-  | SessionProcessesRepo
-  | SessionsRepo
   | WorktreesRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   TerminalIdleStop,
   Effect.gen(function* () {
     const minutes = yield* protocolIdleStopMinutes;
-    const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const worktrees = yield* WorktreesRepo;
     const screens = yield* ScreensRepo;
@@ -141,12 +144,12 @@ export const TerminalIdleStopLive: Layer.Layer<
         return false;
       }
       const retryBefore = new Date(nowMs - Duration.toMillis(IDLE_STOP_CLAIM_RETRY));
-      if (!(yield* sessions.claimIdleStop(session.id, retryBefore))) return false;
+      if (!(yield* sessionLifecycle.claimIdleStop(session.id, retryBefore))) return false;
       const stopped = yield* launchActions
         .stop(session.id, terminalIdleStopSummary(minutes, session.harness))
         .pipe(Effect.exit);
       if (stopped._tag === "Failure") {
-        yield* sessions.releaseIdleStop(session.id);
+        yield* sessionLifecycle.releaseIdleStop(session.id);
         yield* Effect.logWarning("terminal idle stop: the stop failed").pipe(
           Effect.annotateLogs({ sessionId: session.id, cause: String(stopped.cause) }),
         );
@@ -175,7 +178,7 @@ export const TerminalIdleStopLive: Layer.Layer<
       if (minutes <= 0) return [];
       const nowMs = yield* Clock.currentTimeMillis;
       const candidates: Array<Candidate> = [];
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         const rows = yield* processes.listForSession(session.id);
         const terminals = terminalOnly(rows);
         if (terminals.length === 0) continue;
@@ -186,7 +189,7 @@ export const TerminalIdleStopLive: Layer.Layer<
       const read = new Set(candidates.flatMap(({ terminals }) => terminals.map(({ id }) => id)));
       terminalOutput.keepOnly(read);
       if (candidates.length === 0) return [];
-      const activity = yield* sessions.terminalActivity(
+      const activity = yield* sessionLifecycle.terminalActivity(
         candidates.map((candidate) => candidate.session.id),
       );
       const stopped: Array<SessionId> = [];

@@ -1,16 +1,26 @@
-import type { SetupRunsRepo, OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  SetupRunsRepo,
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+} from "@mend/db";
 import {
   whileAdmittedOrRefused,
   dieOnAdmissionRefusal,
   type AdmissionRefusal,
-  SessionsRepo,
-  SessionProcessesRepo,
+  type SessionsRepo,
+  type SessionProcessesRepo,
   ServiceForwardsRepo,
   CheckpointsRepo,
   RemovalFencesRepo,
   WorktreesRepo,
   WorktreeChangesRepo,
-  AgentMemoryRepo,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { SessionId, WorktreeId, type SealantRunId } from "@mend/domain";
@@ -443,14 +453,11 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | WorktreesRepo
     | SealantClient
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -458,6 +465,15 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | CheckpointsRepo
     | WorktreeChangesRepo
     | WorktreeReads
+    | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),

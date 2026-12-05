@@ -2,6 +2,7 @@ import {
   type SessionNotFoundError,
   whileAdmitted,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ServicesRepo,
   SessionsRepo,
   ServiceForwardsRepo,
@@ -13,7 +14,14 @@ import {
   type OrganizationsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -45,6 +53,20 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -249,8 +271,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | Scope.Scope
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -267,6 +287,9 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ServiceRecords
     | SessionReconciles
     | ProcessWatch
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -276,6 +299,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     const resourceRuntime = yield* ResourceRuntime;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const forwardAdapter = yield* ForwardAdapter;
@@ -455,7 +479,11 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
           ),
         (unrecorded) =>
           unrecorded.record(
-            processes.setSealantSessionId(attempt.id, pty.id, SealantRunId.make(pty.runId)),
+            sessionProcessObservations.setSealantSessionId(
+              attempt.id,
+              pty.id,
+              SealantRunId.make(pty.runId),
+            ),
           ),
       );
       yield* renewWorkspaceLease(service.sessionId, workspaceId);
@@ -681,8 +709,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -699,20 +725,20 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ServiceRecords
     | SessionReconciles
     | ProcessWatch
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceAttempts,
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
     | RemovalFencesRepo
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -720,13 +746,10 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -734,12 +757,10 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
@@ -761,7 +782,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -773,6 +793,37 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

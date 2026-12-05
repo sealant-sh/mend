@@ -32,7 +32,7 @@ export class ProcessOwnership extends Context.Service<ProcessOwnership, ProcessO
   static readonly make: Effect.Effect<
     ProcessOwnershipShape,
     never,
-    SessionProcessesRepo | ServicesRepo | SessionPrincipals
+    ServicesRepo | SessionPrincipals | SessionProcessesRepo
   > = Effect.gen(function* () {
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -65,12 +65,11 @@ export class ProcessOwnership extends Context.Service<ProcessOwnership, ProcessO
   static readonly layerNoDeps: Layer.Layer<
     ProcessOwnership,
     never,
-    SessionProcessesRepo | ServicesRepo | SessionPrincipals
+    ServicesRepo | SessionPrincipals | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessOwnership,
     never,
-    | SessionProcessesRepo
     | ServicesRepo
     | (
         | SessionScopeRegistry
@@ -80,6 +79,7 @@ export class ProcessOwnership extends Context.Service<ProcessOwnership, ProcessO
         | SessionsRepo
         | NetworkConfig
       )
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionPrincipals.layer))),
   );

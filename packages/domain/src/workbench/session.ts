@@ -280,11 +280,11 @@ export class Session extends Schema.Class<Session>("Session")({
   ),
   /**
    * Who launched the session's executor: the owner of the session whose own launch made it
-   * (`SessionsRepo.executorSessionOf`), which a joined session is not. Remote-SSH into the workspace
+   * (`SessionExecutorsRepo.executorSessionOf`), which a joined session is not. Remote-SSH into the workspace
    * admits that person only (docs/adr/0016), in either harness layout, so an editor asks before it
    * opens. Filled on every API read that hands sessions out (the session list, retained additions
    * included, the session view and the project view): the view reads in their own statement, the
-   * plain reads from one batched read (`SessionsRepo.launchersOf`). Null with no executor, on the
+   * plain reads from one batched read (`SessionExecutorsRepo.launchersOf`). Null with no executor, on the
    * repository's other reads, and from older servers.
    */
   workspaceLauncherUserId: Schema.NullOr(Schema.String).pipe(
@@ -428,7 +428,7 @@ export class Session extends Schema.Class<Session>("Session")({
   mode: Schema.optionalKey(Schema.NullOr(SessionMode)),
   /**
    * Where the session's latest write of a live status (`starting`, `running`, `waiting`) falls, in
-   * one sequence shared by every session (`SessionsRepo.liveMarkNow`). A reader that sees a higher
+   * one sequence shared by every session (`SessionListsRepo.liveMarkNow`). A reader that sees a higher
    * mark than it last read knows the session was live in between, even when both reads find it
    * settled. Zero from older servers.
    */

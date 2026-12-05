@@ -1,12 +1,12 @@
 import {
-  SessionProcessesRepo,
+  type SessionProcessesRepo,
   SessionsRepo,
   SessionRunsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
-  AgentConversationRepo,
-  OrganizationsRepo,
+  SharedConversationsRepo,
+  ConversationTurnsRepo,
+  OrganizationMembersRepo,
   type SessionNotFoundError,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -44,6 +44,29 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
+  type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -141,13 +164,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     HandOversShape,
     never,
     | Scope.Scope
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -163,19 +180,25 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionReconciles
     | LaunchHooksLink
     | ConversationHandOvers
+    | OrganizationMembersRepo
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const projects = yield* ProjectsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -443,13 +466,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
   static readonly layerNoDeps: Layer.Layer<
     HandOvers,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -465,16 +482,17 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionReconciles
     | LaunchHooksLink
     | ConversationHandOvers
+    | OrganizationMembersRepo
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HandOvers,
     never,
-    | AgentConversationRepo
     | SessionRunsRepo
-    | ProjectsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SealantClient
     | SessionChannelTokensRepo
@@ -497,11 +515,9 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
-    | SessionProcessesRepo
     | ScreensRepo
     | ServicesRepo
     | WorktreesRepo
@@ -527,7 +543,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionRepository
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -541,6 +556,37 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | PreviewUrls
     | ForwardAdapter
     | SessionSocketHost
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,10 +1,19 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
-import {
+import type {
+  OrganizationSettingsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
   SessionsRepo,
+} from "@mend/db";
+import {
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  OrganizationMembersRepo,
   UserAgentLoginsRepo,
   SessionHistoryRepo,
 } from "@mend/db";
@@ -78,29 +87,34 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
   static readonly make: Effect.Effect<
     ExecutorLayoutsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | SessionHistoryRepo
+    | SessionExecutorsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const channelTokens = yield* SessionChannelTokensRepo;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionExecutorsRepo;
     const agentLogins = yield* UserAgentLoginsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
+    const sharedConversations = yield* SharedConversationsRepo;
+    const executorRetirements = yield* ExecutorRetirementsRepo;
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const personPlatform = yield* PersonLayoutPlatform;
@@ -115,6 +129,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
         ? {}
         : { loginReleaseGrace: harnessLayoutConfig.loginReleaseGrace }),
       repo: harnessLayouts,
+      identities: yield* LinuxIdentitiesRepo,
       platform: personPlatform,
       organizations,
       sealant: yield* SealantClient,
@@ -203,7 +218,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
       // A conversation moved into `C` (shared control, Delivery 17) is read there, whoever's
       // process ran it; else the owner's own saved directory.
       const shared =
-        layout === "person" ? yield* harnessLayouts.sharedConversationOf(session.id) : null;
+        layout === "person" ? yield* sharedConversations.sharedConversationOf(session.id) : null;
       return conversationPlaceOf({
         layout,
         person: session.ownerUserId,
@@ -220,7 +235,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
       agentProcess: SessionProcess,
       fence: number,
     ) {
-      const bound = yield* harnessLayouts.bindConversation(
+      const bound = yield* sharedConversations.bindConversation(
         agentProcess.sessionId,
         fence,
         agentProcess.id,
@@ -250,7 +265,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     ): Effect.Effect<string | null> =>
       capture === null || harnessLayoutConfig.flag !== "person" || workspaceId === null
         ? Effect.succeed(null)
-        : harnessLayouts.retirementOf(workspaceId).pipe(
+        : executorRetirements.retirementOf(workspaceId).pipe(
             Effect.map((retirement) => {
               if (retirement === null) return null;
               if (retirement.state === "retiring") return RETIRING_REFUSAL;
@@ -284,7 +299,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
           if (capture === null || session.sealantWorkspaceId === null) return true;
           if (executor === null || executor.sealantWorkspaceId !== session.sealantWorkspaceId)
             return false;
-          const lease = yield* capture.repo.leaseOf(session.worktreeId);
+          const lease = yield* capture.chains.leaseOf(session.worktreeId);
           const launch = yield* sessions.executorLaunchOf(executor.id);
           return (
             lease !== null &&
@@ -341,23 +356,25 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
   static readonly layerNoDeps: Layer.Layer<
     ExecutorLayouts,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | SessionHistoryRepo
+    | SessionExecutorsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorLayouts,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -366,12 +383,20 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

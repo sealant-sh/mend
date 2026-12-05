@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import {
-  CaptureStoreRepo,
+  CaptureRetentionRepo,
+  CaptureChainsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
   StoreRefsRepo,
@@ -166,14 +167,15 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
   SessionRepository,
   never,
   | Store
-  | ProjectsRepo
   | WorktreesRepo
-  | SessionHistoryRepo
   | BlobStore
-  | CaptureStoreRepo
   | StoreRefsRepo
   | GitOpsRunner
   | CaptureChannel
+  | CaptureChainsRepo
+  | CaptureRetentionRepo
+  | SessionHistoryRepo
+  | ProjectsRepo
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {
@@ -182,7 +184,8 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
     const worktrees = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
     const blobs = yield* BlobStore;
-    const repo = yield* CaptureStoreRepo;
+    const captureRetention = yield* CaptureRetentionRepo;
+    const captureChains = yield* CaptureChainsRepo;
     const refs = yield* StoreRefsRepo;
     const runner = yield* GitOpsRunner;
     const channel = yield* CaptureChannel;
@@ -193,7 +196,8 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
       exactHead = false,
     ) =>
       ensureCaptureCache(projectId, worktreeId, historical, exactHead).pipe(
-        Effect.provideService(CaptureStoreRepo, repo),
+        Effect.provideService(CaptureChainsRepo, captureChains),
+        Effect.provideService(CaptureRetentionRepo, captureRetention),
         Effect.provideService(BlobStore, blobs),
         Effect.provideService(GitOpsRunner, runner),
         Effect.provideService(StoreRefsRepo, refs),
@@ -213,7 +217,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
       yield* blobs
         .put(packIdxKeyOf(key), idx, { ifAbsent: true })
         .pipe(Effect.catch(blobFailure(storePath, "put")));
-      yield* repo.recordPacks([
+      yield* captureRetention.recordPacks([
         {
           key,
           class: "git",
@@ -501,12 +505,12 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
     ) {
       const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(CAPTURE_ZERO_WAIT);
       while (true) {
-        const claim = yield* repo
+        const claim = yield* captureChains
           .claim(worktreeId, `mend:${worktreeId}`)
           .pipe(Effect.catchTag("WorktreeLeasedError", () => Effect.succeed(null)));
-        const head = (yield* repo.headOf(worktreeId))?.head ?? null;
+        const head = (yield* captureChains.headOf(worktreeId))?.head ?? null;
         if (claim !== null && head === null) return claim;
-        if (claim !== null) yield* repo.release(worktreeId, claim.epoch);
+        if (claim !== null) yield* captureChains.release(worktreeId, claim.epoch);
         if (head !== null) return "registered" as const;
         if ((yield* Clock.currentTimeMillis) >= deadline) {
           return yield* gitFailure(storePath, "attach", "the worktree is leased before capture 0");
@@ -528,8 +532,8 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
               gitFailure(project.storePath, "attach", `worktree ${worktreeId} has no row`),
             ),
           );
-        yield* repo.init(worktreeId);
-        const existing = yield* repo.headOf(worktreeId);
+        yield* captureChains.init(worktreeId);
+        const existing = yield* captureChains.headOf(worktreeId);
         if (existing?.head !== null && existing?.head !== undefined) return;
         // A legacy directory (the deprecated co-located store made it): its files, HEAD and
         // branch are the truth capture 0 must carry — not the base the row remembers.
@@ -628,7 +632,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
           yield* blobs
             .put(manifestKey, bytes, { ifAbsent: true })
             .pipe(Effect.catch(blobFailure(project.storePath, "put")));
-          yield* repo
+          yield* captureChains
             .register({
               worktreeId,
               id,
@@ -662,10 +666,10 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
               }),
             );
           }
-          const row = yield* repo.captureById(id);
+          const row = yield* captureChains.captureById(id);
           if (row !== null) channel.publish(row);
         });
-        yield* finish.pipe(Effect.ensuring(repo.release(worktreeId, claimed.epoch)));
+        yield* finish.pipe(Effect.ensuring(captureChains.release(worktreeId, claimed.epoch)));
       });
 
     /**
@@ -741,8 +745,8 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
         const worktree = yield* worktrees.byName(projectId, worktreeName);
         if (worktree === null) return { leftover: null };
         // Release the lease under its epoch; the chain stays and retention retires the packs.
-        const lease = yield* repo.leaseOf(worktree.id);
-        if (lease !== null && lease.live) yield* repo.release(worktree.id, lease.epoch);
+        const lease = yield* captureChains.leaseOf(worktree.id);
+        if (lease !== null && lease.live) yield* captureChains.release(worktree.id, lease.epoch);
         return { leftover: null };
       });
 
@@ -750,7 +754,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
       Effect.gen(function* () {
         const project = yield* projects.byId(input.projectId);
         const worktreeId = WorktreeId.make(input.scope);
-        const chain = yield* repo.headOf(worktreeId);
+        const chain = yield* captureChains.headOf(worktreeId);
         if (chain?.head === null || chain?.head === undefined) {
           return yield* gitFailure(project.storePath, "checkpoint", "no capture registered yet");
         }
@@ -767,7 +771,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
         // 2. Wait briefly for one to land (the turn boundary the executor snaps at) — only
         //    while an executor holds the worktree and the engine could not flush it first; a
         //    flushed head is already the disk as of now, and a dead lease has nobody to wait for.
-        const lease = yield* repo.leaseOf(worktreeId);
+        const lease = yield* captureChains.leaseOf(worktreeId);
         const landed =
           lease !== null && lease.live && input.flushed !== true
             ? yield* channel.awaitRegister(
@@ -845,7 +849,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
         yield* blobs
           .put(packIdxKeyOf(key), derived.idx, { ifAbsent: true })
           .pipe(Effect.catch(blobFailure(project.storePath, "put")));
-        yield* repo.recordPacks([
+        yield* captureRetention.recordPacks([
           {
             key,
             class: "git",

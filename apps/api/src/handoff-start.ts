@@ -6,7 +6,14 @@ import {
   NotFound,
   StoreFailure,
 } from "@mend/api-contracts";
-import { AuditEventsRepo, SessionsRepo, type SignIn, StoreRefsRepo, WorktreesRepo } from "@mend/db";
+import {
+  AuditEventsRepo,
+  SessionsRepo,
+  SessionListsRepo,
+  type SignIn,
+  StoreRefsRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
 import {
   handoffWorktreeName,
@@ -100,6 +107,7 @@ export const makeHandoffStart = Effect.gen(function* () {
   const launchActions = yield* LaunchActions;
   const sessionCreateActions = yield* SessionCreateActions;
   const budgets = yield* Budgets;
+  const sessionLists = yield* SessionListsRepo;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
   const storeRefs = yield* StoreRefsRepo;
@@ -242,7 +250,7 @@ export const makeHandoffStart = Effect.gen(function* () {
     userId: string,
     query: HandoffQueryInput,
   ) {
-    const own = (yield* sessions.listForWorktree(worktree.id))
+    const own = (yield* sessionLists.listForWorktree(worktree.id))
       .filter((session) => session.ownerUserId === userId)
       .at(-1);
     return (
@@ -379,7 +387,7 @@ export const makeHandoffStart = Effect.gen(function* () {
     }
     yield* requireSessionRoom(userId, project.organizationId).pipe(
       Effect.provideService(Budgets, budgets),
-      Effect.provideService(SessionsRepo, sessions),
+      Effect.provideService(SessionListsRepo, sessionLists),
     );
     const admitted = yield* admit(project, userId, bytes);
     const made = yield* provision(project, userId, query, admitted);
@@ -468,9 +476,10 @@ export const HandoffStartLive: Layer.Layer<
   | ProjectAccess
   | LaunchActions
   | SessionCreateActions
-  | SessionsRepo
   | SourcePolicy
   | Store
   | StoreRefsRepo
   | WorktreesRepo
+  | SessionListsRepo
+  | SessionsRepo
 > = Layer.effect(HandoffStart, makeHandoffStart);

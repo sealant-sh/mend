@@ -1,5 +1,6 @@
 import {
-  CaptureStoreRepo,
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
   ProjectNotFoundError,
   ProjectsRepo,
   StoreRefsRepo,
@@ -327,7 +328,7 @@ export class WorktreeReads extends Context.Service<
 export const WorktreeReadsColocatedLive: Layer.Layer<
   WorktreeReads,
   never,
-  Store | ProjectsRepo | WorktreesRepo | RawBlobCache
+  Store | WorktreesRepo | RawBlobCache | ProjectsRepo
 > = Layer.effect(
   WorktreeReads,
   Effect.gen(function* () {
@@ -471,7 +472,7 @@ const selectedCapture = (
   exactHead = false,
 ) =>
   Effect.gen(function* () {
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureChainsRepo;
     const unavailable = (reason: string) =>
       new WorktreeNotCapturedError({
         worktreeId,
@@ -531,7 +532,7 @@ const selectedCapture = (
  */
 const pinnedCapture = (worktreeId: WorktreeId, captureId: string) =>
   Effect.gen(function* () {
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureChainsRepo;
     const row = yield* repo.captureById(captureId);
     if (row === null || row.worktreeId !== worktreeId)
       return yield* new WorktreeNotCapturedError({
@@ -555,7 +556,11 @@ const pinnedCapture = (worktreeId: WorktreeId, captureId: string) =>
 const rawCapture = (
   worktreeId: WorktreeId,
   view: RawView,
-): Effect.Effect<CaptureRow, RawReadError | WorktreeNotCapturedError, CaptureStoreRepo> => {
+): Effect.Effect<
+  CaptureRow,
+  RawReadError | WorktreeNotCapturedError,
+  CaptureChainsRepo | CaptureRetentionRepo
+> => {
   if (view.kind === "current") return selectedCapture(worktreeId);
   const captureId = view.captureId;
   if (captureId === null || !/^[a-f0-9]{64}$/.test(captureId))
@@ -593,7 +598,7 @@ const restoreCapture = Effect.fnUntraced(function* (
   head: CaptureRow,
   strict: boolean,
 ) {
-  const repo = yield* CaptureStoreRepo;
+  const repo = yield* CaptureRetentionRepo;
   const blobs = yield* BlobStore;
   const runner = yield* GitOpsRunner;
   const refs = yield* StoreRefsRepo;
@@ -673,11 +678,18 @@ const restoreCapture = Effect.fnUntraced(function* (
 export const WorktreeReadsCapturedLive: Layer.Layer<
   WorktreeReads,
   never,
-  CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | RawBlobCache | ProjectsRepo
+  | BlobStore
+  | GitOpsRunner
+  | StoreRefsRepo
+  | RawBlobCache
+  | CaptureChainsRepo
+  | CaptureRetentionRepo
+  | ProjectsRepo
 > = Layer.effect(
   WorktreeReads,
   Effect.gen(function* () {
-    const repo = yield* CaptureStoreRepo;
+    const captureChains = yield* CaptureChainsRepo;
+    const captureRetention = yield* CaptureRetentionRepo;
     const projects = yield* ProjectsRepo;
     // The project's store holds the default branch; a composition without one reads none.
     const store = yield* Effect.serviceOption(Store);
@@ -689,7 +701,8 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
     const BEYOND_GIT_CACHE = 256;
     const prepared = (projectId: ProjectId, worktreeId: WorktreeId, exactHead = false) =>
       ensureCaptureCache(projectId, worktreeId, undefined, exactHead).pipe(
-        Effect.provideService(CaptureStoreRepo, repo),
+        Effect.provideService(CaptureChainsRepo, captureChains),
+        Effect.provideService(CaptureRetentionRepo, captureRetention),
         Effect.provideService(BlobStore, blobs),
         Effect.provideService(GitOpsRunner, runner),
         Effect.provideService(StoreRefsRepo, refs),
@@ -717,7 +730,8 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
         );
         return { repository: ready.cache.path, tree: yield* parseImmutableTree(tree) };
       }).pipe(
-        Effect.provideService(CaptureStoreRepo, repo),
+        Effect.provideService(CaptureChainsRepo, captureChains),
+        Effect.provideService(CaptureRetentionRepo, captureRetention),
         Effect.provideService(BlobStore, blobs),
         Effect.provideService(GitOpsRunner, runner),
         Effect.provideService(StoreRefsRepo, refs),
@@ -828,7 +842,8 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
           const view = target.view ?? { kind: "current" };
           // Selected before any open, so a capture no longer retained is never served from the cache.
           const head = yield* rawCapture(worktreeId, view).pipe(
-            Effect.provideService(CaptureStoreRepo, repo),
+            Effect.provideService(CaptureChainsRepo, captureChains),
+            Effect.provideService(CaptureRetentionRepo, captureRetention),
             Effect.mapError(() => new RawReadError({ reason: "missing" })),
           );
           const file: RawBlobTarget = {
@@ -862,7 +877,7 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
         ),
       pathsBeyondGit: (_projectId, worktreeId) =>
         Effect.gen(function* () {
-          const head = (yield* repo.headOf(worktreeId))?.head ?? null;
+          const head = (yield* captureChains.headOf(worktreeId))?.head ?? null;
           if (head === null) return null;
           const known = beyondGit.get(head.id);
           if (known !== undefined) return { value: known, stamp: stampOf(head) };

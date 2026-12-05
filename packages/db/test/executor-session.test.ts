@@ -13,7 +13,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionExecutorsRepo } from "../src/repos/agent-sessions/session-executors.ts";
+import { SessionLaunchRecordsRepo } from "../src/repos/agent-sessions/session-launch-records.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -27,14 +30,19 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = SessionsRepoLive.pipe(
+const reposLayer = SessionReposLayer.pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, SessionsRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    SessionsRepo | SessionExecutorsRepo | SessionLaunchRecordsRepo | SqlClient.SqlClient
+  >,
+) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const PROJECT = ProjectId.make("p-web");
 const WORKTREE = WorktreeId.make("wt-1");
@@ -54,6 +62,8 @@ describe.skipIf(postgres.skip)("who created a workspace (0114), in Postgres", ()
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const sessions = yield* SessionsRepo;
+        const sessionExecutors = yield* SessionExecutorsRepo;
+        const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
         const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
         yield* Effect.forEach(ordered, ([, migration]) => migration, { discard: true });
         yield* sql`
@@ -83,8 +93,12 @@ describe.skipIf(postgres.skip)("who created a workspace (0114), in Postgres", ()
         yield* sessions.create({ ...base, id: HOLDER, ownerUserId: "alice" });
         yield* sessions.create({ ...base, id: JOINER, ownerUserId: "maria" });
         // The holder's launch made the executor; the joiner's row names it with no launch.
-        yield* sessions.recordAcceptedWorkspace(HOLDER, WORKSPACE, new Date(), "launch-1");
-        yield* sessions.setSealantIds(JOINER, SealantRunId.make("run-joined"), WORKSPACE);
+        yield* sessionExecutors.recordAcceptedWorkspace(HOLDER, WORKSPACE, new Date(), "launch-1");
+        yield* sessionLaunchRecords.setSealantIds(
+          JOINER,
+          SealantRunId.make("run-joined"),
+          WORKSPACE,
+        );
       }),
     );
   });
@@ -101,7 +115,7 @@ describe.skipIf(postgres.skip)("who created a workspace (0114), in Postgres", ()
   it("names the session whose own launch made the workspace, never one that joined it", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorsRepo;
         const creator = yield* sessions.executorSessionOf(WORKSPACE);
         const unknown = yield* sessions.executorSessionOf(SealantWorkspaceId.make("ws-unknown"));
         return { creator: creator?.id ?? null, owner: creator?.ownerUserId ?? null, unknown };
@@ -114,7 +128,7 @@ describe.skipIf(postgres.skip)("who created a workspace (0114), in Postgres", ()
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorsRepo;
         yield* sql`
           INSERT INTO organization_members (organization_id, user_id, role)
           VALUES ((SELECT id FROM organizations LIMIT 1), 'alice', 'member')

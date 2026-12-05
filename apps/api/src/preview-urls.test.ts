@@ -1,4 +1,4 @@
-import { PreviewsRepo } from "@mend/db";
+import { PreviewsRepo, PreviewTailnetPortsRepo } from "@mend/db";
 import { PreviewId, PreviewLabel, ProjectId, WorktreeId } from "@mend/domain";
 import type { PreviewView } from "@mend/domain/workbench";
 import { PreviewUrls } from "@mend/sessions";
@@ -43,10 +43,14 @@ const urlOf = (
         PreviewUrlsLive.pipe(
           Layer.provide(Layer.succeed(PreviewSetupConfig, { setup })),
           Layer.provide(
-            Layer.mock(PreviewsRepo, {
-              ensureForWorktree: () => Effect.succeed(views),
-              tailnetPorts: () => Effect.succeed(ports),
-            }),
+            Layer.mergeAll(
+              Layer.mock(PreviewsRepo, {
+                ensureForWorktree: () => Effect.succeed(views),
+              }),
+              Layer.mock(PreviewTailnetPortsRepo, {
+                tailnetPorts: () => Effect.succeed(ports),
+              }),
+            ),
           ),
         ),
       ),

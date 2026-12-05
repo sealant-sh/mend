@@ -1,4 +1,4 @@
-import { ServicesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
+import { ServicesRepo, SessionProcessesRepo, SessionListsRepo } from "@mend/db";
 import type { SessionId, SessionProcessId, WorktreeId } from "@mend/domain";
 import {
   LIVE_PROCESS_STATUSES,
@@ -44,13 +44,13 @@ export const WorktreeServiceRestartsNone: Layer.Layer<WorktreeServiceRestarts> =
 export const WorktreeServiceRestartsLive: Layer.Layer<
   WorktreeServiceRestarts,
   never,
-  ServiceActions | ConversationActions | SessionsRepo | ServicesRepo | SessionProcessesRepo
+  ServiceActions | ConversationActions | ServicesRepo | SessionListsRepo | SessionProcessesRepo
 > = Layer.effect(
   WorktreeServiceRestarts,
   Effect.gen(function* () {
     const serviceActions = yield* ServiceActions;
     const conversationActions = yield* ConversationActions;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const services = yield* ServicesRepo;
     const processes = yield* SessionProcessesRepo;
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  CaptureSummariesRepo,
   type BusSignal,
   ChangePassesRepo,
   EventBus,
@@ -8,6 +9,7 @@ import {
   ProjectsRepo,
   WorktreeChangesRepo,
   SessionProcessesRepo,
+  SessionListsRepo,
   SessionsRepo,
   SettingsRepo,
 } from "@mend/db";
@@ -232,6 +234,7 @@ const logged = <E>(effect: Effect.Effect<void, E>) =>
 
 export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const changes = yield* WorktreeChangesRepo;
@@ -240,10 +243,12 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     const settingsRepo = yield* SettingsRepo;
     const reads = yield* WorktreeReads;
     const capture = yield* CaptureRuntime;
+    const captureSummaries = yield* CaptureSummariesRepo;
+
     const jobs = yield* JobRunner;
 
     // Taken before the baseline: a session marked live above it was live while this worker ran.
-    const since = yield* sessions.liveMarkNow();
+    const since = yield* sessionLists.liveMarkNow();
     const seen = new Map<SessionId, SessionSeen>();
     // Passes a running job absorbed, per change: that job read an older diff, so each waits for it
     // to end. Held in memory: after a restart the diff is still unrecorded, so the next settle
@@ -253,7 +258,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
 
     const headOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (!capture.enabled) return null;
-      return (yield* capture.repo.headOf(worktreeId))?.head ?? null;
+      return (yield* capture.chains.headOf(worktreeId))?.head ?? null;
     });
 
     // Capture mode (ADR-0002 "Review"): a summary the executor posted for the chain head is
@@ -262,7 +267,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     const observeSummary = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       const head = yield* headOf(worktreeId);
       if (!capture.enabled || head === null) return;
-      const summary = yield* capture.repo.summaryOf(head.id);
+      const summary = yield* captureSummaries.summaryOf(head.id);
       if (summary === null || summary.state !== "claimed") return;
       yield* jobs.enqueue({
         name: "summary-observe",
@@ -482,7 +487,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     });
 
     // Baseline: whatever exists right now settled before we were listening.
-    const active = yield* sessions.listActive();
+    const active = yield* sessionLists.listActive();
     for (const session of active) {
       const settled = settledAfter(undefined, yield* readingNow(session));
       seen.set(session.id, { settled, liveMark: session.liveMark });
@@ -512,7 +517,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
      */
     const resync = Effect.gen(function* () {
       const sessionIds = new Set<SessionId>(seen.keys());
-      for (const session of yield* sessions.listActive()) sessionIds.add(session.id);
+      for (const session of yield* sessionLists.listActive()) sessionIds.add(session.id);
       for (const sessionId of sessionIds) {
         yield* logged(observeOrForget(sessionId).pipe(Effect.annotateLogs({ sessionId })));
       }
@@ -537,15 +542,17 @@ export const ReviewPrepLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | SessionsRepo
-  | SessionProcessesRepo
   | ChangePassesRepo
   | WorktreeChangesRepo
-  | ProjectsRepo
   | SettingsRepo
   | WorktreeReads
   | CaptureRuntime
   | JobRunner
+  | CaptureSummariesRepo
+  | SessionListsRepo
+  | SessionsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

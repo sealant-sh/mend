@@ -3,16 +3,16 @@ import {
   SessionsRepo,
   ServicesRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ServiceForwardsRepo,
   ServiceObservationsRepo,
   type HarnessLayoutsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
-  type AgentConversationRepo,
+  type ConversationTurnsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -44,6 +44,19 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -208,8 +221,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     ServiceRecordsShape,
     never,
     | PreviewUrls
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -219,6 +230,9 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ServiceLifecycles
     | WorkspaceFiles
     | SessionLiveness
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -226,6 +240,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const serviceObservations = yield* ServiceObservationsRepo;
@@ -378,7 +393,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       forwardId: ServiceForwardId | null,
       verdict: ReadyVerdict,
     ) {
-      if (verdict._tag === "Ready") yield* processes.markReached(attemptId);
+      if (verdict._tag === "Ready") yield* sessionProcessObservations.markReached(attemptId);
       if (forwardId !== null) yield* recordObservation(serviceId, forwardId, verdict);
     });
 
@@ -554,8 +569,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     ServiceRecords,
     never,
     | PreviewUrls
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -565,14 +578,14 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ServiceLifecycles
     | WorkspaceFiles
     | SessionLiveness
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecords,
     never,
     | SealantClient
-    | SessionsRepo
-    | SessionProcessesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -580,13 +593,10 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -594,13 +604,11 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
     | ServicesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -625,7 +633,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -636,6 +643,28 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ForwardAdapter
     | EventPublisher
     | ProtocolHost
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | ConversationTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

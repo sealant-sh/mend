@@ -9,8 +9,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { gitKeysGroup } from "@mend/api-contracts";
 import { Auth, createAuthHandler } from "@mend/auth";
 import {
-  AgentConversationRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ServiceForwardsRepo,
   ServicesRepo,
@@ -22,6 +21,15 @@ import {
   UserEvents,
   UserGitAccessRepo,
   UserGitAuthorRepo,
+  SessionLifecycleRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantClient } from "@mend/sealant";
@@ -124,7 +132,14 @@ const startServer = async () => {
     Layer.mock(UserEvents, { changed: () => Effect.void }),
     Layer.mock(UserGitAccessRepo, {}),
     Layer.mock(UserGitAuthorRepo, {}),
-    Layer.mock(AgentConversationRepo, {}),
+    Layer.mock(ConversationAdmissionsRepo, {}),
+    Layer.mock(ConversationDispatchRepo, {}),
+    Layer.mock(ConversationSteersRepo, {}),
+    Layer.mock(ConversationTurnsRepo, {}),
+    Layer.mock(ConversationItemsRepo, {}),
+    Layer.mock(ConversationRequestsRepo, {}),
+    Layer.mock(ConversationTerminalTurnsRepo, {}),
+    Layer.mock(ConversationProtocolStateRepo, {}),
     Layer.mock(SealantClient, {}),
     Layer.mock(ForwardAdapter, {}),
     Layer.mock(ServiceHost, {}),
@@ -138,6 +153,7 @@ const startServer = async () => {
       observeStream: () => (self) => self,
     }),
     Layer.mock(SessionsRepo, {}),
+    Layer.mock(SessionLifecycleRepo, {}),
     Layer.mock(SessionProcessesRepo, {}),
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
@@ -179,7 +195,11 @@ const startServer = async () => {
     Layer.provide(Layer.mock(UpgradeTicketsRepo, {})),
     Layer.provide(SessionSteeringLive),
     // One stand-in each, below steering: they serve it and the routes above it.
-    Layer.provide(Layer.mock(OrganizationsRepo, { activeMembership: () => Effect.succeed(null) })),
+    Layer.provide(
+      Layer.mock(OrganizationMembersRepo, {
+        activeMembership: () => Effect.succeed(null),
+      }),
+    ),
     Layer.provide(Layer.mock(ProjectsRepo, {})),
     Layer.provide(Layer.mock(ProjectAccess, {})),
   );

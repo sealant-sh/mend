@@ -1,5 +1,9 @@
 import { type Auth, type AuthSession } from "@mend/auth";
-import { makeUpgradeTicketsMemory, OrganizationsRepo, type UpgradeTicketsRepo } from "@mend/db";
+import {
+  makeUpgradeTicketsMemory,
+  OrganizationMembersRepo,
+  type UpgradeTicketsRepo,
+} from "@mend/db";
 import { Context, Effect, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -108,7 +112,7 @@ describe("query upgrade ticket precedence through the actual terminal route", ()
 interface CookieFixture {
   readonly tickets: UpgradeTicketsRepo["Service"];
   readonly auth: Auth["Service"];
-  readonly organizations: OrganizationsRepo["Service"];
+  readonly organizations: OrganizationMembersRepo["Service"];
   readonly reads: Array<string | null>;
   readonly advance: () => void;
 }
@@ -117,9 +121,9 @@ const withCookieFixture = async (work: (fixture: CookieFixture) => Promise<void>
   const world = await createTenancyWorld();
   try {
     const context = await Effect.runPromise(
-      Effect.context<OrganizationsRepo>().pipe(Effect.provide(world.accessLayers)),
+      Effect.context<OrganizationMembersRepo>().pipe(Effect.provide(world.accessLayers)),
     );
-    const organizations = Context.get(context, OrganizationsRepo);
+    const organizations = Context.get(context, OrganizationMembersRepo);
     let now = 1_000_000;
     const reads: Array<string | null> = [];
     const session: AuthSession = {

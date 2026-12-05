@@ -6,7 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -20,14 +22,15 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = SessionsRepoLive.pipe(
+const reposLayer = SessionReposLayer.pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, SessionsRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
+const run = <A, E>(
+  effect: Effect.Effect<A, E, SessionsRepo | SessionLifecycleRepo | SqlClient.SqlClient>,
+) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const PROJECT = ProjectId.make("p-web");
 const WORKTREE = WorktreeId.make("wt-1");
@@ -85,13 +88,14 @@ describe.skipIf(postgres.skip)("a session's first start, in Postgres", () => {
     const result = await run(
       Effect.gen(function* () {
         const sessions = yield* SessionsRepo;
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const provisioned = yield* sessions.byId(SESSION);
-        yield* sessions.reopen(SESSION, "idle");
+        yield* sessionLifecycle.reopen(SESSION, "idle");
         const idle = yield* sessions.byId(SESSION);
-        yield* sessions.reopen(SESSION, "running");
+        yield* sessionLifecycle.reopen(SESSION, "running");
         const running = yield* sessions.byId(SESSION);
-        yield* sessions.settle(SESSION, "stopped", null);
-        yield* sessions.reopen(SESSION, "running");
+        yield* sessionLifecycle.settle(SESSION, "stopped", null);
+        yield* sessionLifecycle.reopen(SESSION, "running");
         const resumed = yield* sessions.byId(SESSION);
         return { provisioned, idle, running, resumed };
       }),

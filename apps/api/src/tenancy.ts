@@ -259,7 +259,7 @@ export const tenancyRefusal = (
 export const TenancyConfigLive: Layer.Layer<
   TenancyConfig,
   TenancyRefused | Config.ConfigError,
-  InstanceRolesRepo | OrganizationsRepo | UsersRepo
+  InstanceRolesRepo | UsersRepo | OrganizationsRepo
 > = Layer.effect(
   TenancyConfig,
   Effect.gen(function* () {

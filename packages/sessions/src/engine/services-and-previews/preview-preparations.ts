@@ -5,8 +5,9 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ProjectServiceRecipesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   type HarnessLayoutsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -47,6 +48,28 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
@@ -206,11 +229,7 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -223,17 +242,23 @@ export class PreviewPreparations extends Context.Service<
     | ServiceStops
     | LaunchGating
     | WorkspaceWakes
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
     const { capture } = yield* SessionPrincipals;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
@@ -302,7 +327,7 @@ export class PreviewPreparations extends Context.Service<
       if (view?.binding._tag === "Bound") {
         return { _tag: "Running" } as const;
       }
-      const control = previewId === null ? null : yield* previews.controlOf(previewId);
+      const control = previewId === null ? null : yield* previewControls.controlOf(previewId);
       if (control?._tag === "Stopped") return { _tag: "Stopped" } as const;
       const snapshot =
         previewId === null ? null : yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
@@ -386,7 +411,7 @@ export class PreviewPreparations extends Context.Service<
         return yield* failure.value;
       }
       if (plan.stopped) return stopped;
-      if (previewId !== null && (yield* previews.controlOf(previewId))._tag === "Stopped") {
+      if (previewId !== null && (yield* previewControls.controlOf(previewId))._tag === "Stopped") {
         return stopped;
       }
       if (!(yield* workspaceLive(session))) return { _tag: "SessionEnded" } as const;
@@ -618,11 +643,7 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -635,19 +656,19 @@ export class PreviewPreparations extends Context.Service<
     | ServiceStops
     | LaunchGating
     | WorkspaceWakes
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewPreparations,
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -655,8 +676,6 @@ export class PreviewPreparations extends Context.Service<
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -668,12 +687,10 @@ export class PreviewPreparations extends Context.Service<
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -713,6 +730,38 @@ export class PreviewPreparations extends Context.Service<
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

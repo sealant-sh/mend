@@ -10,7 +10,14 @@ import {
   type SessionRunsRepo,
   type PreviewsRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type AgentMemoryRepo,
   type ServiceForwardsRepo,
@@ -49,6 +56,22 @@ import {
   type SessionsRepo,
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
@@ -200,13 +223,13 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     TerminalActionsShape,
     never,
     | SessionShells
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | LaunchRegistry
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { terminalClient } = yield* SessionShells;
     const processes = yield* SessionProcessesRepo;
@@ -256,33 +279,28 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     TerminalActions,
     never,
     | SessionShells
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | LaunchRegistry
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -290,12 +308,10 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -319,7 +335,6 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -343,6 +358,37 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

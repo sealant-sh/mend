@@ -2,7 +2,14 @@ import {
   SessionProcessesRepo,
   SessionsRepo,
   type SessionNotFoundError,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type SessionRunsRepo,
   type ServiceForwardsRepo,
   type OrganizationSettingsRepo,
@@ -44,6 +51,21 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
@@ -148,11 +170,11 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     never,
     | SessionStops
     | Scope.Scope
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { stopAfterStoppedLaunch } = yield* SessionStops;
     const scope = yield* Effect.scope;
@@ -265,19 +287,16 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     LaunchGating,
     never,
     | SessionStops
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchGating,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | ServiceForwardsRepo
@@ -294,21 +313,16 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | WorktreesRepo
     | UserGitAuthorRepo
     | McpServersRepo
@@ -316,7 +330,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -344,6 +357,37 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionSocketHost
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

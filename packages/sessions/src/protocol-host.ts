@@ -17,14 +17,21 @@ import {
   type AgentStartOptions,
 } from "@mend/agent-protocol";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationProtocolStateRepo,
+  ConversationAdmissionsRepo,
   AgentTurnNotFoundError,
   type AgentRequestAlreadyResolvedError,
   type AgentRequestNotFoundError,
   type DispatchClaim,
   type HarnessTurn,
+  SessionProcessObservationsRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionLaunchRecordsRepo,
   McpAppsRepo,
 } from "@mend/db";
 import {
@@ -783,9 +790,16 @@ const untilItLands = (
 
 /** What the host reads and writes through: the conversation, its processes and sessions, MCP apps. */
 type ProtocolHostRequirements =
-  | AgentConversationRepo
+  | ConversationTurnsRepo
+  | ConversationDispatchRepo
+  | ConversationSteersRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationProtocolStateRepo
+  | ConversationAdmissionsRepo
+  | SessionProcessObservationsRepo
   | SessionProcessesRepo
-  | SessionsRepo
+  | SessionLaunchRecordsRepo
   | McpAppsRepo;
 
 /** The host with its session scope registry left open: `ProtocolHost.layerNoDeps`. */
@@ -795,11 +809,18 @@ const layerNoDeps: Layer.Layer<
   ProtocolHostRequirements | SessionScopeRegistry
 > = Layer.effectContext(
   Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationSteers = yield* ConversationSteersRepo;
+    const conversationItems = yield* ConversationItemsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
+    const conversationProtocolState = yield* ConversationProtocolStateRepo;
+    const conversationAdmissions = yield* ConversationAdmissionsRepo;
     // Each turn's trace, continued from the context it was accepted in (turn-trace.ts).
-    const turnTraces = makeTurnTraces(conversations.traceOf);
+    const turnTraces = makeTurnTraces(conversationTurns.traceOf);
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionLaunchRecordsRepo;
     const apps = yield* McpAppsRepo;
     const sessionScopes = yield* SessionScopeRegistry;
     const capturing = new Set<AgentItemId>();
@@ -841,7 +862,7 @@ const layerNoDeps: Layer.Layer<
 
     const lookupTurn = Effect.fnUntraced(function* (sessionId: SessionId, providerTurnId: string) {
       for (let attempt = 0; attempt < 100; attempt += 1) {
-        const turn = yield* conversations.byProviderTurnId(sessionId, providerTurnId);
+        const turn = yield* conversationTurns.byProviderTurnId(sessionId, providerTurnId);
         if (turn !== null) return turn;
         yield* Effect.sleep("10 millis");
       }
@@ -850,7 +871,7 @@ const layerNoDeps: Layer.Layer<
 
     /** Fails a queued turn and says so; a turn that ended otherwise meanwhile (a Stop) is left alone. */
     const failTurnAndReport = (entry: HostedProcess, turnId: AgentTurnId, words: string) =>
-      conversations.failTurn(turnId, words).pipe(
+      conversationDispatch.failTurn(turnId, words).pipe(
         Effect.flatMap(entry.hooks.onTurnCompleted),
         Effect.catchTag("AgentTurnNotFoundError", () => Effect.void),
       );
@@ -872,7 +893,7 @@ const layerNoDeps: Layer.Layer<
       nativeHistory?: NativeHistoryObservation,
     ) =>
       Effect.gen(function* () {
-        yield* conversations.cancelOpenForTurn(turn.id);
+        yield* conversationDispatch.cancelOpenForTurn(turn.id);
         yield* entry.hooks.onRequestChanged(entry.process.sessionId);
         yield* entry.hooks.onTurnCompleted(turn, nativeHistory);
       });
@@ -885,12 +906,15 @@ const layerNoDeps: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const harness = waitingHarness(entry);
-        const turn = yield* conversations.putBackOwn(claimOf(entry, attempt), { bound, harness });
+        const turn = yield* conversationDispatch.putBackOwn(claimOf(entry, attempt), {
+          bound,
+          harness,
+        });
         released(entry, harness, turn);
         // A Stop found it claimed: back in the queue, it is cancelled as the Stop would have.
         if (turn !== null && entry.stopOnceBound === turn.id) {
           entry.stopOnceBound = null;
-          yield* conversations.cancelQueuedTurn(turn.id);
+          yield* conversationDispatch.cancelQueuedTurn(turn.id);
           yield* entry.hooks.onRequestChanged(turn.sessionId);
         }
         return turn;
@@ -908,7 +932,7 @@ const layerNoDeps: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const harness = waitingHarness(entry);
-        const turn = yield* conversations.failOwn(claimOf(entry, attempt), words, {
+        const turn = yield* conversationDispatch.failOwn(claimOf(entry, attempt), words, {
           bound,
           harness,
         });
@@ -923,7 +947,7 @@ const layerNoDeps: Layer.Layer<
     const applyCompletion = (entry: HostedProcess, ended: TurnCompleted) =>
       Effect.gen(function* () {
         entry.activeTurns.delete(ended.providerTurnId);
-        const turn = yield* conversations.completeTurn(
+        const turn = yield* conversationDispatch.completeTurn(
           ended.providerTurnId,
           entry.process.sessionId,
           ended.status,
@@ -954,7 +978,7 @@ const layerNoDeps: Layer.Layer<
         const parked = entry.parked;
         if (parked !== null && parked.providerTurnId === ended.providerTurnId) {
           entry.parked = null;
-          const opening = yield* conversations.openHarnessTurn(
+          const opening = yield* conversationTurns.openHarnessTurn(
             entry.process.sessionId,
             entry.process.id,
             parked.providerTurnId,
@@ -997,7 +1021,7 @@ const layerNoDeps: Layer.Layer<
           ).pipe(Effect.annotateLogs({ turnId: turn.id, started: replacing, providerTurnId }));
         const bound = yield* retried(
           Effect.suspend(() =>
-            conversations.bindOwnSend(
+            conversationDispatch.bindOwnSend(
               claimOf(entry, attempt),
               providerTurnId,
               send.payer,
@@ -1070,7 +1094,7 @@ const layerNoDeps: Layer.Layer<
       return Effect.gen(function* () {
         liveAttempts.add(attempt);
         entry.dispatch = { _tag: "Claiming", attempt };
-        const turn = yield* conversations.claimNextTurn(entry.process.id, attempt);
+        const turn = yield* conversationDispatch.claimNextTurn(entry.process.id, attempt);
         if (turn === null) return "done";
         entry.dispatch = { _tag: "Claimed", attempt, turn };
         return yield* turnTraces.dispatch(turn, dispatchClaimed(entry, attempt, turn));
@@ -1403,7 +1427,7 @@ const layerNoDeps: Layer.Layer<
         // Read until storage answers: a read lost to a storage blip used to end the hand-over's
         // fiber with `handingOverTo` still set, and the conversation's queue held for good.
         const waitingTurn = retried(
-          Effect.suspend(() => conversations.byTurnId(turn.id)),
+          Effect.suspend(() => conversationTurns.byTurnId(turn.id)),
           "protocol host: a hand-over's waiting turn was not read · retrying",
           { processId: entry.process.id, turnId: turn.id },
         );
@@ -1451,7 +1475,7 @@ const layerNoDeps: Layer.Layer<
                 entry,
                 (quiescence) =>
                   replacingSelection && quiescence.work.length > 0
-                    ? conversations
+                    ? conversationDispatch
                         .failTurn(
                           turn.id,
                           "Claude cannot restore the default reasoning effort while background work is running. Wait for it to finish or stop it before sending this turn.",
@@ -1582,7 +1606,7 @@ const layerNoDeps: Layer.Layer<
      */
     const openHarness = (entry: HostedProcess, harness: HarnessTurn): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const opening = yield* conversations.openHarnessTurn(
+        const opening = yield* conversationTurns.openHarnessTurn(
           entry.process.sessionId,
           entry.process.id,
           harness.providerTurnId,
@@ -1595,7 +1619,7 @@ const layerNoDeps: Layer.Layer<
           // Started after the process was told to stop (a goal, a queued prompt): it ends with
           // the process, under its person (decision 6, "The stop").
           if (entry.stopping && opening.turn.status === "running")
-            yield* conversations.completeTurn(
+            yield* conversationDispatch.completeTurn(
               harness.providerTurnId,
               entry.process.sessionId,
               "interrupted",
@@ -1604,7 +1628,7 @@ const layerNoDeps: Layer.Layer<
             );
           return;
         }
-        const claim = yield* conversations.unsentClaim(entry.process.id);
+        const claim = yield* conversationDispatch.unsentClaim(entry.process.id);
         if (
           claim !== null &&
           heldByNoDispatch(claim.attempt) &&
@@ -1613,7 +1637,7 @@ const layerNoDeps: Layer.Layer<
           released(
             entry,
             harness,
-            yield* conversations.putBackOwn(claimOf(entry, claim.attempt), { harness }),
+            yield* conversationDispatch.putBackOwn(claimOf(entry, claim.attempt), { harness }),
           );
           return;
         }
@@ -1635,7 +1659,10 @@ const layerNoDeps: Layer.Layer<
       switch (event._tag) {
         case "session.ready":
           if (event.providerSessionId !== null) {
-            yield* processes.setProviderSessionId(entry.process.id, event.providerSessionId);
+            yield* sessionProcessObservations.setProviderSessionId(
+              entry.process.id,
+              event.providerSessionId,
+            );
             entry.nativeIdentity = event.providerSessionId;
             if (!entry.candidate) {
               yield* sessions.setProviderSessionId(
@@ -1665,7 +1692,7 @@ const layerNoDeps: Layer.Layer<
           }
           send.started = event.providerTurnId;
           entry.activeTurns.add(event.providerTurnId);
-          yield* conversations.bindOwnSend(
+          yield* conversationDispatch.bindOwnSend(
             claimOf(entry, phase.attempt),
             event.providerTurnId,
             send.payer,
@@ -1723,14 +1750,14 @@ const layerNoDeps: Layer.Layer<
           // The id comes back from the harness: one that isn't a steer id is no steer of Mend's.
           const steerId = Schema.decodeUnknownOption(AgentTurnSteerId)(event.steerId);
           if (steerId._tag === "Some")
-            yield* conversations.markTurnSteerTaken(steerId.value, entry.process.id);
+            yield* conversationSteers.markTurnSteerTaken(steerId.value, entry.process.id);
           return;
         }
         case "item.updated": {
           const turn = yield* lookupTurn(entry.process.sessionId, event.item.providerTurnId);
           // A background task outlives the turn that started it and keeps reporting there.
           if (turn === null || (turn.status !== "running" && event.item.kind !== "task")) return;
-          const item = yield* conversations.upsertItem({
+          const item = yield* conversationItems.upsertItem({
             ...event.item,
             sessionId: entry.process.sessionId,
             processId: entry.process.id,
@@ -1766,7 +1793,7 @@ const layerNoDeps: Layer.Layer<
           // A request that races turn completion must not re-open after cancelOpenForTurn ran;
           // the adapter's own close/cancel path answers the held response.
           if (turn === null || turn.status !== "running") return;
-          const request = yield* conversations.openRequest({
+          const request = yield* conversationRequests.openRequest({
             ...event.request,
             sessionId: entry.process.sessionId,
             processId: entry.process.id,
@@ -1777,7 +1804,10 @@ const layerNoDeps: Layer.Layer<
           return;
         }
         case "request.resolved":
-          yield* conversations.resolveProviderRequest(entry.process.id, event.providerRequestId);
+          yield* conversationRequests.resolveProviderRequest(
+            entry.process.id,
+            event.providerRequestId,
+          );
           yield* entry.hooks.onRequestChanged(entry.process.sessionId);
           yield* entry.live({
             type: "approval.resolved",
@@ -1811,7 +1841,7 @@ const layerNoDeps: Layer.Layer<
           // finds storage away here too, so the sweep lands once it is back, never reads
           // "running" for good.
           yield* retried(
-            conversations.cancelOpenForProcess(entry.process.id),
+            conversationDispatch.cancelOpenForProcess(entry.process.id),
             "protocol host: an ended process's turns were not cancelled · retrying",
             { processId: entry.process.id },
           );
@@ -1825,11 +1855,11 @@ const layerNoDeps: Layer.Layer<
     const takeQueuedTurns = (sessionId: SessionId, to: SessionProcessId) =>
       Effect.gen(function* () {
         const queuedOn = new Set(
-          (yield* conversations.openTurns(sessionId))
+          (yield* conversationTurns.openTurns(sessionId))
             .filter((turn) => turn.status === "queued" && turn.processId !== to)
             .map((turn) => turn.processId),
         );
-        for (const from of queuedOn) yield* conversations.requeueQueuedTurns(from, to);
+        for (const from of queuedOn) yield* conversationDispatch.requeueQueuedTurns(from, to);
       });
 
     const attachInternal = Effect.fnUntraced(function* (
@@ -1838,7 +1868,7 @@ const layerNoDeps: Layer.Layer<
     ) {
       const abort = new AbortController();
       const activeTurns = new Set(
-        (yield* conversations.openTurns(input.process.sessionId))
+        (yield* conversationTurns.openTurns(input.process.sessionId))
           .filter((turn) => turn.processId === input.process.id && turn.status === "running")
           .flatMap((turn) => (turn.providerTurnId === null ? [] : [turn.providerTurnId])),
       );
@@ -2241,9 +2271,9 @@ const layerNoDeps: Layer.Layer<
       const controlJournal =
         input.process.harness === "claude"
           ? {
-              recorded: yield* conversations.protocolControls(input.process.id),
+              recorded: yield* conversationProtocolState.protocolControls(input.process.id),
               record: (control: AgentControlCheckpoint) =>
-                conversations.recordProtocolControl(input.process.id, control).pipe(
+                conversationProtocolState.recordProtocolControl(input.process.id, control).pipe(
                   Effect.mapError(
                     (cause) =>
                       new AgentProtocolError({
@@ -2348,7 +2378,7 @@ const layerNoDeps: Layer.Layer<
       // so a message admitted as waiting from here on finds this entry and is taken by its own
       // send (`sendTurnMessage`).
       if (rehydrateInput === null && !entry.candidate)
-        yield* conversations.takeWaitingTurns(input.process.sessionId, input.process.id);
+        yield* conversationAdmissions.takeWaitingTurns(input.process.sessionId, input.process.id);
       // The queue is the conversation's (decision 6): a person's process takes the turns queued
       // for the session on the process it replaces, or while none ran. Hosted first, so a turn
       // submitted from here on queues on it; one that read the old process just before queues
@@ -2442,7 +2472,7 @@ const layerNoDeps: Layer.Layer<
       // below does: a boot recovery that died on one left a live agent with nothing hosting it,
       // past the relaunch that only a typed failure reaches.
       const turns = yield* retried(
-        Effect.suspend(() => conversations.listTurns(input.process.sessionId)),
+        Effect.suspend(() => conversationTurns.listTurns(input.process.sessionId)),
         "protocol host: a rehydrate could not read the conversation · retrying",
         about,
       );
@@ -2453,7 +2483,7 @@ const layerNoDeps: Layer.Layer<
       for (const orphan of processTurns) {
         if (orphan.status !== "running" || orphan.providerTurnId !== null) continue;
         const failed = yield* retried(
-          Effect.suspend(() => conversations.failUnconfirmedTurn(orphan.id)),
+          Effect.suspend(() => conversationDispatch.failUnconfirmedTurn(orphan.id)),
           "protocol host: a rehydrate could not fail an unconfirmed turn · retrying",
           { ...about, turnId: orphan.id },
         );
@@ -2468,7 +2498,7 @@ const layerNoDeps: Layer.Layer<
         )
         .flatMap((turn) => (turn.providerTurnId === null ? [] : [turn.providerTurnId]));
       const requests = yield* retried(
-        Effect.suspend(() => conversations.listRequests(input.process.sessionId, false)),
+        Effect.suspend(() => conversationRequests.listRequests(input.process.sessionId, false)),
         "protocol host: a rehydrate could not read the requests · retrying",
         about,
       );
@@ -2481,12 +2511,12 @@ const layerNoDeps: Layer.Layer<
       );
       // A response caught mid-delivery reads `sending` forever; make it answerable again.
       yield* retried(
-        Effect.suspend(() => conversations.resetSendingResponses(input.process.id)),
+        Effect.suspend(() => conversationRequests.resetSendingResponses(input.process.id)),
         "protocol host: a rehydrate's responses caught mid-send were not reset · retrying",
         about,
       );
       yield* retried(
-        Effect.suspend(() => conversations.recoverSendingSteers(input.process.id)),
+        Effect.suspend(() => conversationSteers.recoverSendingSteers(input.process.id)),
         "protocol host: a rehydrate's steers caught mid-send were not recovered · retrying",
         about,
       );
@@ -2533,7 +2563,7 @@ const layerNoDeps: Layer.Layer<
       // A stop that began after the host was read above is not raced: the idle stop's claim and
       // this admission take the same lock, and a claimed session refuses the turn. The next
       // message resumes the session instead.
-      const turn = yield* conversations
+      const turn = yield* conversationAdmissions
         .submitTurn(sessionId, place.processId, input, author, launchCorrelationId, selection)
         .pipe(
           Effect.catchTag("SessionStoppingError", () =>
@@ -2547,7 +2577,7 @@ const layerNoDeps: Layer.Layer<
       // From here the answer is read until storage answers: a failure answered for a stored turn
       // tells its sender to send the words again.
       const withdraw = retried(
-        Effect.suspend(() => conversations.withdrawMessageTurn(turn.id, place.processId)),
+        Effect.suspend(() => conversationAdmissions.withdrawMessageTurn(turn.id, place.processId)),
         "protocol host: a turn was not withdrawn",
         { turnId: turn.id },
       );
@@ -2559,7 +2589,7 @@ const layerNoDeps: Layer.Layer<
         // failure the caller would send again.
         if (yield* withdraw) return yield* Effect.failCause(dispatched.cause);
         const now = yield* retried(
-          Effect.suspend(() => conversations.byTurnId(turn.id)),
+          Effect.suspend(() => conversationTurns.byTurnId(turn.id)),
           "protocol host: a turn's outcome was not read",
           { turnId: turn.id },
         );
@@ -2596,7 +2626,7 @@ const layerNoDeps: Layer.Layer<
       reason: TurnSteerQueueReason,
     ) {
       const place = yield* placeTurn(steer.sessionId);
-      const receipt = yield* conversations.queueTurnSteer(
+      const receipt = yield* conversationSteers.queueTurnSteer(
         steer.id,
         place?.processId ?? null,
         reason,
@@ -2605,11 +2635,15 @@ const layerNoDeps: Layer.Layer<
       const live = yield* dispatchAdmitted(steer.sessionId, place, (entry) =>
         forkSealantBackground(dispatchNext(entry), scope).pipe(Effect.asVoid),
       );
-      return live ? receipt : yield* conversations.withdrawTurnSteer(steer.id, place.processId);
+      return live
+        ? receipt
+        : yield* conversationSteers.withdrawTurnSteer(steer.id, place.processId);
     });
 
     const { steerTurn, steerMessage } = makeTurnSteering({
-      conversations,
+      admissions: conversationAdmissions,
+      steers: conversationSteers,
+      turns: conversationTurns,
       hosted: (processId) => hosted.get(processId),
       requireLive: (turn, needs) =>
         placeTurn(turn.sessionId).pipe(
@@ -2637,18 +2671,18 @@ const layerNoDeps: Layer.Layer<
       input: SendMessageInput,
       reason: MessageTurnReason,
     ) {
-      const admitted = yield* conversations.admitTurnMessage(input, null, reason);
+      const admitted = yield* conversationAdmissions.admitTurnMessage(input, null, reason);
       if (admitted._tag === "Replay") return admitted.result;
       const { messageId } = admitted.result;
       const entry = [...hosted.values()].findLast(
         (candidate) => candidate.process.sessionId === input.sessionId && !candidate.candidate,
       );
       if (entry !== undefined) {
-        yield* conversations.takeWaitingTurns(input.sessionId, entry.process.id);
+        yield* conversationAdmissions.takeWaitingTurns(input.sessionId, entry.process.id);
         yield* dispatchJoined(entry);
       }
       return yield* retried(
-        Effect.suspend(() => conversations.messageById(messageId)),
+        Effect.suspend(() => conversationAdmissions.messageById(messageId)),
         "protocol host: a message's receipt was not read",
         { turnId: admitted.result.turn.id },
       );
@@ -2663,7 +2697,11 @@ const layerNoDeps: Layer.Layer<
       if (place === null && starting) return yield* waitForStart(input, reason);
       if (place === null)
         return yield* new ProtocolHostNotLiveError({ processId: input.sessionId });
-      const admitted = yield* conversations.admitTurnMessage(input, place.processId, reason);
+      const admitted = yield* conversationAdmissions.admitTurnMessage(
+        input,
+        place.processId,
+        reason,
+      );
       if (admitted._tag === "Replay") return admitted.result;
       const { turn, messageId } = admitted.result;
       const dispatched = yield* dispatchAdmitted(input.sessionId, place, dispatchJoined).pipe(
@@ -2672,12 +2710,12 @@ const layerNoDeps: Layer.Layer<
       // From here the receipt is read until storage answers: a failure answered for a stored
       // message tells its sender to send the words again.
       const withdraw = retried(
-        Effect.suspend(() => conversations.withdrawMessageTurn(turn.id, place.processId)),
+        Effect.suspend(() => conversationAdmissions.withdrawMessageTurn(turn.id, place.processId)),
         "protocol host: a message's turn was not withdrawn",
         { turnId: turn.id },
       );
       const receipt = retried(
-        Effect.suspend(() => conversations.messageById(messageId)),
+        Effect.suspend(() => conversationAdmissions.messageById(messageId)),
         "protocol host: a message's receipt was not read",
         { turnId: turn.id },
       );
@@ -2726,13 +2764,13 @@ const layerNoDeps: Layer.Layer<
       // statement: a read first left dispatch a round trip to claim the turn and write it, after
       // a Stop that had found it queued (SLNT-1021).
       for (;;) {
-        const cancelled = yield* conversations.cancelQueuedTurn(turnId);
+        const cancelled = yield* conversationDispatch.cancelQueuedTurn(turnId);
         if (cancelled !== null) {
           const entry = hosted.get(cancelled.processId);
           if (entry !== undefined) yield* entry.hooks.onRequestChanged(cancelled.sessionId);
           return;
         }
-        const turn = yield* conversations.byTurnId(turnId);
+        const turn = yield* conversationTurns.byTurnId(turnId);
         if (turn === null) return yield* new ProtocolHostNotLiveError({ processId: turnId });
         // Put back since the cancel missed it: cancel it now.
         if (turn.status === "queued") continue;
@@ -2770,7 +2808,7 @@ const layerNoDeps: Layer.Layer<
       if (entry === undefined) {
         return yield* new ProtocolHostNotLiveError({ processId: request.processId });
       }
-      yield* conversations.prepareRequestResponse(request.id, response, decidedBy);
+      yield* conversationRequests.prepareRequestResponse(request.id, response, decidedBy);
       const sendResponse =
         "decision" in response
           ? entry.adapter.respond(request.providerRequestId, response.decision)
@@ -2780,19 +2818,19 @@ const layerNoDeps: Layer.Layer<
         // A send that died, or a caller gone mid-send, leaves the row `sending` just the same.
         onAnyFailure(() =>
           Effect.gen(function* () {
-            yield* conversations.failRequestResponse(request.id);
+            yield* conversationRequests.failRequestResponse(request.id);
             // The turn may have completed while the send was in flight; its cancel sweep
             // skipped this row (delivery read `sending`). Sweep again now that it reads
             // `failed`, or the pending row pins the session at `waiting` forever.
-            const turn = yield* conversations.byTurnId(request.turnId);
+            const turn = yield* conversationTurns.byTurnId(request.turnId);
             if (turn !== null && turn.status !== "running" && turn.status !== "queued") {
-              yield* conversations.cancelOpenForTurn(request.turnId);
+              yield* conversationDispatch.cancelOpenForTurn(request.turnId);
             }
             yield* entry.hooks.onRequestChanged(request.sessionId);
           }),
         ),
       );
-      const resolved = yield* conversations.completeRequestResponse(request.id);
+      const resolved = yield* conversationRequests.completeRequestResponse(request.id);
       yield* entry.hooks.onRequestChanged(request.sessionId);
       return resolved;
     });
@@ -2868,13 +2906,13 @@ const layerNoDeps: Layer.Layer<
       if (queueOnConversation) handingOver.set(entry.process.sessionId, processId);
       // A claim no dispatch of this host holds goes back to the queue; one a dispatch holds is
       // that dispatch's to settle, and it sees the stop.
-      const claim = yield* conversations.unsentClaim(processId);
+      const claim = yield* conversationDispatch.unsentClaim(processId);
       if (claim !== null && heldByNoDispatch(claim.attempt))
-        yield* conversations.putBackOwn(claimOf(entry, claim.attempt));
-      for (const turn of yield* conversations.openTurns(entry.process.sessionId)) {
+        yield* conversationDispatch.putBackOwn(claimOf(entry, claim.attempt));
+      for (const turn of yield* conversationTurns.openTurns(entry.process.sessionId)) {
         if (turn.processId !== processId || turn.status !== "running") continue;
         if (turn.providerTurnId === null) continue;
-        const ended = yield* conversations.completeTurn(
+        const ended = yield* conversationDispatch.completeTurn(
           turn.providerTurnId,
           turn.sessionId,
           "interrupted",
@@ -2996,7 +3034,7 @@ const layerNoDeps: Layer.Layer<
 
 /**
  * Process-local ownership of live protocol adapters. Durable turns, items, requests, and replay
- * identities stay in AgentConversationRepo; this service owns only byte streams and pending calls.
+ * identities stay in the conversation repos; this service owns only byte streams and pending calls.
  */
 export class ProtocolHost extends Context.Service<ProtocolHost, ProtocolHostShape>()(
   "@mend/sessions/ProtocolHost",

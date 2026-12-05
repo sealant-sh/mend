@@ -4,11 +4,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  type CaptureStoreRepo,
+  type CaptureChainsRepo,
+  type CaptureSealsRepo,
+  type CaptureSummariesRepo,
+  type CaptureUploadAuthorityRepo,
+  type CaptureRetentionRepo,
   type SessionHistoryRepo,
   FoldersRepo,
   ProjectNotFoundError,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ReferencesRepo,
   StoreRefConflictError,
   StoreRefsRepo,
@@ -203,35 +208,39 @@ export const projectFor = (storePath: string, baseSha: string) =>
   });
 
 export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
-  Layer.succeed(ProjectsRepo, {
-    removedById: () => Effect.succeed(null),
-    removedForOrganization: () => Effect.succeed([]),
-    storeClaimed: () => Effect.succeed(true),
-    byScratchOwner: () => Effect.succeed(null),
-    publishInitialized: () => Effect.die("not in test"),
-    create: () => Effect.die("not in test"),
-    setGitAuthMode: () => Effect.die("not in test"),
-    listForOrganization: () => Effect.die("not in test"),
-    setName: () => Effect.die("not in test"),
-    setVisibility: () => Effect.die("not in test"),
-    setCreatedBy: () => Effect.die("not in test"),
-    setWorkspaceImage: () => Effect.die("not in test"),
-    setApplyDotfiles: () => Effect.die("not in test"),
-    setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
-    setDefaultShellProfile: () => Effect.die("not in test"),
-    setInheritUserSkills: () => Effect.die("not in test"),
-    setHotSessions: () => Effect.die("not in test"),
-    setInstallCommand: () => Effect.die("not in test"),
-    setInstallEnabled: () => Effect.die("not in test"),
-    byId: (id) =>
-      id === project.id
-        ? Effect.succeed(project)
-        : Effect.fail(new ProjectNotFoundError({ projectId: id })),
-    byName: () => Effect.succeed(null),
-    listAll: () => Effect.succeed([project]),
-    setAutomation: () => Effect.die("not in test"),
-    setAutoLand: () => Effect.die("not in test"),
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProjectsRepo, {
+      removedById: () => Effect.succeed(null),
+      removedForOrganization: () => Effect.succeed([]),
+      storeClaimed: () => Effect.succeed(true),
+      byScratchOwner: () => Effect.succeed(null),
+      publishInitialized: () => Effect.die("not in test"),
+      create: () => Effect.die("not in test"),
+      listForOrganization: () => Effect.die("not in test"),
+      setName: () => Effect.die("not in test"),
+      setVisibility: () => Effect.die("not in test"),
+      setCreatedBy: () => Effect.die("not in test"),
+      byId: (id) =>
+        id === project.id
+          ? Effect.succeed(project)
+          : Effect.fail(new ProjectNotFoundError({ projectId: id })),
+      byName: () => Effect.succeed(null),
+      listAll: () => Effect.succeed([project]),
+    }),
+    Layer.succeed(ProjectSettingsRepo, {
+      setGitAuthMode: () => Effect.die("not in test"),
+      setWorkspaceImage: () => Effect.die("not in test"),
+      setApplyDotfiles: () => Effect.die("not in test"),
+      setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
+      setDefaultShellProfile: () => Effect.die("not in test"),
+      setInheritUserSkills: () => Effect.die("not in test"),
+      setHotSessions: () => Effect.die("not in test"),
+      setInstallCommand: () => Effect.die("not in test"),
+      setInstallEnabled: () => Effect.die("not in test"),
+      setAutomation: () => Effect.die("not in test"),
+      setAutoLand: () => Effect.die("not in test"),
+    }),
+  );
 
 export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<WorktreesRepo> =>
   Layer.succeed(WorktreesRepo, {
@@ -305,7 +314,7 @@ export interface CaptureWorld {
   readonly blobRoot: string;
   /** The capture channel alone, over the world's store and bucket: build it fresh for a restart. */
   readonly channel: Layer.Layer<CaptureChannel>;
-  /** Store, StoreConfig, BlobStore, CaptureStoreRepo, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
+  /** Store, StoreConfig, BlobStore, the capture store repos, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
   readonly layer: Layer.Layer<
     | SessionHistoryRepo
     | Store
@@ -313,7 +322,11 @@ export interface CaptureWorld {
     | BlobStore
     | ProjectsRepo
     | WorktreesRepo
-    | CaptureStoreRepo
+    | CaptureChainsRepo
+    | CaptureSealsRepo
+    | CaptureSummariesRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureRetentionRepo
     | StoreRefsRepo
     | GitOpsRunner
     | CaptureChannel

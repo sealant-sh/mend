@@ -1,5 +1,10 @@
 import type { AgentSession } from "@mend/agent-protocol";
-import { type AgentConversationRepo, AgentTurnNotFoundError } from "@mend/db";
+import {
+  AgentTurnNotFoundError,
+  type ConversationAdmissionsRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+} from "@mend/db";
 import type { AgentTurnId, SessionProcessId } from "@mend/domain";
 import { selectionMatches, type TurnSelection } from "@mend/domain/workbench";
 import {
@@ -49,7 +54,9 @@ export interface SteerableProcess {
 }
 
 export interface TurnSteeringHost<P extends SteerableProcess, E> {
-  readonly conversations: AgentConversationRepo["Service"];
+  readonly admissions: ConversationAdmissionsRepo["Service"];
+  readonly steers: ConversationSteersRepo["Service"];
+  readonly turns: ConversationTurnsRepo["Service"];
   readonly hosted: (processId: SessionProcessId) => P | undefined;
   /** `placed` also accepts a conversation between processes, which queues the words. */
   readonly requireLive: (turn: AgentTurn, needs: "hosted" | "placed") => Effect.Effect<void, E>;
@@ -75,13 +82,13 @@ export const failureName = (cause: Cause.Cause<unknown>): string => {
 };
 
 export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeringHost<P, E>) => {
-  const { conversations } = host;
+  const { admissions, steers, turns } = host;
 
   const steerTarget = (
     steer: AgentTurnSteer,
     entry: P | undefined,
   ): Effect.Effect<SteerTarget<P>> =>
-    conversations.byTurnId(steer.turnId).pipe(
+    turns.byTurnId(steer.turnId).pipe(
       Effect.map((turn): SteerTarget<P> => {
         if (turn === null || turn.status !== "running") {
           return {
@@ -106,7 +113,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     steer: AgentTurnSteer,
     entry: P,
   ) {
-    let turn = yield* conversations.byTurnId(steer.turnId);
+    let turn = yield* turns.byTurnId(steer.turnId);
     for (
       let attempt = 0;
       turn?.status === "running" && turn.providerTurnId === null && attempt < 60;
@@ -114,7 +121,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     ) {
       if (entry.stopping || host.hosted(entry.process.id) !== entry) break;
       yield* Effect.sleep("50 millis");
-      turn = yield* conversations.byTurnId(steer.turnId);
+      turn = yield* turns.byTurnId(steer.turnId);
     }
     const target = yield* steerTarget(steer, entry);
     if (target._tag === "Carry") return yield* host.carryToNextTurn(steer, target.reason);
@@ -126,7 +133,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
       .steer({ id: steer.id, expectedTurnId: providerTurnId, input: steer.input })
       .pipe(Effect.result);
     if (result._tag === "Success") {
-      return yield* conversations.settleTurnSteer(steer.id, {
+      return yield* steers.settleTurnSteer(steer.id, {
         _tag: "Accepted",
         evidence:
           result.success._tag === "ProviderAcknowledged"
@@ -138,7 +145,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     if (error._tag === "AgentSteerRefusedError")
       return yield* host.carryToNextTurn(steer, error.reason);
     if (error.certainty === "not-written") return yield* host.carryToNextTurn(steer, "not-written");
-    return yield* conversations.settleTurnSteer(steer.id, {
+    return yield* steers.settleTurnSteer(steer.id, {
       _tag: "Unknown",
       reason: "uncertain",
     });
@@ -175,7 +182,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     deliverSteer(steer, entry).pipe(
       Effect.onExit((exit) =>
         Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
-          ? conversations
+          ? steers
               .settleTurnSteer(steer.id, { _tag: "Unknown", reason: "failed" })
               .pipe(Effect.exit, Effect.asVoid)
           : Effect.void,
@@ -183,12 +190,12 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     );
 
   const steerMessage = Effect.fnUntraced(function* (input: SendMessageInput, turnId: AgentTurnId) {
-    const turn = yield* conversations.byTurnId(turnId);
+    const turn = yield* turns.byTurnId(turnId);
     if (turn === null) return yield* new AgentTurnNotFoundError({ turnId });
     const entry = host.hosted(turn.processId);
     const attempt = Effect.gen(function* () {
       yield* host.requireLive(turn, "placed");
-      const admitted = yield* conversations.admitSteerMessage(input, turnId);
+      const admitted = yield* admissions.admitSteerMessage(input, turnId);
       if (admitted._tag === "Replay") return admitted.result;
       const { steer, messageId } = admitted.result;
       yield* deliverNewSteer(steer, entry).pipe(
@@ -200,7 +207,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
               ),
         ),
       );
-      return yield* conversations.messageById(messageId);
+      return yield* admissions.messageById(messageId);
     });
     const fiber = yield* Effect.forkIn(
       entry === undefined ? attempt : entry.steerPermit.withPermit(attempt),
@@ -212,7 +219,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
   const steerTurn = Effect.fn("ProtocolHost.steerTurn")(function* (input: SteerTurnInput) {
     if (input.input.trim().length === 0)
       return yield* new InvalidTurnSteerError({ message: "A steer must contain words." });
-    const turn = yield* conversations.byTurnId(input.turnId);
+    const turn = yield* turns.byTurnId(input.turnId);
     if (turn === null) return yield* new AgentTurnNotFoundError({ turnId: input.turnId });
     const sender = turnSteerSender(turn);
     if (sender !== input.sender)
@@ -237,13 +244,13 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
             }),
           );
     if (clientSteerId !== null) {
-      const existing = yield* conversations.steerByClientId(input.sender, clientSteerId);
+      const existing = yield* steers.steerByClientId(input.sender, clientSteerId);
       if (existing !== null) return yield* firstReceiptOrConflict(existing);
     }
     yield* host.requireLive(turn, "hosted");
     const entry = host.hosted(turn.processId);
     const attempt = Effect.gen(function* () {
-      const admitted = yield* conversations.admitTurnSteer({
+      const admitted = yield* steers.admitTurnSteer({
         turnId: turn.id,
         author: input.sender,
         input: input.input,

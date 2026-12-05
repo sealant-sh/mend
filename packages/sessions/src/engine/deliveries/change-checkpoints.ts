@@ -6,7 +6,14 @@ import {
   SessionRunsRepo,
   type OrganizationSettingsRepo,
   type EventPublisher,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type UserDotfilesRepo,
   type SecretFilesRepo,
@@ -46,6 +53,21 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
@@ -131,13 +153,13 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     ChangeCheckpointsShape,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
     | SessionStops
+    | SessionsRepo
   > = Effect.gen(function* () {
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
@@ -270,19 +292,18 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     ChangeCheckpoints,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
     | SessionStops
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ChangeCheckpoints,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionScopeRegistry
@@ -294,33 +315,26 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | HotWorkspacesRepo
     | UserDotfilesRepo
     | WorkspaceGitHooks
     | SecretFilesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | AccessPolicies
     | SecretCipher
     | SessionGitOpsRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | SessionRepository
     | UserGitAuthorRepo
@@ -328,7 +342,6 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | DopplerRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -354,6 +367,37 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

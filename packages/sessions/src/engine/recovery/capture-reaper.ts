@@ -33,14 +33,37 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
   SessionsRepo,
-  SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  SessionListsRepo,
+  type SessionProcessesRepo,
+  type ProjectsRepo,
+  type OrganizationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -117,7 +140,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
   static readonly make: Effect.Effect<
     CaptureReaperShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
@@ -139,6 +161,10 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionProvisioning
     | PlannedRelaunches
     | CaptureStatusReads
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -148,7 +174,10 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const { capture } = yield* SessionPrincipals;
     const { ACTIVE_STATUSES } = yield* SessionWords;
@@ -227,7 +256,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     /** Every create whose answer is not on its row and that no launch here is asking. */
     const resolveExecutorCreates = Effect.fnUntraced(function* () {
       if (capture === null) return;
-      for (const pending of yield* sessions.listExecutorCreates()) {
+      for (const pending of yield* sessionExecutors.listExecutorCreates()) {
         if (creatingExecutors.has(pending.sessionId)) continue;
         yield* resolveExecutorCreate(pending.sessionId, pending.key);
       }
@@ -252,9 +281,9 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
       yield* reconcileStaleRuns();
       yield* resolveExecutorCreates();
       const unanswered = new Set(
-        (yield* sessions.listExecutorCreates()).map((pending) => pending.sessionId),
+        (yield* sessionExecutors.listExecutorCreates()).map((pending) => pending.sessionId),
       );
-      for (const session of yield* sessions.listCaptureDrains()) {
+      for (const session of yield* sessionCaptureDrains.listCaptureDrains()) {
         const workspaceId = session.sealantWorkspaceId;
         // A Stop owns its drain from the moment it takes the intent, while it still closes the
         // agent. Taken up here then, the agent's row ends without the fold and the session
@@ -278,7 +307,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
           scope,
         );
       }
-      const unsettled = yield* sessions.listUnsettled();
+      const unsettled = yield* sessionLists.listUnsettled();
       // Saved and asked to stop, its termination not observed then: `stopping` until the
       // platform reports the workspace gone, and settled then.
       for (const session of unsettled) {
@@ -304,7 +333,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
         // Its row names a previous executor while a create's answer is not on it: the lease is
         // the unseen one's (`resolveExecutorCreate`).
         if (unanswered.has(session.id)) continue;
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (lease === null || lease.executorId !== session.id) continue;
         if (lease.live) {
           if (drains.has(session.sealantWorkspaceId) || session.captureDrain !== null) continue;
@@ -400,7 +429,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
           if (judged.state === "dead") {
             // Work put off for that executor runs first, as at every other release.
             if (judged.workspaceId !== null) yield* owedBeforeRelease(judged.workspaceId);
-            yield* capture.repo.release(session.worktreeId, lease.epoch);
+            yield* capture.chains.release(session.worktreeId, lease.epoch);
             yield* Effect.logInfo(
               "session engine: capture mode · a lapsed lease of an earlier launch · its executor ended · released",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, epoch: lease.epoch }));
@@ -457,7 +486,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
   static readonly layerNoDeps: Layer.Layer<
     CaptureReaper,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
@@ -478,11 +506,14 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionProvisioning
     | PlannedRelaunches
     | CaptureStatusReads
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureReaper,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -492,13 +523,10 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionChannelTokensRepo
     | McpServersRepo
     | DopplerRepo
@@ -507,15 +535,11 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | PreviewUrls
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -523,7 +547,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -556,6 +579,38 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

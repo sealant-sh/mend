@@ -73,6 +73,8 @@ const withWorld = async (
                 .filter((project) => project.organizationId === organizationId)
                 .map(withImage),
             ),
+        },
+        projectSettings: {
           setWorkspaceImage: (id, image) =>
             Effect.suspend(() => {
               const found = harnessProjects().find((project) => project.id === id);

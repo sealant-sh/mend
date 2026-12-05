@@ -6,7 +6,7 @@ import {
   ProjectsRepo,
   ProjectSecretsRepo,
   type SealedProjectSecret,
-  SessionsRepo,
+  SessionListsRepo,
   WorktreesRepo,
   type WorktreeNotFoundError,
 } from "@mend/db";
@@ -148,20 +148,20 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
   AccessPolicyEnforcement,
   never,
   | SealantClient
-  | SessionsRepo
   | WorktreesRepo
   | AccessPoliciesRepo
   | ProjectSecretsRepo
   | SecretCipher
   | McpServersRepo
   | DopplerRepo
-  | ProjectsRepo
   | AccessPolicyStore
+  | SessionListsRepo
+  | ProjectsRepo
 > = Layer.effect(
   AccessPolicyEnforcement,
   Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const worktrees = yield* WorktreesRepo;
     const repo = yield* AccessPoliciesRepo;
     const secrets = yield* ProjectSecretsRepo;

@@ -3,7 +3,8 @@ import { Session } from "@mend/domain/workbench";
 import { Effect, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { SessionsRepo } from "../src/repos/agent-sessions.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { createLivePeopleFixture } from "./session-live-people-fixture.ts";
 
 const { postgres, run, setup, teardown } = createLivePeopleFixture();
@@ -16,6 +17,7 @@ describe.skipIf(postgres.skip)("session purpose persistence and views", () => {
     await run(
       Effect.gen(function* () {
         const sessions = yield* SessionsRepo;
+        const sessionLists = yield* SessionListsRepo;
         const source = yield* sessions.byId(SessionId.make("s-alice"));
         const created = yield* sessions.create({
           ...source,
@@ -25,8 +27,8 @@ describe.skipIf(postgres.skip)("session purpose persistence and views", () => {
         });
         const plain = yield* sessions.byId(created.id);
         const view = yield* sessions.viewById(created.id);
-        const project = yield* sessions.listForProject(created.projectId);
-        const active = yield* sessions.listActiveView();
+        const project = yield* sessionLists.listForProject(created.projectId);
+        const active = yield* sessionLists.listActiveView();
         for (const session of [
           created,
           plain,
@@ -47,6 +49,7 @@ describe.skipIf(postgres.skip)("session purpose persistence and views", () => {
     await run(
       Effect.gen(function* () {
         const sessions = yield* SessionsRepo;
+        const sessionLists = yield* SessionListsRepo;
         const source = yield* sessions.byId(SessionId.make("s-alice"));
         const input = {
           ...source,
@@ -56,7 +59,7 @@ describe.skipIf(postgres.skip)("session purpose persistence and views", () => {
         };
         yield* sessions.create({ ...input, id: SessionId.make("s-setup-only"), purpose: "setup" });
         const owners = () =>
-          sessions.recentOwnersForProject(source.projectId, new Date(0), "install · mend");
+          sessionLists.recentOwnersForProject(source.projectId, new Date(0), "install · mend");
         expect(yield* owners()).not.toContain("setup-only");
         yield* sessions.create({ ...input, id: SessionId.make("s-ordinary"), purpose: null });
         expect(yield* owners()).toContain("setup-only");

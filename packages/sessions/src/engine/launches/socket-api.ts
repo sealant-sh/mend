@@ -1,7 +1,7 @@
 import {
   SessionsRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
@@ -13,7 +13,14 @@ import {
   type SessionGitOpsRepo,
   type DopplerRepo,
   type HotWorkspacesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -44,6 +51,22 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -102,18 +125,18 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly make: Effect.Effect<
     SocketApisShape,
     never,
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | LaunchHooksLink
     | SocketClosures
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { capture, ownedSocketApi } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -197,7 +220,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
       // worktree: only their own deliveries are answered, which arrive before that process
       // starts (docs/adr/0016, Delivery 15). A session anywhere else reaches nothing.
       if (!live) {
-        const lease = capture === null ? null : yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = capture === null ? null : yield* capture.chains.leaseOf(session.worktreeId);
         return pickup === undefined || lease?.launchId !== grant.launchId
           ? { ok: false as const, status: 409, message: CHANNEL_NOT_LIVE_HERE }
           : { ok: true as const, api: pickupOnly(pickup) };
@@ -245,30 +268,25 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly layerNoDeps: Layer.Layer<
     SocketApis,
     never,
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | LaunchHooksLink
     | SocketClosures
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketApis,
     never,
-    | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
     | RemovalFencesRepo
     | AccessPolicies
@@ -282,14 +300,12 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | HotWorkspacesRepo
     | SessionRepository
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | ScreensRepo
@@ -312,7 +328,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -332,6 +347,37 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

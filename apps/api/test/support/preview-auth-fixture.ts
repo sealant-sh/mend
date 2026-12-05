@@ -11,19 +11,21 @@ import {
   MemberRevocationsRepoLive,
   MendDBLive,
   migrations,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   PreviewGrantsRepoLive,
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
-  PreviewsRepo,
-  PreviewsRepoLive,
+  type PreviewsRepo,
+  type PreviewControlsRepo,
+  type PreviewTailnetPortsRepo,
+  PreviewReposLayer,
   previewTicketScope,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   PushDevicesRepoLive,
   ServicesRepo,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
   SlackLinksRepoLive,
   type TicketCredential,
   UpgradeTicketsRepo,
@@ -129,9 +131,9 @@ export const databaseLayer = MendDBLive.pipe(Layer.provideMerge(pg));
 export const repos = Layer.mergeAll(
   UpgradeTicketsRepoLive,
   PreviewGrantsRepoLive,
-  PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
+  PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
   DevicesRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ServicesRepoLive,
   PreviewPreparationsRepoLive,
   UserEventsLive,
@@ -144,11 +146,11 @@ export const repos = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         InstanceRolesRepoLive,
-        OrganizationsRepoLive,
-        ProjectsRepoLive,
+        OrganizationReposLayer,
+        ProjectReposLayer,
         ServicesRepoLive,
-        SessionProcessesRepoLive,
-        SessionsRepoLive,
+        SessionProcessReposLayer,
+        SessionReposLayer,
         WorktreeChangesRepoLive,
         WorktreesRepoLive,
       ),
@@ -501,6 +503,8 @@ export const setUpPreviewAuth = async (): Promise<People> => {
       | PreviewSetupConfig
       | ProjectPreviews
       | PreviewsRepo
+      | PreviewControlsRepo
+      | PreviewTailnetPortsRepo
       | ProjectAccess
       | ServicesRepo
       | PreviewPreparationsRepo

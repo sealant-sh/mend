@@ -109,7 +109,8 @@ const bulkPackKeys = (section: BulkSectionReady) =>
 export const makeRegister = (session: SessionContext) => {
   const {
     channel: {
-      repo,
+      chains,
+      retention,
       blobs,
       verifier,
       clock,
@@ -144,7 +145,7 @@ export const makeRegister = (session: SessionContext) => {
   const conflictToRoute = (error: CaptureConflictError) =>
     Effect.gen(function* () {
       if (error.reason === "stale_epoch") {
-        const lease = yield* repo.leaseOf(worktreeId);
+        const lease = yield* chains.leaseOf(worktreeId);
         return new CaptureRouteError({
           status: 409,
           reason: "stale-epoch",
@@ -152,7 +153,7 @@ export const makeRegister = (session: SessionContext) => {
           ...(lease === null || lease.epoch === error.n ? {} : { live_epoch: lease.epoch }),
         });
       }
-      const chain = yield* repo.headOf(worktreeId);
+      const chain = yield* chains.headOf(worktreeId);
       return new CaptureRouteError({
         status: 409,
         reason: "wrong-parent",
@@ -170,7 +171,7 @@ export const makeRegister = (session: SessionContext) => {
   const parentBulkSections = (parent: string | null) =>
     Effect.gen(function* () {
       if (parent === null) return [];
-      const row = yield* repo.captureById(parent);
+      const row = yield* chains.captureById(parent);
       if (row === null || row.worktreeId !== worktreeId) return [];
       const decoded = Schema.decodeUnknownOption(CaptureSections)(row.sections);
       if (Option.isNone(decoded)) return [];
@@ -185,7 +186,7 @@ export const makeRegister = (session: SessionContext) => {
   const parentChunkedSections = (parent: string | null) =>
     Effect.gen(function* () {
       if (parent === null) return [];
-      const row = yield* repo.captureById(parent);
+      const row = yield* chains.captureById(parent);
       if (row === null || row.worktreeId !== worktreeId) return [];
       const decoded = Schema.decodeUnknownOption(CaptureSections)(row.sections);
       if (Option.isNone(decoded)) return [];
@@ -346,7 +347,7 @@ export const makeRegister = (session: SessionContext) => {
     // the CAS under those guards. A retention pass that condemned anything named here after
     // the read makes the CAS miss (`guard_moved`), and the next attempt sees its tombstones.
     const attempt = Effect.gen(function* () {
-      const state = yield* repo.referenceState(owners, referenced);
+      const state = yield* retention.referenceState(owners, referenced);
       const ownerless = referenced.filter((key) => {
         const owner = captureKeyOwner(key);
         return owner !== null && !state.guards.has(WorktreeIdOf(owner));
@@ -417,7 +418,7 @@ export const makeRegister = (session: SessionContext) => {
           missing,
         });
       }
-      const already = yield* repo.captureById(input.capture_id);
+      const already = yield* chains.captureById(input.capture_id);
       let metaDocument: WorktreeMetaDocument | null = null;
       // Restorability before acknowledgement: every chunked section this capture brings —
       // one the parent did not hold — must restore from what it names: its root and every
@@ -638,7 +639,7 @@ export const makeRegister = (session: SessionContext) => {
             }
             yield* restore(checkRegisterQuota(currentPriced, additional));
             const accepted = yield* restore(
-              repo
+              chains
                 .register({
                   ...(sealed ? { seal: sealFields } : {}),
                   holder,
@@ -703,8 +704,8 @@ export const makeRegister = (session: SessionContext) => {
         Effect.provideService(BlobStore, blobs),
       );
     if (!outcome.lostAck) {
-      yield* repo.recordPacks(records);
-      const row = yield* repo.captureById(input.capture_id);
+      yield* retention.recordPacks(records);
+      const row = yield* chains.captureById(input.capture_id);
       if (row !== null) publish(row);
     }
     // A verdict that concluded nothing is not kept: the next ask checks again.

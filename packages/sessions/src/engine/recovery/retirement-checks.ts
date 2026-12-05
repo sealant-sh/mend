@@ -3,14 +3,12 @@ import type {
   SessionChannelTokensRepo,
   HotWorkspacesRepo,
   UserAgentLoginsRepo,
-  AgentMemoryRepo,
   SetupRunsRepo,
   UserGitAuthorRepo,
   McpServersRepo,
   DopplerRepo,
   SessionPagesRepo,
   ServiceObservationsRepo,
-  PreviewsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
   CheckpointsRepo,
@@ -31,15 +29,23 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  OrganizationMembersRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   SessionsRepo,
+  SessionListsRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   HarnessLayoutsRepo,
+  ExecutorRetirementsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -127,29 +133,32 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
   static readonly make: Effect.Effect<
     RetirementChecksShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
-    | SessionProcessesRepo
     | LaunchRegistry
     | WorktreesRepo
     | SessionGates
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | DotfilesBootstraps
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ExecutorLayouts
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const worktreesRepo = yield* WorktreesRepo;
@@ -157,6 +166,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
+    const executorRetirements = yield* ExecutorRetirementsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
     const { personBootstraps } = yield* DotfilesBootstraps;
@@ -247,7 +257,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
       // process or a turn the agent reports: a launch under way for any session of the worktree,
       // a turn being queued, a queued turn not yet sent, an `install.sh` still running.
       const inFlight: Array<RetirementStopRecord> = [];
-      for (const member of yield* sessions.listForWorktree(holder.worktreeId)) {
+      for (const member of yield* sessionLists.listForWorktree(holder.worktreeId)) {
         const label = member.label ?? member.worktree;
         if (launchGate.underWay(member.id) || creatingExecutors.has(member.id)) {
           inFlight.push({ kind: "turn", label: `${label} · a start under way` });
@@ -319,7 +329,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     const steersPerPerson = Effect.fnUntraced(function* (session: Session) {
       if (capture === null || !layoutSteps.personPossible()) return false;
       // The worktree's live executor is the lease holder's, whatever this session's row names.
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease !== null && lease.live && lease.executorId !== null) {
         const holder =
           lease.executorId === session.id
@@ -356,7 +366,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
       if (capture === null || harnessLayoutConfig.flag !== "person") return null;
       const session = yield* sessions.byId(sessionId);
       if (session.sealantWorkspaceId === null) return null;
-      const retirement = yield* harnessLayouts.retirementOf(session.sealantWorkspaceId);
+      const retirement = yield* executorRetirements.retirementOf(session.sealantWorkspaceId);
       if (retirement === null) return null;
       const isOwner = viewer === (yield* worktreesRepo.changeOwnerOf(session.worktreeId));
       const stops = stopsForViewer(retirement.stops, isOwner);
@@ -383,36 +393,35 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
   static readonly layerNoDeps: Layer.Layer<
     RetirementChecks,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
-    | SessionProcessesRepo
     | LaunchRegistry
     | WorktreesRepo
     | SessionGates
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | DotfilesBootstraps
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ExecutorLayouts
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetirementChecks,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | WorktreesRepo
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | ResourceStatusReads
     | CaptureDrainPolicy
@@ -423,20 +432,16 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -446,7 +451,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -459,13 +463,27 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

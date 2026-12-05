@@ -1,12 +1,14 @@
 import {
   PreviewPreparationsRepo,
+  PreviewControlsRepo,
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
   ProjectsRepo,
   ProjectServiceRecipesRepo,
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionListsRepo,
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
@@ -82,66 +84,71 @@ const world = () => {
     ProjectPreviewsLive.pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.mock(PreviewsRepo, {
-            projectPreview: () => Effect.succeed(state.fixed),
-            ensureProject: () =>
-              Effect.sync(() => {
-                calls.push("allocate");
-                return (state.fixed ??= {
-                  targetMode: "default",
-                  preview: {
-                    id: PreviewId.make("fixed"),
-                    scope: "project",
-                    projectId: PROJECT,
-                    worktreeId: null,
-                    state: "unassigned",
-                    label: LABEL,
-                    serviceName: "web",
-                  },
-                });
-              }),
-            useProject: (_id, selection) =>
-              Effect.sync(() => {
-                calls.push(`target:${selection.mode}:${selection.worktreeId}`);
-                if (state.fixed === null) throw new Error("identity must precede target");
-                const identity = state.fixed.preview;
-                state.fixed = {
-                  targetMode: selection.mode,
-                  preview:
-                    selection.worktreeId === null
-                      ? {
-                          ...identity,
-                          scope: "project",
-                          projectId: PROJECT,
-                          state: "unassigned",
-                          worktreeId: null,
-                        }
-                      : {
-                          ...identity,
-                          projectId: PROJECT,
-                          state: "kept",
-                          worktreeId: selection.worktreeId,
-                        },
-                };
-                return state.fixed;
-              }),
-            tailnetPorts: () => Effect.succeed(new Map([[PreviewId.make("fixed"), 20001]])),
-            assignTailnetPort: () =>
-              Effect.sync(() => {
-                calls.push("reserve");
-                return { _tag: "Assigned", port: 20001 };
-              }),
-            resolveById: () =>
-              Effect.succeed(
-                state.fixed === null
-                  ? null
-                  : {
-                      preview: state.fixed.preview,
-                      binding: { _tag: "Unbound", reason: "no-live-attempt" },
+          Layer.mergeAll(
+            Layer.mock(PreviewControlsRepo, {}),
+            Layer.mock(PreviewsRepo, {
+              projectPreview: () => Effect.succeed(state.fixed),
+              ensureProject: () =>
+                Effect.sync(() => {
+                  calls.push("allocate");
+                  return (state.fixed ??= {
+                    targetMode: "default",
+                    preview: {
+                      id: PreviewId.make("fixed"),
+                      scope: "project",
+                      projectId: PROJECT,
+                      worktreeId: null,
+                      state: "unassigned",
+                      label: LABEL,
+                      serviceName: "web",
                     },
-              ),
-            gatewaySnapshots: () => Effect.succeed(new Map()),
-          }),
+                  });
+                }),
+              useProject: (_id, selection) =>
+                Effect.sync(() => {
+                  calls.push(`target:${selection.mode}:${selection.worktreeId}`);
+                  if (state.fixed === null) throw new Error("identity must precede target");
+                  const identity = state.fixed.preview;
+                  state.fixed = {
+                    targetMode: selection.mode,
+                    preview:
+                      selection.worktreeId === null
+                        ? {
+                            ...identity,
+                            scope: "project",
+                            projectId: PROJECT,
+                            state: "unassigned",
+                            worktreeId: null,
+                          }
+                        : {
+                            ...identity,
+                            projectId: PROJECT,
+                            state: "kept",
+                            worktreeId: selection.worktreeId,
+                          },
+                  };
+                  return state.fixed;
+                }),
+              resolveById: () =>
+                Effect.succeed(
+                  state.fixed === null
+                    ? null
+                    : {
+                        preview: state.fixed.preview,
+                        binding: { _tag: "Unbound", reason: "no-live-attempt" },
+                      },
+                ),
+              gatewaySnapshots: () => Effect.succeed(new Map()),
+            }),
+            Layer.mock(PreviewTailnetPortsRepo, {
+              tailnetPorts: () => Effect.succeed(new Map([[PreviewId.make("fixed"), 20001]])),
+              assignTailnetPort: () =>
+                Effect.sync(() => {
+                  calls.push("reserve");
+                  return { _tag: "Assigned", port: 20001 };
+                }),
+            }),
+          ),
           Layer.mock(ProjectLocalWorktrees, {
             find: () => Effect.succeed(state.local),
             start: () =>
@@ -151,7 +158,9 @@ const world = () => {
               }),
           }),
           Layer.mock(WorktreeReads, { readDefaultBranchFile: file, readFile: file }),
-          Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) }),
+          Layer.mock(ProjectsRepo, {
+            byId: () => Effect.succeed(project),
+          }),
           Layer.mock(ProjectServiceRecipesRepo, { listForProject: () => Effect.succeed([]) }),
           Layer.mock(WorktreesRepo, {
             byId: (id) =>
@@ -159,7 +168,7 @@ const world = () => {
                 ? Effect.succeed(state.local)
                 : Effect.fail(new WorktreeNotFoundError({ id })),
           }),
-          Layer.mock(SessionsRepo, {
+          Layer.mock(SessionListsRepo, {
             listForWorktree: () => Effect.succeed(state.holder === null ? [] : [state.holder]),
             listUnsettledForOwner: () => Effect.succeed([]),
             countUnsettledForOrganization: () => Effect.succeed(0),

@@ -16,7 +16,6 @@ import type {
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -33,19 +32,37 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  HarnessLayoutsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  ConversationAdmissionsRepo,
+  ConversationTurnsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
   SessionRunsRepo,
+  SessionLifecycleRepo,
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ScreensRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  ConversationDispatchRepo,
+  ConversationTerminalTurnsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
   type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
@@ -138,37 +155,45 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
   static readonly make: Effect.Effect<
     ProcessWatchShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
-    | SessionProcessesRepo
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
-    | AgentConversationRepo
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
-    | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const processObservations = yield* SessionProcessObservationsRepo;
     const screens = yield* ScreensRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const linuxIdentities = yield* LinuxIdentitiesRepo;
+    const sharedConversations = yield* SharedConversationsRepo;
     const { owned } = yield* SessionPrincipals;
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { startAsPerson } = yield* PersonDeliveries;
@@ -187,7 +212,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       outcome: SessionOutcome,
       summary: string | null,
     ) {
-      yield* sessions.settle(sessionId, outcome, summary);
+      yield* sessionLifecycle.settle(sessionId, outcome, summary);
       yield* endWaitingOfSettled(sessionId, outcome);
       yield* settleRunsOfSettled(sessionId);
       yield* screenProcess.stop(sessionId, "session-stopped").pipe(owned(sessionId));
@@ -242,9 +267,9 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
                 ended.kind === "agent-protocol"
                   ? protocolHost
                       .detach(ended.id)
-                      .pipe(Effect.andThen(conversations.cancelOpenForProcess(ended.id)))
+                      .pipe(Effect.andThen(conversationDispatch.cancelOpenForProcess(ended.id)))
                   : ended.kind === "agent-pty"
-                    ? conversations.settleTerminalTurns(ended.id)
+                    ? conversationTerminalTurns.settleTerminalTurns(ended.id)
                     : Effect.void,
             },
           ).pipe(
@@ -437,6 +462,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     > = makeScreenProcess({
       screens,
       processes,
+      processObservations,
       passwords: screenPasswords,
       locks: yield* makeKeyedLocks<SessionId>(),
       workspaceOf: (sessionId) =>
@@ -459,7 +485,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       exec: (row, argv) =>
         Effect.gen(function* () {
           const [person] =
-            row.runsAs === null ? [] : yield* harnessLayouts.identitiesOf([row.runsAs]);
+            row.runsAs === null ? [] : yield* linuxIdentities.identitiesOf([row.runsAs]);
           if (person === undefined) {
             return yield* new LaunchRefusedError({
               reason: "no-one-to-run-as",
@@ -493,7 +519,9 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
           (process.kind === "agent-protocol" || process.kind === "agent-pty") &&
           process.runsAs !== null
         ) {
-          yield* harnessLayouts.releaseConversation(process.sessionId, { processId: process.id });
+          yield* sharedConversations.releaseConversation(process.sessionId, {
+            processId: process.id,
+          });
         }
       }
       for (const process of live) yield* stoppedAfterAll(process);
@@ -512,60 +540,56 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
   static readonly layerNoDeps: Layer.Layer<
     ProcessWatch,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
-    | AgentConversationRepo
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
-    | HarnessLayoutsRepo
     | ExecutorLayouts
     | ScreensRepo
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -575,7 +599,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -603,6 +626,32 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | WorkspaceGitHooks
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

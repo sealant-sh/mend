@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { captureKeys, git, packIdxKeyOf, sha256Hex } from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
@@ -60,7 +60,7 @@ describe("captured working-tree commit selection", () => {
               [built.key, built.bytes],
             ]),
           );
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.init(id);
           const lease = yield* repo.claim(id, "runner");
           yield* repo.register({

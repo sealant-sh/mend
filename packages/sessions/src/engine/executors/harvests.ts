@@ -1,19 +1,34 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+} from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionsRepo,
+  SessionLaunchRecordsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
+  SessionProcessObservationsRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
-  OrganizationsRepo,
+  type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
-  AgentMemoryRepo,
+  type SessionHistoryRepo,
+  type AgentMemoryRepo,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -94,22 +109,26 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
   static readonly make: Effect.Effect<
     HarvestsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
-    | SessionProcessesRepo
-    | ProjectsRepo
     | CapturedHomes
     | AgentMemoryReads
     | CaptureHarvests
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
@@ -146,7 +165,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
       if (capture !== null) {
         // A missing head is an unavailable observation, not evidence that the head has no
         // transcript. Keep it distinct from a successful listing with no matching file.
-        const chain = yield* capture.repo.headOf(session.worktreeId);
+        const chain = yield* capture.chains.headOf(session.worktreeId);
         if (chain === null || chain.head === null) {
           return yield* new HarnessStateIOError({
             sessionId,
@@ -354,7 +373,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         if (agentProcess.kind === "agent-protocol" && providerSessionId !== null) {
           const endCursor = cursorAtEndOf(harness, providerSessionId, native);
           if (endCursor !== null) {
-            yield* sessions.setNativeIngestCursor(sessionId, endCursor);
+            yield* sessionLaunchRecords.setNativeIngestCursor(sessionId, endCursor);
           }
         }
         // The harness-agnostic record IS the durable artifact; native
@@ -393,10 +412,10 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
           }),
       });
       if (providerSessionId !== null) {
-        yield* processes.setProviderSessionId(agentProcess.id, providerSessionId);
+        yield* sessionProcessObservations.setProviderSessionId(agentProcess.id, providerSessionId);
         // The session-level mirror: what "the session's provider id" means is the latest
         // agent process's.
-        yield* sessions.setProviderSessionId(session.id, providerSessionId);
+        yield* sessionLaunchRecords.setProviderSessionId(session.id, providerSessionId);
       }
     });
 
@@ -548,21 +567,22 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
   static readonly layerNoDeps: Layer.Layer<
     Harvests,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
-    | SessionProcessesRepo
-    | ProjectsRepo
     | CapturedHomes
     | AgentMemoryReads
     | CaptureHarvests
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Harvests,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -572,18 +592,31 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceRuntime
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

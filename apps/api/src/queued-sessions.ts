@@ -9,7 +9,7 @@ import {
   type StartQueuedSessionRequest,
 } from "@mend/api-contracts";
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type QueuedSessionChange,
   type QueuedSessionRow,
   type QueuedSessionState,
@@ -104,11 +104,16 @@ const movedOn = (row: QueuedSessionRow) =>
 const make: Effect.Effect<
   QueuedSessions["Service"],
   never,
-  Adoptions | OrganizationsRepo | ProjectAccess | QueuedSessionsRepo | Scope.Scope | SessionStart
+  | Adoptions
+  | ProjectAccess
+  | QueuedSessionsRepo
+  | Scope.Scope
+  | SessionStart
+  | OrganizationMembersRepo
 > = Effect.gen(function* () {
   const repo = yield* QueuedSessionsRepo;
   const adoptions = yield* Adoptions;
-  const organizations = yield* OrganizationsRepo;
+  const organizations = yield* OrganizationMembersRepo;
   const access = yield* ProjectAccess;
   const sessionStart = yield* SessionStart;
   const scope = yield* Scope.Scope;
@@ -351,5 +356,5 @@ const make: Effect.Effect<
 export const QueuedSessionsLive: Layer.Layer<
   QueuedSessions,
   never,
-  Adoptions | OrganizationsRepo | ProjectAccess | QueuedSessionsRepo | SessionStart
+  Adoptions | ProjectAccess | QueuedSessionsRepo | SessionStart | OrganizationMembersRepo
 > = Layer.effect(QueuedSessions, make);

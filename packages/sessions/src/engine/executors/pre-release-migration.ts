@@ -1,17 +1,32 @@
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  SessionProcessObservationsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureDrainsRepo,
+  SessionsRepo,
+} from "@mend/db";
 import {
   agentMemoryDigest,
   type PreReleaseMigrationRecord,
-  SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   UserAgentLoginsRepo,
   WorktreesRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   AgentMemoryRepo,
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
@@ -67,25 +82,27 @@ export class PreReleaseMigration extends Context.Service<
   static readonly make: Effect.Effect<
     PreReleaseMigrationShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | CapturedHomes
-    | HarnessLayoutsRepo
     | AgentMemoryReads
+    | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
@@ -114,7 +131,7 @@ export class PreReleaseMigration extends Context.Service<
     ) {
       if (capture === null) return null;
       const blobs = capture.blobs;
-      const chain = [...(yield* capture.repo.listChain(worktreeId))]
+      const chain = [...(yield* capture.chains.listChain(worktreeId))]
         .filter((row) => row.n > 0)
         .toSorted((left, right) => left.n - right.n);
       if (chain.length === 0) return null;
@@ -325,8 +342,8 @@ export class PreReleaseMigration extends Context.Service<
      */
     const lastSharedExecutorOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       let latest: { readonly workspaceId: string; readonly at: number } | null = null;
-      for (const member of yield* sessions.listForWorktree(worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch === null) continue;
         if ((yield* harnessLayouts.launchLayout(launch.launchId))?.layout === "person") continue;
         const ran = (yield* processes.listForSession(member.id)).some(
@@ -378,43 +395,56 @@ export class PreReleaseMigration extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     PreReleaseMigration,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | CapturedHomes
-    | HarnessLayoutsRepo
     | AgentMemoryReads
+    | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceRuntime
+    | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureDrainsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -3,9 +3,9 @@ import {
   type ProjectNotFoundError,
   EventPublisher,
   SessionsRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
@@ -45,6 +45,16 @@ import {
   type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type SessionRollbacksRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -122,23 +132,23 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
   static readonly make: Effect.Effect<
     ConversationWaitsShape,
     never,
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { takeConversation } = yield* ConversationStarts;
     const publisher = yield* EventPublisher;
@@ -283,14 +293,14 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
   static readonly layerNoDeps: Layer.Layer<
     ConversationWaits,
     never,
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationWaits,
@@ -298,10 +308,10 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | ProtocolHost
     | EventPublisher
     | (
-        | AgentConversationRepo
+        | ConversationDispatchRepo
         | SessionsRepo
         | ProjectsRepo
-        | OrganizationsRepo
+        | OrganizationMembersRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -362,6 +372,16 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         | MendKeys
         | AgentBridge
       )
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | SessionRollbacksRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, ConversationStarts.layer)),

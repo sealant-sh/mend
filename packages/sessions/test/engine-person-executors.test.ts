@@ -6,7 +6,7 @@ import * as path from "node:path";
 
 import {
   WorktreesRepo,
-  AgentMemoryRepo,
+  type AgentMemoryRepo,
   type HarnessLayoutsMemoryState,
   makeHarnessLayoutsMemoryState,
   type AgentMemoryHomes,

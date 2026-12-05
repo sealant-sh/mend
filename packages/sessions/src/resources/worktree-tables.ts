@@ -1,4 +1,4 @@
-import { SessionsRepo, WorktreesRepo } from "@mend/db";
+import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import type { ResourceDefinition } from "@mend/domain/workbench";
 import { asSealantUser, SealantClient } from "@mend/sealant";
@@ -117,7 +117,12 @@ export class ResourceTableReads extends Context.Service<
 const make: Effect.Effect<
   ResourceTableReads["Service"],
   never,
-  WorktreeReads | SessionRepository | WorktreesRepo | SessionsRepo | SealantClient
+  | WorktreeReads
+  | SessionRepository
+  | WorktreesRepo
+  | SealantClient
+  | SessionCaptureDrainsRepo
+  | SessionListsRepo
 > = Effect.gen(function* () {
   const reads = yield* WorktreeReads;
   const repository = yield* SessionRepository;
@@ -187,5 +192,10 @@ const make: Effect.Effect<
 export const ResourceTableReadsLive: Layer.Layer<
   ResourceTableReads,
   never,
-  WorktreeReads | SessionRepository | WorktreesRepo | SessionsRepo | SealantClient
+  | WorktreeReads
+  | SessionRepository
+  | WorktreesRepo
+  | SealantClient
+  | SessionCaptureDrainsRepo
+  | SessionListsRepo
 > = Layer.effect(ResourceTableReads, make);

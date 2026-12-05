@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { AgentConversationRepo } from "@mend/db";
 import {
   AgentTurnId,
   type PreviewId,
@@ -29,7 +28,7 @@ import { describe, expect, it } from "vitest";
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { type EngineServices } from "./engine/engine-services.ts";
 import {
-  agentConversationStub,
+  conversationStubLayer,
   sealantLaunchLayer,
   setup,
   withEngine,
@@ -206,30 +205,31 @@ const withPreview = (
       }),
     {
       forwardAdapterLayer: answers200,
-      conversationLayer: Layer.succeed(AgentConversationRepo, {
-        ...agentConversationStub,
-        byTurnId: (id) =>
-          Effect.sync(() => {
-            const n = Number(id.replace("turn-", ""));
-            const author = senderByTurn.get(n);
-            return author === undefined
-              ? null
-              : new AgentTurn({
-                  id,
-                  sessionId: SessionId.make("session-of-the-turn"),
-                  processId: SessionProcessId.make("process-turns"),
-                  ordinal: n,
-                  author,
-                  input: "change it",
-                  status: "completed",
-                  providerTurnId: null,
-                  error: null,
-                  usage: null,
-                  createdAt: new Date(),
-                  startedAt: new Date(),
-                  endedAt: new Date(),
-                });
-          }),
+      conversationLayer: conversationStubLayer({
+        turns: {
+          byTurnId: (id) =>
+            Effect.sync(() => {
+              const n = Number(id.replace("turn-", ""));
+              const author = senderByTurn.get(n);
+              return author === undefined
+                ? null
+                : new AgentTurn({
+                    id,
+                    sessionId: SessionId.make("session-of-the-turn"),
+                    processId: SessionProcessId.make("process-turns"),
+                    ordinal: n,
+                    author,
+                    input: "change it",
+                    status: "completed",
+                    providerTurnId: null,
+                    error: null,
+                    usage: null,
+                    createdAt: new Date(),
+                    startedAt: new Date(),
+                    endedAt: new Date(),
+                  });
+            }),
+        },
       }),
       sealantLayer: sealantLaunchLayer(
         created,

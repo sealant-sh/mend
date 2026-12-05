@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { type CaptureScopeRef, CaptureStoreRepo, type SealedCompletion } from "@mend/db";
+import {
+  type CaptureScopeRef,
+  CaptureUploadAuthorityRepo,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  type SealedCompletion,
+} from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import {
   BlobStore,
@@ -39,13 +45,13 @@ export interface CaptureCompletionSeal {
 
 /**
  * Read the sealed record for one worktree, executor and epoch (the newest when the epoch is
- * omitted) — the same signature as `CaptureStoreRepo.sealedCompletion`, which records a seal only
+ * omitted) — the same signature as `CaptureSealsRepo.sealedCompletion`, which records a seal only
  * for `final_seal.complete === true`, under the matching epoch, for the executor the session token
  * was issued for. The engine also checks that nothing registered after the sealing capture under
  * that epoch (a capture staged after it — a turn boundary — unseals the chain until the next
  * final flush seals it again).
  *
- * The API provides it from `CaptureStoreRepo.sealedCompletion` (migration 0080) beside the capture
+ * The API provides it from `CaptureSealsRepo.sealedCompletion` (migration 0080) beside the capture
  * runtime (`apps/api/src/app-layer.ts`), as it stands over what the bucket can still replace
  * (`CaptureSealsStoreLive`). Where nothing provides it — the co-located store, tests —
  * the engine reads `CaptureSealsNone`: no seal is ever found, so nothing reads saved on a seal
@@ -117,13 +123,13 @@ export const SEAL_VERIFICATION_LIMIT_WORDS = "30 minutes";
 
 /**
  * The first pack index among `listed` that a live bytes-bound upload URL names other bytes for
- * (`CaptureStoreRepo.reserveBoundIndex`, migration 0099), with until when; null when there is
+ * (`CaptureUploadAuthorityRepo.reserveBoundIndex`, migration 0099), with until when; null when there is
  * none. Reads only the indexes that have a live binding, and each is small.
  */
 const boundIndexHold = (listed: ReadonlyArray<string>, at: number) =>
   Effect.gen(function* () {
     const blobs = yield* BlobStore;
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureUploadAuthorityRepo;
     const bindings = yield* repo.boundIndexesAmong(
       listed.filter((key) => key.endsWith(".idx")),
       new Date(at),
@@ -147,7 +153,7 @@ const readBacks = makeSingleFlight<SealStanding, never>();
  * recorded. On one that does not (Garage ignores `If-None-Match`), an upload URL handed out under
  * any epoch its objects live under could replace an object until it expires — the seal's own and
  * every earlier one whose packs it carries (`scopes`, cross-repo decision 31) — the latest such
- * expiry is recorded before any URL is handed out (`CaptureStoreRepo.recordPutAuthority`), and the
+ * expiry is recorded before any URL is handed out (`CaptureUploadAuthorityRepo.recordPutAuthority`), and the
  * store adds what this process minted and a URL minted before it started could still do. So:
  * - while any such URL could still be used: withheld;
  * - once none can, every object the sealed capture names is read back (`storedCaptureProblem`):
@@ -168,7 +174,9 @@ export const sealStandingOf = Effect.fnUntraced(function* (
   seal: SealedCompletion,
   now: () => number,
 ) {
-  const repo = yield* CaptureStoreRepo;
+  const captureChains = yield* CaptureChainsRepo;
+  const captureSeals = yield* CaptureSealsRepo;
+  const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
   const blobs = yield* BlobStore;
   const annotations = {
     worktreeId: seal.worktreeId,
@@ -179,7 +187,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
   const voidReason = seal.voidReason ?? null;
   if (voidReason !== null)
     return { state: "void", code: "void", reason: voidReason } satisfies SealStanding;
-  const row = yield* repo.captureById(seal.captureId);
+  const row = yield* captureChains.captureById(seal.captureId);
   if (row === null) {
     return {
       state: "withheld",
@@ -192,7 +200,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
   const disguised = chunkedIndexKeysOf(row.sections);
   if (disguised.length > 0) {
     const reason = `a chunked section lists a pack index as a pack: ${disguised[0] ?? ""}`;
-    yield* repo.voidSeal(seal.worktreeId, seal.epoch, seal.captureId, reason);
+    yield* captureSeals.voidSeal(seal.worktreeId, seal.epoch, seal.captureId, reason);
     yield* Effect.logError(
       "capture seals: the sealed capture lists a pack index as a chunk pack · the seal is void",
     ).pipe(Effect.annotateLogs({ ...annotations, key: disguised[0] ?? "" }));
@@ -218,7 +226,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
   // record is not whole before the cutover of migration 0099 either: the server this one
   // replaced kept its index bindings in memory (Astra review, 2026-10-02).
   const startupUntil = yield* blobs.startupUntil;
-  const record = yield* repo.sealAuthorityOver(scopes, new Date(now()));
+  const record = yield* captureUploadAuthority.sealAuthorityOver(scopes, new Date(now()));
   if (startupUntil > 0 && storeUntil <= startupUntil && record.spokenFor) storeUntil = 0;
   const until = Math.max(storeUntil, record.until?.getTime() ?? 0);
   const at = now();
@@ -293,7 +301,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
       } satisfies SealStanding;
     }
     if (problem.success !== null) {
-      yield* repo.voidSeal(seal.worktreeId, seal.epoch, seal.captureId, problem.success);
+      yield* captureSeals.voidSeal(seal.worktreeId, seal.epoch, seal.captureId, problem.success);
       yield* Effect.logError(
         "capture seals: an object the seal names read back as other bytes · the seal is void",
       ).pipe(Effect.annotateLogs({ ...annotations, problem: problem.success }));
@@ -309,7 +317,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
       } satisfies SealStanding;
     }
     // Marked only if no URL of the epoch was handed out since the earliest read it rests on.
-    const marked = yield* repo.markSealReverified(
+    const marked = yield* captureSeals.markSealReverified(
       seal.worktreeId,
       seal.epoch,
       seal.captureId,
@@ -339,7 +347,7 @@ export const sealStandingOf = Effect.fnUntraced(function* (
     [blobs.identity, seal.worktreeId, seal.epoch, seal.captureId, until].join("\u0000"),
     null,
     readBack.pipe(
-      Effect.provideService(CaptureStoreRepo, repo),
+      Effect.provideService(CaptureUploadAuthorityRepo, captureUploadAuthority),
       Effect.provideService(BlobStore, blobs),
     ),
   );
@@ -351,11 +359,17 @@ export const sealStandingOf = Effect.fnUntraced(function* (
  */
 export const makeCaptureSealsStore = (options?: {
   readonly now?: () => number;
-}): Layer.Layer<CaptureSeals, never, CaptureStoreRepo | BlobStore> =>
+}): Layer.Layer<
+  CaptureSeals,
+  never,
+  CaptureUploadAuthorityRepo | CaptureChainsRepo | CaptureSealsRepo | BlobStore
+> =>
   Layer.effect(
     CaptureSeals,
     Effect.gen(function* () {
-      const repo = yield* CaptureStoreRepo;
+      const captureChains = yield* CaptureChainsRepo;
+      const captureSeals = yield* CaptureSealsRepo;
+      const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
       const blobs = yield* BlobStore;
       const clock = yield* Clock.Clock;
       const now = options?.now ?? (() => clock.currentTimeMillisUnsafe());
@@ -364,10 +378,12 @@ export const makeCaptureSealsStore = (options?: {
         executorId: string,
         epoch?: number,
       ) {
-        const seal = yield* repo.sealedCompletion(worktreeId, executorId, epoch);
+        const seal = yield* captureSeals.sealedCompletion(worktreeId, executorId, epoch);
         if (seal === null) return null;
         const standing = yield* sealStandingOf(seal, now).pipe(
-          Effect.provideService(CaptureStoreRepo, repo),
+          Effect.provideService(CaptureChainsRepo, captureChains),
+          Effect.provideService(CaptureSealsRepo, captureSeals),
+          Effect.provideService(CaptureUploadAuthorityRepo, captureUploadAuthority),
           Effect.provideService(BlobStore, blobs),
         );
         return standing.state === "standing" ? seal : null;
@@ -377,5 +393,8 @@ export const makeCaptureSealsStore = (options?: {
   );
 
 /** `makeCaptureSealsStore` on Effect's wall clock: what the API provides beside the capture store. */
-export const CaptureSealsStoreLive: Layer.Layer<CaptureSeals, never, CaptureStoreRepo | BlobStore> =
-  makeCaptureSealsStore();
+export const CaptureSealsStoreLive: Layer.Layer<
+  CaptureSeals,
+  never,
+  BlobStore | CaptureChainsRepo | CaptureSealsRepo | CaptureUploadAuthorityRepo
+> = makeCaptureSealsStore();

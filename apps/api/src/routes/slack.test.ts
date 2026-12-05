@@ -2,7 +2,7 @@ import { NotFound, slackGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   SlackDefaultsRepo,
   SlackInstallsRepo,
   SlackLinkNotMemberError,
@@ -274,7 +274,7 @@ const dependencies = Layer.mergeAll(
       );
     },
   }),
-  Layer.mock(OrganizationsRepo, {
+  Layer.mock(OrganizationMembersRepo, {
     activeMembership: ({ userId }) => {
       const found = members[userId];
       const membership: OrganizationMembership | null =

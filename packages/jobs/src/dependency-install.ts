@@ -1,4 +1,4 @@
-import { OrganizationsRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
+import { OrganizationMembersRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
 import { ProjectId, type SessionId, type WorktreeId } from "@mend/domain";
 import {
   CaptureRuntime,
@@ -72,13 +72,13 @@ export const INSTALL_SESSION_DEADLINE = Duration.minutes(30);
 export const DependencyInstallerLive: Layer.Layer<
   DependencyInstaller,
   never,
-  CaptureRuntime | InstallRunner | OrganizationsRepo | ProjectsRepo
+  CaptureRuntime | InstallRunner | OrganizationMembersRepo | ProjectsRepo
 > = Layer.effect(
   DependencyInstaller,
   Effect.gen(function* () {
     const capture = yield* CaptureRuntime;
     const runner = yield* InstallRunner;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const projects = yield* ProjectsRepo;
 
     const install = Effect.fn("DependencyInstaller.install")(function* (job: DependencyInstallJob) {
@@ -109,7 +109,7 @@ export const DependencyInstallerLive: Layer.Layer<
       if (ran._tag === "None") {
         return { outcome: "skipped", reason: "the install session did not run" } as const;
       }
-      const head = (yield* capture.repo.headOf(ran.value.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(ran.value.worktreeId))?.head ?? null;
       if (head === null) {
         return { outcome: "skipped", reason: "the install session captured nothing" } as const;
       }

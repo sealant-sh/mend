@@ -8,12 +8,13 @@ import {
   SessionRepositoriesRepoMemory,
   InstanceRolesRepo,
   SessionChannelTokensRepoMemory,
-  harnessLayoutsRepoMemory,
+  harnessLayoutReposMemory,
   ScreensRepo,
   RemovalFencesRepo,
   SessionAdmissionId,
   makeEventPublisherMemory,
   EngineLease,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   ProjectId,
@@ -1131,7 +1132,7 @@ describe("SessionEngine", () => {
       Layer.provide(sessionSocketStubLayer),
       Layer.provide(SessionChannelTokensRepoMemory),
       Layer.provide(DeploymentConfigColocated),
-      Layer.provide(CaptureRuntimeOff),
+      Layer.provide(Layer.merge(CaptureRuntimeOff, Layer.mock(CaptureRetentionRepo, {}))),
       Layer.provide(mendKeysStubLayer),
       Layer.provide(
         // One merged provide: `pipe` is typed to 20 operators and this list outgrew it.
@@ -1185,7 +1186,7 @@ describe("SessionEngine", () => {
           makeHistoryMemory().layer,
           makeEventPublisherMemory().layer,
           makeImportedConversationsMemory().layer,
-          harnessLayoutsRepoMemory(),
+          harnessLayoutReposMemory(),
           PersonLayoutPlatformNone,
           HarnessLayoutConfigShared,
           ResourceRuntimeNone,

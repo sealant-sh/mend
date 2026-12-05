@@ -8,16 +8,17 @@ import { promisify } from "node:util";
 import { PgClient } from "@effect/sql-pg";
 import { sealNativeHistory } from "@mend/agent-protocol";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
   MendDBLive,
   migrations,
   SessionHistoryRepo,
-  SessionHistoryRepoLive,
+  SessionRollbacksRepo,
+  SessionHistoryReposLayer,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   ServicesRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   makeHarnessLayoutsMemoryState,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -110,30 +111,38 @@ const infrastructure = MendDBLive.pipe(
   Layer.orDie,
 );
 const repos = Layer.mergeAll(
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
-  AgentConversationRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
 );
-const historyLayer = SessionHistoryRepoLive.pipe(Layer.provide(infrastructure), Layer.orDie);
+const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure), Layer.orDie);
 const hostLayer = ProtocolHost.layer.pipe(
   Layer.provide(repos),
   Layer.provide(infrastructure),
   Layer.orDie,
 );
 const withDatabase = <A, E>(
-  effect: Effect.Effect<A, E, SqlClient.SqlClient | SessionHistoryRepo | SessionProcessesRepo>,
+  effect: Effect.Effect<
+    A,
+    E,
+    SqlClient.SqlClient | SessionHistoryRepo | SessionRollbacksRepo | SessionProcessesRepo
+  >,
 ) =>
   effect.pipe(
     Effect.provide(
-      Layer.mergeAll(SessionHistoryRepoLive, SessionProcessesRepoLive).pipe(
+      Layer.mergeAll(SessionHistoryReposLayer, SessionProcessReposLayer).pipe(
         Layer.provideMerge(infrastructure),
       ),
     ),
     Effect.scoped,
   );
 const run = <A, E>(
-  effect: Effect.Effect<A, E, SqlClient.SqlClient | SessionHistoryRepo | SessionProcessesRepo>,
+  effect: Effect.Effect<
+    A,
+    E,
+    SqlClient.SqlClient | SessionHistoryRepo | SessionRollbacksRepo | SessionProcessesRepo
+  >,
 ) => Effect.runPromise(withDatabase(effect));
 let created = false;
 
@@ -1156,9 +1165,10 @@ export const rollbackCases = (
                     run(
                       Effect.gen(function* () {
                         const history = yield* SessionHistoryRepo;
+                        const sessionRollbacks = yield* SessionRollbacksRepo;
                         return {
                           view: yield* history.read(session.id),
-                          save: yield* history.recovery(result.id),
+                          save: yield* sessionRollbacks.recovery(result.id),
                         };
                       }),
                     ),
@@ -1468,7 +1478,7 @@ export const rollbackCases = (
                 ...(ownService
                   ? { servicesLayer: ServicesRepoLive.pipe(Layer.provide(infrastructure)) }
                   : {}),
-                conversationLayer: AgentConversationRepoLive.pipe(Layer.provide(infrastructure)),
+                conversationLayer: AgentConversationReposLayer.pipe(Layer.provide(infrastructure)),
                 protocolHostLayer: hostLayer,
                 sealantLayer: platform,
                 harnessLayout: {

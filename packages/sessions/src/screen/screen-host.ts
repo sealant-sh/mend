@@ -1,4 +1,4 @@
-import { AgentConversationRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
+import { ConversationTurnsRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
 import type { AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
 import type { Screen } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
@@ -34,14 +34,14 @@ export class ScreenHost extends Context.Service<
 export const ScreenHostLive: Layer.Layer<
   ScreenHost,
   never,
-  TerminalActions | SessionsRepo | SessionProcessesRepo | AgentConversationRepo
+  TerminalActions | SessionsRepo | ConversationTurnsRepo | SessionProcessesRepo
 > = Layer.effect(
   ScreenHost,
   Effect.gen(function* () {
     const terminalActions = yield* TerminalActions;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
-    const conversation = yield* AgentConversationRepo;
+    const conversation = yield* ConversationTurnsRepo;
     return {
       ownerOf: (sessionId) =>
         sessions.byId(sessionId).pipe(

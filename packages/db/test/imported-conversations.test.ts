@@ -9,11 +9,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { DevicesRepoLive } from "../src/repos/devices.ts";
 import {
   type ImportedConversation,
@@ -37,8 +37,8 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
 const dbLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
 const layer = Layer.mergeAll(
   ImportedConversationsRepoLive,
-  AgentConversationRepoLive,
-  SessionsRepoLive,
+  AgentConversationReposLayer,
+  SessionReposLayer,
   MemberRevocationsRepoLive.pipe(
     Layer.provide(Layer.mergeAll(UsersRepoLive, DevicesRepoLive, SlackLinksRepoLive)),
   ),
@@ -173,8 +173,8 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
         const imports = yield* ImportedConversationsRepo;
         const saved = yield* imports.save(conversationOf("s1"), bytes, turns);
         const files = yield* imports.files(SessionId.make("s1"));
-        const listed = yield* (yield* AgentConversationRepo).listTurns(SessionId.make("s1"));
-        const items = yield* (yield* AgentConversationRepo).listItems(SessionId.make("s1"), 0, 100);
+        const listed = yield* (yield* ConversationTurnsRepo).listTurns(SessionId.make("s1"));
+        const items = yield* (yield* ConversationItemsRepo).listItems(SessionId.make("s1"), 0, 100);
         return { saved, files, listed, items };
       }),
     );

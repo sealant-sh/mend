@@ -1,4 +1,4 @@
-import type { CaptureStoreRepo } from "@mend/db";
+import type { CaptureSealsRepo } from "@mend/db";
 import { Cause, Deferred, Effect, Exit, FiberSet } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -44,8 +44,8 @@ export interface SealJob {
 /** How many seal verdicts reached after a register answered are remembered for its re-asks. */
 const SEAL_VERDICTS_KEPT = 1_024;
 
-/** What recording a seal asks of the store (`CaptureStoreRepo.recordSeal`). */
-export type SealRecord = Parameters<(typeof CaptureStoreRepo.Service)["recordSeal"]>[0];
+/** What recording a seal asks of the store (`CaptureSealsRepo.recordSeal`). */
+export type SealRecord = Parameters<CaptureSealsRepo["Service"]["recordSeal"]>[0];
 
 /** The channel's seal jobs (`SealJob`), one per sealing capture, by key. */
 export interface SealJobs {
@@ -66,7 +66,7 @@ export interface SealJobs {
  * nothing; a defect is logged before it does.
  */
 export const makeSealJobs = (
-  repo: typeof CaptureStoreRepo.Service,
+  sealRecords: CaptureSealsRepo["Service"],
   fibers: FiberSet.FiberSet,
 ): SealJobs => {
   /**
@@ -155,7 +155,7 @@ export const makeSealJobs = (
       return job;
     });
   /**
-   * Once `job`'s checks end, record the seal they allowed (`CaptureStoreRepo.recordSeal`: the
+   * Once `job`'s checks end, record the seal they allowed (`CaptureSealsRepo.recordSeal`: the
    * capture still the chain's head, the lease still this launch's) and settle the job. Started
    * once per job; the register that answered `withheld` (`verifying`) no longer waits. The job
    * is settled on every exit of the recorder (review 2026-09-28 (12) #4): checks that concluded
@@ -189,7 +189,7 @@ export const makeSealJobs = (
             "capture channel: a final seal over sections not verified restorable · not recorded",
           ).pipe(Effect.annotateLogs({ ...annotations, problems: verdict.problems.join("; ") }));
         } else {
-          const recorded = yield* repo.recordSeal(record);
+          const recorded = yield* sealRecords.recordSeal(record);
           yield* Effect.logInfo(
             recorded
               ? "capture channel: final seal · verified after the register answered · recorded"

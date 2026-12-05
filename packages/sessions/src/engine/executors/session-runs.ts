@@ -3,9 +3,11 @@ import {
   type SessionOutcome,
   type NewSessionRun,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
-  AgentConversationRepo,
+  SessionProcessObservationsRepo,
+  ConversationAdmissionsRepo,
 } from "@mend/db";
 import { SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -71,22 +73,26 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
   static readonly make: Effect.Effect<
     SessionRunWritesShape,
     never,
-    | SessionsRepo
     | Scope.Scope
-    | SessionProcessesRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
-    | AgentConversationRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationAdmissionsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { clearAgentStartingWords } = yield* SessionWords;
     const { launchGate } = yield* SessionGates;
 
@@ -109,7 +115,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       if (summary === null || summary === session.summary) return;
       const launchFailed = session.summary?.startsWith("launch failed") === true;
       const outcome = launchFailed ? "failed" : latest.outcome;
-      yield* sessions.restate(sessionId, outcome, summary);
+      yield* sessionLifecycle.restate(sessionId, outcome, summary);
       // The run that settled with the session's earlier words (same outcome, same summary)
       // reads the restated ones with it; one with words of its own (its harness's end) keeps
       // them. A run of it still open reads the restated words too.
@@ -174,7 +180,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     });
 
     /**
-     * The one place a session settles (`SessionsRepo.settle`, first settle wins): its open run
+     * The one place a session settles (`SessionLifecycleRepo.settle`, first settle wins): its open run
      * settles with it, with the words that stood. A path that settled the run first with words
      * of its own (a stop, a lost executor, a run's own end) finds no open run here and keeps
      * them.
@@ -278,7 +284,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         const at = Number.isNaN(observed.getTime())
           ? new Date(clock.currentTimeMillisUnsafe())
           : observed;
-        const stamped = yield* processes.markFirstOutput(agentProcess.id, at);
+        const stamped = yield* sessionProcessObservations.markFirstOutput(agentProcess.id, at);
         if (stamped) yield* clearAgentStartingWords(sessionId);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -314,18 +320,18 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
   static readonly layerNoDeps: Layer.Layer<
     SessionRunWrites,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
-    | AgentConversationRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRunWrites,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | SealantClient
     | ResourceRuntime
     | CaptureDrainPolicy
@@ -335,7 +341,11 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | CaptureRuntime
     | NetworkConfig
     | SessionRunsRepo
-    | AgentConversationRepo
+    | SessionsRepo
+    | SessionLifecycleRepo
+    | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
   );

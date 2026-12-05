@@ -6,7 +6,6 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
-  type OrganizationsRepo,
   type ProjectsRepo,
   type WorktreesRepo,
   type ProjectMountsRepo,
@@ -26,6 +25,19 @@ import {
   type SessionHistoryRepo,
   type AgentMemoryRepo,
   type SessionProcessesRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { workspaceImagePackages } from "@mend/domain";
 import {
@@ -649,7 +661,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SealantClient
     | BoatKeysRepo
     | PersonLayoutPlatform
-    | HarnessLayoutsRepo
     | SkillsRepo
     | ReferencesRepo
     | AccessPolicyStore
@@ -657,8 +668,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
-    | OrganizationsRepo
-    | ProjectsRepo
     | WorktreesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
@@ -679,15 +688,30 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | HotWorkspacesRepo
     | SessionRepository
     | UserAgentLoginsRepo
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionHistoryRepo
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
     | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | ProjectsRepo
     | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -33,14 +33,37 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  SessionListsRepo,
   SessionsRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
+  type ProjectsRepo,
+  type OrganizationsRepo,
   AuditEventsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -111,19 +134,16 @@ import { Retirements } from "./retirements.ts";
 const boot: Effect.Effect<
   void,
   never,
-  | SessionsRepo
   | SessionPrincipals
   | Scope.Scope
   | SealantClient
   | CaptureDrainPolicy
-  | SessionProcessesRepo
   | ServiceForwardsRepo
   | ExecutorEndWrites
   | ServicesRepo
   | ExecutorWiring
   | ExecutorPickups
   | HarnessLayoutConfig
-  | HarnessLayoutsRepo
   | PreReleaseMigration
   | ExecutorLayouts
   | ProcessWatch
@@ -137,6 +157,10 @@ const boot: Effect.Effect<
   | Retirements
   | CaptureReaper
   | ExternalAgentObserver
+  | HarnessLayoutsRepo
+  | SessionListsRepo
+  | SessionsRepo
+  | SessionProcessesRepo
 > = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -144,6 +168,7 @@ const boot: Effect.Effect<
   const scope = yield* Effect.scope;
   const sealant = yield* SealantClient;
   const drainPolicy = yield* CaptureDrainPolicy;
+  const sessionLists = yield* SessionListsRepo;
   const sessions = yield* SessionsRepo;
   const processes = yield* SessionProcessesRepo;
   const services = yield* ServicesRepo;
@@ -213,7 +238,7 @@ const boot: Effect.Effect<
    * lands. The platform TTL remains the belt for anything older.
    */
   const sweepLeftovers = Effect.fn("SessionEngine.sweepLeftovers")(function* () {
-    const settled = yield* sessions.listRecentlySettled();
+    const settled = yield* sessionLists.listRecentlySettled();
     for (const session of settled) {
       if (session.sealantWorkspaceId === null) continue;
       // The boot pass forked this session's whole tail itself, or a protocol recovery holds
@@ -434,7 +459,6 @@ const boot: Effect.Effect<
 export const RecoveryBootLayer: Layer.Layer<
   never,
   never,
-  | SessionsRepo
   | SessionScopeRegistry
   | DeploymentConfig
   | OrganizationSettingsRepo
@@ -442,7 +466,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | NetworkConfig
   | SealantClient
   | CaptureDrainPolicy
-  | SessionProcessesRepo
   | ServiceForwardsRepo
   | SessionChannelTokensRepo
   | ServicesRepo
@@ -451,23 +474,16 @@ export const RecoveryBootLayer: Layer.Layer<
   | DopplerRepo
   | UserGitAuthorRepo
   | HarnessLayoutConfig
-  | HarnessLayoutsRepo
-  | AgentMemoryRepo
   | WorktreesRepo
-  | ProjectsRepo
-  | OrganizationsRepo
   | HotWorkspacesRepo
   | SessionRepository
   | UserAgentLoginsRepo
-  | SessionHistoryRepo
   | PersonLayoutPlatform
   | ResourceRuntime
   | EventPublisher
   | WorkspaceCaller
-  | AgentConversationRepo
   | PreviewUrls
   | ServiceObservationsRepo
-  | PreviewsRepo
   | ServiceHost
   | ForwardAdapter
   | CheckpointsRepo
@@ -509,6 +525,38 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionGitOpsRepo
   | AuditEventsRepo
   | MessageSettingsRepo
+  | OrganizationMembersRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | PreviewControlsRepo
+  | HarnessLayoutsRepo
+  | ExecutorRetirementsRepo
+  | LinuxIdentitiesRepo
+  | SharedConversationsRepo
+  | AgentMemoryRepo
+  | AgentMemoryHomesRepo
+  | SessionHistoryRepo
+  | SessionRollbacksRepo
+  | CaptureRetentionRepo
+  | SessionExecutorsRepo
+  | SessionLaunchRecordsRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
+  | SessionCaptureDrainsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionsRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationItemsRepo
+  | ConversationProtocolStateRepo
+  | ConversationRequestsRepo
+  | ConversationSteersRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationTurnsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | SessionProcessObservationsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

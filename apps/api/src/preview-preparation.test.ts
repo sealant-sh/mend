@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   CheckpointsRepo,
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
@@ -8,6 +8,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
   ProjectNotFoundError,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   AgentTurnId,
@@ -264,7 +265,9 @@ const layer = Layer.mergeAll(
         return true;
       }),
   }),
-  Layer.mock(AgentConversationRepo, { listTurns: () => Effect.sync(() => [...world.turns]) }),
+  Layer.mock(ConversationTurnsRepo, {
+    listTurns: () => Effect.sync(() => [...world.turns]),
+  }),
   Layer.mock(SessionsRepo, {
     byId: (id) =>
       id === SESSION
@@ -277,6 +280,7 @@ const layer = Layer.mergeAll(
           )
         : Effect.fail(new SessionNotFoundError({ sessionId: id })),
   }),
+  Layer.mock(SessionListsRepo, {}),
   Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
   Layer.mock(WorktreeChangesRepo, {
     byWorktree: () => Effect.sync(() => (world.changeExists ? change : null)),

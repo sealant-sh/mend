@@ -1,14 +1,13 @@
 import {
   type ProjectNotFoundError,
-  SessionsRepo,
-  AgentConversationRepo,
+  SessionListsRepo,
+  ConversationTurnsRepo,
   ProjectsRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
   ServiceForwardsRepo,
   ServicesRepo,
-  HarnessLayoutsRepo,
-  type OrganizationsRepo,
+  SharedConversationsRepo,
   type UserGitAuthorRepo,
   type AgentMemoryRepo,
   type SessionHistoryRepo,
@@ -16,6 +15,19 @@ import {
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -122,14 +134,9 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -137,12 +144,17 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | ExecutorLayouts
     | CapturedHomes
     | Harvests
+    | SharedConversationsRepo
+    | SessionListsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
-    const sessions = yield* SessionsRepo;
+    const conversations = yield* ConversationTurnsRepo;
+    const sessions = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -152,7 +164,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { capture } = yield* SessionPrincipals;
     const { workspaceFinalFlushed } = yield* ExecutorIdentity;
     const { launchGate } = yield* SessionGates;
@@ -469,14 +481,9 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -484,21 +491,19 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | ExecutorLayouts
     | CapturedHomes
     | Harvests
+    | SharedConversationsRepo
+    | SessionListsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionLiveness,
     never,
-    | AgentConversationRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServicesRepo
-    | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -509,13 +514,32 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionRepository
     | SessionRunsRepo
     | (
-        | SessionsRepo
+        | SessionListsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

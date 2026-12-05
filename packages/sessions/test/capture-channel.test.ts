@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  CaptureStoreRepo,
+  CaptureChainsRepo,
   FoldersRepo,
   ReferencesRepo,
   SessionChannelTokensRepo,
@@ -266,7 +266,7 @@ const makeRouteFixture = async () => {
       | SessionChannelRegistry
       | SessionChannelTokensRepo
       | BlobStore
-      | CaptureStoreRepo
+      | CaptureChainsRepo
       | CaptureChannel;
     // Each declaration owns a listener and scope that outlive its individual requests.
     let context: Context.Context<Services>;
@@ -294,7 +294,7 @@ const makeRouteFixture = async () => {
     await run(
       Effect.gen(function* () {
         yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]]));
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(WORKTREE);
         const claimed = yield* repo.claim(WORKTREE, "mend");
         yield* repo.register({
@@ -341,7 +341,7 @@ const makeRouteFixture = async () => {
     const arrangeEpoch = async (epoch: 2 | 3) =>
       run(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           const next = yield* repo.claim(WORKTREE, SESSION, 30, epoch === 2 ? LAUNCH : undefined);
           if (epoch === 3) {
             yield* repo.release(WORKTREE, next.epoch);
@@ -371,7 +371,7 @@ const makeRouteFixture = async () => {
           yield* uploadObjects(
             new Map([...summarySnapshot.objects, [summaryManifest.key, summaryManifest.bytes]]),
           );
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.register({
             worktreeId: WORKTREE,
             id: summaryManifest.id,
@@ -931,7 +931,7 @@ describe("capture channel routes", () => {
     // is refused is a heartbeat after ANOTHER claim bumped the epoch.
     await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.release(WORKTREE, 2);
         yield* repo.claim(WORKTREE, "replacement");
       }),
@@ -1314,7 +1314,7 @@ describe("capture channel routes", () => {
           ),
         );
       });
-    await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.init(wt)));
+    await run(Effect.flatMap(CaptureChainsRepo, (repo) => repo.init(wt)));
     const claimed = await call("/plan.get", { manifest_format: 2, worktree_id: null, epoch: 0 });
     expect(claimed.status).toBe(200);
     expect(claimed.json["manifest_format"]).toBe(2);
@@ -1478,7 +1478,7 @@ describe("capture channel routes", () => {
       fs.writeFileSync(path.join(dir, "node_modules", name, "index.node"), `${name} binary\n`);
       return dir;
     };
-    await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.init(wt)));
+    await run(Effect.flatMap(CaptureChainsRepo, (repo) => repo.init(wt)));
 
     // An arm64 executor builds the tree first (format 1: dir objects by key).
     const onArm = apiOf("exec-arm");
@@ -1509,7 +1509,7 @@ describe("capture channel routes", () => {
           manifest: built.manifest,
         });
     expect((await registerOn(onArm, armEpoch)(armCapture, 0, null)).status).toBe(200);
-    await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.release(wt, armEpoch)));
+    await run(Effect.flatMap(CaptureChainsRepo, (repo) => repo.release(wt, armEpoch)));
 
     // The session moves to an amd64 executor: the arm tree is not its to restore.
     const onX86 = apiOf("exec-x86");
@@ -1672,7 +1672,7 @@ describe("capture channel routes", () => {
           ),
         );
       });
-    await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.init(wt)));
+    await run(Effect.flatMap(CaptureChainsRepo, (repo) => repo.init(wt)));
     const claimed = await call("/plan.get", { epoch: 0 });
     const epoch = Number(claimed.json["epoch"]);
     // Directories only, with names that do not compress: the dir pack is the whole cost.
@@ -1780,7 +1780,7 @@ describe("manifest_format on both plan.gets", () => {
       const base = buildManifest({ worktreeId: "standby", n: 0, parent: null, epoch: 7 });
       const answers = await Effect.runPromise(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.init(wt);
           const channel = yield* CaptureChannel;
           const session = yield* channel

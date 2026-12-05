@@ -1,14 +1,14 @@
-import { AgentConversationRepo, linuxLoginNameOf } from "@mend/db";
+import { linuxLoginNameOf } from "@mend/db";
 import { AgentTurnId, SessionProcessId } from "@mend/domain";
 import { AgentTurn, Worktree, type WorktreeBranchAction } from "@mend/domain/workbench";
 import { SessionCreateActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { ChangeActions } from "../src/engine/actions/change-actions.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { agentConversationStub, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import { conversationStubLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
 import { answerLayout, LAYOUT_READY, personPlatform } from "./engine/person-fixture.ts";
 
 const owner = "user-fixture";
@@ -138,9 +138,10 @@ describe("owner branch operations in the session engine", () => {
           expect(gitCalls).toHaveLength(2);
         }),
       {
-        conversationLayer: Layer.succeed(AgentConversationRepo, {
-          ...agentConversationStub,
-          openTurns: (id) => Effect.succeed(openTurns.filter((turn) => turn.sessionId === id)),
+        conversationLayer: conversationStubLayer({
+          turns: {
+            openTurns: (id) => Effect.succeed(openTurns.filter((turn) => turn.sessionId === id)),
+          },
         }),
         captured: makeMemoryCaptureStore(),
         sealantLayer: platform,

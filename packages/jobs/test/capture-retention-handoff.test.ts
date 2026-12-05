@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, WorktreesRepo } from "@mend/db";
+import { CaptureChainsRepo, WorktreesRepo } from "@mend/db";
 import {
   CaptureGitVerifier,
   CaptureGitVerifierLive,
@@ -46,7 +46,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
     | WorktreeReads
     | CaptureGitVerifier
     | CaptureRetention
-    | CaptureStoreRepo
+    | CaptureChainsRepo
     | WorktreesRepo
     | BlobStore
     | Store;
@@ -105,12 +105,12 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
             handoff: created.handoff,
           });
           if (crashAfter === "the chain's first rows")
-            yield* (yield* CaptureStoreRepo).init(worktreeId);
+            yield* (yield* CaptureChainsRepo).init(worktreeId);
 
           yield* (yield* CaptureRetention).run(Date.now() + RETENTION_GRACE_MS + 60_000);
 
           yield* repo.attachWorktree!(world.project.id, worktreeId);
-          const head = yield* (yield* CaptureStoreRepo).headOf(worktreeId);
+          const head = yield* (yield* CaptureChainsRepo).headOf(worktreeId);
           const manifestKey = head?.head?.manifestKey ?? "";
           const manifest = yield* decodeManifest(
             manifestKey,

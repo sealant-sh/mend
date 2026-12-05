@@ -1,4 +1,4 @@
-import type { OrganizationsRepo } from "@mend/db";
+import type { OrganizationMembersRepo } from "@mend/db";
 import { canSeeProject, type ProjectTenancy } from "@mend/domain/workbench";
 import { Duration, Effect } from "effect";
 
@@ -20,7 +20,7 @@ export const HOT_POOL_MAX_OWNERS = 4;
  * an account: a hot pool warming, a claim, a queued job.
  */
 export const mayRunIn = (
-  organizations: OrganizationsRepo["Service"],
+  organizations: OrganizationMembersRepo["Service"],
   project: ProjectTenancy,
   userId: string,
 ): Effect.Effect<boolean> =>

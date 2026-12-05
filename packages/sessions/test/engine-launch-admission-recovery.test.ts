@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { AgentConversationRepo } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
@@ -20,7 +19,7 @@ import { describe, expect, it } from "vitest";
 
 import { LAUNCH_UNDER_WAY_WORDS } from "../src/launch-gate.ts";
 import {
-  agentConversationStub,
+  conversationStubLayer,
   makeWorld,
   recordingProtocolHostLayer,
   sealantLaunchLayer,
@@ -226,10 +225,11 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
             fixture: { world, tmp },
             sealantLayer: platform,
             protocolHostLayer: unrecoverableHost([]),
-            conversationLayer: Layer.succeed(AgentConversationRepo, {
-              ...agentConversationStub,
-              recoverSendingSteers: (processId) =>
-                Effect.sync(() => void recovered.push(processId)),
+            conversationLayer: conversationStubLayer({
+              steers: {
+                recoverSendingSteers: (processId) =>
+                  Effect.sync(() => void recovered.push(processId)),
+              },
             }),
           },
         ),

@@ -1,6 +1,10 @@
 import {
   CaptureConflictError,
-  CaptureStoreRepo,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureRetentionRepo,
   type CaptureRow,
   type LeaseHolder,
   type PackRow,
@@ -18,12 +22,18 @@ import { keysOfSections, treePrefixesOfSections } from "@mend/store";
 import { Clock, Effect, Layer, Option } from "effect";
 
 /**
- * `CaptureStoreRepo` in memory with the SQL's semantics (`repos/capture-store.ts`): the claim
+ * The capture store repos in memory with the SQL's semantics (`repos/capture-store.ts`): the claim
  * predicate, the register CAS joined to the live lease, the lost-ack rule, summaries only for
  * the head. `now` is injectable so a test can expire a lease without waiting.
  */
 export interface MemoryCaptureStore {
-  readonly layer: Layer.Layer<CaptureStoreRepo>;
+  readonly layer: Layer.Layer<
+    | CaptureChainsRepo
+    | CaptureSealsRepo
+    | CaptureSummariesRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureRetentionRepo
+  >;
   readonly clock: { now: () => number };
   readonly leases: Map<string, MemoryLease>;
   readonly chains: Map<string, MemoryChain>;
@@ -147,7 +157,7 @@ export const makeMemoryCaptureStore = (
           live: live(lease),
         };
   };
-  const repository: CaptureStoreRepo["Service"] = {
+  const chainsRepo: CaptureChainsRepo["Service"] = {
     init: (worktreeId) =>
       Effect.sync(() => {
         if (!leases.has(worktreeId)) {
@@ -295,6 +305,47 @@ export const makeMemoryCaptureStore = (
         lease.launchId = null;
         return true;
       }),
+    leaseOf: (worktreeId) => Effect.sync(() => leaseView(worktreeId)),
+    withCurrentLease: (worktreeId, epoch, holder, prepare) =>
+      Effect.sync(() => {
+        const lease = leases.get(worktreeId);
+        return lease !== undefined &&
+          lease.epoch === epoch &&
+          lease.expiresAt !== null &&
+          lease.expiresAt > clock.now() &&
+          holdsAs(lease, holder)
+          ? Option.some(prepare())
+          : Option.none();
+      }),
+    headOf: (worktreeId) =>
+      Effect.sync(() => {
+        const chain = chains.get(worktreeId);
+        if (chain === undefined) return null;
+        return {
+          worktreeId,
+          headN: chain.headN,
+          headEpoch: chain.headEpoch,
+          head: chain.headCapture === null ? null : (captures.get(chain.headCapture) ?? null),
+        };
+      }),
+    listChain: (worktreeId) =>
+      Effect.sync(() =>
+        [...captures.values()]
+          .filter((row) => row.worktreeId === worktreeId)
+          .toSorted((a, b) => a.n - b.n),
+      ),
+    captureById: (captureId) => Effect.sync(() => captures.get(captureId) ?? null),
+    listChains: () =>
+      Effect.sync(() =>
+        [...chains.entries()].map(([worktreeId, chain]) => ({
+          worktreeId: WorktreeId.make(worktreeId),
+          headCapture: chain.headCapture,
+          headN: chain.headN,
+          guard: chain.guard ?? 0,
+        })),
+      ),
+  };
+  const summariesRepo: CaptureSummariesRepo["Service"] = {
     acceptSummary: (worktreeId, captureId, key) =>
       Effect.suspend(() => {
         const chain = chains.get(worktreeId);
@@ -341,29 +392,9 @@ export const makeMemoryCaptureStore = (
         captures.set(captureId, { ...row, gitFsck: outcome });
         return true;
       }),
-    leaseOf: (worktreeId) => Effect.sync(() => leaseView(worktreeId)),
-    withCurrentLease: (worktreeId, epoch, holder, prepare) =>
-      Effect.sync(() => {
-        const lease = leases.get(worktreeId);
-        return lease !== undefined &&
-          lease.epoch === epoch &&
-          lease.expiresAt !== null &&
-          lease.expiresAt > clock.now() &&
-          holdsAs(lease, holder)
-          ? Option.some(prepare())
-          : Option.none();
-      }),
-    headOf: (worktreeId) =>
-      Effect.sync(() => {
-        const chain = chains.get(worktreeId);
-        if (chain === undefined) return null;
-        return {
-          worktreeId,
-          headN: chain.headN,
-          headEpoch: chain.headEpoch,
-          head: chain.headCapture === null ? null : (captures.get(chain.headCapture) ?? null),
-        };
-      }),
+    summaryOf: (captureId) => Effect.sync(() => summaries.get(captureId) ?? null),
+  };
+  const sealsRepo: CaptureSealsRepo["Service"] = {
     sealedCompletion: (worktreeId, executorId, epoch) =>
       Effect.sync(
         () =>
@@ -429,6 +460,45 @@ export const makeMemoryCaptureStore = (
           }),
         ),
       ),
+    markSealReverified: (worktreeId, epoch, captureId, at) =>
+      Effect.sync(() => {
+        const key = `${worktreeId}:${epoch}`;
+        const seal = seals.get(key);
+        if (
+          seal === undefined ||
+          seal.captureId !== captureId ||
+          (seal.voidReason ?? null) !== null
+        ) {
+          return false;
+        }
+        // A URL of any epoch its objects live under handed out since `at`: the read-back is
+        // void (review 2026-09-28 (8) #5, (10) #5).
+        const scopes = seal.scopes ?? [{ worktreeId, epoch }];
+        if (
+          scopes.some(
+            (scope) =>
+              (putAuthority.get(`${scope.worktreeId}:${scope.epoch}`)?.getTime() ?? 0) >
+              at.getTime(),
+          )
+        ) {
+          return false;
+        }
+        const kept = seal.reverifiedAt ?? null;
+        seals.set(key, {
+          ...seal,
+          reverifiedAt: kept === null || kept.getTime() < at.getTime() ? at : kept,
+        });
+        return true;
+      }),
+    voidSeal: (worktreeId, epoch, captureId, reason) =>
+      Effect.sync(() => {
+        const key = `${worktreeId}:${epoch}`;
+        const seal = seals.get(key);
+        if (seal === undefined || seal.captureId !== captureId) return;
+        seals.set(key, { ...seal, voidReason: seal.voidReason ?? reason });
+      }),
+  };
+  const uploadAuthorityRepo: CaptureUploadAuthorityRepo["Service"] = {
     recordUploadWindow: (worktreeId, until, lease) =>
       Effect.sync(() => {
         if (!leaseAdmits(worktreeId, lease?.epoch ?? 0, lease?.holder)) return false;
@@ -539,50 +609,8 @@ export const makeMemoryCaptureStore = (
             : [];
         }),
       ),
-    markSealReverified: (worktreeId, epoch, captureId, at) =>
-      Effect.sync(() => {
-        const key = `${worktreeId}:${epoch}`;
-        const seal = seals.get(key);
-        if (
-          seal === undefined ||
-          seal.captureId !== captureId ||
-          (seal.voidReason ?? null) !== null
-        ) {
-          return false;
-        }
-        // A URL of any epoch its objects live under handed out since `at`: the read-back is
-        // void (review 2026-09-28 (8) #5, (10) #5).
-        const scopes = seal.scopes ?? [{ worktreeId, epoch }];
-        if (
-          scopes.some(
-            (scope) =>
-              (putAuthority.get(`${scope.worktreeId}:${scope.epoch}`)?.getTime() ?? 0) >
-              at.getTime(),
-          )
-        ) {
-          return false;
-        }
-        const kept = seal.reverifiedAt ?? null;
-        seals.set(key, {
-          ...seal,
-          reverifiedAt: kept === null || kept.getTime() < at.getTime() ? at : kept,
-        });
-        return true;
-      }),
-    voidSeal: (worktreeId, epoch, captureId, reason) =>
-      Effect.sync(() => {
-        const key = `${worktreeId}:${epoch}`;
-        const seal = seals.get(key);
-        if (seal === undefined || seal.captureId !== captureId) return;
-        seals.set(key, { ...seal, voidReason: seal.voidReason ?? reason });
-      }),
-    listChain: (worktreeId) =>
-      Effect.sync(() =>
-        [...captures.values()]
-          .filter((row) => row.worktreeId === worktreeId)
-          .toSorted((a, b) => a.n - b.n),
-      ),
-    captureById: (captureId) => Effect.sync(() => captures.get(captureId) ?? null),
+  };
+  const retentionRepo: CaptureRetentionRepo["Service"] = {
     recordPacks: (records) =>
       Effect.sync(() => {
         for (const record of records) {
@@ -611,16 +639,6 @@ export const makeMemoryCaptureStore = (
           });
         }
       }),
-    summaryOf: (captureId) => Effect.sync(() => summaries.get(captureId) ?? null),
-    listChains: () =>
-      Effect.sync(() =>
-        [...chains.entries()].map(([worktreeId, chain]) => ({
-          worktreeId: WorktreeId.make(worktreeId),
-          headCapture: chain.headCapture,
-          headN: chain.headN,
-          guard: chain.guard ?? 0,
-        })),
-      ),
     referenceState: (worktreeIds, keys) =>
       Effect.sync(() => {
         const guards = new Map<WorktreeId, number>();
@@ -650,12 +668,11 @@ export const makeMemoryCaptureStore = (
         }
         return true;
       }),
-    // No project rows here: the purge's mark is Postgres's to check.
     condemnForPurge: (input) =>
       Effect.suspend(() =>
         input.keys.length > 0 && purgeMarks.get(input.projectId) !== input.fenceId
           ? Effect.succeed(false)
-          : repository.condemn(input.worktreeId, input.guard, input.keys, input.claim),
+          : retentionRepo.condemn(input.worktreeId, input.guard, input.keys, input.claim),
       ),
     referencedElsewhere: ({ projectId, own, keys }) =>
       Effect.sync(() => {
@@ -726,11 +743,22 @@ export const makeMemoryCaptureStore = (
         }
       }),
   };
-  const layer: Layer.Layer<CaptureStoreRepo> = Layer.effect(
-    CaptureStoreRepo,
+  const layer: Layer.Layer<
+    | CaptureChainsRepo
+    | CaptureSealsRepo
+    | CaptureSummariesRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureRetentionRepo
+  > = Layer.unwrap(
     Effect.map(Clock.Clock, (owner) => {
       currentTimeMillis = () => owner.currentTimeMillisUnsafe();
-      return repository;
+      return Layer.mergeAll(
+        Layer.succeed(CaptureChainsRepo, chainsRepo),
+        Layer.succeed(CaptureSealsRepo, sealsRepo),
+        Layer.succeed(CaptureSummariesRepo, summariesRepo),
+        Layer.succeed(CaptureUploadAuthorityRepo, uploadAuthorityRepo),
+        Layer.succeed(CaptureRetentionRepo, retentionRepo),
+      );
     }),
   );
 
@@ -756,3 +784,34 @@ export const makeMemoryCaptureStore = (
     launchAnswers,
   };
 };
+
+/** How a test sees each capture store repo of an in-memory store; an absent one answers as it is. */
+export interface CaptureStoreWraps {
+  readonly chains?: (inner: CaptureChainsRepo["Service"]) => CaptureChainsRepo["Service"];
+  readonly summaries?: (inner: CaptureSummariesRepo["Service"]) => CaptureSummariesRepo["Service"];
+  readonly retention?: (inner: CaptureRetentionRepo["Service"]) => CaptureRetentionRepo["Service"];
+}
+
+/** `memory` with some of its repos seen through `wraps`; the rest answer as they are. */
+export const wrapCaptureStore = (
+  memory: MemoryCaptureStore,
+  wraps: CaptureStoreWraps,
+): MemoryCaptureStore => ({
+  ...memory,
+  layer: Layer.mergeAll(
+    Layer.effect(
+      CaptureChainsRepo,
+      Effect.map(CaptureChainsRepo, wraps.chains ?? ((inner) => inner)),
+    ),
+    Layer.effect(CaptureSealsRepo, CaptureSealsRepo),
+    Layer.effect(
+      CaptureSummariesRepo,
+      Effect.map(CaptureSummariesRepo, wraps.summaries ?? ((inner) => inner)),
+    ),
+    Layer.effect(CaptureUploadAuthorityRepo, CaptureUploadAuthorityRepo),
+    Layer.effect(
+      CaptureRetentionRepo,
+      Effect.map(CaptureRetentionRepo, wraps.retention ?? ((inner) => inner)),
+    ),
+  ).pipe(Layer.provide(memory.layer)),
+});

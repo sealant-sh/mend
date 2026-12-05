@@ -5,7 +5,14 @@ import type {
   SessionProcessesRepo,
   SetupRunsRepo,
   ServiceForwardsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   UserGitAuthorRepo,
   McpServersRepo,
   DopplerRepo,
@@ -23,6 +30,14 @@ import type {
   InstanceRolesRepo,
   HarnessLayoutsRepo,
   SessionNotFoundError,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
@@ -112,7 +127,14 @@ type StandbysRequirements =
   | SetupRunsRepo
   | ServiceForwardsRepo
   | ResourceRuntime
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationSteersRepo
+  | ConversationTurnsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationProtocolStateRepo
   | UserGitAuthorRepo
   | McpServersRepo
   | DopplerRepo
@@ -237,7 +259,7 @@ const build = Effect.gen(function* () {
     // The re-plan reads its plan over the standby's capture.sock: served before it is asked,
     // which a Mend restarted since the standby booted has not done yet.
     yield* bindExecutorScope(workspace, "normal");
-    const lease = yield* capture.repo.leaseOf(session.worktreeId);
+    const lease = yield* capture.chains.leaseOf(session.worktreeId);
     // Read under the claim's lease: the head this replan plans, unless the daemon names it.
     const headBefore = yield* restoredCaptureOf(session.worktreeId);
     const annotations = {
@@ -311,7 +333,7 @@ const build = Effect.gen(function* () {
         accepted,
         SealantWorkspaceId.make(workspace.id),
       );
-      const claim = yield* capture.repo.leaseOf(session.worktreeId);
+      const claim = yield* capture.chains.leaseOf(session.worktreeId);
       const claimEpoch =
         claim !== null &&
         claim.live &&
@@ -561,7 +583,19 @@ export class Standbys extends Context.Service<Standbys, StandbysShape>()(
   static readonly make: Effect.Effect<StandbysShape, never, StandbysRequirementsNoDeps> = build;
   static readonly layerNoDeps: Layer.Layer<Standbys, never, StandbysRequirementsNoDeps> =
     Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<Standbys, never, StandbysRequirements> = this.layerNoDeps.pipe(
+  static readonly layer: Layer.Layer<
+    Standbys,
+    never,
+    | StandbysRequirements
+    | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+  > = this.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(
         SessionPrincipals.layer,

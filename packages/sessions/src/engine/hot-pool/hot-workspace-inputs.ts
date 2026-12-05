@@ -8,7 +8,7 @@ import {
   ReferencesRepo,
   SkillsRepo,
   BoatKeysRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   HotWorkspacesRepo,
   type SessionsRepo,
   type ProjectsRepo,
@@ -21,7 +21,14 @@ import {
   type SessionProcessesRepo,
   type SetupRunsRepo,
   type ServiceForwardsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type UserGitAuthorRepo,
   type McpServersRepo,
   type DopplerRepo,
@@ -46,6 +53,22 @@ import {
   type ProjectLinksRepo,
   type FoldersRepo,
   type ProjectServiceRecipesRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
@@ -215,7 +238,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
@@ -224,6 +246,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceFiles
     | PersonDotfiles
     | SocketApis
+    | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const boatKeys = yield* BoatKeysRepo;
@@ -241,7 +264,7 @@ export class HotWorkspaceInputs extends Context.Service<
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
     const { newWorktreeRuntime, capture } = yield* SessionPrincipals;
     const { standbyLogins } = yield* LaunchRegistry;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -562,7 +585,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
@@ -571,18 +593,16 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceFiles
     | PersonDotfiles
     | SocketApis
+    | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotWorkspaceInputs,
     never,
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionChannelTokensRepo
     | WorktreesRepo
@@ -593,12 +613,9 @@ export class HotWorkspaceInputs extends Context.Service<
     | NetworkConfig
     | CaptureDrainPolicy
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SetupRunsRepo
     | ServiceForwardsRepo
     | ResourceRuntime
-    | AgentConversationRepo
     | UserGitAuthorRepo
     | McpServersRepo
     | DopplerRepo
@@ -606,18 +623,15 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionPagesRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | EventPublisher
@@ -648,6 +662,38 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

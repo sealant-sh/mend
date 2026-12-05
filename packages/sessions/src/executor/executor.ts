@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import {
-  AgentConversationRepo,
-  ExecutorRepo,
-  OrganizationsRepo,
+  ConversationTurnsRepo,
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
+  ExecutorCallsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   SessionsRepo,
   executorCallView,
@@ -220,19 +222,23 @@ export class OrganizationExecutor extends Context.Service<
 export const OrganizationExecutorLive: Layer.Layer<
   OrganizationExecutor,
   never,
-  | ExecutorRepo
   | MendRunExecutor
   | ExecutorTransport
   | SecretCipher
   | NetworkConfig
+  | OrganizationMembersRepo
   | SessionsRepo
+  | ConversationTurnsRepo
+  | ExecutorCallsRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo
   | ProjectsRepo
-  | OrganizationsRepo
-  | AgentConversationRepo
 > = Layer.effect(
   OrganizationExecutor,
   Effect.gen(function* () {
-    const repo = yield* ExecutorRepo;
+    const executorConfigurations = yield* ExecutorConfigurationsRepo;
+    const executorLinks = yield* ExecutorLinksRepo;
+    const executorCalls = yield* ExecutorCallsRepo;
     const managed = yield* MendRunExecutor;
     const addressOf = (config: ExecutorConfigurationRow) =>
       config.mode === "mend-run"
@@ -243,8 +249,8 @@ export const OrganizationExecutorLive: Layer.Layer<
     const network = yield* NetworkConfig;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
-    const conversation = yield* AgentConversationRepo;
+    const organizations = yield* OrganizationMembersRepo;
+    const conversation = yield* ConversationTurnsRepo;
     const callback = `${network.appUrl}/executor/callback`;
     const seal = <A, I>(schema: Schema.Codec<A, I>, value: A) =>
       cipher
@@ -265,7 +271,7 @@ export const OrganizationExecutorLive: Layer.Layer<
       );
     const requireConfiguration = (organizationId: OrganizationId) =>
       Effect.gen(function* () {
-        const row = yield* repo.configuration(organizationId);
+        const row = yield* executorConfigurations.configuration(organizationId);
         if (row === null)
           return yield* failure(
             "This organization has no Executor. An owner sets it up in Settings → MCP servers.",
@@ -274,14 +280,14 @@ export const OrganizationExecutorLive: Layer.Layer<
       });
     const configuration = (organizationId: OrganizationId) =>
       Effect.gen(function* () {
-        const row = yield* repo.configuration(organizationId);
+        const row = yield* executorConfigurations.configuration(organizationId);
         const status = yield* managed.status(organizationId);
         return {
           managed: status,
           mode: row?.mode ?? null,
           url: row?.mode === "mend-run" ? null : (row?.url ?? null),
           mendRunAvailable: status.available,
-          member: row === null ? unlinked : statusOf(yield* repo.link(row.id, "member")),
+          member: row === null ? unlinked : statusOf(yield* executorLinks.link(row.id, "member")),
         };
       });
     const revokeCredentials = (url: ExecutorTarget, credentials: ExecutorCredentials) =>
@@ -295,7 +301,7 @@ export const OrganizationExecutorLive: Layer.Layer<
       });
     const clearFlows = (config: ExecutorConfigurationRow, subject?: string, expiredOnly = false) =>
       Effect.gen(function* () {
-        for (const row of yield* repo.flows(config.id)) {
+        for (const row of yield* executorLinks.flows(config.id)) {
           if (
             (subject !== undefined && row.subject !== subject) ||
             (expiredOnly && row.expiresAt.getTime() > Date.now())
@@ -304,18 +310,18 @@ export const OrganizationExecutorLive: Layer.Layer<
           const flow = yield* unseal(Flow, row.sealedFlow);
           if (flow.stage === "service")
             yield* transport.revoke(yield* addressOf(config), flow.registration, flow.tool);
-          yield* repo.deleteFlow(row.stateHash);
+          yield* executorLinks.deleteFlow(row.stateHash);
         }
       });
     const unlinkRow = (config: ExecutorConfigurationRow, id: string) =>
-      repo.withLock(
+      executorConfigurations.withLock(
         `link:${id}`,
         Effect.gen(function* () {
-          const row = yield* repo.linkById(id);
+          const row = yield* executorLinks.linkById(id);
           if (row === null) return;
           const credentials = yield* unseal(ExecutorCredentials, row.sealedCredentials);
           yield* revokeCredentials(yield* addressOf(config), credentials);
-          yield* repo.deleteLink(id);
+          yield* executorLinks.deleteLink(id);
         }),
       );
     const configure = (
@@ -326,10 +332,10 @@ export const OrganizationExecutorLive: Layer.Layer<
         ? managed
             .act(organizationId, "start")
             .pipe(Effect.flatMap(() => configuration(organizationId)))
-        : repo.withLock(
+        : executorConfigurations.withLock(
             `organization:${organizationId}`,
             Effect.gen(function* () {
-              const retained = yield* repo.configuration(organizationId);
+              const retained = yield* executorConfigurations.configuration(organizationId);
               if (retained?.mode === "mend-run")
                 return yield* failure(
                   "Remove the Mend-run Executor before changing this organization's Executor. Stop keeps its service logins.",
@@ -339,17 +345,17 @@ export const OrganizationExecutorLive: Layer.Layer<
                 return yield* failure(
                   "Enter an Executor origin with HTTPS, or HTTP on loopback, without a path or credentials.",
                 );
-              const current = yield* repo.configuration(organizationId);
+              const current = yield* executorConfigurations.configuration(organizationId);
               if (current !== null && current.url === url)
                 return yield* configuration(organizationId);
               if (current !== null) {
                 yield* clearFlows(current);
-                for (const link of yield* repo.links(current.id))
+                for (const link of yield* executorLinks.links(current.id))
                   yield* unlinkRow(current, link.id);
-                yield* repo.deleteConfiguration(organizationId);
+                yield* executorConfigurations.deleteConfiguration(organizationId);
               }
               if (url !== null)
-                yield* repo.saveConfiguration({
+                yield* executorConfigurations.saveConfiguration({
                   organizationId,
                   id: randomUUID(),
                   mode: "own",
@@ -359,15 +365,15 @@ export const OrganizationExecutorLive: Layer.Layer<
             }),
           );
     const fresh = (config: ExecutorConfigurationRow, id: string) =>
-      repo.withLock(
+      executorConfigurations.withLock(
         `link:${id}`,
         Effect.gen(function* () {
-          const row = yield* repo.linkById(id);
+          const row = yield* executorLinks.linkById(id);
           if (row === null || row.configurationId !== config.id || row.state !== "active")
             return yield* failure("Executor refused this link. Link again.");
           const loaded = yield* Effect.result(unseal(ExecutorCredentials, row.sealedCredentials));
           if (loaded._tag === "Failure") {
-            yield* repo.saveLink({ ...row, state: "refused", observedAt: new Date() });
+            yield* executorLinks.saveLink({ ...row, state: "refused", observedAt: new Date() });
             return yield* loaded.failure;
           }
           let credentials = loaded.success;
@@ -381,18 +387,18 @@ export const OrganizationExecutorLive: Layer.Layer<
               }),
             );
             if (result._tag === "Failure") {
-              yield* repo.saveLink({ ...row, state: "refused", observedAt: new Date() });
+              yield* executorLinks.saveLink({ ...row, state: "refused", observedAt: new Date() });
               return yield* failure("Executor refused this link · observed. Link again.");
             }
             if (result.success.subject !== credentials[kind].subject) {
-              yield* repo.saveLink({ ...row, state: "refused", observedAt: new Date() });
+              yield* executorLinks.saveLink({ ...row, state: "refused", observedAt: new Date() });
               return yield* failure(
                 "Executor returned a different member for this link. Link again.",
               );
             }
             credentials = { ...credentials, [kind]: result.success };
             // Persist each rotation before attempting the second grant or releasing the DB lock.
-            yield* repo.saveLink({
+            yield* executorLinks.saveLink({
               ...row,
               sealedCredentials: yield* seal(ExecutorCredentials, credentials),
               observedAt: new Date(),
@@ -402,7 +408,7 @@ export const OrganizationExecutorLive: Layer.Layer<
         }).pipe(Effect.uninterruptible),
       );
     const serviceManagement = executorServiceManagement({
-      repo,
+      repo: executorConfigurations,
       appUrl: network.appUrl,
       access: (organizationId, actorId, target) =>
         Effect.gen(function* () {
@@ -414,10 +420,11 @@ export const OrganizationExecutorLive: Layer.Layer<
           const config = yield* requireConfiguration(organizationId);
           if (config.mode !== "mend-run")
             return yield* failure("Manage services at your organization's own Executor.");
-          const executorOrganizationId = yield* repo.managedOrganizationId(organizationId);
+          const executorOrganizationId =
+            yield* executorConfigurations.managedOrganizationId(organizationId);
           if (executorOrganizationId === null)
             return yield* failure("Start this organization's Executor first.");
-          const link = yield* repo.link(
+          const link = yield* executorLinks.link(
             config.id,
             target === "member" ? "member" : personSubject(actorId),
           );
@@ -436,7 +443,7 @@ export const OrganizationExecutorLive: Layer.Layer<
     const services = (organizationId: OrganizationId, userId: string, offset: number) =>
       Effect.gen(function* () {
         const config = yield* requireConfiguration(organizationId);
-        const link = yield* repo.link(config.id, personSubject(userId));
+        const link = yield* executorLinks.link(config.id, personSubject(userId));
         if (link === null)
           return yield* failure("Link your Executor account to read its services.");
         const selected = yield* fresh(config, link.id);
@@ -478,7 +485,7 @@ export const OrganizationExecutorLive: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const state = randomBytes(32).toString("base64url");
-        yield* repo.saveFlow({
+        yield* executorLinks.saveFlow({
           stateHash: hash(state),
           configurationId: config.id,
           actorId,
@@ -509,7 +516,7 @@ export const OrganizationExecutorLive: Layer.Layer<
           yield* managed.link(organizationId, userId);
           return `${network.appUrl}/settings/workspace`;
         }
-        return yield* repo.withLock(
+        return yield* executorConfigurations.withLock(
           `organization:${organizationId}`,
           Effect.gen(function* () {
             const config = yield* requireConfiguration(organizationId);
@@ -536,11 +543,11 @@ export const OrganizationExecutorLive: Layer.Layer<
       state: string,
       code: string,
     ) =>
-      repo.withLock(
+      executorConfigurations.withLock(
         `organization:${organizationId}`,
         Effect.gen(function* () {
           const config = yield* requireConfiguration(organizationId);
-          const row = yield* repo.consumeFlow(hash(state), userId);
+          const row = yield* executorLinks.consumeFlow(hash(state), userId);
           if (row === null || row.configurationId !== config.id)
             return yield* failure(
               "This Executor link expired or was already used. Start linking again.",
@@ -592,12 +599,12 @@ export const OrganizationExecutorLive: Layer.Layer<
               "Both Executor consents must name the same member. Start linking again.",
             );
           }
-          yield* repo.withLock(
+          yield* executorConfigurations.withLock(
             `subject:${config.id}:${row.subject}`,
             Effect.gen(function* () {
-              const old = yield* repo.link(config.id, row.subject);
+              const old = yield* executorLinks.link(config.id, row.subject);
               if (old !== null) yield* unlinkRow(config, old.id);
-              yield* repo.saveLink({
+              yield* executorLinks.saveLink({
                 id: randomUUID(),
                 configurationId: config.id,
                 subject: row.subject,
@@ -613,28 +620,28 @@ export const OrganizationExecutorLive: Layer.Layer<
       );
     const personalStatus = (organizationId: OrganizationId, userId: string) =>
       Effect.gen(function* () {
-        const config = yield* repo.configuration(organizationId);
+        const config = yield* executorConfigurations.configuration(organizationId);
         return {
           configured: config !== null,
           url: config?.mode === "mend-run" ? null : (config?.url ?? null),
           link:
             config === null
               ? unlinked
-              : statusOf(yield* repo.link(config.id, personSubject(userId))),
+              : statusOf(yield* executorLinks.link(config.id, personSubject(userId))),
         };
       });
     const unlink = (organizationId: OrganizationId, userId: string, target: ExecutorLinkTarget) =>
-      repo.withLock(
+      executorConfigurations.withLock(
         `organization:${organizationId}`,
         Effect.gen(function* () {
-          const config = yield* repo.configuration(organizationId);
+          const config = yield* executorConfigurations.configuration(organizationId);
           if (config === null) return;
           if (config.mode === "mend-run" && target === "member")
             return yield* failure(
               "Mend's member belongs to this organization's retained Executor. Stop or remove that Executor in Settings.",
             );
           yield* clearFlows(config, target === "member" ? "member" : personSubject(userId));
-          const row = yield* repo.link(
+          const row = yield* executorLinks.link(
             config.id,
             target === "member" ? "member" : personSubject(userId),
           );
@@ -659,13 +666,13 @@ export const OrganizationExecutorLive: Layer.Layer<
           accountId !== null &&
           (yield* organizations.roleOf(config.organizationId, accountId)) !== null
         ) {
-          const personal = yield* repo.link(config.id, personSubject(accountId));
+          const personal = yield* executorLinks.link(config.id, personSubject(accountId));
           if (personal?.state === "active") {
             const result = yield* Effect.result(fresh(config, personal.id));
             if (result._tag === "Success") return result.success;
           }
         }
-        const member = yield* repo.link(config.id, "member");
+        const member = yield* executorLinks.link(config.id, "member");
         if (member === null)
           return yield* failure(
             "Link your Executor account in Settings → You → Workspace, or ask an owner to link Mend's member.",
@@ -686,7 +693,7 @@ export const OrganizationExecutorLive: Layer.Layer<
             observedAt: new Date(),
             sealedResult: null,
           };
-          yield* repo.saveCall(expired);
+          yield* executorCalls.saveCall(expired);
           return expired;
         }
         return row;
@@ -773,7 +780,7 @@ export const OrganizationExecutorLive: Layer.Layer<
               : new Date(Math.min(held.expiresAt, row.createdAt.getTime() + EXECUTOR_APPROVAL_MS)),
           sealedResult: yield* seal(McpSchema.CallToolResult, result),
         };
-        yield* repo.saveCall(next);
+        yield* executorCalls.saveCall(next);
         return next;
       });
     const relay = (caller: Caller, tool: string, input: Readonly<Record<string, unknown>>) =>
@@ -789,7 +796,7 @@ export const OrganizationExecutorLive: Layer.Layer<
             );
           if (typeof input.requestId !== "string")
             return textResult({ message: "Pass the Mend call's requestId." }, true);
-          const row = yield* repo.call(input.requestId);
+          const row = yield* executorCalls.call(input.requestId);
           if (row === null || row.sessionId !== caller.sessionId)
             return textResult({ message: "That Executor call is not in this session." }, true);
           return yield* savedAnswer(row);
@@ -814,8 +821,8 @@ export const OrganizationExecutorLive: Layer.Layer<
           observedAt: now,
           expiresAt: null,
         };
-        if (!(yield* repo.claimCall(row))) {
-          const previous = yield* repo.call(id);
+        if (!(yield* executorCalls.claimCall(row))) {
+          const previous = yield* executorCalls.call(id);
           return previous === null
             ? textResult({ message: "The Executor call is unavailable." }, true)
             : yield* savedAnswer(previous);
@@ -827,7 +834,7 @@ export const OrganizationExecutorLive: Layer.Layer<
           }),
         );
         if (selection._tag === "Failure") {
-          yield* repo.saveCall({
+          yield* executorCalls.saveCall({
             ...row,
             outcome: "refused",
             message: selection.failure.message,
@@ -854,7 +861,7 @@ export const OrganizationExecutorLive: Layer.Layer<
           asMember: isMember,
           approverId: isMember ? sender : selected.row.userId,
         };
-        yield* repo.saveCall(row);
+        yield* executorCalls.saveCall(row);
         const dispatched = yield* Effect.result(
           transport
             .mcp(yield* addressOf(config), selected.credentials.tool, "tools/call", {
@@ -871,15 +878,19 @@ export const OrganizationExecutorLive: Layer.Layer<
         );
         if (dispatched._tag === "Failure") {
           if (dispatched.failure.kind === "refused")
-            yield* repo.withLock(
+            yield* executorConfigurations.withLock(
               `link:${selected.row.id}`,
               Effect.gen(function* () {
-                const link = yield* repo.linkById(selected.row.id);
+                const link = yield* executorLinks.linkById(selected.row.id);
                 if (link !== null)
-                  yield* repo.saveLink({ ...link, state: "refused", observedAt: new Date() });
+                  yield* executorLinks.saveLink({
+                    ...link,
+                    state: "refused",
+                    observedAt: new Date(),
+                  });
               }),
             );
-          yield* repo.saveCall({
+          yield* executorCalls.saveCall({
             ...row,
             outcome: "unavailable",
             message: dispatched.failure.message,
@@ -897,7 +908,7 @@ export const OrganizationExecutorLive: Layer.Layer<
       );
     const ownCall = (sessionId: SessionId, id: string, userId: string) =>
       Effect.gen(function* () {
-        const row = yield* repo.call(id);
+        const row = yield* executorCalls.call(id);
         if (row === null || row.sessionId !== sessionId || row.approverId !== userId)
           return yield* failure("This Executor approval is not yours.");
         return yield* expire(row);
@@ -944,7 +955,7 @@ export const OrganizationExecutorLive: Layer.Layer<
         const result = yield* unseal(McpSchema.CallToolResult, row.sealedResult);
         const held = heldOf(result);
         if (held === null) return yield* failure("This Executor approval is unavailable.");
-        if (!(yield* repo.claimApproval(id, userId)))
+        if (!(yield* executorCalls.claimApproval(id, userId)))
           return executorCallView(yield* ownCall(sessionId, id, userId));
         const resumed = yield* Effect.result(
           transport
@@ -963,7 +974,7 @@ export const OrganizationExecutorLive: Layer.Layer<
             ),
         );
         if (resumed._tag === "Failure")
-          return yield* repo.saveCall({
+          return yield* executorCalls.saveCall({
             ...row,
             outcome: "unavailable",
             message:

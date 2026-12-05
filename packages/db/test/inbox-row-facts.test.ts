@@ -6,10 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { WorktreeChangesRepo, WorktreeChangesRepoLive } from "../src/repos/worktree-changes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -19,13 +17,13 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = Layer.mergeAll(AgentConversationRepoLive, WorktreeChangesRepoLive).pipe(
+const reposLayer = Layer.mergeAll(AgentConversationReposLayer, WorktreeChangesRepoLive).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const withRepos = <A, E>(
-  effect: Effect.Effect<A, E, AgentConversationRepo | WorktreeChangesRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<A, E, ConversationItemsRepo | WorktreeChangesRepo | SqlClient.SqlClient>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const base = Sha.make("a".repeat(40));
@@ -122,7 +120,7 @@ describe.skipIf(postgres.skip)("what an inbox row knows without reading a worktr
   it("reads each session's newest item while its turn runs, and nothing between turns or for a session with none", async () => {
     const newest = await withRepos(
       Effect.gen(function* () {
-        return yield* (yield* AgentConversationRepo).newestItems([
+        return yield* (yield* ConversationItemsRepo).newestItems([
           SessionId.make("talks"),
           SessionId.make("quiet"),
           SessionId.make("between"),
@@ -137,7 +135,7 @@ describe.skipIf(postgres.skip)("what an inbox row knows without reading a worktr
   it("says whether a turn is open and when the newest turn or ask happened, and nothing for a session with neither", async () => {
     const facts = await withRepos(
       Effect.gen(function* () {
-        return yield* (yield* AgentConversationRepo).inboxTurnFacts([
+        return yield* (yield* ConversationItemsRepo).inboxTurnFacts([
           SessionId.make("talks"),
           SessionId.make("quiet"),
           SessionId.make("between"),
@@ -165,7 +163,7 @@ describe.skipIf(postgres.skip)("what an inbox row knows without reading a worktr
           VALUES ('t-2-harness', 'between', 'p-2', 0, null, 'background task ended', 'completed', 'harness')`;
         yield* sql`INSERT INTO agent_turns (id, session_id, process_id, ordinal, author, input, status, origin)
           VALUES ('t-1-harness', 'talks', 'p-1', 0, null, 'woke up', 'completed', 'harness')`;
-        return yield* (yield* AgentConversationRepo).firstMessages([
+        return yield* (yield* ConversationItemsRepo).firstMessages([
           SessionId.make("talks"),
           SessionId.make("quiet"),
           SessionId.make("between"),
@@ -187,7 +185,7 @@ describe.skipIf(postgres.skip)("what an inbox row knows without reading a worktr
           VALUES ('t-1-third', 'talks', 'p-1', 4, 'u-1', 'and the tests', 'completed')`;
         yield* sql`INSERT INTO agent_turns (id, session_id, process_id, ordinal, author, input, status)
           VALUES ('t-1-second', 'talks', 'p-1', 3, 'u-1', 'fix the login loop', 'completed')`;
-        const conversations = yield* AgentConversationRepo;
+        const conversations = yield* ConversationItemsRepo;
         return {
           two: yield* conversations.openingMessages(SessionId.make("talks"), 2),
           none: yield* conversations.openingMessages(SessionId.make("quiet"), 2),

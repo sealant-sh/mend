@@ -1,5 +1,6 @@
 import { NotFound } from "@mend/api-contracts";
 import {
+  PreviewTailnetPortsRepo,
   makeUpgradeTicketsMemory,
   type PreviewGrantSecret,
   PreviewGrantsRepo,
@@ -183,10 +184,6 @@ const makeWorld = () => {
     ensureProject: () => Effect.die("unused"),
     useProject: () => Effect.die("unused"),
     previewsOfService: () => Effect.die("unused"),
-    touchActivity: () => Effect.void,
-    activityOf: () => Effect.succeed(null),
-    idleCandidates: () => Effect.succeed([]),
-    recordIdleStop: () => Effect.void,
     ensureForWorktree: () => Effect.die("unused"),
     readForWorktree: () => Effect.die("unused"),
     ensureNamed: () => Effect.die("unused"),
@@ -208,12 +205,11 @@ const makeWorld = () => {
         reads.byId += 1;
         return identities.get(id) ?? null;
       }),
-    controlOf: () => Effect.die("unused"),
-    changeControl: () => Effect.die("unused"),
-    nextControlSeq: () => Effect.die("unused"),
     previewOfService: () => Effect.die("unused"),
     gatewaySnapshot: () => Effect.die("unused"),
     gatewaySnapshots: () => Effect.die("unused"),
+  };
+  const previewTailnetPortsRepo: PreviewTailnetPortsRepo["Service"] = {
     assignTailnetPort: (id, ports) =>
       Effect.sync(() => {
         reads.assignTailnetPort += 1;
@@ -300,6 +296,7 @@ const makeWorld = () => {
     tickets,
     grantsRepo,
     previewsRepo,
+    previewTailnetPortsRepo,
     access,
     hold: (options?: { readonly uninterruptible?: boolean }) =>
       Effect.map(gate(options?.uninterruptible === true), (hold) => {
@@ -335,6 +332,7 @@ const identityIn = (world: World, routing: () => PreviewRouting = () => ROUTING)
             }),
             Layer.succeed(PreviewGrantsRepo, world.grantsRepo),
             Layer.succeed(PreviewsRepo, world.previewsRepo),
+            Layer.succeed(PreviewTailnetPortsRepo, world.previewTailnetPortsRepo),
             Layer.succeed(UpgradeTicketsRepo, world.tickets),
             Layer.succeed(EventBus, { subscribe: PubSub.subscribe(pubsub) }),
             world.access,

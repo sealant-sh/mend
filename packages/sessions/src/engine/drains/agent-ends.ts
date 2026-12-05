@@ -10,13 +10,11 @@ import type {
   SessionPagesRepo,
   ServicesRepo,
   ServiceObservationsRepo,
-  PreviewsRepo,
   ProjectsRepo,
   WorktreeChangesRepo,
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -33,19 +31,35 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionCaptureObservationsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
+  type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
 import {
@@ -134,8 +148,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly make: Effect.Effect<
     AgentEndsShape,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | DeferredWork
     | SessionWords
     | WorkspaceGitHooks
@@ -145,8 +157,12 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionReconcileLink
     | Checkpoints
     | Harvests
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const gitHooks = yield* WorkspaceGitHooks;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -290,7 +306,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
           foldSessionLiveness(rows) === "settled" &&
           !endOwnership.pinsLiveness(agentProcess.id)
         ) {
-          yield* sessions.setStatus(sessionId, "stopping", [session.status]);
+          yield* sessionLifecycle.setStatus(sessionId, "stopping", [session.status]);
         }
       });
       // Capture mode: an agent that "exited" because its executor went away did not complete
@@ -336,10 +352,10 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
         // without that word and without Mend ending it — the looks above yield to any drain.
         const settled = yield* sessions.byId(agentProcess.sessionId);
         if (settled.settledAt !== null && settled.status !== lost.outcome) {
-          yield* sessions.setStatus(settled.id, lost.outcome, [settled.status]);
+          yield* sessionLifecycle.setStatus(settled.id, lost.outcome, [settled.status]);
         }
         if (settled.settledAt !== null && settled.summary !== lost.summary) {
-          yield* sessions.setSummary(settled.id, lost.summary);
+          yield* sessionLifecycle.setSummary(settled.id, lost.summary);
         }
         yield* (
           lost.outcome === "failed"
@@ -450,8 +466,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentEnds,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | DeferredWork
     | SessionWords
     | WorkspaceGitHooks
@@ -461,12 +475,13 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionReconcileLink
     | Checkpoints
     | Harvests
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentEnds,
     never,
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -481,25 +496,19 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | WorktreesRepo
     | UserGitAuthorRepo
     | McpServersRepo
@@ -507,7 +516,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -534,6 +542,29 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | ProtocolHost
+    | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | SessionLifecycleRepo
+    | ConversationTurnsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

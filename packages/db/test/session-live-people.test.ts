@@ -3,7 +3,9 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { SessionsRepo } from "../src/repos/agent-sessions.ts";
+import { SessionExecutorsRepo } from "../src/repos/agent-sessions/session-executors.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { createLivePeopleFixture, OTHER } from "./session-live-people-fixture.ts";
 
 const { postgres, run, setup, teardown } = createLivePeopleFixture();
@@ -15,8 +17,9 @@ describe.skipIf(postgres.skip)("the people live in a session's executor, in Post
   it("lists each person live in a per-person executor once, by name, and nobody in a shared one", async () => {
     const result = await run(
       Effect.gen(function* () {
+        const sessionLists = yield* SessionListsRepo;
         const sessions = yield* SessionsRepo;
-        const listed = yield* sessions.listActiveView();
+        const listed = yield* sessionLists.listActiveView();
         const view = yield* sessions.viewById(SessionId.make("s-maria"));
         const plain = yield* sessions.byId(SessionId.make("s-maria"));
         return { listed, view, plain };
@@ -58,8 +61,9 @@ describe.skipIf(postgres.skip)("the people live in a session's executor, in Post
           INSERT INTO executor_retirements (workspace_id, worktree_id, session_id, pre_release, state)
           VALUES ('ws-shared', ${OTHER}, 's-carol', true, 'marked')`;
         const sessions = yield* SessionsRepo;
+        const sessionLists = yield* SessionListsRepo;
         const view = yield* sessions.viewById(SessionId.make("s-carol"));
-        const listed = yield* sessions.listActiveView();
+        const listed = yield* sessionLists.listActiveView();
         yield* sql`DELETE FROM executor_retirements WHERE workspace_id = 'ws-shared'`;
         return {
           view: view.workspaceRetirement,
@@ -83,12 +87,14 @@ describe.skipIf(postgres.skip)("the people live in a session's executor, in Post
         yield* sql`
           UPDATE agent_sessions SET executor_launch_id = id, executor_started_at = now()
           WHERE id IN ('s-alice', 's-carol')`;
+        const sessionLists = yield* SessionListsRepo;
         const sessions = yield* SessionsRepo;
-        const listed = yield* sessions.listActiveView();
+        const sessionExecutors = yield* SessionExecutorsRepo;
+        const listed = yield* sessionLists.listActiveView();
         const view = yield* sessions.viewById(SessionId.make("s-maria"));
         const plain = yield* sessions.byId(SessionId.make("s-maria"));
         // The batched read the API fills plain reads with: the same rule, by workspace.
-        const batched = yield* sessions.launchersOf([
+        const batched = yield* sessionExecutors.launchersOf([
           SealantWorkspaceId.make("ws-person"),
           SealantWorkspaceId.make("ws-shared"),
           SealantWorkspaceId.make("ws-nobody"),

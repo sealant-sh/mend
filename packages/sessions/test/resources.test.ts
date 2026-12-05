@@ -5,18 +5,19 @@ import {
   ResourceArchivesRepoLive,
   ServicesRepoLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   migrations,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectEnvironmentRepoLive,
   ProjectSecretsRepoLive,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ResourcesRepo,
   ResourcesRepoLive,
   ResourceLoadsRepo,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionLifecycleRepo,
+  SessionReposLayer,
   type StoredResourceInstance,
   type StoredResourceLoad,
   UsersRepoLive,
@@ -239,12 +240,12 @@ const repos = Layer.mergeAll(
   ResourcesRepoLive,
   ResourceArchivesRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
-  ProjectsRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  ProjectReposLayer,
+  SessionReposLayer,
   UsersRepoLive,
   WorktreesRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectEnvironmentRepoLive,
   ProjectSecretsRepoLive,
 ).pipe(Layer.provideMerge(dbLayer));
@@ -1217,6 +1218,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       await runtime.runPromise(
         Effect.gen(function* () {
           const sessions = yield* SessionsRepo;
+          const sessionLifecycle = yield* SessionLifecycleRepo;
           const sql = yield* SqlClient.SqlClient;
           yield* sql`DELETE FROM agent_sessions WHERE project_id = ${PROJECT} AND id <> ${SESSION}`;
           const original = yield* sessions.byId(SESSION);
@@ -1236,7 +1238,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
             [shell, "shell only", "shell"],
           ] as const) {
             yield* sessions.create({ ...original, id, label, baseRef: original.baseRef ?? "main" });
-            yield* sessions.setStatus(
+            yield* sessionLifecycle.setStatus(
               id,
               id === "s-stopped" ? "stopped" : "running",
               SessionStatus.literals,
@@ -1252,7 +1254,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
             if (id === "s-exited")
               yield* (yield* SessionProcessesRepo).markExited(process.id, "exited", 0);
           }
-          yield* sessions.setStatus(SESSION, "running", SessionStatus.literals);
+          yield* sessionLifecycle.setStatus(SESSION, "running", SessionStatus.literals);
           const live = WorktreeServiceRestartsLive.pipe(
             Layer.provide(
               Layer.mergeAll(

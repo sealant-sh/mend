@@ -106,7 +106,9 @@ it("forwards recovery as the current authenticated person and reads its durable 
     {},
     {
       implement: {
-        history: { rollback: () => Effect.succeed(operation) },
+        rollbacks: {
+          rollback: () => Effect.succeed(operation),
+        },
         engine: {
           launchUnderWay: () => false,
           recoverRollback: (input) =>
@@ -156,7 +158,9 @@ it("refuses an operation from another session before invoking recovery", async (
     {},
     {
       implement: {
-        history: { rollback: () => Effect.succeed(receipt("different-session")) },
+        rollbacks: {
+          rollback: () => Effect.succeed(receipt("different-session")),
+        },
         engine: {
           launchUnderWay: () => false,
           recoverRollback: () =>

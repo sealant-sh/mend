@@ -10,7 +10,7 @@ import {
   WorkspaceSshRunningSession,
   WorkspaceSshView,
 } from "@mend/api-contracts";
-import { AuditEventsRepo, OrganizationsRepo, SessionsRepo } from "@mend/db";
+import { AuditEventsRepo, OrganizationMembersRepo, SessionListsRepo } from "@mend/db";
 import { type PlatformSshKey, SealantClients } from "@mend/sealant";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -41,7 +41,7 @@ const recordKeyAudit = (
   key: PlatformSshKey,
 ) =>
   Effect.gen(function* () {
-    for (const found of yield* (yield* OrganizationsRepo).memberships(userId)) {
+    for (const found of yield* (yield* OrganizationMembersRepo).memberships(userId)) {
       yield* (yield* AuditEventsRepo).record({
         organizationId: found.organization.id,
         actorUserId: userId,
@@ -122,7 +122,7 @@ export const WorkspaceSshGroupLive = HttpApiBuilder.group(MendApi, "workspaceSsh
         }
         // An older platform keeps them open until the workspaces they reach stop: the caller's
         // running sessions are what to stop.
-        const running = yield* (yield* SessionsRepo).listUnsettledForOwner(caller.user.id);
+        const running = yield* (yield* SessionListsRepo).listUnsettledForOwner(caller.user.id);
         return new WorkspaceSshKeyRemoved({
           ...keyView(removed),
           openConnections: "stay",

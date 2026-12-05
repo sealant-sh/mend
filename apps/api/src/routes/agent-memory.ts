@@ -1,5 +1,5 @@
 import { AgentMemoryImportInvalid, CurrentUser, MendApi, NotFound } from "@mend/api-contracts";
-import { AgentMemoryRepo } from "@mend/db";
+import { AgentMemoryImportsRepo, AgentMemoryRepo } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import {
   AgentMemoryFileView,
@@ -42,7 +42,7 @@ const importFiles = (projectId: ProjectId, payload: AgentMemoryImport, dryRun: b
         paths: [...repeated],
       });
     }
-    const report = yield* (yield* AgentMemoryRepo).importFiles({
+    const report = yield* (yield* AgentMemoryImportsRepo).importFiles({
       userId,
       projectId,
       files: payload.files,

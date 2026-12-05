@@ -5,8 +5,12 @@ import { SqlClient } from "effect/sql";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionExecutorsRepo } from "../src/repos/agent-sessions/session-executors.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 export const PROJECT = ProjectId.make("p-web");
@@ -41,14 +45,22 @@ export const createLivePeopleFixture = () => {
   })();
   const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
   const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-  const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pipe(
+  const reposLayer = Layer.mergeAll(SessionReposLayer, SessionProcessReposLayer).pipe(
     Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
   );
 
   const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
   const run = <A, E>(
-    effect: Effect.Effect<A, E, SessionsRepo | SessionProcessesRepo | SqlClient.SqlClient>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | SessionsRepo
+      | SessionListsRepo
+      | SessionExecutorsRepo
+      | SessionProcessesRepo
+      | SqlClient.SqlClient
+    >,
   ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
   const setup = async () => {

@@ -9,7 +9,14 @@ import type {
   SessionProcessesRepo,
   PreviewsRepo,
   HarnessLayoutsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   HotWorkspacesRepo,
   AgentMemoryRepo,
   ServiceForwardsRepo,
@@ -49,6 +56,22 @@ import type {
   SessionsRepo,
   OrganizationSettingsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import type { SessionId, AgentTurnId, AgentRequestId } from "@mend/domain";
 import type {
@@ -281,21 +304,16 @@ export class ConversationActions extends Context.Service<
     ConversationActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -303,12 +321,10 @@ export class ConversationActions extends Context.Service<
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -332,7 +348,6 @@ export class ConversationActions extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -356,6 +371,37 @@ export class ConversationActions extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

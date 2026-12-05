@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   FollowUpsRepo,
   type FollowUpDeliveryAttempt,
   ReviewCommentsRepo,
@@ -129,18 +129,18 @@ const launchDecision = (attempt: FollowUpDeliveryAttempt): DeliveryDecision => {
 export const FollowUpDeliveryLive: Layer.Layer<
   FollowUpDelivery,
   never,
-  | AgentConversationRepo
   | FollowUpsRepo
   | ReviewCommentsRepo
   | ReviewSlicesRepo
   | WorktreeChangesRepo
-  | SessionProcessesRepo
-  | SessionsRepo
   | FollowUpLauncher
+  | SessionsRepo
+  | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   FollowUpDelivery,
   Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const followUps = yield* FollowUpsRepo;
     const comments = yield* ReviewCommentsRepo;
     const slices = yield* ReviewSlicesRepo;

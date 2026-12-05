@@ -9,7 +9,7 @@ import type { ChangeSummaryRequest, HeartbeatRequest } from "./wire.ts";
 /** `change.summary` for one session: the head's change summary, written beside it. */
 export const makeChangeSummary = (session: SessionContext) => {
   const {
-    channel: { repo, blobs },
+    channel: { chains, summaries, blobs },
     worktreeId,
     requireLease,
     requireWorktree,
@@ -20,7 +20,7 @@ export const makeChangeSummary = (session: SessionContext) => {
     const summary = yield* decodeChangeSummary(input.summary).pipe(
       Effect.mapError((error) => bad(`summary: ${error.message}`)),
     );
-    const capture = yield* repo.captureById(input.capture_id);
+    const capture = yield* chains.captureById(input.capture_id);
     if (capture === null || capture.worktreeId !== worktreeId) {
       return yield* new CaptureRouteError({
         status: 409,
@@ -32,7 +32,7 @@ export const makeChangeSummary = (session: SessionContext) => {
     yield* blobs
       .put(key, new Uint8Array(Buffer.from(JSON.stringify(summary), "utf8")))
       .pipe(Effect.catch(storeError("writing the summary", key)));
-    yield* repo.acceptSummary(worktreeId, input.capture_id, key).pipe(
+    yield* summaries.acceptSummary(worktreeId, input.capture_id, key).pipe(
       Effect.mapError(
         () =>
           new CaptureRouteError({
@@ -50,7 +50,7 @@ export const makeChangeSummary = (session: SessionContext) => {
 /** `lease.heartbeat` for one session: renew the lease, or say why it is not this executor's. */
 export const makeHeartbeat = (session: SessionContext) => {
   const {
-    channel: { repo },
+    channel: { chains },
     worktreeId,
     holder,
     heldByAnother,
@@ -58,9 +58,9 @@ export const makeHeartbeat = (session: SessionContext) => {
   } = session;
   const heartbeat = Effect.fnUntraced(function* (input: HeartbeatRequest) {
     yield* requireWorktree(input.worktree_id);
-    const renewed = yield* repo.heartbeat(worktreeId, input.epoch, undefined, holder);
+    const renewed = yield* chains.heartbeat(worktreeId, input.epoch, undefined, holder);
     if (renewed) return { expires_in_secs: LEASE_EXPIRES_IN_SECS };
-    const lease = yield* repo.leaseOf(worktreeId);
+    const lease = yield* chains.leaseOf(worktreeId);
     // Another launch's lease: nothing of it is told (cross-repo decision 11).
     if (lease !== null && lease.executorId !== null && heldByAnother(lease)) {
       return yield* new CaptureRouteError({

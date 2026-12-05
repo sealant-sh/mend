@@ -6,7 +6,14 @@ import {
   type SessionProcessesRepo,
   type PreviewsRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type AgentMemoryRepo,
   type ServiceForwardsRepo,
@@ -47,6 +54,23 @@ import {
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
   type AuditEventsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbackWorkersRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -99,7 +123,14 @@ type SessionEngineRequirements =
   | HarnessLayoutsRepo
   | ResourceRuntime
   | CaptureDrainPolicy
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationSteersRepo
+  | ConversationTurnsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationProtocolStateRepo
   | SessionRepository
   | HotWorkspacesRepo
   | AgentMemoryRepo
@@ -203,7 +234,41 @@ const SessionEngineServicesLayer = Layer.mergeAll(
 export const SessionEngineLayer: Layer.Layer<
   SessionEngineServices,
   never,
-  SessionEngineRequirements | EngineLease
+  | SessionEngineRequirements
+  | EngineLease
+  | OrganizationMembersRepo
+  | OrganizationsRepo
+  | PreviewControlsRepo
+  | PreviewsRepo
+  | HarnessLayoutsRepo
+  | LinuxIdentitiesRepo
+  | SharedConversationsRepo
+  | ExecutorRetirementsRepo
+  | AgentMemoryHomesRepo
+  | AgentMemoryRepo
+  | SessionHistoryRepo
+  | SessionRollbackWorkersRepo
+  | SessionRollbacksRepo
+  | CaptureRetentionRepo
+  | SessionLaunchRecordsRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
+  | SessionsRepo
+  | SessionExecutorsRepo
+  | SessionCaptureDrainsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationItemsRepo
+  | ConversationProtocolStateRepo
+  | ConversationRequestsRepo
+  | ConversationSteersRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationTurnsRepo
+  | ProjectsRepo
+  | SessionProcessObservationsRepo
+  | SessionProcessesRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

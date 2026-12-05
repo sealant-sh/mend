@@ -32,16 +32,38 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationsRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type ExecutorAccess,
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
   SessionProcessesRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   AuditEventsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -119,22 +141,26 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
   static readonly make: Effect.Effect<
     AccessWindDownShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
     | StopRuns
+    | OrganizationMembersRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Mend's own stops for lost access are on the organization's record (`reconcileAccess`).
     const audit = yield* AuditEventsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { owned } = yield* SessionPrincipals;
     const { stopServices } = yield* ServiceStops;
     const { stop } = yield* StopRuns;
@@ -219,7 +245,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
           });
         const theirs = new Set<SealantWorkspaceId>();
         for (const workspaceId of new Set(live.map((process) => process.sealantWorkspaceId))) {
-          const creator = yield* sessions.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
           if (creator?.ownerUserId === userId && (yield* inOrganization(creator))) {
             theirs.add(workspaceId);
           }
@@ -232,7 +258,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
         }
         if (round === 0) {
           // Unsettled sessions with nothing live yet (a launch under way) stop too.
-          for (const session of yield* sessions.listUnsettledForOwner(userId)) {
+          for (const session of yield* sessionLists.listUnsettledForOwner(userId)) {
             if (yield* inOrganization(session)) own.add(session.id);
           }
         }
@@ -332,7 +358,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
           const owner = row?.ownerUserId ?? null;
           if (owner === null) continue;
-          const access = yield* sessions.executorAccessOf(workspaceId, owner);
+          const access = yield* sessionExecutors.executorAccessOf(workspaceId, owner);
           if (access === null) continue;
           const verdict = accessStopReason(access, owner);
           if (verdict === null) continue;
@@ -399,51 +425,45 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
   static readonly layerNoDeps: Layer.Layer<
     AccessWindDown,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
     | StopRuns
+    | OrganizationMembersRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AccessWindDown,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -453,7 +473,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -486,6 +505,37 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

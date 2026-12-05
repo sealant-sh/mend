@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { SlackDefaultsRepo, SlackDefaultsRepoLive } from "../src/repos/slack-defaults.ts";
 import {
   SLACK_EVENT_CLAIM_RETENTION_MS,
@@ -56,7 +57,7 @@ const reposLayer = Layer.mergeAll(
   SlackDefaultsRepoLive,
   SlackThreadsRepoLive,
   SlackEventClaimsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos =

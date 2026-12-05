@@ -1,4 +1,12 @@
-import type { CaptureRow, CaptureStoreRepo, WorktreeLease } from "@mend/db";
+import type {
+  CaptureRow,
+  WorktreeLease,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureRetentionRepo,
+} from "@mend/db";
 import { type BlobStore, type CaptureManifest, decodeManifest } from "@mend/store";
 import { type Clock, Effect, type FiberSet } from "effect";
 
@@ -15,7 +23,11 @@ import type { RegisterAnswer, RegisterRequest } from "./wire.ts";
 
 /** What every session's routes share: the channel's dependencies, its state and its fibers. */
 export interface ChannelDeps {
-  readonly repo: typeof CaptureStoreRepo.Service;
+  readonly chains: CaptureChainsRepo["Service"];
+  readonly sealRecords: CaptureSealsRepo["Service"];
+  readonly summaries: CaptureSummariesRepo["Service"];
+  readonly uploadAuthority: CaptureUploadAuthorityRepo["Service"];
+  readonly retention: CaptureRetentionRepo["Service"];
   readonly blobs: typeof BlobStore.Service;
   readonly policy: typeof CaptureUploadPolicy.Service;
   readonly verifier: typeof CaptureGitVerifier.Service;
@@ -51,7 +63,8 @@ const leaseLost = () =>
  */
 export const makeSessionContext = (channel: ChannelDeps, scope: CaptureScope) => {
   const {
-    repo,
+    chains,
+    summaries,
     blobs,
     policy,
     verifier,
@@ -104,7 +117,7 @@ export const makeSessionContext = (channel: ChannelDeps, scope: CaptureScope) =>
    */
   const requireLease = (epoch: number) =>
     Effect.gen(function* () {
-      const lease = yield* repo.leaseOf(worktreeId);
+      const lease = yield* chains.leaseOf(worktreeId);
       if (lease !== null && lease.live && heldByAnother(lease)) return yield* leaseLost();
       if (lease === null || !lease.live) {
         return yield* new CaptureRouteError({
@@ -196,7 +209,7 @@ export const makeSessionContext = (channel: ChannelDeps, scope: CaptureScope) =>
         return verification;
       }
       if (verification.outcome !== row.gitFsck) {
-        yield* repo.setGitFsck(row.id, verification.outcome);
+        yield* summaries.setGitFsck(row.id, verification.outcome);
       }
       if (verification.outcome === "failed") {
         yield* Effect.logWarning(

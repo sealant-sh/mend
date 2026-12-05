@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 
 import {
   SessionsRepo,
+  SessionLaunchRecordsRepo,
   WorktreesRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   SessionHistoryRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
   CheckpointsRepo,
   type SessionRunsRepo,
   type SessionProcessesRepo,
@@ -46,6 +48,26 @@ import {
   type ServiceObservationsRepo,
   type EventPublisher,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -153,31 +175,35 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly make: Effect.Effect<
     SessionForksShape,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
-    | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
+    | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationItemsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const checkpoints = yield* CheckpointsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const sessionRepo = yield* SessionRepository;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -288,7 +314,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
                 "boundary_unavailable",
                 "The retained native history is unavailable.",
               );
-            const turns = yield* conversations.listTurns(source.id);
+            const turns = yield* conversationTurns.listTurns(source.id);
             const anchor = boundary.anchor;
             const selected =
               anchor.kind === "turn" ? turns.find((turn) => turn.id === anchor.turnId) : null;
@@ -310,7 +336,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
             const items: AgentItem[] = [];
             let after = 0;
             for (;;) {
-              const page = yield* conversations.listItems(source.id, after, 512);
+              const page = yield* conversationItems.listItems(source.id, after, 512);
               items.push(...page);
               if (page.length < 512) break;
               after = page.at(-1)?.seq ?? after;
@@ -470,7 +496,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
                 origin: "mend",
                 autoLand: false,
               });
-            yield* sessions.setLaunchOptions(reserved.intent.childSessionId, {
+            yield* sessionLaunchRecords.setLaunchOptions(reserved.intent.childSessionId, {
               model: boundary.selection.model,
               effort: boundary.selection.effort,
             });
@@ -523,32 +549,29 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly layerNoDeps: Layer.Layer<
     SessionForks,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
-    | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
+    | OrganizationMembersRepo
+    | HarnessLayoutsRepo
+    | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationItemsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | PreviewsRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionScopeRegistry
@@ -556,10 +579,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentConversationRepo
     | SessionRepository
     | HotWorkspacesRepo
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | RemovalFencesRepo
@@ -571,10 +592,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | MendKeys
     | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -614,6 +633,37 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -22,6 +22,7 @@ import {
   ProjectsRepo,
   SessionGitOpsRepo,
   SessionsRepo,
+  SessionListsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
 } from "@mend/db";
@@ -202,6 +203,7 @@ const bundleDisposition = (branch: string): string => {
 const sessionOfChange = (change: Change) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     if (change.sessionId !== null) {
       const own = yield* sessions
         .byId(change.sessionId)
@@ -209,7 +211,7 @@ const sessionOfChange = (change: Change) =>
       if (own !== null) return own;
     }
     const live = yield* (yield* WorktreesRepo).newestLiveSessionId(change.worktreeId);
-    const members = yield* sessions.listForWorktree(change.worktreeId);
+    const members = yield* sessionLists.listForWorktree(change.worktreeId);
     return members.find((member) => member.id === live) ?? members[0] ?? null;
   });
 

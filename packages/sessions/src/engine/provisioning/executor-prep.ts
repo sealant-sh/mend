@@ -3,7 +3,6 @@ import {
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
   type HarnessLayoutsRepo,
@@ -12,6 +11,19 @@ import {
   type WorktreesRepo,
   type ProjectsRepo,
   type HotWorkspacesRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
 } from "@mend/db";
 import { type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
 import { type SessionPurpose, type LinuxIdentity } from "@mend/domain/workbench";
@@ -140,12 +152,12 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | Scope.Scope
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorLayouts
     | ExecutorPickups
     | PreReleaseMigration
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -469,12 +481,12 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorLayouts
     | ExecutorPickups
     | PreReleaseMigration
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorPrep,
@@ -485,23 +497,35 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | SessionChannelTokensRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

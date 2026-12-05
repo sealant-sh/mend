@@ -5,8 +5,16 @@ import {
   whileAdmitted,
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   RemovalFencesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type ServicesRepo,
   type PreviewsRepo,
   type ProjectServiceRecipesRepo,
@@ -49,6 +57,21 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -174,8 +197,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     never,
     | Scope.Scope
     | SealantClient
-    | SessionsRepo
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -188,6 +209,9 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ProcessWatch
     | ModeSwitches
     | WorkspaceWakes
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -196,6 +220,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { resourceEnvOf } = yield* SessionWords;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
@@ -362,7 +387,14 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       ) {
         return false;
       }
-      if (!(yield* processes.setWaiting(process.id, process.sessionId, process.waiting, null))) {
+      if (
+        !(yield* sessionProcessObservations.setWaiting(
+          process.id,
+          process.sessionId,
+          process.waiting,
+          null,
+        ))
+      ) {
         return false;
       }
       yield* reconcileSession(process.sessionId, { sweep: false }).pipe(Effect.orDie);
@@ -375,8 +407,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     SessionShells,
     never,
     | SealantClient
-    | SessionsRepo
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -389,20 +419,18 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ProcessWatch
     | ModeSwitches
     | WorkspaceWakes
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionShells,
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -410,8 +438,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -423,12 +449,10 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -467,6 +491,38 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | SessionLifecycleRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

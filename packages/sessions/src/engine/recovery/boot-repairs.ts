@@ -32,14 +32,37 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  ConversationAdmissionsRepo,
+  ConversationItemsRepo,
+  ConversationProtocolStateRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationTurnsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type OrganizationsRepo,
+  ConversationSteersRepo,
+  ConversationDispatchRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -124,25 +147,33 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
   static readonly make: Effect.Effect<
     BootRepairsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ProcessExits
     | ExecutorWiring
-    | ProjectsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
     | LaunchGating
     | HandOvers
     | ProtocolLaunches
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationSteers = yield* ConversationSteersRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture, owned } = yield* SessionPrincipals;
@@ -168,7 +199,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
       // Until storage answers: a blip here used to end this agent's rehydrate, leaving it running
       // with nothing hosting it (SLNT-1478).
       yield* retried(
-        Effect.suspend(() => conversations.recoverSendingSteers(protocolProcess.id)),
+        Effect.suspend(() => conversationSteers.recoverSendingSteers(protocolProcess.id)),
         "session engine: a rehydrate's steers caught mid-send were not recovered · retrying",
         { processId: protocolProcess.id },
       );
@@ -248,7 +279,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
               ? null
               : yield* retried(
                   Effect.suspend(() =>
-                    sessions.executorAccessOf(protocolProcess.sealantWorkspaceId, owner),
+                    sessionExecutors.executorAccessOf(protocolProcess.sealantWorkspaceId, owner),
                   ),
                   "session engine: a rehydrate could not read who may work in its executor · retrying",
                   about,
@@ -349,10 +380,10 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
               (row) => row.kind === "agent-protocol" && row.exitedAt === null,
             );
             if (replacement !== undefined) {
-              yield* conversations.requeueQueuedTurns(protocolProcess.id, replacement.id);
+              yield* conversationDispatch.requeueQueuedTurns(protocolProcess.id, replacement.id);
             }
           }
-          yield* conversations.cancelOpenForProcess(protocolProcess.id);
+          yield* conversationDispatch.cancelOpenForProcess(protocolProcess.id);
           if (relaunched._tag === "Failure") {
             yield* Effect.logError("session engine: protocol relaunch after rehydrate failed").pipe(
               Effect.annotateLogs({
@@ -382,12 +413,12 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     /** Re-attach to sessions that were live when the last process died. */
     /** One bounded pass over settled-but-unclassified sessions (see classifyTranscript). */
     const classifyUnclassifiedSessions = Effect.gen(function* () {
-      const rows = yield* sessions.listSettledUnclassified(500);
+      const rows = yield* sessionLists.listSettledUnclassified(500);
       for (const session of rows) {
         const shape = HARNESS_STATE[session.harness];
         if (shape === undefined) {
           // Not a harness Mend can resume (a shell, an arbitrary command): nothing to hide.
-          yield* sessions.setHasTranscript(session.id, true);
+          yield* sessionLifecycle.setHasTranscript(session.id, true);
           continue;
         }
         const project = yield* projects
@@ -406,7 +437,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
         );
         if (classification === "unknown") continue;
         if (classification === "captured") {
-          yield* sessions.setHasTranscript(session.id, true);
+          yield* sessionLifecycle.setHasTranscript(session.id, true);
           continue;
         }
         if (capture !== null) {
@@ -418,7 +449,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           harnessHomePathOf(project.storePath, session.id),
           session.harness,
         );
-        yield* sessions.setHasTranscript(session.id, live);
+        yield* sessionLifecycle.setHasTranscript(session.id, live);
       }
     }).pipe(Effect.withSpan("SessionEngine.classifyUnclassifiedSessions"));
 
@@ -427,56 +458,52 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
   static readonly layerNoDeps: Layer.Layer<
     BootRepairs,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ProcessExits
     | ExecutorWiring
-    | ProjectsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
     | LaunchGating
     | HandOvers
     | ProtocolLaunches
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootRepairs,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -486,7 +513,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -518,6 +544,38 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionSocketHost
     | AccessPolicies
     | SessionGitOpsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

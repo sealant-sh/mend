@@ -3,9 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { ExecutorRepo } from "@mend/db";
+import { ExecutorCallsRepo } from "@mend/db";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   ChangeLandingsRepo,
   ChangePassesRepo,
   ChangeToursRepo,
@@ -14,6 +16,7 @@ import {
   SessionNotFoundError,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackProofDeliveriesRepo,
   SlackThreadsRepo,
@@ -622,31 +625,43 @@ const world = (options: WorldOptions = {}) => {
             : null,
         ),
     }),
-    Layer.mock(SessionsRepo, {
-      byId: (id) =>
-        id === SESSION
-          ? Effect.sync(() => state.session)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-      listActive: () =>
-        Effect.suspend(() => {
-          if (state.listActiveFailuresLeft === 0) return Effect.succeed([state.session]);
-          state.listActiveFailuresLeft -= 1;
-          return Effect.die("the database is down");
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          id === SESSION
+            ? Effect.sync(() => state.session)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+      }),
+      Layer.mock(SessionListsRepo, {
+        listActive: () =>
+          Effect.suspend(() => {
+            if (state.listActiveFailuresLeft === 0) return Effect.succeed([state.session]);
+            state.listActiveFailuresLeft -= 1;
+            return Effect.die("the database is down");
+          }),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => state.processes),
     }),
-    Layer.mock(ProjectsRepo, { byId: () => Effect.sync(() => state.project) }),
-    Layer.mock(ExecutorRepo, {
+    Layer.mock(ProjectsRepo, {
+      byId: () => Effect.sync(() => state.project),
+    }),
+    Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: state.executorCalls, olderCursor: null })),
     }),
-    Layer.mock(AgentConversationRepo, {
-      listTurns: () => Effect.sync(() => state.turns),
-      listRequests: () => Effect.sync(() => state.requests),
-      turnMessages: (turnId) =>
-        Effect.sync(() => state.items.filter((entry) => entry.turnId === turnId)),
-    }),
+    Layer.mergeAll(
+      Layer.mock(ConversationTurnsRepo, {
+        listTurns: () => Effect.sync(() => state.turns),
+      }),
+      Layer.mock(ConversationRequestsRepo, {
+        listRequests: () => Effect.sync(() => state.requests),
+      }),
+      Layer.mock(ConversationItemsRepo, {
+        turnMessages: (turnId) =>
+          Effect.sync(() => state.items.filter((entry) => entry.turnId === turnId)),
+      }),
+    ),
     Layer.mock(WorktreeChangesRepo, { byWorktree: () => Effect.sync(() => state.change) }),
     Layer.mock(ChangePassesRepo, { listForChange: () => Effect.sync(() => state.passes) }),
     Layer.mock(ChangeLandingsRepo, { listForChange: () => Effect.sync(() => state.landings) }),

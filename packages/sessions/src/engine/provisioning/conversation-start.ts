@@ -1,18 +1,27 @@
 import { rewriteNativeConversation } from "@mend/agent-protocol";
 import {
-  SessionsRepo,
-  HarnessLayoutsRepo,
+  SessionListsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
   ImportedConversationsRepo,
   SessionHistoryRepo,
-  AgentConversationRepo,
+  type ConversationTurnsRepo,
   type ImportedConversation,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type SessionRollbacksRepo,
+  type SessionLifecycleRepo,
+  type SessionsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -206,25 +215,27 @@ export class ConversationStarts extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorLayouts
     | NativeHistories
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const history = yield* SessionHistoryRepo;
     const importedConversations = yield* ImportedConversationsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const sharedConversations = yield* SharedConversationsRepo;
+    const linuxIdentities = yield* LinuxIdentitiesRepo;
     const { capture } = yield* SessionPrincipals;
     const { noteLaunchWords } = yield* SessionWords;
     const { layoutSteps, requireSharedLoginHolder, conversationSteps } = yield* ExecutorLayouts;
@@ -300,7 +311,7 @@ export class ConversationStarts extends Context.Service<
       if (capture === null || session.ownerUserId === null || !layoutSteps.personPossible())
         return null;
       if ((yield* layoutSteps.layoutOfLaunch(launchId)) !== "person") return null;
-      const record = yield* harnessLayouts.sharedConversationOf(session.id);
+      const record = yield* sharedConversations.sharedConversationOf(session.id);
       const fork = yield* history.fork(session.id);
       // An imported conversation is delivered into `C` at its first launch, as a fork's is.
       const imported = yield* undeliveredImportOf(session);
@@ -351,7 +362,7 @@ export class ConversationStarts extends Context.Service<
       const person =
         conversationOwner === null
           ? null
-          : yield* harnessLayouts
+          : yield* linuxIdentities
               .ensureIdentity(conversationOwner)
               .pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
       const as: PersonExec | undefined =
@@ -435,10 +446,10 @@ export class ConversationStarts extends Context.Service<
       const person =
         holder || process.runsAs === null
           ? null
-          : ((yield* harnessLayouts.identitiesOf([process.runsAs]))[0] ?? null);
+          : ((yield* linuxIdentities.identitiesOf([process.runsAs]))[0] ?? null);
       if (!holder && process.runsAs !== null && person === null) return undefined;
       const conversation =
-        person === null ? null : yield* harnessLayouts.sharedConversationOf(process.sessionId);
+        person === null ? null : yield* sharedConversations.sharedConversationOf(process.sessionId);
       const savedHome =
         binding !== null
           ? historyBindingPaths(binding, process.sessionId).saved
@@ -483,7 +494,11 @@ export class ConversationStarts extends Context.Service<
       /** The process this start replaces, taken from while it still runs (a hand-over's). */
       replacedProcess: string | null,
     ) {
-      const take = yield* harnessLayouts.takeConversation(sessionId, launchId, replacedProcess);
+      const take = yield* sharedConversations.takeConversation(
+        sessionId,
+        launchId,
+        replacedProcess,
+      );
       if (take.taken) return take.fence;
       return yield* new SessionBusyError({
         reason: "conversation-held",
@@ -534,8 +549,8 @@ export class ConversationStarts extends Context.Service<
         Effect.mapError((error) => layoutRefused(error.message)),
       );
       const identities = yield* Effect.all([
-        harnessLayouts.ensureIdentity(input.conversation.owner),
-        harnessLayouts.ensureIdentity(input.sender),
+        linuxIdentities.ensureIdentity(input.conversation.owner),
+        linuxIdentities.ensureIdentity(input.sender),
       ]).pipe(Effect.mapError((error) => layoutRefused(error.message)));
       const [owner, sender] = identities;
       const handed = yield* conversationSteps.handOver({
@@ -561,19 +576,19 @@ export class ConversationStarts extends Context.Service<
           }
           return takeConversation(input.session.id, input.launchId, input.replacing ?? null);
         }),
-        untake: (fence) => harnessLayouts.releaseConversation(input.session.id, { fence }),
+        untake: (fence) => sharedConversations.releaseConversation(input.session.id, { fence }),
         ...(input.beforeStop === undefined ? {} : { beforeStop: input.beforeStop }),
         ...(input.replacing === undefined || input.replacing === null
           ? {}
           : {
               keep: (fence: number) =>
-                harnessLayouts
+                sharedConversations
                   .bindConversation(input.session.id, fence, input.replacing ?? "")
                   .pipe(Effect.asVoid),
             }),
       });
       if (handed.moved) {
-        yield* harnessLayouts.markConversationShared(input.session.id, owner.accountId);
+        yield* sharedConversations.markConversationShared(input.session.id, owner.accountId);
       }
       // What the previous agent left running in its home after it exited was ended: said, never
       // silent (review of mend#572, P3-6).
@@ -606,23 +621,21 @@ export class ConversationStarts extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorLayouts
     | NativeHistories
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
     | SealantClient
-    | SessionsRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -630,7 +643,6 @@ export class ConversationStarts extends Context.Service<
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -639,7 +651,20 @@ export class ConversationStarts extends Context.Service<
     | ProjectServiceRecipesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
-    | AgentConversationRepo
+    | OrganizationMembersRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

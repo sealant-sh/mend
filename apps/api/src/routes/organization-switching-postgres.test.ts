@@ -14,14 +14,14 @@ import {
   MendDBLive,
   migrations,
   OrganizationSettingsRepo,
-  OrganizationsRepo,
-  OrganizationsRepoLive,
-  ProjectsRepoLive,
+  OrganizationMembersRepo,
+  OrganizationReposLayer,
+  ProjectReposLayer,
   ResourceArchivesRepo,
   ServicesRepoLive,
   SessionControlEventsRepoLive,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
   SettingsRepo,
   SlackLinksRepoLive,
   UserEventsLive,
@@ -168,15 +168,15 @@ const recorded = Layer.mergeAll(
 );
 
 const repos = Layer.mergeAll(
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   AuditEventsRepoLive,
   UsersRepoLive,
   InstanceRolesRepoLive,
-  ProjectsRepoLive,
-  SessionsRepoLive,
+  ProjectReposLayer,
+  SessionReposLayer,
   WorktreesRepoLive,
   WorktreeChangesRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   ServicesRepoLive,
   SessionControlEventsRepoLive,
   UserEventsLive,
@@ -262,7 +262,7 @@ const membershipsOf = async (userId: string) =>
   (
     await runtime.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* OrganizationsRepo).memberships(userId);
+        return yield* (yield* OrganizationMembersRepo).memberships(userId);
       }),
     )
   )

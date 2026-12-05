@@ -8,6 +8,11 @@ import {
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserGitAuthorRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import {
   type Session,
@@ -402,6 +407,11 @@ export class SecretFilesDelivery extends Context.Service<
         | CaptureDrainPolicy
         | ResourceRuntime
       )
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, ExecutorPickups.layer))),
   );

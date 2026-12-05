@@ -1,5 +1,11 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo } from "@mend/db";
+import {
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
+  SessionsRepo,
+  SessionExecutorsRepo,
+} from "@mend/db";
 import type { CaptureSavedObservation } from "@mend/db";
 import type { CaptureUnsavedObservation } from "@mend/db";
 import { SessionId, type WorktreeId, SealantWorkspaceId } from "@mend/domain";
@@ -68,14 +74,23 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
   static readonly make: Effect.Effect<
     ExecutorIdentityShape,
     never,
-    SessionsRepo | SessionPrincipals
+    | SessionPrincipals
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
+    const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const { capture, seals } = yield* SessionPrincipals;
 
     /** Nothing asked and unpublished: the evidence kept is all that was received. */
     const evidenceSettled = (workspaceId: string) =>
-      sessions.evidenceFenced(workspaceId).pipe(Effect.map((fenced) => !fenced));
+      sessionExecutorEvidence.evidenceFenced(workspaceId).pipe(Effect.map((fenced) => !fenced));
 
     /**
      * Whether a final flush was sent to `workspaceId` by any session of the worktree: such an
@@ -87,8 +102,9 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return false;
-      for (const member of yield* sessions.listForWorktree(worktreeId)) {
-        if ((yield* sessions.finalFlushedWorkspace(member.id)) === workspaceId) return true;
+      for (const member of yield* sessionLists.listForWorktree(worktreeId)) {
+        if ((yield* sessionCaptureDrains.finalFlushedWorkspace(member.id)) === workspaceId)
+          return true;
       }
       return false;
     });
@@ -103,7 +119,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return null;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return null;
       }
@@ -128,11 +144,11 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       session: Session,
       workspaceId: SealantWorkspaceId,
     ) {
-      const own = yield* sessions.executorLaunchOf(session.id);
+      const own = yield* sessionExecutors.executorLaunchOf(session.id);
       if (own !== null && own.workspaceId === workspaceId) return own.launchId;
       const leased = yield* leasedExecutorOf(session, workspaceId);
       if (leased === null) return null;
-      const held = yield* sessions.executorLaunchOf(SessionId.make(leased.executorId));
+      const held = yield* sessionExecutors.executorLaunchOf(SessionId.make(leased.executorId));
       return held !== null && held.workspaceId === workspaceId ? held.launchId : null;
     });
 
@@ -148,7 +164,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       session: Session,
       workspaceId: SealantWorkspaceId,
     ) {
-      const evidence = yield* sessions.executorEvidenceOf(workspaceId);
+      const evidence = yield* sessionExecutorEvidence.executorEvidenceOf(workspaceId);
       const kept = evidence?.unsaved ?? [];
       // A claimed standby's answers under its placeholder are about the base it booted on, not
       // the worktree its claim re-planned it onto (SLNT-1044): kept as received, never weighed
@@ -216,7 +232,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       // The seal names one physical executor — its launch (cross-repo decision 5) — and only
       // the launch recorded with this very workspace is the executor being asked about. No
       // launch recorded with it: nothing to attest.
-      const launch = yield* sessions.executorLaunchOf(SessionId.make(executor.executorId));
+      const launch = yield* sessionExecutors.executorLaunchOf(SessionId.make(executor.executorId));
       if (launch === null || launch.workspaceId !== workspaceId) return null;
       const seal = yield* seals.sealedCompletion(
         session.worktreeId,
@@ -225,7 +241,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       );
       if (seal === null || seal.epoch !== executor.epoch) return null;
       if (seal.executorId !== launch.launchId) return null;
-      const chain = yield* capture.repo.headOf(session.worktreeId);
+      const chain = yield* capture.chains.headOf(session.worktreeId);
       if (chain !== null && chain.headEpoch === executor.epoch && chain.headN > seal.n) {
         return null;
       }
@@ -255,16 +271,25 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
   static readonly layerNoDeps: Layer.Layer<
     ExecutorIdentity,
     never,
-    SessionsRepo | SessionPrincipals
+    | SessionPrincipals
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorIdentity,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

@@ -3,6 +3,7 @@ import {
   type ProjectEnvironmentCorruptRecordError,
   HotWorkspacesRepo,
   SessionsRepo,
+  SessionListsRepo,
   OrganizationsRepo,
   SessionProcessesRepo,
   ServicesRepo,
@@ -14,7 +15,14 @@ import {
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -46,6 +54,21 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -147,12 +170,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
   static readonly make: Effect.Effect<
     HotSessionClaimsShape,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | CaptureLaunchSetup
     | ExecutorLayouts
@@ -163,13 +183,18 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { capture } = yield* SessionPrincipals;
     const { selectedOnlyOf, ensureCaptureZero } = yield* CaptureLaunchSetup;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -210,7 +235,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
       if (capture !== null) {
         // A holder whose lease lapsed without a release may still be running: the cold path
         // confirms its end before any new epoch (`leaseHolderWorkspace`).
-        const lease = yield* capture.repo.leaseOf(worktree.id);
+        const lease = yield* capture.chains.leaseOf(worktree.id);
         if (lease !== null && lease.executorId !== null && !lease.executorId.startsWith("mend:")) {
           return null;
         }
@@ -267,7 +292,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
         // goes cold.
         const claimed = yield* ensureCaptureZero(project.id, worktree.id).pipe(
           Effect.andThen(
-            capture.repo.claim(
+            capture.chains.claim(
               worktree.id,
               entry.id,
               LAUNCH_CLAIM_TTL_SECONDS,
@@ -326,7 +351,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
      */
     const rebindExecutorScopes = Effect.fn("SessionEngine.rebindExecutorScopes")(function* () {
       const held = new Map<string, string | null>();
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         if (session.sealantWorkspaceId !== null) {
           held.set(session.sealantWorkspaceId, session.ownerUserId);
         }
@@ -378,12 +403,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
   static readonly layerNoDeps: Layer.Layer<
     HotSessionClaims,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | CaptureLaunchSetup
     | ExecutorLayouts
@@ -394,16 +416,17 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotSessionClaims,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -416,25 +439,20 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | WorktreesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
@@ -454,7 +472,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -471,6 +488,38 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

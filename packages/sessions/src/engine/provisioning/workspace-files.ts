@@ -9,6 +9,10 @@ import {
   type OrganizationSettingsRepo,
   type SessionsRepo,
   type SessionChannelTokensRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
 import {
@@ -697,6 +701,10 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         | NetworkConfig
       )
     | SessionChannelTokensRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

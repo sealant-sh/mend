@@ -12,7 +12,12 @@ import {
   type ScreenSocketHello,
 } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { OrganizationsRepo, ScreensRepo, SessionProcessesRepo, UpgradeTicketsRepo } from "@mend/db";
+import {
+  OrganizationMembersRepo,
+  ScreensRepo,
+  SessionProcessesRepo,
+  UpgradeTicketsRepo,
+} from "@mend/db";
 import { SessionId, ViewerConnectionId } from "@mend/domain";
 import { SCREEN_LIMITS, type ScreenLogBody, screenHolderOf } from "@mend/domain/workbench";
 import { requestOpened } from "@mend/network/http-observation";
@@ -191,7 +196,7 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
       const auth = yield* Auth;
       const connections = yield* ConnectionRegistry;
       const tickets = yield* UpgradeTicketsRepo;
-      const organizations = yield* OrganizationsRepo;
+      const organizations = yield* OrganizationMembersRepo;
       const urlBearers = yield* UrlBearers;
       const budgets = yield* Budgets;
       const watch = yield* ScreenWatch;

@@ -43,7 +43,7 @@ export class LaunchSteps extends Context.Service<LaunchSteps, LaunchStepsShape>(
   static readonly make: Effect.Effect<
     LaunchStepsShape,
     never,
-    SessionsRepo | SessionProcessesRepo | ScreensRepo
+    ScreensRepo | SessionsRepo | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -115,11 +115,11 @@ export class LaunchSteps extends Context.Service<LaunchSteps, LaunchStepsShape>(
   static readonly layerNoDeps: Layer.Layer<
     LaunchSteps,
     never,
-    SessionsRepo | SessionProcessesRepo | ScreensRepo
+    ScreensRepo | SessionsRepo | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchSteps,
     never,
-    SessionsRepo | SessionProcessesRepo | ScreensRepo
+    ScreensRepo | SessionsRepo | SessionProcessesRepo
   > = this.layerNoDeps;
 }

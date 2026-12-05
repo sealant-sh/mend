@@ -3,6 +3,8 @@ import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
   OrganizationsRepo,
+  OrganizationInvitationsRepo,
+  OrganizationMembersRepo,
   OrganizationNotFoundError,
   OrganizationNameTakenError,
   UserFacts,
@@ -42,8 +44,8 @@ const acme = new Organization({
 
 const globex = new Organization({ ...acme, id: OrganizationId.make("org-globex"), name: "Globex" });
 const organizationRows = new Map<OrganizationId, Organization>();
-const roleChanges: Array<Parameters<OrganizationsRepo["Service"]["setRole"]>> = [];
-const minted: Array<Parameters<OrganizationsRepo["Service"]["createInvitation"]>[0]> = [];
+const roleChanges: Array<Parameters<OrganizationMembersRepo["Service"]["setRole"]>> = [];
+const minted: Array<Parameters<OrganizationInvitationsRepo["Service"]["createInvitation"]>[0]> = [];
 
 /** alice operates the instance; sam is a member of Acme; everyone else is nobody. */
 const accounts = new Map([
@@ -110,61 +112,70 @@ const OPEN_ITEMS: ReadonlyArray<ExposureOutcome> = [
 
 const dependencies = Layer.mergeAll(
   authLayer,
-  Layer.mock(OrganizationsRepo, {
-    byId: (id) =>
-      Effect.suspend(() => {
-        const row = organizationRows.get(id);
-        return row === undefined
-          ? Effect.fail(new OrganizationNotFoundError({ organizationId: id }))
-          : Effect.succeed(row);
-      }),
-    rename: (id, name) =>
-      Effect.gen(function* () {
-        const row = organizationRows.get(id);
-        if (row === undefined) return yield* new OrganizationNotFoundError({ organizationId: id });
-        if ([...organizationRows.values()].some((other) => other.id !== id && other.name === name))
-          return yield* new OrganizationNameTakenError({ name });
-        const renamed = new Organization({ ...row, name });
-        writes.push(`rename:${id}:${name}`);
-        organizationRows.set(id, renamed);
-        return renamed;
-      }),
-    createInvitation: (input) =>
-      Effect.sync(() => {
-        minted.push(input);
-        return {
-          token: "operator-invite-token",
-          invitation: new Invitation({
-            ...input,
-            id: InvitationId.make("operator-invitation"),
-            createdAt: NOW,
-            acceptedByUserId: null,
-            acceptedAt: null,
-            revokedAt: null,
-          }),
-        };
-      }),
-    roleOf: (organizationId, userId) =>
-      Effect.succeed(organizationId === ACME && userId === "sam" ? "member" : null),
-    memberships: (userId) =>
-      Effect.succeed(
-        userId === "sam" ? [{ organization: acme, role: "member", joinedAt: NOW }] : [],
-      ),
-    setRole: (organizationId, userId, role) =>
-      Effect.sync(() => {
-        roleChanges.push([organizationId, userId, role]);
-        writes.push(`setRole:${userId}:${role}`);
-        return new OrganizationMember({
-          organizationId,
-          userId,
-          name: userId,
-          email: `${userId}@example.invalid`,
-          role,
-          joinedAt: NOW,
-        });
-      }),
-    create: () => Effect.sync(() => (writes.push("create"), acme)),
-  }),
+  Layer.mergeAll(
+    Layer.mock(OrganizationsRepo, {
+      byId: (id) =>
+        Effect.suspend(() => {
+          const row = organizationRows.get(id);
+          return row === undefined
+            ? Effect.fail(new OrganizationNotFoundError({ organizationId: id }))
+            : Effect.succeed(row);
+        }),
+      rename: (id, name) =>
+        Effect.gen(function* () {
+          const row = organizationRows.get(id);
+          if (row === undefined)
+            return yield* new OrganizationNotFoundError({ organizationId: id });
+          if (
+            [...organizationRows.values()].some((other) => other.id !== id && other.name === name)
+          )
+            return yield* new OrganizationNameTakenError({ name });
+          const renamed = new Organization({ ...row, name });
+          writes.push(`rename:${id}:${name}`);
+          organizationRows.set(id, renamed);
+          return renamed;
+        }),
+      create: () => Effect.sync(() => (writes.push("create"), acme)),
+    }),
+    Layer.mock(OrganizationInvitationsRepo, {
+      createInvitation: (input) =>
+        Effect.sync(() => {
+          minted.push(input);
+          return {
+            token: "operator-invite-token",
+            invitation: new Invitation({
+              ...input,
+              id: InvitationId.make("operator-invitation"),
+              createdAt: NOW,
+              acceptedByUserId: null,
+              acceptedAt: null,
+              revokedAt: null,
+            }),
+          };
+        }),
+    }),
+    Layer.mock(OrganizationMembersRepo, {
+      roleOf: (organizationId, userId) =>
+        Effect.succeed(organizationId === ACME && userId === "sam" ? "member" : null),
+      memberships: (userId) =>
+        Effect.succeed(
+          userId === "sam" ? [{ organization: acme, role: "member", joinedAt: NOW }] : [],
+        ),
+      setRole: (organizationId, userId, role) =>
+        Effect.sync(() => {
+          roleChanges.push([organizationId, userId, role]);
+          writes.push(`setRole:${userId}:${role}`);
+          return new OrganizationMember({
+            organizationId,
+            userId,
+            name: userId,
+            email: `${userId}@example.invalid`,
+            role,
+            joinedAt: NOW,
+          });
+        }),
+    }),
+  ),
   Layer.mock(UsersRepo, { byEmail: (email) => Effect.succeed(accounts.get(email) ?? null) }),
   Layer.mock(OrganizationSettingsRepo, {
     get: () => Effect.succeed(newOrganizationSettings(defaultWorkspaceImage)),

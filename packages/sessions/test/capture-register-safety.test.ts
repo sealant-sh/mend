@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo, CaptureSealsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   BlobStoreFsLive,
@@ -192,7 +192,7 @@ describe("capture.register acknowledges only what restores", () => {
     fs.writeFileSync(path.join(source, "saved.txt"), "work product");
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const api = yield* apiOf(wt);
         const plan = yield* api.planGet({ epoch: 0, manifest_format: 2 });
@@ -221,7 +221,7 @@ describe("capture.register acknowledges only what restores", () => {
     const body = utf8("the bytes of a file");
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const api = yield* apiOf(wt);
         const { epoch } = yield* api.planGet({ epoch: 0, manifest_format: 2 });
@@ -302,7 +302,7 @@ describe("capture.register acknowledges only what restores", () => {
 describe("plan.get hands a head only to an executor that reads it", () => {
   const withV2Head = (wt: WorktreeId) =>
     Effect.gen(function* () {
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       yield* repo.init(wt);
       const writer = yield* apiOf(wt, "writer");
       const { epoch } = yield* writer.planGet({ epoch: 0, manifest_format: 2 });
@@ -330,7 +330,7 @@ describe("plan.get hands a head only to an executor that reads it", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const { built, epoch } = yield* withV2Head(wt);
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const old = yield* apiOf(wt, "old-executor");
         const refused = yield* outcome(old.planGet({ epoch: 0 }));
         const saysOne = yield* outcome(old.planGet({ epoch: 0, manifest_format: 1 }));
@@ -370,7 +370,7 @@ describe("plan.get hands a head only to an executor that reads it", () => {
           const world = worldOf(configured);
           const wt = WorktreeId.make(`wt-answer-${configured}-${reads ?? "none"}`);
           const plan = yield* Effect.gen(function* () {
-            yield* (yield* CaptureStoreRepo).init(wt);
+            yield* (yield* CaptureChainsRepo).init(wt);
             return yield* (yield* apiOf(wt)).planGet(
               reads === undefined ? { epoch: 0 } : { epoch: 0, manifest_format: reads },
             );
@@ -421,7 +421,7 @@ describe("plan.get hands a head only to an executor that reads it", () => {
     const wt = WorktreeId.make("wt-plan-executor");
     const answers = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const api = yield* apiOf(wt, "exec-named");
         const empty = yield* api.planGet({ epoch: 0, manifest_format: 2 });
@@ -459,8 +459,9 @@ describe("the launch is the executor (review 2026-09-28 (3) #1, cross-repo decis
     const wt = WorktreeId.make("wt-launch-seal");
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
-        yield* repo.init(wt);
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
+        yield* captureChains.init(wt);
         const api = yield* apiOf(wt, "session-1", "launch:session-1:1:a");
         const plan = yield* api.planGet({ epoch: 0, manifest_format: 2 });
         const zero = buildManifest({ worktreeId: wt, epoch: plan.epoch, n: 0, parent: null });
@@ -503,12 +504,12 @@ describe("the launch is the executor (review 2026-09-28 (3) #1, cross-repo decis
             manifest: JSON.parse(JSON.stringify(built.manifest)),
           });
         yield* register(bySession);
-        const afterSession = yield* repo.sealedCompletion(wt, "session-1", plan.epoch);
+        const afterSession = yield* captureSeals.sealedCompletion(wt, "session-1", plan.epoch);
         yield* register(byLaunch);
         return {
           executor: plan.executor,
           afterSession,
-          byLaunch: yield* repo.sealedCompletion(wt, "launch:session-1:1:a", plan.epoch),
+          byLaunch: yield* captureSeals.sealedCompletion(wt, "launch:session-1:1:a", plan.epoch),
           byLaunchId: byLaunch.id,
         };
       }).pipe(Effect.provide(world.layer)),
@@ -583,7 +584,7 @@ const registerOnce = async (
   });
   return Effect.runPromise(
     Effect.gen(function* () {
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       yield* repo.init(wt);
       yield* repo.claim(wt, "executor");
       yield* uploadObjects(new Map([...objects, [built.key, built.bytes]]));
@@ -879,9 +880,10 @@ describe("capture.register checks the metadata against the tree it applies to (r
     const key = captureKeys(wt, 1).manifest(id);
     await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
-        yield* repo.init(wt);
-        yield* repo.claim(wt, "executor");
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
+        yield* captureChains.init(wt);
+        yield* captureChains.claim(wt, "executor");
         yield* uploadObjects(new Map([...section.objects, [key, bytes]]));
         const api = yield* apiOf(wt);
         const request = {
@@ -900,8 +902,8 @@ describe("capture.register checks the metadata against the tree it applies to (r
           epoch: 1,
           seal: { state: "withheld", reason: "unavailable" },
         });
-        expect((yield* repo.headOf(wt))?.head?.id).toBe(id);
-        expect(yield* repo.sealedCompletion(wt, "executor", 1)).toBeNull();
+        expect((yield* captureChains.headOf(wt))?.head?.id).toBe(id);
+        expect(yield* captureSeals.sealedCompletion(wt, "executor", 1)).toBeNull();
         expect(listed).toEqual([WORKTREE_TREE]);
         available = true;
         const recovered = yield* api.register(request);
@@ -911,8 +913,8 @@ describe("capture.register checks the metadata against the tree it applies to (r
           epoch: 1,
           seal: { state: "recorded" },
         });
-        expect((yield* repo.headOf(wt))?.head?.id).toBe(id);
-        expect(yield* repo.sealedCompletion(wt, "executor", 1)).toMatchObject({
+        expect((yield* captureChains.headOf(wt))?.head?.id).toBe(id);
+        expect(yield* captureSeals.sealedCompletion(wt, "executor", 1)).toMatchObject({
           captureId: id,
           epoch: 1,
           executorId: "executor",
@@ -953,9 +955,10 @@ describe("capture.register records a completed final flush on the chain (cross-r
     const key = captureKeys(wt, 1).manifest(id);
     return Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
-        yield* repo.init(wt);
-        yield* repo.claim(wt, options?.executorId ?? "executor");
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
+        yield* captureChains.init(wt);
+        yield* captureChains.claim(wt, options?.executorId ?? "executor");
         yield* uploadObjects(
           new Map([
             [zero.key, zero.bytes],
@@ -977,10 +980,10 @@ describe("capture.register records a completed final flush on the chain (cross-r
         );
         return {
           said,
-          head: (yield* repo.headOf(wt))?.head?.id,
+          head: (yield* captureChains.headOf(wt))?.head?.id,
           id,
-          sealed: yield* repo.sealedCompletion(wt, options?.executorId ?? "executor", 1),
-          newest: yield* repo.sealedCompletion(wt, options?.executorId ?? "executor"),
+          sealed: yield* captureSeals.sealedCompletion(wt, options?.executorId ?? "executor", 1),
+          newest: yield* captureSeals.sealedCompletion(wt, options?.executorId ?? "executor"),
         };
       }).pipe(Effect.provide(world.layer)),
     );
@@ -1030,7 +1033,7 @@ describe("plan.get hands a head only to an executor that reads what it means (ma
   /** A head (capture 0, registered by `writer`, lease released) holding one feature. */
   const headWith = (wt: WorktreeId, feature: string) =>
     Effect.gen(function* () {
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       yield* repo.init(wt);
       const writer = yield* apiOf(wt, "writer");
       const { epoch } = yield* writer.planGet({
@@ -1162,7 +1165,7 @@ describe("plan.get hands a head only to an executor that reads what it means (ma
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const { id, epoch } = yield* headWith(wt, feature);
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           const reader = yield* apiOf(wt, "reader");
           const others = MANIFEST_FEATURES.filter((other) => other !== feature);
           const refused = yield* reader
@@ -1213,7 +1216,7 @@ describe("plan.get hands a head only to an executor that reads what it means (ma
       const world = worldOf();
       outcomes[label] = await Effect.runPromise(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureChainsRepo;
           yield* repo.init(wt);
           const writer = yield* apiOf(wt, "writer");
           const { epoch } = yield* writer.planGet({ epoch: 0, manifest_format: 2 });
@@ -1268,7 +1271,7 @@ describe("plan.get hands a head only to an executor that reads what it means (ma
     const world = worldOf();
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const writer = yield* apiOf(wt, "writer");
         const { epoch } = yield* writer.planGet({ epoch: 0, manifest_format: 2 });
@@ -1309,13 +1312,14 @@ describe("a lease is held by a launch (review 2026-09-28 (4) #11, cross-repo dec
     const world = worldOf(2, verifierObserving({}));
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
-        yield* repo.init(wt);
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
+        yield* captureChains.init(wt);
         const oldApi = yield* apiOf(wt, "session-1", "launch-old");
         const newApi = yield* apiOf(wt, "session-1", "launch-new");
         const oldPlan = yield* oldApi.planGet(planAsk);
         // The old executor's end was observed: its lease released, the replacement claims.
-        yield* repo.release(wt, oldPlan.epoch);
+        yield* captureChains.release(wt, oldPlan.epoch);
         const newPlan = yield* newApi.planGet(planAsk);
         // The old launch asks again, by zero and by the replacement's epoch.
         const staleByZero = yield* outcome(oldApi.planGet(planAsk));
@@ -1361,7 +1365,7 @@ describe("a lease is held by a launch (review 2026-09-28 (4) #11, cross-repo dec
             manifest,
           }),
         );
-        const seal = yield* repo.sealedCompletion(wt, "launch-old", newPlan.epoch);
+        const seal = yield* captureSeals.sealedCompletion(wt, "launch-old", newPlan.epoch);
         // The replacement's own lease is untouched and renews.
         const newHeartbeat = yield* outcome(
           newApi.heartbeat({ worktree_id: wt, epoch: newPlan.epoch }),
@@ -1376,7 +1380,7 @@ describe("a lease is held by a launch (review 2026-09-28 (4) #11, cross-repo dec
           registered,
           seal,
           newHeartbeat,
-          head: (yield* repo.headOf(wt))?.head ?? null,
+          head: (yield* captureChains.headOf(wt))?.head ?? null,
         };
       }).pipe(Effect.provide(world.layer)),
     );
@@ -1436,9 +1440,10 @@ describe("a seal rests on chunk bytes that read (review 2026-09-28 (4) #13)", ()
       const bytes = utf8(JSON.stringify(manifest));
       const id = sha256Hex(bytes);
       const key = captureKeys(wt, 1).manifest(id);
-      const repo = yield* CaptureStoreRepo;
-      yield* repo.init(wt);
-      yield* repo.claim(wt, "executor");
+      const captureChains = yield* CaptureChainsRepo;
+      const captureSeals = yield* CaptureSealsRepo;
+      yield* captureChains.init(wt);
+      yield* captureChains.claim(wt, "executor");
       const api = yield* apiOf(wt);
       yield* uploadObjects(new Map([...objects, [key, bytes]]));
       const registered = yield* outcome(
@@ -1452,8 +1457,8 @@ describe("a seal rests on chunk bytes that read (review 2026-09-28 (4) #13)", ()
           manifest,
         }),
       );
-      const seal = yield* repo.sealedCompletion(wt, "executor", 1);
-      const head = (yield* repo.headOf(wt))?.head ?? null;
+      const seal = yield* captureSeals.sealedCompletion(wt, "executor", 1);
+      const head = (yield* captureChains.headOf(wt))?.head ?? null;
       return { registered, sealed: seal?.captureId === id, headId: head?.id ?? null, id };
     });
 
@@ -1496,7 +1501,7 @@ describe("plan.get, as sealantd round 4 asks it", () => {
     const wt = WorktreeId.make("wt-plan-features");
     const answers = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const api = yield* apiOf(wt, "exec-features", "launch-features");
         const empty = yield* routedPlan(api, { epoch: 0, manifest_format: 2 });
@@ -1537,7 +1542,7 @@ describe("plan.get, as sealantd round 4 asks it", () => {
     const wt = WorktreeId.make("wt-plan-launch");
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         const api = yield* apiOf(wt, "session-1", "launch-a");
         const other = yield* routedPlan(api, { epoch: 0, manifest_format: 2, launch: "launch-b" });

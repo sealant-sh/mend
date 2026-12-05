@@ -2,13 +2,17 @@ import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
+  ExecutorCallsRepo,
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
   SessionHistoryRepo,
-  CaptureStoreRepo,
+  SessionMergeBacksRepo,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
   type BusSignal,
   EventBus,
   makeEventBus,
   EventPublisher,
-  ExecutorRepo,
   ProofArtifactsRepo,
   McpAppsRepo,
   DopplerRepo,
@@ -40,6 +44,8 @@ import {
   OrganizationSettingsRepo,
   PiProfilesRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
+  AgentMemoryImportsRepo,
   SavedLayoutsRepo,
   SecretFilesRepo,
   McpServersRepo,
@@ -52,11 +58,14 @@ import {
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   type ProjectsRepo,
+  type ProjectSettingsRepo,
   ResourceArchivesRepo,
   ResourcesRepo,
   ResourceLoadsRepo,
   PreviewPreparationsRepo,
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
+  PreviewControlsRepo,
   PushDevice,
   PushDevicesRepo,
   type FencedRow,
@@ -93,6 +102,18 @@ import {
   makeUpgradeTicketsMemory,
   ScreensRepo,
   UpgradeTicketsRepo,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -482,12 +503,17 @@ export const createTenancyApi = async (
       readonly settings?: Layer.PartialEffectful<SettingsRepo["Service"]>;
       readonly pullRequests?: Layer.PartialEffectful<ProjectPullRequests["Service"]>;
       readonly history?: Layer.PartialEffectful<SessionHistoryRepo["Service"]>;
+      readonly rollbacks?: Layer.PartialEffectful<SessionRollbacksRepo["Service"]>;
+      readonly rollbackWorkers?: Layer.PartialEffectful<SessionRollbackWorkersRepo["Service"]>;
+      readonly mergeBacks?: Layer.PartialEffectful<SessionMergeBacksRepo["Service"]>;
       readonly mcpAppsRepo?: Layer.PartialEffectful<McpAppsRepo["Service"]>;
       readonly mcpAppConnections?: Layer.PartialEffectful<McpAppConnections["Service"]>;
       readonly gitAccess?: Layer.PartialEffectful<UserGitAccessRepo["Service"]>;
       readonly gitAuthor?: Layer.PartialEffectful<UserGitAuthorRepo["Service"]>;
       readonly projectPreviews?: Layer.PartialEffectful<ProjectPreviews["Service"]>;
       readonly previews?: Layer.PartialEffectful<PreviewsRepo["Service"]>;
+      readonly previewControls?: Layer.PartialEffectful<PreviewControlsRepo["Service"]>;
+      readonly previewTailnetPorts?: Layer.PartialEffectful<PreviewTailnetPortsRepo["Service"]>;
       readonly preparations?: Layer.PartialEffectful<PreviewPreparationsRepo["Service"]>;
       readonly previewIdentity?: Layer.PartialEffectful<PreviewIdentity["Service"]>;
       readonly observations?: Layer.PartialEffectful<ServiceObservationsRepo["Service"]>;
@@ -516,12 +542,18 @@ export const createTenancyApi = async (
       readonly changePasses?: Layer.PartialEffectful<ChangePassesRepo["Service"]>;
       readonly piProfiles?: Layer.PartialEffectful<PiProfilesRepo["Service"]>;
       readonly agentMemory?: Layer.PartialEffectful<AgentMemoryRepo["Service"]>;
+      readonly agentMemoryImports?: Layer.PartialEffectful<AgentMemoryImportsRepo["Service"]>;
+      readonly agentMemoryHomes?: Layer.PartialEffectful<AgentMemoryHomesRepo["Service"]>;
       readonly sessionRepositories?: Layer.PartialEffectful<SessionRepositoriesRepo["Service"]>;
       readonly forwards?: Layer.PartialEffectful<ServiceForwardsRepo["Service"]>;
       readonly store?: Layer.PartialEffectful<Store["Service"]>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
-      readonly executorRepo?: Layer.PartialEffectful<ExecutorRepo["Service"]>;
+      readonly executorConfigurations?: Layer.PartialEffectful<
+        ExecutorConfigurationsRepo["Service"]
+      >;
+      readonly executorLinks?: Layer.PartialEffectful<ExecutorLinksRepo["Service"]>;
+      readonly executorCalls?: Layer.PartialEffectful<ExecutorCallsRepo["Service"]>;
       readonly slackInstalls?: Layer.PartialEffectful<SlackInstallsRepo["Service"]>;
       readonly boatKeys?: Layer.PartialEffectful<BoatKeysRepo["Service"]>;
       /** sealant's Boat accounts, as the platform answers them (SLNT-790). */
@@ -568,7 +600,19 @@ export const createTenancyApi = async (
       /** What restarts a worktree's Services after a switch; none run here. */
       readonly serviceRestarts?: Layer.PartialEffectful<WorktreeServiceRestarts["Service"]>;
       readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
+      readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
       readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
+      readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
+      readonly sessionLifecycle?: Layer.PartialEffectful<SessionLifecycleRepo["Service"]>;
+      readonly sessionLaunchRecords?: Layer.PartialEffectful<SessionLaunchRecordsRepo["Service"]>;
+      readonly sessionCaptureDrains?: Layer.PartialEffectful<SessionCaptureDrainsRepo["Service"]>;
+      readonly sessionCaptureObservations?: Layer.PartialEffectful<
+        SessionCaptureObservationsRepo["Service"]
+      >;
+      readonly sessionExecutorEvidence?: Layer.PartialEffectful<
+        SessionExecutorEvidenceRepo["Service"]
+      >;
+      readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
       readonly hotWorkspaces?: Layer.PartialEffectful<HotWorkspacesRepo["Service"]>;
       readonly harnessModels?: Layer.PartialEffectful<HarnessModelsRepo["Service"]>;
       /** Each account's workspace SSH keys on the platform, and the gateway it reports. */
@@ -587,9 +631,33 @@ export const createTenancyApi = async (
       ...(options.implement?.projects === undefined
         ? {}
         : { projects: options.implement.projects }),
+      ...(options.implement?.projectSettings === undefined
+        ? {}
+        : { projectSettings: options.implement.projectSettings }),
       ...(options.implement?.sessions === undefined
         ? {}
         : { sessions: options.implement.sessions }),
+      ...(options.implement?.sessionLists === undefined
+        ? {}
+        : { sessionLists: options.implement.sessionLists }),
+      ...(options.implement?.sessionLifecycle === undefined
+        ? {}
+        : { sessionLifecycle: options.implement.sessionLifecycle }),
+      ...(options.implement?.sessionLaunchRecords === undefined
+        ? {}
+        : { sessionLaunchRecords: options.implement.sessionLaunchRecords }),
+      ...(options.implement?.sessionCaptureDrains === undefined
+        ? {}
+        : { sessionCaptureDrains: options.implement.sessionCaptureDrains }),
+      ...(options.implement?.sessionCaptureObservations === undefined
+        ? {}
+        : { sessionCaptureObservations: options.implement.sessionCaptureObservations }),
+      ...(options.implement?.sessionExecutorEvidence === undefined
+        ? {}
+        : { sessionExecutorEvidence: options.implement.sessionExecutorEvidence }),
+      ...(options.implement?.sessionExecutors === undefined
+        ? {}
+        : { sessionExecutors: options.implement.sessionExecutors }),
     },
     options.profiles,
   );
@@ -828,11 +896,16 @@ export const createTenancyApi = async (
   const effects = Layer.mergeAll(
     Layer.mock(SessionHistoryRepo, {
       read: () => Effect.succeed({ observations: [], fork: null }),
-      rollback: () => Effect.succeed(null),
       ...options.implement?.history,
       observations: () => Effect.succeed([]),
       fork: () => Effect.succeed(null),
     }),
+    Layer.mock(SessionRollbacksRepo, {
+      rollback: () => Effect.succeed(null),
+      ...options.implement?.rollbacks,
+    }),
+    Layer.mock(SessionRollbackWorkersRepo, { ...options.implement?.rollbackWorkers }),
+    Layer.mock(SessionMergeBacksRepo, { ...options.implement?.mergeBacks }),
     ProjectLocalWorktreesRepoMemory,
     Layer.mergeAll(
       recording(
@@ -1009,6 +1082,18 @@ export const createTenancyApi = async (
         calls,
       ),
       recording(PreviewsRepo, "previews", options.implement?.previews ?? {}, calls),
+      recording(
+        PreviewControlsRepo,
+        "previewControls",
+        options.implement?.previewControls ?? {},
+        calls,
+      ),
+      recording(
+        PreviewTailnetPortsRepo,
+        "previewTailnetPorts",
+        options.implement?.previewTailnetPorts ?? {},
+        calls,
+      ),
       recording(
         PreviewPreparationsRepo,
         "preparations",
@@ -1231,7 +1316,26 @@ export const createTenancyApi = async (
       recording(HostEnvironment, "hostEnvironment", {}, calls),
       recording(PiProfilesRepo, "piProfiles", options.implement?.piProfiles ?? {}, calls),
       recording(AgentMemoryRepo, "agentMemory", options.implement?.agentMemory ?? {}, calls),
-      recording(ExecutorRepo, "executorRepo", options.implement?.executorRepo ?? {}, calls),
+      recording(
+        AgentMemoryImportsRepo,
+        "agentMemoryImports",
+        options.implement?.agentMemoryImports ?? {},
+        calls,
+      ),
+      recording(
+        AgentMemoryHomesRepo,
+        "agentMemoryHomes",
+        options.implement?.agentMemoryHomes ?? {},
+        calls,
+      ),
+      recording(
+        ExecutorConfigurationsRepo,
+        "executorConfigurations",
+        options.implement?.executorConfigurations ?? {},
+        calls,
+      ),
+      recording(ExecutorLinksRepo, "executorLinks", options.implement?.executorLinks ?? {}, calls),
+      recording(ExecutorCallsRepo, "executorCalls", options.implement?.executorCalls ?? {}, calls),
       recording(OrganizationExecutor, "executor", options.implement?.executor ?? {}, calls),
       recording(DopplerRepo, "doppler", options.implement?.doppler ?? {}, calls),
       recording(DopplerApi, "dopplerApi", options.implement?.dopplerApi ?? {}, calls),
@@ -1319,7 +1423,11 @@ export const createTenancyApi = async (
         ),
     }),
     Layer.mock(SessionRepository, {}),
-    Layer.mock(CaptureStoreRepo, {}),
+    Layer.mock(CaptureChainsRepo, {}),
+    Layer.mock(CaptureSealsRepo, {}),
+    Layer.mock(CaptureSummariesRepo, {}),
+    Layer.mock(CaptureUploadAuthorityRepo, {}),
+    Layer.mock(CaptureRetentionRepo, {}),
     Layer.mock(GitOpsRunner, {}),
     mcpAppDependencies,
     McpAppRequestsLive.pipe(Layer.provide(mcpAppDependencies)),

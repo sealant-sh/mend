@@ -3,7 +3,14 @@ import {
   SessionProcessesRepo,
   SessionsRepo,
   SessionRunsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   ServiceForwardsRepo,
   type OrganizationSettingsRepo,
   type SetupRunsRepo,
@@ -44,6 +51,21 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -135,8 +157,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     SessionStopsShape,
     never,
     | SessionScopeRegistry
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorIdentity
     | DrainRegistry
@@ -146,6 +166,8 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SessionReconciles
     | ServiceStops
     | StopRuns
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -168,7 +190,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     /** The executor holding `worktreeId`'s lease, when a Stop is under way on it; else null. */
     const executorStopping = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (capture === null) return null;
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return null;
       }
@@ -274,8 +296,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     SessionStops,
     never,
     | SessionScopeRegistry
-    | SessionsRepo
-    | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorIdentity
     | DrainRegistry
@@ -285,11 +305,12 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SessionReconciles
     | ServiceStops
     | StopRuns
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionStops,
     never,
-    | SessionProcessesRepo
     | (
         | SessionScopeRegistry
         | SessionsRepo
@@ -301,7 +322,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | SealantClient
@@ -311,21 +331,16 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | WorktreesRepo
     | UserGitAuthorRepo
     | McpServersRepo
@@ -333,7 +348,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -361,6 +375,36 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionSocketHost
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -411,7 +411,7 @@ export const accessPolicyAdmissionRefusal = (input: {
 export const AccessPoliciesFromDatabase: Layer.Layer<
   AccessPolicies | AccessPolicyStore,
   never,
-  AccessPoliciesRepo | SessionsRepo | WorktreesRepo
+  AccessPoliciesRepo | WorktreesRepo | SessionsRepo
 > = Layer.mergeAll(
   Layer.effect(
     AccessPolicyStore,

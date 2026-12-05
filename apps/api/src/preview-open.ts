@@ -1,5 +1,5 @@
 import type { PreviewNotOpenableReason } from "@mend/api-contracts";
-import { PreviewsRepo, ServicesRepo } from "@mend/db";
+import { PreviewControlsRepo, ServicesRepo } from "@mend/db";
 import {
   previewOffersOpen,
   previewOpenTarget,
@@ -47,7 +47,7 @@ export const readPreviewOpen = (
   view: PreviewView,
   resolution: PreviewGatewayResolution | null,
   preparation: PreviewPreparation | null,
-): Effect.Effect<PreviewOpen, never, PreviewsRepo | ServicesRepo> =>
+): Effect.Effect<PreviewOpen, never, PreviewControlsRepo | ServicesRepo> =>
   Effect.gen(function* () {
     const open = previewOpenOf(setup, view);
     if (open._tag === "Refused") return open;
@@ -57,7 +57,7 @@ export const readPreviewOpen = (
         : null;
     const activity =
       resolution?._tag === "Dormant"
-        ? yield* (yield* PreviewsRepo).activityOf(view.preview.id)
+        ? yield* (yield* PreviewControlsRepo).activityOf(view.preview.id)
         : null;
     const idleStopped =
       resolution?._tag === "Dormant" &&

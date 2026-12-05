@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import {
   type CaptureManifest,
@@ -103,7 +103,7 @@ const registered = async (name: string) => {
         manifest_key: head.manifest_key,
         manifest,
       });
-      const row = yield* (yield* CaptureStoreRepo).captureById(captureId);
+      const row = yield* (yield* CaptureChainsRepo).captureById(captureId);
       const standing = yield* (yield* CaptureSeals).sealedCompletion(
         worktreeId,
         executor,
@@ -173,7 +173,7 @@ describe("wide times (sealantd `wide_times`)", () => {
         // answered to one that does.
         const plans = await run(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const repo = yield* CaptureChainsRepo;
             yield* repo.release(worktreeId, manifest.epoch);
             const reader = (yield* CaptureChannel).apiFor({
               worktreeId,

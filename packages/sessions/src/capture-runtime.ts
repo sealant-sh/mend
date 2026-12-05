@@ -1,4 +1,4 @@
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import {
   type CaptureClass,
   type CaptureClassSnaps,
@@ -29,7 +29,7 @@ export type CaptureRuntimeShape =
   | {
       readonly enabled: true;
       readonly channel: CaptureChannel["Service"];
-      readonly repo: CaptureStoreRepo["Service"];
+      readonly chains: CaptureChainsRepo["Service"];
       readonly blobs: BlobStore["Service"];
     };
 
@@ -44,14 +44,14 @@ export const CaptureRuntimeOff: Layer.Layer<CaptureRuntime> = Layer.succeed(Capt
 export const CaptureRuntimeLive: Layer.Layer<
   CaptureRuntime,
   never,
-  CaptureChannel | CaptureStoreRepo | BlobStore
+  CaptureChannel | BlobStore | CaptureChainsRepo
 > = Layer.effect(
   CaptureRuntime,
   Effect.gen(function* () {
     const channel = yield* CaptureChannel;
-    const repo = yield* CaptureStoreRepo;
+    const chains = yield* CaptureChainsRepo;
     const blobs = yield* BlobStore;
-    return { enabled: true, channel, repo, blobs };
+    return { enabled: true, channel, chains, blobs };
   }),
 );
 

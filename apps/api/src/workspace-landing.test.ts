@@ -1,9 +1,10 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   AuditEventsRepo,
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
   type NewAuditEvent,
@@ -115,20 +116,28 @@ const pullRequest = {
 
 const layer = Layer.mergeAll(
   WorkspaceGitHooksLive,
-  Layer.mock(SessionsRepo, {
-    byId: (id) =>
-      id === SESSION
-        ? Effect.sync(session)
-        : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    listForWorktree: () =>
-      Effect.sync(() => (world.first === null ? [session()] : [world.first, session()])),
+  Layer.mergeAll(
+    Layer.mock(SessionsRepo, {
+      byId: (id) =>
+        id === SESSION
+          ? Effect.sync(session)
+          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+    }),
+    Layer.mock(SessionListsRepo, {
+      listForWorktree: () =>
+        Effect.sync(() => (world.first === null ? [session()] : [world.first, session()])),
+    }),
+  ),
+  Layer.mock(ProjectsRepo, {
+    byId: () => Effect.sync(project),
   }),
-  Layer.mock(ProjectsRepo, { byId: () => Effect.sync(project) }),
   // The change's owner, as the first session's insert stored it.
   Layer.mock(WorktreesRepo, {
     changeOwnerOf: () => Effect.sync(() => (world.first ?? session()).ownerUserId),
   }),
-  Layer.mock(AgentConversationRepo, { listTurns: () => Effect.sync(() => [...world.turns]) }),
+  Layer.mock(ConversationTurnsRepo, {
+    listTurns: () => Effect.sync(() => [...world.turns]),
+  }),
   Layer.mock(SlackThreadsRepo, { forSession: () => Effect.succeed(null) }),
   Layer.mock(SlackInstallsRepo, {}),
   Layer.mock(Landing, {

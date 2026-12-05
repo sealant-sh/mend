@@ -1,4 +1,4 @@
-import { CaptureStoreRepo, CheckpointsRepo, StoreRefsRepo } from "@mend/db";
+import { CaptureRetentionRepo, CheckpointsRepo, StoreRefsRepo, CaptureChainsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import type { Checkpoint } from "@mend/domain/workbench";
 import { derivedPackPrefix, ensureCaptureCache, ChangeActions } from "@mend/sessions";
@@ -61,13 +61,20 @@ const HEAD_MOVED_ATTEMPTS = 3;
 export const LandingGitCapturedLive: Layer.Layer<
   LandingGit,
   never,
-  ChangeActions | CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | CheckpointsRepo
+  | ChangeActions
+  | BlobStore
+  | GitOpsRunner
+  | StoreRefsRepo
+  | CheckpointsRepo
+  | CaptureChainsRepo
+  | CaptureRetentionRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
     const engineChangeActions = yield* ChangeActions;
     const changeActions = yield* ChangeActions;
-    const repo = yield* CaptureStoreRepo;
+    const captureRetention = yield* CaptureRetentionRepo;
+    const captureChains = yield* CaptureChainsRepo;
     const blobs = yield* BlobStore;
     const runner = yield* GitOpsRunner;
     const refs = yield* StoreRefsRepo;
@@ -76,7 +83,8 @@ export const LandingGitCapturedLive: Layer.Layer<
     /** The cache over the worktree's chain head, with Mend's derived packs installed. */
     const ensureOf = (place: LandingPlace, step: LandingStepError["step"]) =>
       ensureCaptureCache(place.project.id, place.worktree.id).pipe(
-        Effect.provideService(CaptureStoreRepo, repo),
+        Effect.provideService(CaptureChainsRepo, captureChains),
+        Effect.provideService(CaptureRetentionRepo, captureRetention),
         Effect.provideService(BlobStore, blobs),
         Effect.provideService(GitOpsRunner, runner),
         Effect.provideService(StoreRefsRepo, refs),
@@ -103,7 +111,8 @@ export const LandingGitCapturedLive: Layer.Layer<
         const ready = yield* ensureCaptureCache(place.project.id, place.worktree.id, {
           captureId,
         }).pipe(
-          Effect.provideService(CaptureStoreRepo, repo),
+          Effect.provideService(CaptureChainsRepo, captureChains),
+          Effect.provideService(CaptureRetentionRepo, captureRetention),
           Effect.provideService(BlobStore, blobs),
           Effect.provideService(GitOpsRunner, runner),
           Effect.provideService(StoreRefsRepo, refs),
@@ -250,7 +259,7 @@ export const LandingGitCapturedLive: Layer.Layer<
               );
             yield* kept(blobs.put(key, derived.pack, { ifAbsent: true }));
             yield* kept(blobs.put(packIdxKeyOf(key), derived.idx, { ifAbsent: true }));
-            yield* repo.recordPacks([
+            yield* captureRetention.recordPacks([
               {
                 key,
                 class: "git",

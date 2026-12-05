@@ -32,14 +32,37 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ProjectsRepo,
+  type OrganizationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -114,11 +137,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
   static readonly make: Effect.Effect<
     BootResumeShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -137,10 +158,18 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SocketApis
     | BootRepairs
     | SessionProvisioning
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const screens = yield* ScreensRepo;
@@ -259,9 +288,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
       const createsUnanswered = new Set(
         capture === null
           ? []
-          : (yield* sessions.listExecutorCreates()).map((pending) => pending.sessionId),
+          : (yield* sessionExecutors.listExecutorCreates()).map((pending) => pending.sessionId),
       );
-      const unsettled = yield* sessions.listUnsettled({ startingIncluded: true });
+      const unsettled = yield* sessionLists.listUnsettled({ startingIncluded: true });
       for (const session of unsettled) {
         if (reattached.has(session.id)) continue;
         if (session.status === "starting" && createsUnanswered.has(session.id)) continue;
@@ -503,7 +532,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
       // heartbeat is refused after a restart, and the drain can only stall.
       if (capture !== null) {
         const holders = [
-          ...(yield* sessions.listCaptureDrains()),
+          ...(yield* sessionCaptureDrains.listCaptureDrains()),
           ...(yield* sessions.listRemovalRequested()),
           ...unsettled,
         ];
@@ -513,7 +542,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
             socketSessions.add(holder.id);
             continue;
           }
-          const lease = yield* capture.repo.leaseOf(holder.worktreeId);
+          const lease = yield* capture.chains.leaseOf(holder.worktreeId);
           if (lease?.executorId === holder.id) socketSessions.add(holder.id);
         }
         // Every session a worktree lease still names, whatever the session reads: an owner
@@ -521,8 +550,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         // launch cut short around its create. The executor ships under that session's token
         // (upload, register, heartbeat); without its channel every call is refused and the
         // lease lapses under a live writer (review 2026-09-28 #16).
-        for (const chain of yield* capture.repo.listChains()) {
-          const lease = yield* capture.repo.leaseOf(chain.worktreeId);
+        for (const chain of yield* capture.chains.listChains()) {
+          const lease = yield* capture.chains.leaseOf(chain.worktreeId);
           if (lease === null || lease.executorId === null) continue;
           if (lease.executorId.startsWith("mend:")) continue;
           const owner = SessionId.make(lease.executorId);
@@ -579,10 +608,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
   static readonly layerNoDeps: Layer.Layer<
     BootResume,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -601,43 +628,40 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SocketApis
     | BootRepairs
     | SessionProvisioning
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootResume,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -646,7 +670,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -678,6 +701,38 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

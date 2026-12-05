@@ -66,7 +66,7 @@ export const checkRemoteCredentials = Effect.gen(function* () {
 });
 
 /** `checkRemoteCredentials` once per worker start, forked so nothing waits on it. */
-export const RemoteCredentialCheckLive: Layer.Layer<never, never, ProjectsRepo | ReferencesRepo> =
+export const RemoteCredentialCheckLive: Layer.Layer<never, never, ReferencesRepo | ProjectsRepo> =
   Layer.effectDiscard(
     checkRemoteCredentials.pipe(
       logFailure("store: the check for logins in remote git config failed"),

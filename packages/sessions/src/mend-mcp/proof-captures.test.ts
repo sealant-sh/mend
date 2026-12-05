@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ProofArtifactsRepo,
   ProofArtifactStorageError,
   ScreensRepo,
@@ -187,7 +187,9 @@ const fixture = (
             }),
         }),
         Layer.mock(WorktreeChangesRepo, { bySession: () => Effect.succeed(change) }),
-        Layer.mock(AgentConversationRepo, { listTurns: () => Effect.succeed([]) }),
+        Layer.mock(ConversationTurnsRepo, {
+          listTurns: () => Effect.succeed([]),
+        }),
         Layer.mergeAll(
           Layer.mock(LaunchActions, {
             launchUnderWay: () => false,

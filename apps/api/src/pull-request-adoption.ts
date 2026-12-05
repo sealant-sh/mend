@@ -37,7 +37,7 @@ const decodeJob = Schema.decodeUnknownEffect(AdoptPullRequestJob);
 export const PullRequestAdoptionLive: Layer.Layer<
   never,
   never,
-  WorkspaceGitHooks | JobRunner | Landing | WorktreeChangesRepo | ProjectsRepo | AuditEventsRepo
+  WorkspaceGitHooks | JobRunner | Landing | WorktreeChangesRepo | AuditEventsRepo | ProjectsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const hooks = yield* WorkspaceGitHooks;

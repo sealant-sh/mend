@@ -1,15 +1,16 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   type BusSignal,
   EventBus,
-  ExecutorRepo,
+  ExecutorCallsRepo,
   type MendPointer,
   NotificationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   PushDevicesRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
 } from "@mend/db";
@@ -272,7 +273,7 @@ export const slackReachOf = (
  * teammate who lost access hears nothing more about the session.
  */
 export const latestSenderWhoSees = (
-  organizations: OrganizationsRepo["Service"],
+  organizations: OrganizationMembersRepo["Service"],
   project: ProjectTenancy,
   turns: ReadonlyArray<Pick<AgentTurn, "author">>,
 ) =>
@@ -295,14 +296,15 @@ const logged = <E>(effect: Effect.Effect<void, E>) =>
 export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const devices = yield* PushDevicesRepo;
     const pushSender = yield* PushSender;
-    const conversations = yield* AgentConversationRepo;
-    const executor = yield* ExecutorRepo;
+    const conversations = yield* ConversationTurnsRepo;
+    const executor = yield* ExecutorCallsRepo;
     const executorSeen = new Map<string, ReadonlySet<string>>();
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const notificationSettings = yield* NotificationSettingsRepo;
     const slackThreads = yield* SlackThreadsRepo;
     const slackInstalls = yield* SlackInstallsRepo;
@@ -459,7 +461,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
     });
 
     // Baseline: whatever is live right now was live before we were listening.
-    const active = yield* sessions.listActive();
+    const active = yield* sessionLists.listActive();
     for (const session of active) {
       const currentAgent = currentAgentProcess(yield* processes.listForSession(session.id));
       lastPhase.set(session.id, sessionPhase(session, currentAgent));
@@ -492,7 +494,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
      */
     const resync = Effect.gen(function* () {
       const followed = new Set<string>([...lastPhase.keys(), ...watchedTurns.keys()]);
-      for (const session of yield* sessions.listActive()) followed.add(session.id);
+      for (const session of yield* sessionLists.listActive()) followed.add(session.id);
       for (const sessionId of followed) {
         yield* logged(
           observe(sessionId).pipe(

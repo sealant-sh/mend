@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, WorktreesRepo, WorktreeNotFoundError, type CaptureRow } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  WorktreesRepo,
+  WorktreeNotFoundError,
+  type CaptureRow,
+} from "@mend/db";
 import { ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {
@@ -16,6 +23,7 @@ import {
   WORKTREE_STAMP,
 } from "@mend/sessions";
 import {
+  wrapCaptureStore,
   makeCaptureWorld,
   newWorktreeId,
   packEditedTree,
@@ -63,7 +71,13 @@ describe("summary-observe", () => {
     effect: Effect.Effect<
       A,
       E,
-      SummaryObserver | SessionRepository | CaptureStoreRepo | BlobStore | WorktreeReads
+      | SummaryObserver
+      | SessionRepository
+      | CaptureChainsRepo
+      | CaptureSummariesRepo
+      | CaptureUploadAuthorityRepo
+      | BlobStore
+      | WorktreeReads
     >,
   ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
   afterAll(() => {
@@ -85,7 +99,7 @@ describe("summary-observe", () => {
           null,
         );
         yield* repo.attachWorktree!(world.project.id, worktreeId);
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         return (yield* captures.claim(worktreeId, "executor")).epoch;
       }),
     );
@@ -134,15 +148,16 @@ describe("summary-observe", () => {
         const blobs = yield* BlobStore;
         const key = changeSummaryKey(worktreeId, 1);
         yield* blobs.put(key, new Uint8Array(Buffer.from(JSON.stringify(summary), "utf8")));
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureSummariesRepo;
         yield* captures.acceptSummary(worktreeId, cap1.id, key);
         return key;
       });
     const observedDiff = await run(
       Effect.gen(function* () {
         yield* uploadObjects(new Map([...edited.objects, [cap1.key, cap1.bytes]]));
-        const captures = yield* CaptureStoreRepo;
-        yield* captures.register({
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSummaries = yield* CaptureSummariesRepo;
+        yield* captureChains.register({
           worktreeId,
           id: cap1.id,
           n: 1,
@@ -167,7 +182,7 @@ describe("summary-observe", () => {
         const outcome = yield* observer.observe({ worktreeId, captureId: cap1.id });
         expect(outcome).toEqual({ outcome: "observed", agreed: false });
         const blobs = yield* BlobStore;
-        const summary = yield* captures.summaryOf(cap1.id);
+        const summary = yield* captureSummaries.summaryOf(cap1.id);
         if (summary === null) throw new Error("published summary row must exist");
         const expectedBytes = new Uint8Array(Buffer.from(JSON.stringify(expected)));
         expect(summary.key).toBe(observedChangeSummaryKey(worktreeId, 1, expectedBytes));
@@ -204,7 +219,7 @@ describe("summary-observe", () => {
     });
     await run(
       Effect.gen(function* () {
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureSummariesRepo;
         yield* captures.setGitFsck(cap1.id, "failed");
         const postedKey = yield* postSummary(expected);
         const reader = yield* WorktreeReads;
@@ -295,15 +310,14 @@ const observationHarness = () => {
   const writes: Array<{ key: string; bytes: Uint8Array; ifAbsent: boolean }> = [];
   const bytesAtPublication: Array<Uint8Array | undefined> = [];
   const publications: Array<{
-    input: Parameters<CaptureStoreRepo["Service"]["publishObservedSummary"]>[0];
+    input: Parameters<CaptureSummariesRepo["Service"]["publishObservedSummary"]>[0];
     accepted: boolean;
   }> = [];
-  const repo = Layer.effect(
-    CaptureStoreRepo,
-    Effect.map(CaptureStoreRepo, (underlying) => ({
+  const repo = wrapCaptureStore(memory, {
+    summaries: (underlying) => ({
       ...underlying,
       publishObservedSummary: (
-        input: Parameters<CaptureStoreRepo["Service"]["publishObservedSummary"]>[0],
+        input: Parameters<CaptureSummariesRepo["Service"]["publishObservedSummary"]>[0],
       ) =>
         Effect.suspend(() => {
           const bytes = bucket.get(input.key);
@@ -316,8 +330,8 @@ const observationHarness = () => {
             }),
           ),
         ),
-    })),
-  ).pipe(Layer.provide(memory.layer));
+    }),
+  }).layer;
   const blobs = Layer.mock(BlobStore, {
     identity: "summary-observe-test",
     get: (key) =>
@@ -359,6 +373,7 @@ const observationHarness = () => {
     Layer.provide(
       Layer.mergeAll(
         runtime,
+        repo,
         Layer.mock(WorktreesRepo, {
           byId: () =>
             state.gone
@@ -596,9 +611,9 @@ describe("summary observation provenance and publication", () => {
     });
     expect(h.memory.summaries.get(h.row.id)).toMatchObject({ key: h.canonical, state: "claimed" });
     const landsUntil = await Effect.runPromise(
-      Effect.flatMap(CaptureStoreRepo, (repo) => repo.putAuthorityUntilFor([h.worktree.id])).pipe(
-        Effect.provide(h.memory.layer),
-      ),
+      Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
+        repo.putAuthorityUntilFor([h.worktree.id]),
+      ).pipe(Effect.provide(h.memory.layer)),
     );
     expect(landsUntil?.getTime() ?? 0).toBeGreaterThan(before);
   });

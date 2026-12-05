@@ -61,12 +61,12 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
   static readonly make: Effect.Effect<
     DrainRegistryShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -186,7 +186,7 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
 
     /** Everything whose change between rounds is worth a look at once: that, and the head. */
     const keptDrainState = Effect.fnUntraced(function* (session: Session) {
-      const chain = capture === null ? null : yield* capture.repo.headOf(session.worktreeId);
+      const chain = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
       return JSON.stringify([
         keptDrainReading(session),
         session.removalRequestedAt !== null,
@@ -262,25 +262,25 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
   static readonly layerNoDeps: Layer.Layer<
     DrainRegistry,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     DrainRegistry,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

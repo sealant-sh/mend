@@ -1,5 +1,11 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  SessionLifecycleRepo,
+  SessionExecutorsRepo,
+  HotWorkspacesRepo,
+  CaptureRetentionRepo,
+} from "@mend/db";
 import { SessionId, type ProjectId, type WorktreeId } from "@mend/domain";
 import {
   type CaptureReading,
@@ -53,12 +59,21 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
   static readonly make: Effect.Effect<
     CaptureApisShape,
     never,
-    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals
+    | HotWorkspacesRepo
+    | SessionRepository
+    | SessionPrincipals
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const sessionRepo = yield* SessionRepository;
     const { capture } = yield* SessionPrincipals;
+    const captureRetention = yield* CaptureRetentionRepo;
 
     /** The project's compressed footprint (its base packs) prices the session's byte budget. */
     // One reading per project, kept a while and bounded: a repack is seen within minutes, and a
@@ -69,7 +84,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
       lookup: (projectId: ProjectId) =>
         capture === null
           ? Effect.succeed(0)
-          : capture.repo
+          : captureRetention
               .listPacks()
               .pipe(
                 Effect.map((packs) =>
@@ -104,7 +119,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
         ) {
           return;
         }
-        yield* sessions.setSummary(sessionId, EXECUTOR_REPLACED_SUMMARY);
+        yield* sessionLifecycle.setSummary(sessionId, EXECUTOR_REPLACED_SUMMARY);
         yield* Effect.logInfo("session engine: capture mode · picked up · executor replaced").pipe(
           Effect.annotateLogs({ sessionId, worktreeId: session.worktreeId }),
         );
@@ -134,8 +149,8 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
           .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
         if (current === null) return;
         const currentLaunch =
-          (yield* sessions.executorCreateOf(sessionId)) ??
-          (yield* sessions.executorLaunchOf(sessionId))?.launchId ??
+          (yield* sessionExecutors.executorCreateOf(sessionId)) ??
+          (yield* sessionExecutors.executorLaunchOf(sessionId))?.launchId ??
           sessionId;
         if (notice.launchId !== currentLaunch) {
           yield* Effect.logInfo(
@@ -156,7 +171,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
             Effect.annotateLogs({ sessionId }),
           );
         }
-        yield* sessions.setSummary(sessionId, next);
+        yield* sessionLifecycle.setSummary(sessionId, next);
       });
 
     /**
@@ -234,8 +249,8 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
           // an executor launched before launch identities was planned as its session.
           const launch =
             launchId ??
-            (yield* sessions.executorCreateOf(sessionId)) ??
-            (yield* sessions.executorLaunchOf(sessionId))?.launchId ??
+            (yield* sessionExecutors.executorCreateOf(sessionId)) ??
+            (yield* sessionExecutors.executorLaunchOf(sessionId))?.launchId ??
             sessionId;
           const api = capture.channel.apiFor({
             worktreeId: session.worktreeId,
@@ -341,12 +356,17 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
   static readonly layerNoDeps: Layer.Layer<
     CaptureApis,
     never,
-    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals
+    | HotWorkspacesRepo
+    | SessionRepository
+    | SessionPrincipals
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureApis,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionScopeRegistry
@@ -354,5 +374,9 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

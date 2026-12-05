@@ -1,4 +1,4 @@
-import { SessionsRepo, OrganizationSettingsRepo, type CaptureStoreRepo } from "@mend/db";
+import { SessionsRepo, OrganizationSettingsRepo, type CaptureChainsRepo } from "@mend/db";
 import {
   type SessionId,
   type OrganizationId,
@@ -188,7 +188,7 @@ export interface SessionPrincipalsShape {
   readonly capture: {
     readonly enabled: true;
     readonly channel: CaptureChannel["Service"];
-    readonly repo: CaptureStoreRepo["Service"];
+    readonly chains: CaptureChainsRepo["Service"];
     readonly blobs: BlobStore["Service"];
   } | null;
   readonly seals: {

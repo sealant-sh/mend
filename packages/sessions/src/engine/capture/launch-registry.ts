@@ -1,4 +1,4 @@
-import { SessionsRepo } from "@mend/db";
+import { SessionCaptureDrainsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { type WorkspaceCredentialsOptions } from "@sealant/sdk";
 import { Effect, Context, Layer } from "effect";
@@ -38,9 +38,9 @@ export interface LaunchRegistryShape {
 export class LaunchRegistry extends Context.Service<LaunchRegistry, LaunchRegistryShape>()(
   "@mend/sessions/engine/capture/LaunchRegistry",
 ) {
-  static readonly make: Effect.Effect<LaunchRegistryShape, never, SessionsRepo> = Effect.gen(
-    function* () {
-      const sessions = yield* SessionsRepo;
+  static readonly make: Effect.Effect<LaunchRegistryShape, never, SessionCaptureDrainsRepo> =
+    Effect.gen(function* () {
+      const sessions = yield* SessionCaptureDrainsRepo;
 
       /** Sessions whose executor create is being asked in this process right now. */
       const creatingExecutors = new Set<SessionId>();
@@ -101,10 +101,7 @@ export class LaunchRegistry extends Context.Service<LaunchRegistry, LaunchRegist
         endPlannedLaunch,
         screenPasswords,
       });
-    },
-  );
-  static readonly layer: Layer.Layer<LaunchRegistry, never, SessionsRepo> = Layer.effect(
-    this,
-    this.make,
-  );
+    });
+  static readonly layer: Layer.Layer<LaunchRegistry, never, SessionCaptureDrainsRepo> =
+    Layer.effect(this, this.make);
 }

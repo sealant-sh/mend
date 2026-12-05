@@ -5,17 +5,19 @@ import { promisify } from "node:util";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
   CheckpointsRepo,
   CheckpointsRepoLive,
   MendDBLive,
   migrations,
   SessionHistoryRepo,
-  SessionHistoryRepoLive,
+  SessionRollbacksRepo,
+  SessionRollbackWorkersRepo,
+  SessionHistoryReposLayer,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -63,11 +65,11 @@ const infrastructure = MendDBLive.pipe(
 );
 const repos = Layer.mergeAll(
   McpAppsRepoLive,
-  SessionHistoryRepoLive,
+  SessionHistoryReposLayer,
   CheckpointsRepoLive,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
-  AgentConversationRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
+  AgentConversationReposLayer,
 );
 const layer = Layer.mergeAll(repos, ProtocolHost.layer.pipe(Layer.provide(repos))).pipe(
   Layer.provideMerge(infrastructure),
@@ -76,7 +78,13 @@ const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    SessionHistoryRepo | SessionProcessesRepo | CheckpointsRepo | ProtocolHost | SqlClient.SqlClient
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionRollbackWorkersRepo
+    | SessionProcessesRepo
+    | CheckpointsRepo
+    | ProtocolHost
+    | SqlClient.SqlClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped));
 let created = false;
@@ -153,7 +161,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
     await fs.writeFile(path.join(f.repo, "tracked"), "unsaved editor words\n");
     const originalIndex = await fs.readFile(path.join(f.repo, ".git/index"));
     const operation = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbacksRepo, (repo) =>
         repo.admitRollback({
           actorId: "asker",
           commandId: `command-${name}`,
@@ -182,13 +190,17 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
   ) =>
     run(
       Effect.gen(function* () {
-        const history = yield* SessionHistoryRepo,
+        const historyRepos = {
+            history: yield* SessionHistoryRepo,
+            rollbacks: yield* SessionRollbacksRepo,
+            workers: yield* SessionRollbackWorkersRepo,
+          },
           host = yield* ProtocolHost,
           processes = yield* SessionProcessesRepo,
           checkpoints = yield* CheckpointsRepo;
         const blobs = yield* BlobStore;
         let token: string = crypto.randomUUID();
-        const claim = history.claimRollback({
+        const claim = historyRepos.workers.claimRollback({
           operationId: operation.id,
           token,
           expectedVersion: operation.version,
@@ -205,7 +217,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
                 expectedProgressVersion: operation.version,
                 action: options.restoreSaved ? "restoreSaved" : "finish",
               },
-              history,
+              historyRepos,
               (_operation, recheck) => recheck,
               (resumed, claimedToken) => {
                 token = claimedToken;
@@ -381,7 +393,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
                 commit,
               ) ?? Effect.die("Publication host missing"),
           });
-        return yield* continueSessionRollback(claimed, token, history, makeRuntime);
+        return yield* continueSessionRollback(claimed, token, historyRepos, makeRuntime);
       }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
     );
 
@@ -410,7 +422,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
       ),
     );
     const another = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbacksRepo, (repo) =>
         repo.admitRollback({
           actorId: "asker",
           commandId: "after-save-incomplete",
@@ -424,7 +436,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
   it("releases a legacy save-incomplete receipt after authenticated recovery observes its writer exit", async () => {
     const f = await fixture("legacy-save-incomplete");
     const abandoned = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         Effect.gen(function* () {
           const token = crypto.randomUUID();
           const claimed = yield* repo.claimRollback({
@@ -511,7 +523,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
         resume: { kind: "restoringFiles" },
       });
       const original = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) => repo.recovery(f.operation.id)),
+        Effect.flatMap(SessionRollbacksRepo, (repo) => repo.recovery(f.operation.id)),
       );
       const result = await execute(f, interrupted, { location });
       expect(result.progress.kind).toBe("complete");
@@ -520,7 +532,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
           ?.worktreeEpoch,
       ).toBe(1);
       expect(
-        await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.recovery(f.operation.id))),
+        await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.recovery(f.operation.id))),
       ).toEqual(original);
       const binding = await run(
         Effect.flatMap(
@@ -577,7 +589,10 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
       let continued = false;
       const result = await run(
         Effect.gen(function* () {
-          const history = yield* SessionHistoryRepo;
+          const historyRepos = {
+            rollbacks: yield* SessionRollbacksRepo,
+            workers: yield* SessionRollbackWorkersRepo,
+          };
           return yield* recoverSessionRollback(
             {
               actor: "asker",
@@ -585,7 +600,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
               expectedProgressVersion: interrupted.version,
               action: "finish",
             },
-            history,
+            historyRepos,
             () =>
               Effect.fail(
                 new RollbackRefusedError({
@@ -603,7 +618,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
       expect(result).toMatchObject({ _tag: "Failure", failure: { code: "authority_uncertain" } });
       expect(continued).toBe(false);
       expect(
-        await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.rollback(interrupted.id))),
+        await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.rollback(interrupted.id))),
       ).toEqual(interrupted);
       expect(
         (await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.read(f.sessionId)))).fence,
@@ -619,7 +634,10 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
       let observed = false;
       const result = await run(
         Effect.gen(function* () {
-          const history = yield* SessionHistoryRepo;
+          const historyRepos = {
+            rollbacks: yield* SessionRollbacksRepo,
+            workers: yield* SessionRollbackWorkersRepo,
+          };
           return yield* recoverSessionRollback(
             {
               actor: "unknown",
@@ -627,7 +645,7 @@ describe.skipIf(postgres.skip)("durable rollback continuation with real Git and 
               expectedProgressVersion: interrupted.version,
               action: "restoreSaved",
             },
-            history,
+            historyRepos,
             () => {
               observed = true;
               return Effect.void;

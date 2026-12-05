@@ -30,6 +30,8 @@ import {
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
+  CaptureRetentionRepo,
+  CaptureUploadAuthorityRepo,
 } from "@mend/db";
 import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import {
@@ -205,26 +207,30 @@ export const RemovalLive: Layer.Layer<
   | StandingServices
   | AuditEventsRepo
   | CaptureRuntime
-  | ProjectsRepo
   | RemovalFencesRepo
   | ResourceRemoval
   | ServiceForwardsRepo
   | ServicesRepo
   | ChangeActions
   | MaintenanceActions
-  | SessionProcessesRepo
   | SessionRepositoriesRepo
-  | SessionsRepo
   | SetupRunsRepo
   | Store
   | BlobStore
   | UsersRepo
   | WorktreeChangesRepo
   | WorktreesRepo
+  | CaptureRetentionRepo
+  | CaptureUploadAuthorityRepo
+  | SessionsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   Removal,
   Effect.gen(function* () {
     const capture = yield* CaptureRuntime;
+    const uploadAuthority = yield* CaptureUploadAuthorityRepo;
+    const captureRetention = yield* CaptureRetentionRepo;
     const audit = yield* AuditEventsRepo;
     const fences = yield* RemovalFencesRepo;
     const worktrees = yield* WorktreesRepo;
@@ -612,7 +618,7 @@ export const RemovalLive: Layer.Layer<
               ? worktrees.listForProject(project.id).pipe(
                   Effect.flatMap((trees) =>
                     keptObjectBytes(
-                      capture,
+                      { retention: captureRetention, blobs: capture.blobs },
                       project.id,
                       trees.map((tree) => tree.id),
                     ),
@@ -756,7 +762,7 @@ export const RemovalLive: Layer.Layer<
       // Asked before the mark too, so a purge that cannot start leaves the project restorable.
       if (capture.enabled)
         yield* uploadsLanded(
-          capture,
+          { uploadAuthority, blobs: capture.blobs },
           (yield* worktrees.listForProject(id)).map((tree) => tree.id),
         ).pipe(Effect.mapError(uploadOpen));
       const taken = yield* fences.takePurge(id, viewer.userId, {
@@ -805,7 +811,12 @@ export const RemovalLive: Layer.Layer<
             yield* holding;
             if (capture.enabled)
               yield* purgeProjectBlobs(
-                capture,
+                {
+                  chains: capture.chains,
+                  uploadAuthority,
+                  retention: captureRetention,
+                  blobs: capture.blobs,
+                },
                 { projectId: id, mark: taken.id },
                 (yield* worktrees.listForProject(id)).map((tree) => tree.id),
                 yield* worktrees.handoffPacks(id),

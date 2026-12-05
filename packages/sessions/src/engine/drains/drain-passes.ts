@@ -16,7 +16,6 @@ import type {
   RemovalFencesRepo,
   CheckpointsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
   InstanceRolesRepo,
   BoatKeysRepo,
   UserDotfilesRepo,
@@ -33,18 +32,36 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
-  SessionProcessesRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  type SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
+  type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -132,7 +149,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
   static readonly make: Effect.Effect<
     DrainPassesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureDrainPolicy
     | EvidenceFences
@@ -145,12 +161,17 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ExecutorEnds
     | WorkspaceTermination
     | SessionRunWrites
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+    const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
     const { capture } = yield* SessionPrincipals;
     const { discards, lastReadings, workspaceInUse, nextAsk, lastReadingAsks, drainSaved } =
       yield* DrainRegistry;
@@ -231,7 +252,11 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
         state.begun = true;
         // Durable first, then the in-use look: a join reads the intent and stays out
         // (`leaseHolderWorkspace`), and whatever started before it is seen here.
-        yield* sessions.beginCaptureDrain(sessionId, reason, new Date(state.progressAtMs));
+        yield* sessionCaptureDrains.beginCaptureDrain(
+          sessionId,
+          reason,
+          new Date(state.progressAtMs),
+        );
         // With the intent durable, a next round is owed: from here the drain holds what the
         // Stop put off (a round that saves runs it before the executor goes; a kept round
         // leaves it for the next), and nothing holds it without an intent to come back.
@@ -321,7 +346,8 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
       }
       // Recorded before it is sent: from here on this executor is ending, whatever the
       // answer, and nothing is started in it again.
-      if (lookup.kind === "found") yield* sessions.markFinalFlush(sessionId, workspaceId);
+      if (lookup.kind === "found")
+        yield* sessionCaptureDrains.markFinalFlush(sessionId, workspaceId);
       // A FINAL answered a moment ago (the harvest right before this drain) stands for this
       // round's when it did not complete: one FINAL per kept round, not two. A completed one
       // is asked again — complete means current (cross-repo decision 7): the disk may have
@@ -502,7 +528,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
           }
           yield* removeIfRequested(sessionId);
         } else {
-          yield* sessions.endCaptureDrain(sessionId);
+          yield* sessionCaptureDrains.endCaptureDrain(sessionId);
         }
         // Only an observed end is `terminated`; a stop the platform took and has not been seen
         // to finish is said as such (review 2026-09-28 (19) #2).
@@ -510,10 +536,16 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
       }
       if (step.kind !== "saved" && step.progressAtMs !== state.progressAtMs) {
         state.progressAtMs = step.progressAtMs;
-        yield* sessions.recordCaptureDrainProgress(sessionId, new Date(state.progressAtMs));
+        yield* sessionCaptureDrains.recordCaptureDrainProgress(
+          sessionId,
+          new Date(state.progressAtMs),
+        );
       }
       if (step.kind === "not-saved") {
-        const first = yield* sessions.markCaptureNotSaved(sessionId, new Date(nowMs));
+        const first = yield* sessionCaptureObservations.markCaptureNotSaved(
+          sessionId,
+          new Date(nowMs),
+        );
         if (first) {
           yield* Effect.logWarning(
             "session engine: capture drain · not saved · workspace kept",
@@ -586,7 +618,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
   static readonly layerNoDeps: Layer.Layer<
     DrainPasses,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureDrainPolicy
     | EvidenceFences
@@ -599,11 +630,13 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ExecutorEnds
     | WorkspaceTermination
     | SessionRunWrites
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     DrainPasses,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -613,13 +646,10 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionChannelTokensRepo
     | SessionRunsRepo
-    | AgentConversationRepo
     | ResourceRuntime
     | McpServersRepo
     | DopplerRepo
@@ -628,15 +658,11 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | PreviewUrls
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -644,7 +670,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -673,6 +698,32 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

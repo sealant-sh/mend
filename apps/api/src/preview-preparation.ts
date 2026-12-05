@@ -1,10 +1,11 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   CheckpointsRepo,
   MendPointer,
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
   SessionsRepo,
+  SessionListsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
   busPayloads,
@@ -61,8 +62,9 @@ export interface PreviewPreparationOptions {
 export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) =>
   Effect.gen(function* () {
     const preparations = yield* PreviewPreparationsRepo;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const worktrees = yield* WorktreesRepo;
     const changes = yield* WorktreeChangesRepo;
     const checkpoints = yield* CheckpointsRepo;
@@ -232,7 +234,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
       }
     });
 
-    const activeSessions = Effect.map(sessions.listActive(), (active) =>
+    const activeSessions = Effect.map(sessionLists.listActive(), (active) =>
       active.map((session) => session.id),
     );
 
@@ -308,15 +310,16 @@ export const PreviewPreparationLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | AgentConversationRepo
   | CheckpointsRepo
   | PreviewPreparationsRepo
   | ChangeActions
   | ServiceActions
-  | SessionsRepo
   | WorktreeChangesRepo
   | WorktreeReads
   | WorktreesRepo
+  | SessionListsRepo
+  | SessionsRepo
+  | ConversationTurnsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

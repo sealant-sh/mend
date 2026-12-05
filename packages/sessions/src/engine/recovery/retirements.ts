@@ -33,15 +33,38 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   type ExecutorRetirementRecord,
   SessionsRepo,
-  SessionProcessesRepo,
+  SessionListsRepo,
+  type SessionProcessesRepo,
   ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
+  type OrganizationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  ExecutorRetirementsRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -141,7 +164,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
   static readonly make: Effect.Effect<
     RetirementsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | ExecutorIdentity
@@ -150,28 +172,33 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | WorktreesRepo
     | SessionWords
     | ServicesRepo
-    | ProjectsRepo
     | PersonDotfiles
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | PreReleaseMigration
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
     | PreviewPreparations
     | RetirementChecks
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const services = yield* ServicesRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
+    const executorRetirements = yield* ExecutorRetirementsRepo;
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
@@ -216,11 +243,11 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       ).pipe(Effect.annotateLogs({ sessionId: holder.id, workspaceId, manual: plan.manual }));
       const deadline = clock.currentTimeMillisUnsafe() + 60_000;
       while (clock.currentTimeMillisUnsafe() < deadline) {
-        const lease = yield* capture.repo.leaseOf(holder.worktreeId);
+        const lease = yield* capture.chains.leaseOf(holder.worktreeId);
         if (lease === null || !lease.live) break;
         yield* Effect.sleep(Duration.seconds(2));
       }
-      yield* harnessLayouts.clearRetirement(workspaceId);
+      yield* executorRetirements.clearRetirement(workspaceId);
       if (plan.relaunch && !stoppedReplacing(holder.id)) {
         yield* pickUpReplaced(holder, "session engine: the replacement's relaunch failed");
       }
@@ -243,14 +270,14 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       if (capture === null) return "held";
       // One replacement per holder: another one, or a cap replacement, is already under way.
       if (replacing.has(holder.id) || drains.has(workspaceId)) return "held";
-      if (!(yield* harnessLayouts.beginRetiring(workspaceId))) return "held";
+      if (!(yield* executorRetirements.beginRetiring(workspaceId))) return "held";
       replacing.add(holder.id);
       const unmark = (
         stops: ReadonlyArray<RetirementStopRecord>,
         reason: string,
         checkedAt: Date | null,
       ) =>
-        harnessLayouts
+        executorRetirements
           .unmarkRetiring(workspaceId, { stops, reason, checkedAt })
           .pipe(
             Effect.andThen(
@@ -315,7 +342,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         (row) => row.sessionId === holder.id && row.kind === "agent-protocol",
       );
       // Kept with the row, so a replacement taken up after a restart starts them too.
-      yield* harnessLayouts.noteRetiring(workspaceId, { restart });
+      yield* executorRetirements.noteRetiring(workspaceId, { restart });
       const finish = finishReplacement(holder, workspaceId, {
         relaunch,
         restart,
@@ -332,7 +359,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
               Option.filter(Schema.is(ReplacementNotSavedError)),
             );
             if (Option.isSome(notSaved)) {
-              return harnessLayouts
+              return executorRetirements
                 .noteRetiring(workspaceId, { reason: notSaved.value.message })
                 .pipe(
                   Effect.ignore({
@@ -398,16 +425,16 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           ),
         })
         .pipe(Effect.orElseSucceed(() => false));
-      const existing = yield* harnessLayouts.retirementOf(workspaceId);
+      const existing = yield* executorRetirements.retirementOf(workspaceId);
       if (!next) {
         if (existing !== null && existing.state === "marked") {
-          yield* harnessLayouts.clearRetirement(workspaceId);
+          yield* executorRetirements.clearRetirement(workspaceId);
         }
         return;
       }
       if (existing?.state === "retiring") return;
       const { stops, checkedAt } = yield* retirementStopsFor(holder, workspaceId, true);
-      yield* harnessLayouts.markRetirement({
+      yield* executorRetirements.markRetirement({
         workspaceId,
         worktreeId: holder.worktreeId,
         sessionId: holder.id,
@@ -448,7 +475,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (holder !== null && holder.captureDrain !== null) return;
       if (!live) {
-        yield* harnessLayouts.clearRetirement(retirement.workspaceId);
+        yield* executorRetirements.clearRetirement(retirement.workspaceId);
         return;
       }
       if (
@@ -456,7 +483,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         clock.currentTimeMillisUnsafe() - retirement.updatedAt.getTime() < RETIRING_STALE_MS
       )
         return;
-      yield* harnessLayouts.unmarkRetiring(retirement.workspaceId, {
+      yield* executorRetirements.unmarkRetiring(retirement.workspaceId, {
         stops: retirement.stops,
         reason: "not replaced · the replacement did not finish; looked at again",
         checkedAt: retirement.checkedAt,
@@ -474,10 +501,10 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       if (capture === null || harnessLayoutConfig.flag !== "person") return;
       const live = new Set<string>();
       const now = clock.currentTimeMillisUnsafe();
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         const workspaceId = session.sealantWorkspaceId;
         if (workspaceId === null || !ACTIVE_STATUSES.has(session.status)) continue;
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (lease === null || !lease.live || lease.executorId !== session.id) continue;
         live.add(workspaceId);
         if (atBoot) continue;
@@ -498,7 +525,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           ),
         );
       }
-      for (const retirement of yield* harnessLayouts.listRetirements()) {
+      for (const retirement of yield* executorRetirements.listRetirements()) {
         const isLive = live.has(retirement.workspaceId);
         if (retirement.state === "retiring") {
           yield* recoverRetiring(retirement, isLive, atBoot).pipe(
@@ -515,7 +542,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         }
         // An executor that ended, by its replacement or otherwise, retires no more.
         if (!isLive) {
-          yield* harnessLayouts.clearRetirement(retirement.workspaceId);
+          yield* executorRetirements.clearRetirement(retirement.workspaceId);
           retirementLooks.delete(retirement.workspaceId);
         }
       }
@@ -537,7 +564,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           ? null
           : SealantWorkspaceId.make(session.sealantWorkspaceId);
       if (workspaceId === null) return yield* refuse(REPLACE_NOT_MARKED);
-      let retirement = yield* harnessLayouts.retirementOf(workspaceId);
+      let retirement = yield* executorRetirements.retirementOf(workspaceId);
       if (retirement === null) return yield* refuse(REPLACE_NOT_MARKED);
       if (actor !== (yield* worktreesRepo.changeOwnerOf(session.worktreeId))) {
         return yield* refuse(REPLACE_NOT_OWNER);
@@ -548,7 +575,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           return;
         }
         yield* recoverRetiring(retirement, true, true);
-        retirement = yield* harnessLayouts.retirementOf(workspaceId);
+        retirement = yield* executorRetirements.retirementOf(workspaceId);
         if (retirement === null || retirement.state !== "marked") {
           return yield* refuse(REPLACE_NOT_MARKED);
         }
@@ -576,7 +603,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
   static readonly layerNoDeps: Layer.Layer<
     Retirements,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | DrainRegistry
@@ -584,37 +610,36 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | WorktreesRepo
     | SessionWords
     | ServicesRepo
-    | ProjectsRepo
     | PersonDotfiles
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | PreReleaseMigration
     | ExecutorLayouts
     | SessionReconciles
     | PlannedRelaunches
     | PreviewPreparations
     | RetirementChecks
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Retirements,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | WorktreesRepo
     | SealantClient
     | ResourceRuntime
     | ServicesRepo
-    | ProjectsRepo
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | UserGitAuthorRepo
@@ -622,19 +647,16 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -644,7 +666,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
@@ -654,7 +675,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -672,6 +692,38 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

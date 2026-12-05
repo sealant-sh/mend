@@ -32,14 +32,32 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  LinuxIdentitiesRepo,
+  SharedConversationsRepo,
+  ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
-  SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  SessionListsRepo,
+  type SessionProcessesRepo,
+  type ProjectsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -118,7 +136,6 @@ export class CaptureStatusReads extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureStatusReadsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
@@ -131,6 +148,8 @@ export class CaptureStatusReads extends Context.Service<
     | WorktreeLeases
     | WorkspaceLookups
     | StopRuns
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -141,6 +160,7 @@ export class CaptureStatusReads extends Context.Service<
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const { capture } = yield* SessionPrincipals;
     const { stop } = yield* StopRuns;
     const { drains } = yield* DrainRegistry;
@@ -168,7 +188,7 @@ export class CaptureStatusReads extends Context.Service<
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null || session.sealantWorkspaceId === null) return;
       if (session.captureDrain !== null || drains.has(session.sealantWorkspaceId)) return;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || !lease.live || lease.executorId !== session.id) return;
       yield* sessionScopes.update(sessionId, (state) => ({ ...state, statusReadAt: nowMs }));
       const workspaceId = session.sealantWorkspaceId;
@@ -250,7 +270,7 @@ export class CaptureStatusReads extends Context.Service<
       if (capture === null) return null;
       const session = yield* sessions.byId(sessionId);
       if (session.sealantWorkspaceId === null) return null;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || !lease.live || lease.executorId !== session.id) return null;
       const lookup = yield* lookupWorkspace(session.sealantWorkspaceId);
       if (lookup.kind !== "found") return null;
@@ -267,7 +287,7 @@ export class CaptureStatusReads extends Context.Service<
 
     const captureHolds = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (capture === null) return [];
-      const members = yield* sessions.listForWorktree(worktreeId);
+      const members = yield* sessionLists.listForWorktree(worktreeId);
       const holds: Array<CaptureHold> = [];
       const looked = new Set<SealantWorkspaceId>();
       for (const member of members) {
@@ -287,7 +307,7 @@ export class CaptureStatusReads extends Context.Service<
         // Found or not answered for: nobody observed it end, so it may hold what it did not ship.
         if (lookup.kind !== "gone") holds.push({ sessionId: member.id, kind: "executor" });
       }
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       // Mend's own short claim is saving while it is live.
       if (lease?.live === true && lease.executorId?.startsWith("mend:") === true) {
         holds.push({ sessionId: null, kind: "lease" });
@@ -307,7 +327,7 @@ export class CaptureStatusReads extends Context.Service<
         const workspaceId = judged?.workspaceId ?? null;
         if (judged?.state === "dead") {
           if (workspaceId !== null) yield* owedBeforeRelease(workspaceId);
-          yield* capture.repo.release(worktreeId, lease.epoch);
+          yield* capture.chains.release(worktreeId, lease.epoch);
         } else {
           holds.push({ sessionId: holder?.id ?? null, kind: "lease" });
         }
@@ -325,7 +345,6 @@ export class CaptureStatusReads extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureStatusReads,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
@@ -337,11 +356,12 @@ export class CaptureStatusReads extends Context.Service<
     | WorktreeLeases
     | WorkspaceLookups
     | StopRuns
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureStatusReads,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -351,14 +371,11 @@ export class CaptureStatusReads extends Context.Service<
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | UserDotfilesRepo
@@ -367,19 +384,15 @@ export class CaptureStatusReads extends Context.Service<
     | SessionRunsRepo
     | ServicesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | AccessPolicies
     | SecretCipher
     | SessionGitOpsRepo
     | MendKeys
     | AgentBridge
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -388,7 +401,6 @@ export class CaptureStatusReads extends Context.Service<
     | DopplerRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -414,6 +426,33 @@ export class CaptureStatusReads extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

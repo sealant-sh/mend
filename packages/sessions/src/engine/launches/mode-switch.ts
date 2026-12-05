@@ -1,8 +1,9 @@
 import {
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
   ProjectsRepo,
-  HarnessLayoutsRepo,
+  SharedConversationsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
   type OrganizationSettingsRepo,
@@ -11,7 +12,14 @@ import {
   type ServiceForwardsRepo,
   type SetupRunsRepo,
   type SessionRunsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type SessionChannelTokensRepo,
   type EventPublisher,
   type DopplerRepo,
@@ -45,6 +53,21 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -236,10 +259,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitchesShape,
     never,
     | ProtocolLaunches
-    | SessionsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -252,6 +271,11 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionReconciles
     | AgentEnds
     | SwitchEndings
+    | SharedConversationsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
 
@@ -260,12 +284,13 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { owned, detach } = yield* SessionPrincipals;
     const { refuseIfStoppedDuringLaunch } = yield* SessionGates;
     const { endOwnership } = yield* ExecutorEnds;
@@ -541,7 +566,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
       const now = new Date(clock.currentTimeMillisUnsafe());
       if (agent.waiting === null) {
         const prompt = new AgentWait({ kind: "prompt", tool: null, since: now });
-        if (yield* processes.setWaiting(agent.id, sessionId, null, prompt))
+        if (yield* sessionProcessObservations.setWaiting(agent.id, sessionId, null, prompt))
           yield* reconcileSession(sessionId, { sweep: false }).pipe(
             Effect.ignore({
               log: "Warn",
@@ -657,10 +682,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitches,
     never,
     | ProtocolLaunches
-    | SessionsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -673,22 +694,22 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionReconciles
     | AgentEnds
     | SwitchEndings
+    | SharedConversationsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ModeSwitches,
     never,
-    | SessionProcessesRepo
-    | ProjectsRepo
-    | HarnessLayoutsRepo
     | SealantClient
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionChannelTokensRepo
     | ResourceRuntime
     | EventPublisher
@@ -697,11 +718,9 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | UserAgentLoginsRepo
@@ -712,7 +731,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -750,6 +768,37 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

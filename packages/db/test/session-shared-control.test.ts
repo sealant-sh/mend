@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDB, MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import {
   endSharedControlOfMember,
   SessionSharedControlRepo,
@@ -24,7 +26,7 @@ const scratchUrl = (() => {
   return url.toString();
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const repoLayer = Layer.mergeAll(SessionSharedControlRepoLive, SessionsRepoLive).pipe(
+const repoLayer = Layer.mergeAll(SessionSharedControlRepoLive, SessionReposLayer).pipe(
   Layer.provideMerge(MendDBLive),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) })),
 );
@@ -32,6 +34,7 @@ const repoLayer = Layer.mergeAll(SessionSharedControlRepoLive, SessionsRepoLive)
 type Services =
   | SessionSharedControlRepo
   | SessionsRepo
+  | SessionLifecycleRepo
   | MendDB
   | SqlClient.SqlClient
   | PgClient.PgClient;
@@ -174,6 +177,7 @@ describe.skipIf(postgres.skip)("shared control for one person, in Postgres", () 
       Effect.gen(function* () {
         const control = yield* SessionSharedControlRepo;
         const sessions = yield* SessionsRepo;
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const id = yield* freshSession;
         expect(yield* reasonOf(control.ask(id, "grace"))).toBe("owner");
 
@@ -182,7 +186,7 @@ describe.skipIf(postgres.skip)("shared control for one person, in Postgres", () 
         yield* sessions.setSharedControl(id, null);
 
         yield* control.ask(id, "linus");
-        yield* sessions.settle(id, "completed", null);
+        yield* sessionLifecycle.settle(id, "completed", null);
         expect(yield* control.people(id)).toEqual([]);
         expect(yield* reasonOf(control.ask(id, "ada"))).toBe("ended");
       }),

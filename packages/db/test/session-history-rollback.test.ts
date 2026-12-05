@@ -25,16 +25,21 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
-import { CaptureStoreRepo, CaptureStoreRepoLive } from "../src/repos/capture-store.ts";
-import { HarnessLayoutsRepo, HarnessLayoutsRepoLive } from "../src/repos/harness-layouts.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
+import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
+import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
+import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
+import { SharedConversationsRepo } from "../src/repos/harness-layouts/shared-conversations.ts";
 import { HistoryWorkerContext } from "../src/repos/history-fence.ts";
 import { RemovalFencesRepo, RemovalFencesRepoLive } from "../src/repos/removal-fences.ts";
-import { SessionHistoryRepo, SessionHistoryRepoLive } from "../src/repos/session-history.ts";
-import { SessionProcessesRepo, SessionProcessesRepoLive } from "../src/repos/session-processes.ts";
+import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
+import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
+import { SessionRollbackWorkersRepo } from "../src/repos/session-history/session-rollback-workers.ts";
+import { SessionRollbacksRepo } from "../src/repos/session-history/session-rollbacks.ts";
+import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
+import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -44,22 +49,25 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
-  CaptureStoreRepoLive.pipe(Layer.provide(MendDBLive)),
-  SessionHistoryRepoLive,
+  CaptureStoreReposLayer.pipe(Layer.provide(MendDBLive)),
+  SessionHistoryReposLayer,
   RemovalFencesRepoLive,
-  HarnessLayoutsRepoLive,
-  AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
-  SessionProcessesRepoLive.pipe(Layer.provide(MendDBLive)),
+  HarnessLayoutReposLayer,
+  AgentConversationReposLayer.pipe(Layer.provide(MendDBLive)),
+  SessionProcessReposLayer.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
     | SessionHistoryRepo
-    | CaptureStoreRepo
-    | HarnessLayoutsRepo
+    | SessionRollbacksRepo
+    | SessionRollbackWorkersRepo
+    | CaptureChainsRepo
+    | SharedConversationsRepo
     | RemovalFencesRepo
-    | AgentConversationRepo
+    | ConversationSteersRepo
+    | ConversationAdmissionsRepo
     | SessionProcessesRepo
     | SqlClient.SqlClient
   >,
@@ -177,7 +185,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("reserves one actor-keyed receipt, normalizes default files, and replays before a newer revision", async () => {
     const first = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     expect(first.intent.restoreFiles).toBe(true);
     expect(first.intent.removedTurnIds).toEqual(["suffix"]);
@@ -188,7 +196,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       ),
     );
     const replay = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbacksRepo, (repo) =>
         repo.admitRollback({
           ...input,
           request: {
@@ -201,7 +209,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     );
     expect(replay).toEqual(first);
     const conflict = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbacksRepo, (repo) =>
         repo.admitRollback({ ...input, request: { ...request, restoreFiles: false } }),
       ).pipe(Effect.result),
     );
@@ -230,7 +238,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
           ),
         );
         const result = await run(
-          Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)).pipe(
+          Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)).pipe(
             Effect.result,
           ),
         );
@@ -254,7 +262,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses a direct process creation while history holds its worktree", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     await expect(
       run(
         Effect.flatMap(SessionProcessesRepo, (repo) =>
@@ -280,10 +288,10 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("persists a fresh isolated native attempt before each exited-worker continuation", async () => {
     const operation = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const first = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.claimRollback({
           operationId: operation.id,
           token: "first",
@@ -294,7 +302,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     );
     if (first === null) throw new Error("Missing first claim");
     const next = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.claimRollback({
           operationId: operation.id,
           token: "next",
@@ -313,7 +321,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("refuses a continuation when its requester's session control was revoked", async () => {
     const admitted = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     await run(
       Effect.flatMap(
@@ -323,7 +331,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     );
     try {
       const continued = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.claimRollback({
             operationId: admitted.id,
             token: "revoked",
@@ -359,12 +367,12 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     );
     try {
       const admitted = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbacksRepo, (repo) =>
           repo.admitRollback({ ...input, request: { ...request, restoreFiles: false } }),
         ),
       );
       const forbidden = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.claimRollback({
             operationId: admitted.id,
             token: "recovery",
@@ -376,7 +384,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       );
       expect(forbidden._tag === "Failure" && forbidden.failure.code).toBe("actor_revoked");
       const claimed = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.claimRollback({
             operationId: admitted.id,
             token: "recovery",
@@ -389,7 +397,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       expect(claimed?.actorId).toBe("asker");
       expect(claimed?.recoveryAttempt).toMatchObject({ actorId: "recoverer", action: "finish" });
       expect(
-        (await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.rollback(admitted.id))))
+        (await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.rollback(admitted.id))))
           ?.recoveryAttempt?.actorId,
       ).toBe("recoverer");
     } finally {
@@ -405,7 +413,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("reads a rollback receipt through the shared history receipt lookup", async () => {
     const admitted = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const read = await run(
       Effect.flatMap(SessionHistoryRepo, (repo) =>
@@ -417,10 +425,10 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("normalizes the exact target independently of JSON key insertion order", async () => {
     const admitted = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const replay = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbacksRepo, (repo) =>
         repo.admitRollback({
           ...input,
           request: {
@@ -434,9 +442,9 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses a new steer while the worktree is fenced", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const result = await run(
-      Effect.flatMap(AgentConversationRepo, (repo) =>
+      Effect.flatMap(ConversationSteersRepo, (repo) =>
         repo.admitTurnSteer({
           turnId: AgentTurnId.make("kept"),
           author: "asker",
@@ -454,13 +462,13 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("resumes a durable receipt with a generation and refuses a stale worker", async () => {
     const admitted = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     expect(
-      await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.rollback(admitted.id))),
+      await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.rollback(admitted.id))),
     ).toEqual(admitted);
     const claimed = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.claimRollback({
           operationId: admitted.id,
           token: "worker",
@@ -472,7 +480,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     expect(claimed?.generation).toBe(1);
     expect(claimed?.version).toBe(1);
     const advanced = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.advanceRollback(
           { operationId: admitted.id, token: "worker", generation: 1, version: 1 },
           { kind: "saving" },
@@ -482,7 +490,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     expect(advanced?.progress.kind).toBe("saving");
     expect(
       await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.advanceRollback(
             { operationId: admitted.id, token: "worker", generation: 1, version: 1 },
             { kind: "saving" },
@@ -528,10 +536,10 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("publishes one revision and fixed withdrawal without rewriting original execution evidence", async () => {
     let operation: RollbackOperation = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const claimed = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.claimRollback({
           operationId: operation.id,
           token: "publish",
@@ -551,7 +559,9 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     });
     const advance = async (progress: Exclude<RollbackProgress, { readonly kind: "complete" }>) => {
       const next = await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) => repo.advanceRollback(worker(), progress)),
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
+          repo.advanceRollback(worker(), progress),
+        ),
       );
       expect(next).not.toBeNull();
       if (next === null) throw new Error("Progress rejected");
@@ -562,7 +572,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     const blob = { key: "retained-proof", sha256: "a".repeat(64), byteLength: 1 };
     expect(
       await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.saveRecovery(worker(), {
             id: recoveryId,
             operationId: operation.id,
@@ -604,7 +614,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       filesChanged: true,
     });
     const published = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.publishRollback(worker())),
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) => repo.publishRollback(worker())),
     );
     expect(published.progress.kind).toBe("complete");
     const evidence = await run(
@@ -633,7 +643,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     });
     expect(
       await run(
-        Effect.flatMap(SessionHistoryRepo, (repo) =>
+        Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
           repo.advanceRollback(worker(), {
             kind: "recoveryRequired",
             reason: { code: "recovery_required", message: "late callback" },
@@ -643,13 +653,13 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       ),
     ).toBeNull();
     expect(
-      (await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)))).id,
+      (await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)))).id,
     ).toBe(published.id);
   });
 
   it("reads the fence, exact position and original turn evidence in one snapshot", async () => {
     const admitted = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const view = await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.read(session)));
     expect(view.position).toEqual({ historyRevision: 0, worktreeEpoch: 0 });
@@ -672,7 +682,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     const results = await Promise.all(
       ["left", "right"].map((commandId) =>
         run(
-          Effect.flatMap(SessionHistoryRepo, (repo) =>
+          Effect.flatMap(SessionRollbacksRepo, (repo) =>
             repo.admitRollback({ ...input, commandId }),
           ).pipe(Effect.result),
         ),
@@ -699,7 +709,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
       ),
     );
     const result = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)).pipe(Effect.result),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)).pipe(Effect.result),
     );
     expect(result._tag === "Failure" && result.failure.code).toBe("queued_work");
     const rows = await run(
@@ -712,9 +722,9 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses a new send while the worktree is fenced and leaves its words unadmitted", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const result = await run(
-      Effect.flatMap(AgentConversationRepo, (repo) =>
+      Effect.flatMap(ConversationAdmissionsRepo, (repo) =>
         repo.submitTurn(session, SessionProcessId.make("process"), "Keep these words", "asker"),
       ).pipe(Effect.result),
     );
@@ -729,10 +739,10 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses capture authority turnover while a rollback holds the worktree", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const outcome = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const id = WorktreeId.make("worktree");
         yield* repo.init(id);
         const prior = yield* repo.leaseOf(id);
@@ -750,7 +760,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses the existing launch admission before external process creation", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const result = await run(
       Effect.flatMap(RemovalFencesRepo, (repo) => repo.admit(session)).pipe(Effect.exit),
     );
@@ -763,10 +773,10 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
 
   it("admits only the exact rollback worker's candidate through the native process fence", async () => {
     const operation = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)),
+      Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)),
     );
     const claimed = await run(
-      Effect.flatMap(SessionHistoryRepo, (repo) =>
+      Effect.flatMap(SessionRollbackWorkersRepo, (repo) =>
         repo.claimRollback({
           operationId: operation.id,
           token: "candidate",
@@ -778,7 +788,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     if (claimed === null) throw new Error("Missing worker");
     const take = (token: string) =>
       run(
-        Effect.flatMap(HarnessLayoutsRepo, (repo) =>
+        Effect.flatMap(SharedConversationsRepo, (repo) =>
           repo.takeConversation(session, "candidate-launch"),
         ).pipe(
           Effect.provideService(HistoryWorkerContext, {
@@ -793,9 +803,11 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   });
 
   it("refuses a new native launch while rollback holds the worktree", async () => {
-    await run(Effect.flatMap(SessionHistoryRepo, (repo) => repo.admitRollback(input)));
+    await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const answer = await run(
-      Effect.flatMap(HarnessLayoutsRepo, (repo) => repo.takeConversation(session, "late-launch")),
+      Effect.flatMap(SharedConversationsRepo, (repo) =>
+        repo.takeConversation(session, "late-launch"),
+      ),
     );
     expect(answer.taken).toBe(false);
     const rows = await run(

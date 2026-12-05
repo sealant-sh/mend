@@ -4,18 +4,39 @@ import { join } from "node:path";
 
 import { Auth } from "@mend/auth";
 import type { OrganizationMembership, RetainedProject, SignIn } from "@mend/db";
-import { MemberNotFoundError, ProjectNameTakenError, ScratchProjectExistsError } from "@mend/db";
 import {
-  AgentConversationRepo,
+  MemberNotFoundError,
+  ProjectNameTakenError,
+  ScratchProjectExistsError,
+  SessionListsRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+} from "@mend/db";
+import {
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   FolderNotFoundError,
   FoldersRepo,
   type ImportedConversation,
   type ImportedConversationFile,
   ImportedConversationsRepo,
   InstanceRolesRepo,
+  OrganizationInvitationsRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
   ProjectNotFoundError,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ReferenceNotFoundError,
   ReferencesRepo,
   ServicesRepo,
@@ -318,14 +339,31 @@ export interface TenancyWorld {
   /** The authorization reads over the world, recorded like everything else. */
   readonly accessLayers: Layer.Layer<
     | OrganizationsRepo
+    | OrganizationMembersRepo
+    | OrganizationInvitationsRepo
     | InstanceRolesRepo
     | ProjectsRepo
+    | ProjectSettingsRepo
     | SessionsRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
     | WorktreesRepo
     | WorktreeChangesRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | AgentConversationRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
+    | ConversationTurnsRepo
+    | ConversationItemsRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationProtocolStateRepo
     | SkillsRepo
     | ReferencesRepo
     | FoldersRepo
@@ -421,7 +459,19 @@ export const createTenancyWorld = async (
   /** What the world's projects and sessions answer beyond its own reads, such as a removal. */
   implement: {
     readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
+    readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
     readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
+    readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
+    readonly sessionLifecycle?: Layer.PartialEffectful<SessionLifecycleRepo["Service"]>;
+    readonly sessionLaunchRecords?: Layer.PartialEffectful<SessionLaunchRecordsRepo["Service"]>;
+    readonly sessionCaptureDrains?: Layer.PartialEffectful<SessionCaptureDrainsRepo["Service"]>;
+    readonly sessionCaptureObservations?: Layer.PartialEffectful<
+      SessionCaptureObservationsRepo["Service"]
+    >;
+    readonly sessionExecutorEvidence?: Layer.PartialEffectful<
+      SessionExecutorEvidenceRepo["Service"]
+    >;
+    readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
   } = {},
   profiles: Partial<Record<HarnessUser, { readonly name: string; readonly email: string }>> = {},
 ): Promise<TenancyWorld> => {
@@ -832,8 +882,10 @@ export const createTenancyWorld = async (
     pullRequest: null,
   });
   const accessLayers = Layer.mergeAll(
+    recording(OrganizationsRepo, "organizations", {}, calls),
+    recording(OrganizationInvitationsRepo, "organizations", {}, calls),
     recording(
-      OrganizationsRepo,
+      OrganizationMembersRepo,
       "organizations",
       {
         memberships: (userId) => Effect.sync(() => membershipsOf(userId)),
@@ -985,52 +1037,13 @@ export const createTenancyWorld = async (
       },
       calls,
     ),
+    recording(ProjectSettingsRepo, "projectSettings", { ...implement.projectSettings }, calls),
     recording(
       SessionsRepo,
       "sessions",
       {
         byId: (id) => found(sessions, id, () => new SessionNotFoundError({ sessionId: id })),
-        touchTerminal: () => Effect.void,
-        listForWorktree: (worktreeId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.worktreeId === worktreeId)),
-        listActive: () => Effect.succeed([...sessions.values()]),
-        listActiveView: () => Effect.succeed([...sessions.values()]),
-        // Who launched each executor: the owner of the first session in the world that names it
-        // (the harness's stand-in for "the session whose own launch made it").
-        launchersOf: (workspaceIds) =>
-          Effect.sync(() => {
-            const launchers = new Map<string, string>();
-            for (const row of sessions.values()) {
-              const workspace = row.sealantWorkspaceId;
-              if (
-                workspace !== null &&
-                row.ownerUserId !== null &&
-                workspaceIds.includes(workspace) &&
-                !launchers.has(workspace)
-              ) {
-                launchers.set(workspace, row.ownerUserId);
-              }
-            }
-            return launchers;
-          }),
         viewById: (id) => found(sessions, id, () => new SessionNotFoundError({ sessionId: id })),
-        listForProjectView: (projectId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.projectId === projectId)),
-        // The world's sessions are few: the inbox lists every one in the visible projects.
-        listForInbox: (projectIds) =>
-          Effect.succeed(
-            [...sessions.values()].filter((row) => projectIds.includes(row.projectId)),
-          ),
-        listUnsettled: () => Effect.succeed([...sessions.values()]),
-        // What the session budgets count (docs/adr/0004): every session in the world is unsettled.
-        countUnsettledForOrganization: (organizationId) =>
-          Effect.succeed(
-            [...sessions.values()].filter(
-              (row) => projects.get(row.projectId)?.organizationId === organizationId,
-            ).length,
-          ),
-        listUnsettledForOwner: (userId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.ownerUserId === userId)),
         setSharedControl: (id, enabledByUserId) =>
           Effect.gen(function* () {
             const row = yield* found(
@@ -1047,6 +1060,98 @@ export const createTenancyWorld = async (
             return updated;
           }),
         ...implement.sessions,
+      },
+      calls,
+    ),
+    recording(
+      SessionListsRepo,
+      "sessions",
+      {
+        listForWorktree: (worktreeId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.worktreeId === worktreeId)),
+        listActive: () => Effect.succeed([...sessions.values()]),
+        listActiveView: () => Effect.succeed([...sessions.values()]),
+        listForProjectView: (projectId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.projectId === projectId)),
+        listForInbox: (projectIds) =>
+          Effect.succeed(
+            [...sessions.values()].filter((row) => projectIds.includes(row.projectId)),
+          ),
+        listUnsettled: () => Effect.succeed([...sessions.values()]),
+        countUnsettledForOrganization: (organizationId) =>
+          Effect.succeed(
+            [...sessions.values()].filter(
+              (row) => projects.get(row.projectId)?.organizationId === organizationId,
+            ).length,
+          ),
+        listUnsettledForOwner: (userId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.ownerUserId === userId)),
+        ...implement.sessionLists,
+      },
+      calls,
+    ),
+    recording(
+      SessionLifecycleRepo,
+      "sessions",
+      {
+        touchTerminal: () => Effect.void,
+        ...implement.sessionLifecycle,
+      },
+      calls,
+    ),
+    recording(
+      SessionLaunchRecordsRepo,
+      "sessions",
+      {
+        ...implement.sessionLaunchRecords,
+      },
+      calls,
+    ),
+    recording(
+      SessionCaptureDrainsRepo,
+      "sessions",
+      {
+        ...implement.sessionCaptureDrains,
+      },
+      calls,
+    ),
+    recording(
+      SessionCaptureObservationsRepo,
+      "sessions",
+      {
+        ...implement.sessionCaptureObservations,
+      },
+      calls,
+    ),
+    recording(
+      SessionExecutorEvidenceRepo,
+      "sessions",
+      {
+        ...implement.sessionExecutorEvidence,
+      },
+      calls,
+    ),
+    recording(
+      SessionExecutorsRepo,
+      "sessions",
+      {
+        launchersOf: (workspaceIds) =>
+          Effect.sync(() => {
+            const launchers = new Map<string, string>();
+            for (const row of sessions.values()) {
+              const workspace = row.sealantWorkspaceId;
+              if (
+                workspace !== null &&
+                row.ownerUserId !== null &&
+                workspaceIds.includes(workspace) &&
+                !launchers.has(workspace)
+              ) {
+                launchers.set(workspace, row.ownerUserId);
+              }
+            }
+            return launchers;
+          }),
+        ...implement.sessionExecutors,
       },
       calls,
     ),
@@ -1134,18 +1239,37 @@ export const createTenancyWorld = async (
       },
       calls,
     ),
+    recording(ConversationAdmissionsRepo, "conversation", {}, calls),
+    recording(ConversationDispatchRepo, "conversation", {}, calls),
+    recording(ConversationSteersRepo, "conversation", {}, calls),
+    recording(ConversationTerminalTurnsRepo, "conversation", {}, calls),
+    recording(ConversationProtocolStateRepo, "conversation", {}, calls),
     recording(
-      AgentConversationRepo,
+      ConversationTurnsRepo,
       "conversation",
       {
         byTurnId: (id) => Effect.succeed(turns.get(id) ?? null),
-        byRequestId: (id) => Effect.succeed(requests.get(id) ?? null),
-        oldestPendingRequests: (sessionIds) =>
+        listConversationTurns: (sessionId) =>
           Effect.sync(() =>
-            [...requests.values()].filter(
-              (row) => row.status === "pending" && sessionIds.includes(row.sessionId),
-            ),
+            [...turns.values()]
+              .filter((turn) => turn.sessionId === sessionId)
+              .map(
+                (turn) =>
+                  new ConversationTurn({
+                    ...turn,
+                    steerSender: turnSteerSender(turn),
+                  }),
+              ),
           ),
+        listTurns: (sessionId) =>
+          Effect.sync(() => [...turns.values()].filter((turn) => turn.sessionId === sessionId)),
+      },
+      calls,
+    ),
+    recording(
+      ConversationItemsRepo,
+      "conversation",
+      {
         newestItems: () => Effect.succeed([]),
         inboxTurnFacts: () => Effect.succeed([]),
         firstMessages: (sessionIds) =>
@@ -1175,20 +1299,20 @@ export const createTenancyWorld = async (
               .slice(0, count)
               .map((turn) => turn.input),
           ),
-        listConversationTurns: (sessionId) =>
+      },
+      calls,
+    ),
+    recording(
+      ConversationRequestsRepo,
+      "conversation",
+      {
+        byRequestId: (id) => Effect.succeed(requests.get(id) ?? null),
+        oldestPendingRequests: (sessionIds) =>
           Effect.sync(() =>
-            [...turns.values()]
-              .filter((turn) => turn.sessionId === sessionId)
-              .map(
-                (turn) =>
-                  new ConversationTurn({
-                    ...turn,
-                    steerSender: turnSteerSender(turn),
-                  }),
-              ),
+            [...requests.values()].filter(
+              (row) => row.status === "pending" && sessionIds.includes(row.sessionId),
+            ),
           ),
-        listTurns: (sessionId) =>
-          Effect.sync(() => [...turns.values()].filter((turn) => turn.sessionId === sessionId)),
       },
       calls,
     ),

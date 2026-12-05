@@ -1,7 +1,7 @@
 import {
   whileAdmitted,
   RemovalFencesRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
   SessionsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
@@ -48,6 +48,29 @@ import {
   type SessionGitOpsRepo,
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -396,8 +419,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly make: Effect.Effect<
     LaunchActionsShape,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -413,8 +434,10 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | WorkspaceWakes
     | Retirements
     | SessionDiscards
+    | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationAdmissionsRepo;
     const sessions = yield* SessionsRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { owned, capture, detach } = yield* SessionPrincipals;
@@ -545,8 +568,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly layerNoDeps: Layer.Layer<
     LaunchActions,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -562,26 +583,23 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | WorkspaceWakes
     | Retirements
     | SessionDiscards
+    | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -589,12 +607,10 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -618,7 +634,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -642,6 +657,37 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

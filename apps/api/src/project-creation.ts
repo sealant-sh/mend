@@ -1,7 +1,7 @@
 import { CurrentUser } from "@mend/api-contracts";
 import {
   OrganizationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   SettingsRepo,
   UserGitAccessRepo,
@@ -43,19 +43,19 @@ export class ProjectCreation extends Context.Service<
 export const ProjectCreationLive: Layer.Layer<
   ProjectCreation,
   never,
-  | OrganizationsRepo
   | OrganizationSettingsRepo
   | SettingsRepo
   | WorkspaceRuntimesReport
-  | ProjectsRepo
   | UserGitAccessRepo
   | UserGitAuthorRepo
   | Store
   | DeploymentConfig
+  | OrganizationMembersRepo
+  | ProjectsRepo
 > = Layer.effect(
   ProjectCreation,
   Effect.gen(function* () {
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const projects = yield* ProjectsRepo;
     const authors = yield* UserGitAuthorRepo;
     const access = yield* UserGitAccessRepo;

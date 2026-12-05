@@ -9,15 +9,17 @@ import {
   StoreFailure,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   AuditEventsRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionLaunchRecordsRepo,
   type SignIn,
   WorktreesRepo,
   type BackfillTurnInput,
+  SessionListsRepo,
 } from "@mend/db";
 import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import {
@@ -267,10 +269,12 @@ export const makeConversationImport = Effect.gen(function* () {
   const sessionCreateActions = yield* SessionCreateActions;
   const { detach } = yield* LaunchActions;
   const budgets = yield* Budgets;
+  const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
   const sessions = yield* SessionsRepo;
+  const sessionLists = yield* SessionListsRepo;
   const worktrees = yield* WorktreesRepo;
   const processes = yield* SessionProcessesRepo;
-  const conversations = yield* AgentConversationRepo;
+  const conversations = yield* ConversationTurnsRepo;
   const imports = yield* ImportedConversationsRepo;
   const audit = yield* AuditEventsRepo;
   const removalFences = yield* RemovalFencesRepo;
@@ -365,7 +369,7 @@ export const makeConversationImport = Effect.gen(function* () {
     );
     yield* requireSessionRoom(userId, project.organizationId).pipe(
       Effect.provideService(Budgets, budgets),
-      Effect.provideService(SessionsRepo, sessions),
+      Effect.provideService(SessionListsRepo, sessionLists),
     );
     return yield* sessionCreateActions
       .provisionSessionIn(worktreeId, {
@@ -426,7 +430,7 @@ export const makeConversationImport = Effect.gen(function* () {
     if (target._tag === "Session" && header.title != null)
       yield* sessions.setLabel(session.id, header.title);
     if (header.model != null || header.effort != null)
-      yield* sessions.setLaunchOptions(session.id, {
+      yield* sessionLaunchRecords.setLaunchOptions(session.id, {
         model: header.model ?? null,
         effort: header.effort ?? null,
       });
@@ -509,7 +513,6 @@ export const makeConversationImport = Effect.gen(function* () {
 export const ConversationImportLive: Layer.Layer<
   ConversationImport,
   never,
-  | AgentConversationRepo
   | AuditEventsRepo
   | Budgets
   | RemovalFencesRepo
@@ -517,7 +520,10 @@ export const ConversationImportLive: Layer.Layer<
   | ProjectAccess
   | SessionCreateActions
   | LaunchActions
-  | SessionProcessesRepo
-  | SessionsRepo
   | WorktreesRepo
+  | SessionLaunchRecordsRepo
+  | SessionsRepo
+  | SessionListsRepo
+  | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(ConversationImport, makeConversationImport);

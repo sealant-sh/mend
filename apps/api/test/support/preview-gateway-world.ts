@@ -4,6 +4,8 @@ import * as net from "node:net";
 
 import { NotFound } from "@mend/api-contracts";
 import {
+  PreviewTailnetPortsRepo,
+  PreviewControlsRepo,
   makeUpgradeTicketsMemory,
   PreviewGrantsRepo,
   type PreviewGrantStanding,
@@ -308,10 +310,6 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
       ensureProject: () => Effect.die("unused"),
       useProject: () => Effect.die("unused"),
       previewsOfService: () => Effect.die("unused"),
-      touchActivity: () => Effect.void,
-      activityOf: () => Effect.succeed(null),
-      idleCandidates: () => Effect.succeed([]),
-      recordIdleStop: () => Effect.void,
       ensureForWorktree: () => Effect.die("unused"),
       readForWorktree: () => Effect.die("unused"),
       ensureNamed: () => Effect.die("unused"),
@@ -320,12 +318,20 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
       byLabel: (label) =>
         Effect.succeed(Object.values(PREVIEWS).find((preview) => preview.label === label) ?? null),
       byId: (id) => Effect.succeed(byId(id)),
-      controlOf: () => Effect.die("unused"),
-      changeControl: () => Effect.die("unused"),
-      nextControlSeq: () => Effect.die("unused"),
       previewOfService: () => Effect.die("unused"),
       gatewaySnapshot: () => Effect.die("unused"),
       gatewaySnapshots: () => Effect.die("unused"),
+    };
+    const previewControlsRepo: PreviewControlsRepo["Service"] = {
+      touchActivity: () => Effect.void,
+      activityOf: () => Effect.succeed(null),
+      idleCandidates: () => Effect.succeed([]),
+      recordIdleStop: () => Effect.void,
+      controlOf: () => Effect.die("unused"),
+      changeControl: () => Effect.die("unused"),
+      nextControlSeq: () => Effect.die("unused"),
+    };
+    const previewTailnetPortsRepo: PreviewTailnetPortsRepo["Service"] = {
       assignTailnetPort: (id) => {
         const key = keyOf(id);
         return Effect.succeed(
@@ -457,7 +463,11 @@ export const gatewayWorld = (options: GatewayWorldOptions) =>
         Layer.mergeAll(
           config,
           Layer.succeed(PreviewGrantsRepo, grantsRepo),
-          Layer.succeed(PreviewsRepo, previewsRepo),
+          Layer.mergeAll(
+            Layer.succeed(PreviewsRepo, previewsRepo),
+            Layer.succeed(PreviewControlsRepo, previewControlsRepo),
+            Layer.succeed(PreviewTailnetPortsRepo, previewTailnetPortsRepo),
+          ),
           Layer.succeed(
             UpgradeTicketsRepo,
             makeUpgradeTicketsMemory(() => 0, new Set()),

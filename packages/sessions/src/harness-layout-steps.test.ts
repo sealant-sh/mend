@@ -1,11 +1,12 @@
 import {
   HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   type HarnessLayoutsMemoryState,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   SessionChannelTokensRepo,
   SessionChannelTokensRepoMemory,
   WRITE_TOKEN_TTL_MS,
-  harnessLayoutsRepoMemory,
+  harnessLayoutReposMemory,
   makeHarnessLayoutsMemoryState,
 } from "@mend/db";
 import { OrganizationId, WorktreeId, defaultWorkspaceImage } from "@mend/domain";
@@ -216,7 +217,9 @@ const platformOf = (
 
 const platformLayer = platformOf(coreCalls());
 
-const organizationsLayer = Layer.mock(OrganizationsRepo, { members: () => Effect.succeed([]) });
+const organizationsLayer = Layer.mock(OrganizationMembersRepo, {
+  members: () => Effect.succeed([]),
+});
 
 /** The steps over the in-memory repo, counting every launch layout read from the store. */
 const stepsWith = (
@@ -241,6 +244,7 @@ const stepsWith = (
 ) =>
   Effect.gen(function* () {
     const repo = yield* HarnessLayoutsRepo;
+    const identities = yield* LinuxIdentitiesRepo;
     const reads: Array<string> = [];
     // As the engine does at startup: one query.
     const anyRecorded = yield* repo.anyRecorded();
@@ -255,9 +259,10 @@ const stepsWith = (
             Effect.andThen(repo.worktreeLayout(worktreeId)),
           ),
       },
+      identities,
       anyRecorded,
       platform: yield* PersonLayoutPlatform,
-      organizations: yield* OrganizationsRepo,
+      organizations: yield* OrganizationMembersRepo,
       sealant: {
         exec: (_workspace, argv, execOptions) => {
           const execs = options.execs;
@@ -305,11 +310,11 @@ const stepsWith = (
           return options.selectedOnly?.has(accountId) === true;
         }),
     });
-    return { steps, reads, repo };
+    return { steps, reads, repo, identities };
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        harnessLayoutsRepoMemory(state),
+        harnessLayoutReposMemory(state),
         options.platform ?? platformLayer,
         organizationsLayer,
       ),
@@ -1235,11 +1240,11 @@ describe("the workspace's own answer at prepare (sealant#343)", () => {
         if (worktree === "person") {
           state.worktrees.set(WorktreeId.make("wt-1"), { layout: "person", requested: null });
         }
-        const { steps, repo } = yield* stepsWith("person", state, {
+        const { steps, identities } = yield* stepsWith("person", state, {
           platform: platformOf(core, { workspaceProcessUser }),
         });
         const layout = yield* steps.decide(decideInput("launch-ws"));
-        const alice = yield* repo.ensureIdentity("user-alice");
+        const alice = yield* identities.ensureIdentity("user-alice");
         const settled = yield* steps
           .settlePrepare({
             layout,
@@ -1455,6 +1460,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
   interface Executor {
     readonly steps: ReturnType<typeof makeHarnessLayoutSteps>;
     readonly repo: HarnessLayoutsRepo["Service"];
+    readonly identities: LinuxIdentitiesRepo["Service"];
     readonly execs: Array<{ readonly script: string; readonly user: string | null }>;
     readonly log: Array<string>;
     readonly revoked: Array<{ readonly accountId: string; readonly issuedBefore: number }>;
@@ -1500,7 +1506,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         selectedOnlyReads,
       });
       const layout = yield* first.steps.decide(decideInput("launch-1"));
-      const alice = yield* first.repo.ensureIdentity("user-alice");
+      const alice = yield* first.identities.ensureIdentity("user-alice");
       const settle = settleInput(
         "launch-1",
         `mend-layout probed\nmend-layout made ${alice.name}\nmend-layout ready\n`,
@@ -1532,6 +1538,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       return yield* then({
         steps,
         repo: first.repo,
+        identities: first.identities,
         execs,
         log,
         revoked,
@@ -1574,13 +1581,13 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
 
   it("a join writes only the joiner's own logins, once, into their own home, and never touches the holder's", async () => {
     const core = coreCalls();
-    const result = await withPersonExecutor(core, ({ steps, repo, execs }) =>
+    const result = await withPersonExecutor(core, ({ steps, identities, execs }) =>
       Effect.gen(function* () {
         // The launcher's processes: their create-time home already holds their logins.
         yield* start(steps, "user-alice");
         const afterLauncher = [...core.calls];
-        const maria = yield* repo.ensureIdentity("user-maria");
-        const alice = yield* repo.ensureIdentity("user-alice");
+        const maria = yield* identities.ensureIdentity("user-maria");
+        const alice = yield* identities.ensureIdentity("user-alice");
         const started = yield* start(steps, "user-maria");
         // A second process of Maria's: her home already holds what it needs.
         yield* start(steps, "user-maria");
@@ -1631,9 +1638,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       const core = coreCalls();
       const result = await withPersonExecutor(
         core,
-        ({ steps, repo }) =>
+        ({ steps, identities }) =>
           Effect.gen(function* () {
-            const maria = yield* repo.ensureIdentity("user-maria");
+            const maria = yield* identities.ensureIdentity("user-maria");
             core.homes = [
               {
                 home: `/home/${maria.name}`,
@@ -1662,9 +1669,11 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const state = makeHarnessLayoutsMemoryState();
-          const { steps, repo } = yield* stepsWith("person", state, { platform: platformOf(core) });
+          const { steps, identities } = yield* stepsWith("person", state, {
+            platform: platformOf(core),
+          });
           const layout = yield* steps.decide(decideInput("launch-1"));
-          const alice = yield* repo.ensureIdentity("user-alice");
+          const alice = yield* identities.ensureIdentity("user-alice");
           const settle = settleInput(
             "launch-1",
             `mend-layout probed\nmend-layout made ${alice.name}\nmend-layout ready\n`,
@@ -1876,10 +1885,10 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
 
     it("a person's Claude session gets their Codex login in their own home, and without Codex connected it starts all the same, quietly", async () => {
       const withCodex = coreCalls();
-      const connected = await withPersonExecutor(withCodex, ({ steps, repo }) =>
+      const connected = await withPersonExecutor(withCodex, ({ steps, identities }) =>
         Effect.gen(function* () {
           const started = yield* start(steps, "user-maria", "claude");
-          return { started, maria: yield* repo.ensureIdentity("user-maria") };
+          return { started, maria: yield* identities.ensureIdentity("user-maria") };
         }),
       );
       expect(withCodex.posts).toEqual([
@@ -1912,7 +1921,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
 
     it("two people's sessions in one executor: each home gets its own person's logins only, whichever agent each runs", async () => {
       const core = coreCalls();
-      const people = await withPersonExecutor(core, ({ steps, repo }) =>
+      const people = await withPersonExecutor(core, ({ steps, identities }) =>
         Effect.gen(function* () {
           // Alice launched with Claude; Bob joins with Codex, then a shell; Alice starts Codex.
           yield* start(steps, "user-alice", "claude");
@@ -1927,8 +1936,8 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
             live: Effect.succeed(new Set(["user-alice", "user-bob"])),
           });
           return {
-            alice: yield* repo.ensureIdentity("user-alice"),
-            bob: yield* repo.ensureIdentity("user-bob"),
+            alice: yield* identities.ensureIdentity("user-alice"),
+            bob: yield* identities.ensureIdentity("user-bob"),
           };
         }),
       );
@@ -2039,9 +2048,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const result = await withPersonExecutor(
       core,
-      ({ steps, repo, log, execs }) =>
+      ({ steps, identities, log, execs }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           const before = log.length;
           // As sealant's write did on the box: run beside the exec still making her, it exits 1.
           core.answer = () =>
@@ -2074,9 +2083,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       [["unconfirmed", "unconfirmed"], 2, "Asked twice; nothing was started for"],
     ] as const) {
       const core = coreCalls();
-      const result = await withPersonExecutor(core, ({ steps, repo, log, execs }) =>
+      const result = await withPersonExecutor(core, ({ steps, identities, log, execs }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           core.answer = (index) => {
             const answer = answers[index];
             return answer === "unconfirmed"
@@ -2135,10 +2144,10 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
 
   it("releases a person's logins once nothing of theirs runs: sealant's files, ChatGPT logins included, and their token", async () => {
     const core = coreCalls();
-    const result = await withPersonExecutor(core, ({ steps, repo, revoked, execs, forks }) =>
+    const result = await withPersonExecutor(core, ({ steps, identities, revoked, execs, forks }) =>
       Effect.gen(function* () {
         yield* start(steps, "user-maria");
-        const maria = yield* repo.ensureIdentity("user-maria");
+        const maria = yield* identities.ensureIdentity("user-maria");
         const releasable = steps.holdsReleasable(workspace.id);
         yield* release(steps, ["user-alice"]);
         for (const fork of forks.splice(0)) yield* fork;
@@ -2179,7 +2188,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       const warnings: Array<string> = [];
       let heldExternalCredentials = true;
       let deletes = 0;
-      return withPersonExecutorEffect(core, ({ steps, repo, revoked, execs, log }) =>
+      return withPersonExecutorEffect(core, ({ steps, identities, revoked, execs, log }) =>
         Effect.gen(function* () {
           const entered = yield* Deferred.make<void>();
           core.deleteResult = () =>
@@ -2196,7 +2205,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
               heldExternalCredentials = false;
             });
           yield* start(steps, "user-maria");
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           expect(steps.holdsReleasable(workspace.id)).toBe(true);
           const releasing = yield* release(steps, ["user-alice"]).pipe(Effect.forkChild);
           yield* Deferred.await(entered);
@@ -2396,11 +2405,11 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const result = await withPersonExecutor(
       core,
-      ({ steps, repo }) =>
+      ({ steps, identities }) =>
         Effect.gen(function* () {
-          const alice = yield* repo.ensureIdentity("user-alice");
-          const maria = yield* repo.ensureIdentity("user-maria");
-          const bob = yield* repo.ensureIdentity("user-bob");
+          const alice = yield* identities.ensureIdentity("user-alice");
+          const maria = yield* identities.ensureIdentity("user-maria");
+          const bob = yield* identities.ensureIdentity("user-bob");
           core.homes = [
             { home: `/home/${alice.name}`, onBehalfOf: "su-user-alice", providers: ["claude"] },
             {
@@ -2441,9 +2450,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const marias = await withPersonExecutor(
       core,
-      ({ steps, repo }) =>
+      ({ steps, identities }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           core.homes = [
             { home: `/home/${maria.name}`, onBehalfOf: "su-user-alice", providers: ["claude"] },
           ];
@@ -2490,9 +2499,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       const core = coreCalls();
       const result = await withPersonExecutor(
         core,
-        ({ steps, repo, log, execs }) =>
+        ({ steps, identities, log, execs }) =>
           Effect.gen(function* () {
-            const maria = yield* repo.ensureIdentity("user-maria");
+            const maria = yield* identities.ensureIdentity("user-maria");
             // sealant still holds Maria's Claude login: her Claude agent runs, with its token.
             core.homes = [
               {
@@ -2532,9 +2541,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const checks = await withPersonExecutor(
       core,
-      ({ steps, repo, forks }) =>
+      ({ steps, identities, forks }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           core.homes = [
             { home: `/home/${maria.name}`, onBehalfOf: "su-user-maria", providers: ["github"] },
           ];
@@ -2563,9 +2572,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const result = await withPersonExecutor(
       core,
-      ({ steps, repo, log, execs }) =>
+      ({ steps, identities, log, execs }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           core.homes = [
             { home: `/home/${maria.name}`, onBehalfOf: "su-user-maria", providers: ["claude"] },
           ];
@@ -2588,9 +2597,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     const core = coreCalls();
     const tokens = await withPersonExecutor(
       core,
-      ({ steps, repo, log }) =>
+      ({ steps, identities, log }) =>
         Effect.gen(function* () {
-          const maria = yield* repo.ensureIdentity("user-maria");
+          const maria = yield* identities.ensureIdentity("user-maria");
           core.homes = [
             { home: `/home/${maria.name}`, onBehalfOf: "su-user-alice", providers: ["claude"] },
           ];
@@ -2640,11 +2649,11 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     ).pipe(Layer.provide(platformOf(core)));
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {
-        const { steps, repo } = yield* stepsWith("person", makeHarnessLayoutsMemoryState(), {
+        const { steps, identities } = yield* stepsWith("person", makeHarnessLayoutsMemoryState(), {
           platform,
         });
         const layout = yield* steps.decide(decideInput("launch-wrong"));
-        const alice = yield* repo.ensureIdentity("user-alice");
+        const alice = yield* identities.ensureIdentity("user-alice");
         const settled = yield* steps.settlePrepare({
           layout,
           ...settleInput("launch-wrong", "mend-layout probed\nmend-layout missing no sudo\n"),
@@ -2839,13 +2848,15 @@ describe("homeForWrite", () => {
   }) =>
     Effect.gen(function* () {
       const repo = yield* HarnessLayoutsRepo;
+      const identities = yield* LinuxIdentitiesRepo;
       const tokens = yield* SessionChannelTokensRepo;
       const steps = makeHarnessLayoutSteps({
         flag: "person",
         repo,
+        identities,
         anyRecorded: yield* repo.anyRecorded(),
         platform: yield* PersonLayoutPlatform,
-        organizations: yield* OrganizationsRepo,
+        organizations: yield* OrganizationMembersRepo,
         sealant: {
           exec: (_workspace, argv) =>
             (
@@ -2865,11 +2876,11 @@ describe("homeForWrite", () => {
         endWriteToken: (ticket) => answers.endWriteToken(ticket),
         loginReleaseGrace: Duration.zero,
       });
-      return { steps, repo };
+      return { steps, repo, identities };
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          harnessLayoutsRepoMemory(makeHarnessLayoutsMemoryState()),
+          harnessLayoutReposMemory(makeHarnessLayoutsMemoryState()),
           platformLayer,
           organizationsLayer,
         ),
@@ -2944,7 +2955,7 @@ describe("homeForWrite", () => {
         },
       });
       const layout = yield* world.steps.decide(decideInput("launch-1"));
-      const alice = yield* world.repo.ensureIdentity("user-alice");
+      const alice = yield* world.identities.ensureIdentity("user-alice");
       yield* world.steps.settlePrepare({
         layout,
         ...settleInput(
@@ -3306,8 +3317,8 @@ describe("a start while its executor's prepare runs (SLNT-1038)", () => {
         grace: Duration.zero,
       });
       const layout = yield* made.steps.decide(decideInput(launchId));
-      const alice = yield* made.repo.ensureIdentity("user-alice");
-      const maria = yield* made.repo.ensureIdentity("user-maria");
+      const alice = yield* made.identities.ensureIdentity("user-alice");
+      const maria = yield* made.identities.ensureIdentity("user-maria");
       return { ...made, layout, alice, maria, execs, log, state, core, launchId };
     });
 

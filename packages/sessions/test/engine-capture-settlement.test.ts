@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { type CaptureRow, CaptureStoreRepo } from "@mend/db";
+import { type CaptureRow, CaptureChainsRepo } from "@mend/db";
 import { SessionId, SessionProcessId, WorktreeId } from "@mend/domain";
 import {
   AgentHookReport,
@@ -2592,7 +2592,7 @@ describe("SessionEngine lifecycle, second review (2026-09-28)", () => {
               const { engine, session } = yield* provisionIn(project);
               // The launch claimed the worktree; the platform's create answer never reached the row.
               yield* Effect.gen(function* () {
-                const repo = yield* CaptureStoreRepo;
+                const repo = yield* CaptureChainsRepo;
                 yield* repo.init(session.worktreeId);
                 yield* repo.claim(session.worktreeId, session.id, 30);
               }).pipe(Effect.provide(memory.layer));

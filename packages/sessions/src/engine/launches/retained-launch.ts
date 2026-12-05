@@ -3,11 +3,13 @@ import {
   whileAdmitted,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
   SessionRunsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
-  AgentConversationRepo,
+  SharedConversationsRepo,
+  ConversationDispatchRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
   SecretFilesRepo,
@@ -18,7 +20,6 @@ import {
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
   type ProjectServiceRecipesRepo,
   type EventPublisher,
@@ -47,6 +48,24 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type HarnessLayoutsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -203,20 +222,14 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LaunchHooksLink
     | Scope.Scope
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | SessionGates
@@ -241,14 +254,24 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessExits
     | ProcessWatch
     | AgentEnds
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const userDotfilesRepo = yield* UserDotfilesRepo;
     const secretFiles = yield* SecretFilesRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -263,7 +286,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const { capture, helperStagedIn } = yield* SessionPrincipals;
     const { noteLaunchWords, resourceEnvOf, clearStaleStartSummary, launchLoginOfWorkspace } =
       yield* SessionWords;
@@ -732,7 +755,9 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
           // A retained executor already has its mounts. Read its launch record, never provision
           // the project's current settings again; a joined session has no mount record of its own.
           yield* Effect.gen(function* () {
-            const holder = yield* sessions.executorSessionOf(SealantWorkspaceId.make(workspace.id));
+            const holder = yield* sessionExecutors.executorSessionOf(
+              SealantWorkspaceId.make(workspace.id),
+            );
             const mounted = holder ?? session;
             const repositorySessions =
               holder === null || holder.id === sessionId ? [sessionId] : [holder.id, sessionId];
@@ -752,7 +777,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                 : { sessionId, user: startAs.user, env: inConversation?.env ?? startAs.env },
               startAs !== null &&
                 imageHasScreen(
-                  (yield* sessions.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
+                  (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
                     ?.workspaceImage ?? session.workspaceImage,
                 ),
               session.purpose,
@@ -777,7 +802,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
             : yield* displayOfLaunch(
                 sessionId,
                 workspaceId,
-                (yield* sessions.executorSessionOf(workspaceId))?.workspaceImage ??
+                (yield* sessionExecutors.executorSessionOf(workspaceId))?.workspaceImage ??
                   session.workspaceImage,
                 startAs.user,
               );
@@ -849,12 +874,12 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                       }),
                 });
               }
-              yield* sessions.setSealantIds(
+              yield* sessionLaunchRecords.setSealantIds(
                 sessionId,
                 records.recordsRun ? sealantRunId : null,
                 SealantWorkspaceId.make(workspace.id),
               );
-              yield* sessions.setSealantSessionId(sessionId, pty.id);
+              yield* sessionLaunchRecords.setSealantSessionId(sessionId, pty.id);
               return yield* unrecorded.record(
                 processes.create(
                   records.process({
@@ -892,7 +917,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
         ).pipe(Effect.onError(() => releaseRetainedTake));
         // The session runs this way from here on (SLNT-1235): its agent has started.
         const startedMode = launchModeOf(plan);
-        if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
+        if (startedMode !== null) yield* sessionLaunchRecords.setMode(sessionId, startedMode);
         if (inConversation !== null && inConversation.fence !== null) {
           yield* bindConversationProcess(agentProcess, inConversation.fence).pipe(
             onFailureOrDefect((cause) =>
@@ -1097,20 +1122,14 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LaunchSupervision
     | LaunchHooksLink
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionWords
     | SessionGates
@@ -1135,25 +1154,27 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProcessExits
     | ProcessWatch
     | AgentEnds
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
     never,
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -1161,7 +1182,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -1176,14 +1196,12 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
     | SecretCipher
     | SessionRepository
     | HotWorkspacesRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | McpServersRepo
@@ -1209,6 +1227,34 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ConversationRequestsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

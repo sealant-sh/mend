@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  CaptureStoreRepo,
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
   CheckpointsRepo,
   StoreRefConflictError,
   StoreRefsRepo,
@@ -287,36 +288,42 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
         }),
     };
     const refsLayer: Layer.Layer<StoreRefsRepo> = Layer.succeed(StoreRefsRepo, refsService);
-    const captureLayer: Layer.Layer<CaptureStoreRepo> = Layer.mock(CaptureStoreRepo, {
-      headOf: (worktreeId) =>
-        Effect.sync(() => ({
-          worktreeId,
-          headN: current.row.n,
-          headEpoch: current.row.epoch,
-          head: current.row,
-        })).pipe(Effect.map((head) => (worktreeId === world.worktree.id ? head : null))),
-      captureById: (captureId) =>
-        Effect.sync(() =>
-          prunedCaptures.has(captureId)
-            ? null
-            : (captureOverrides.get(captureId) ??
-              snapshots.find((snapshot) => snapshot.row.id === captureId)?.row ??
-              null),
-        ),
-      listChain: (worktreeId) =>
-        Effect.sync(() =>
-          snapshots.map((snapshot) => snapshot.row).filter((row) => row.worktreeId === worktreeId),
-        ),
-      listPacks: (state) =>
-        Effect.sync(() =>
-          [...packRows.values()].filter((row) => state === undefined || state === row.state),
-        ),
-      recordPacks: (records) =>
-        Effect.sync(() => {
-          for (const item of records) record(item);
-          events.push("inventory");
-        }),
-    });
+    const captureLayer: Layer.Layer<CaptureChainsRepo | CaptureRetentionRepo> = Layer.mergeAll(
+      Layer.mock(CaptureChainsRepo, {
+        headOf: (worktreeId) =>
+          Effect.sync(() => ({
+            worktreeId,
+            headN: current.row.n,
+            headEpoch: current.row.epoch,
+            head: current.row,
+          })).pipe(Effect.map((head) => (worktreeId === world.worktree.id ? head : null))),
+        captureById: (captureId) =>
+          Effect.sync(() =>
+            prunedCaptures.has(captureId)
+              ? null
+              : (captureOverrides.get(captureId) ??
+                snapshots.find((snapshot) => snapshot.row.id === captureId)?.row ??
+                null),
+          ),
+        listChain: (worktreeId) =>
+          Effect.sync(() =>
+            snapshots
+              .map((snapshot) => snapshot.row)
+              .filter((row) => row.worktreeId === worktreeId),
+          ),
+      }),
+      Layer.mock(CaptureRetentionRepo, {
+        listPacks: (state) =>
+          Effect.sync(() =>
+            [...packRows.values()].filter((row) => state === undefined || state === row.state),
+          ),
+        recordPacks: (records) =>
+          Effect.sync(() => {
+            for (const item of records) record(item);
+            events.push("inventory");
+          }),
+      }),
+    );
     const checkpointLayer: Layer.Layer<CheckpointsRepo> = Layer.mock(CheckpointsRepo, {
       captureIdOf: (id, worktreeId) =>
         Effect.sync(() => {
@@ -384,7 +391,8 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       }),
     ).pipe(Layer.provide(BlobStoreFsLive(path.join(root, "blobs"))));
     type Dependencies =
-      | CaptureStoreRepo
+      | CaptureChainsRepo
+      | CaptureRetentionRepo
       | StoreRefsRepo
       | CheckpointsRepo
       | LaunchActions
@@ -427,7 +435,13 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       effect: Effect.Effect<
         A,
         E,
-        LandingGit | BlobStore | GitOpsRunner | StoreRefsRepo | CaptureStoreRepo | Landing
+        | LandingGit
+        | BlobStore
+        | GitOpsRunner
+        | StoreRefsRepo
+        | CaptureChainsRepo
+        | CaptureRetentionRepo
+        | Landing
       >,
     ) => effect.pipe(Effect.provide(serviceLayer));
     const upload = (snapshot: CapturedSnapshot) =>

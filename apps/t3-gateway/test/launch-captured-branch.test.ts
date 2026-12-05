@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, StoreRefsRepo } from "@mend/db";
+import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import { SessionRepository, SessionRepositoryCapturedLive, startFromBase } from "@mend/sessions";
@@ -70,7 +70,7 @@ describe("native launch from a captured branch", () => {
           yield* Effect.promise(() =>
             runtime.runPromise(
               Effect.gen(function* () {
-                const captures = yield* CaptureStoreRepo;
+                const captures = yield* CaptureChainsRepo;
                 yield* captures.init(sourceId);
                 const lease = yield* captures.claim(sourceId, "source");
                 const built = buildManifest({
@@ -170,7 +170,7 @@ describe("native launch from a captured branch", () => {
                     );
                     if (repo.attachWorktree !== undefined)
                       yield* repo.attachWorktree(world.project.id, id);
-                    const capture = yield* (yield* CaptureStoreRepo).headOf(id);
+                    const capture = yield* (yield* CaptureChainsRepo).headOf(id);
                     assert.strictEqual(capture?.head?.n, 0);
                     assert.strictEqual(made.baseRef, BRANCH);
                     created.set(id, made.baseSha);

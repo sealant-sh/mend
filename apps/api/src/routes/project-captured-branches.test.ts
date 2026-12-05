@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { Project } from "@mend/domain/workbench";
 import { WorktreeReads, WorktreeReadsCapturedLive, WORKTREE_STAMP } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId, sh, worktreeRowFor } from "@mend/sessions/testing";
@@ -36,7 +36,7 @@ it.each(["feature/agent-source", "mend/wt/agent-source"])(
     world.worktrees.set(worktreeId, source);
     await Effect.runPromise(
       Effect.gen(function* () {
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         yield* captures.init(worktreeId);
         const lease = yield* captures.claim(worktreeId, "source");
         const built = buildManifest({

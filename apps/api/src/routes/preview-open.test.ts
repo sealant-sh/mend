@@ -103,6 +103,8 @@ const opened = async (input: {
           ensureForWorktree: () => Effect.succeed([input.view]),
           gatewaySnapshots: () => Effect.succeed(new Map([[input.view.preview.id, snapshot]])),
           gatewaySnapshot: () => Effect.succeed(snapshot),
+        },
+        previewControls: {
           activityOf: () => Effect.succeed(null),
         },
         preparations: { latestForWorktree: () => Effect.succeed(null) },

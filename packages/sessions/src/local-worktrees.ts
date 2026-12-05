@@ -34,7 +34,7 @@ export class ProjectLocalWorktrees extends Context.Service<
 export const ProjectLocalWorktreesLive: Layer.Layer<
   ProjectLocalWorktrees,
   never,
-  ProjectsRepo | WorktreesRepo | ProjectLocalWorktreesRepo | SessionCreateActions
+  WorktreesRepo | ProjectLocalWorktreesRepo | SessionCreateActions | ProjectsRepo
 > = Layer.effect(
   ProjectLocalWorktrees,
   Effect.gen(function* () {

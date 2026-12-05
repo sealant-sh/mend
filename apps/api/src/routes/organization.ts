@@ -24,7 +24,9 @@ import {
   AuditEventsRepo,
   UsersRepo,
   InstanceRolesRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
+  OrganizationInvitationsRepo,
   ProjectsRepo,
   type OrganizationMembership,
 } from "@mend/db";
@@ -101,7 +103,7 @@ export const auditPage = (
 
 export const membership = Effect.gen(function* () {
   const caller = yield* CurrentUser;
-  const organizations = yield* OrganizationsRepo;
+  const organizations = yield* OrganizationMembersRepo;
   const found = yield* organizations.activeMembership(signInOf(caller));
   if (found === null) return yield* new NotFound({ id: ORGANIZATION });
   return found;
@@ -124,7 +126,10 @@ const refuseOwnershipChangeByKey = (touchesOwner: boolean) =>
 /** An account in the caller's organization, or 404 for anyone else, before anything moves. */
 const memberOf = (organization: OrganizationMembership, userId: string) =>
   Effect.gen(function* () {
-    const role = yield* (yield* OrganizationsRepo).roleOf(organization.organization.id, userId);
+    const role = yield* (yield* OrganizationMembersRepo).roleOf(
+      organization.organization.id,
+      userId,
+    );
     if (role === null) return yield* new NotFound({ id: userId });
     return role;
   });
@@ -149,7 +154,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
       Effect.gen(function* () {
         const found = yield* membership;
         const caller = yield* CurrentUser;
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationMembersRepo;
         const roles = yield* InstanceRolesRepo;
         const tenancy = yield* TenancyConfig;
         const operator = yield* roles.isOperator(caller.user.id);
@@ -207,14 +212,14 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
     .handle("members", () =>
       Effect.gen(function* () {
         const found = yield* membership;
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationMembersRepo;
         return yield* organizations.members(found.organization.id);
       }),
     )
     .handle("invitations", () =>
       Effect.gen(function* () {
         const found = yield* ownership(ORGANIZATION);
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationInvitationsRepo;
         return yield* organizations.listInvitations(found.organization.id);
       }),
     )
@@ -222,7 +227,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
       Effect.gen(function* () {
         const found = yield* ownership(ORGANIZATION);
         const caller = yield* CurrentUser;
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationInvitationsRepo;
         const email = invitationEmail(payload.email);
         if ("issue" in email) return yield* new OrganizationRejected({ message: email.issue });
         const minted = yield* organizations
@@ -257,7 +262,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
       Effect.gen(function* () {
         const found = yield* ownership(params.id);
         const caller = yield* CurrentUser;
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationInvitationsRepo;
         const revoked = yield* organizations
           .revokeInvitation(found.organization.id, params.id)
           .pipe(
@@ -306,7 +311,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
         const role = yield* memberOf(found, params.userId);
         yield* refuseOwnershipChangeByKey(role === "owner" || payload.role === "owner");
         const caller = yield* CurrentUser;
-        const member = yield* (yield* OrganizationsRepo)
+        const member = yield* (yield* OrganizationMembersRepo)
           .setRole(found.organization.id, params.userId, payload.role)
           .pipe(
             Effect.catchTag("MemberNotFoundError", () => new NotFound({ id: params.userId })),
@@ -356,7 +361,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
     .handle("orphanedProjects", () =>
       Effect.gen(function* () {
         const found = yield* ownership(ORGANIZATION);
-        const members = yield* (yield* OrganizationsRepo).members(found.organization.id);
+        const members = yield* (yield* OrganizationMembersRepo).members(found.organization.id);
         const current = new Set(members.map((member) => member.userId));
         const repo = yield* ProjectsRepo;
         // A removed one too: taken over, it is its new creator's to Restore or purge.
@@ -392,7 +397,10 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
         }
         const creator = project.createdByUserId;
         if (creator !== null) {
-          const role = yield* (yield* OrganizationsRepo).roleOf(found.organization.id, creator);
+          const role = yield* (yield* OrganizationMembersRepo).roleOf(
+            found.organization.id,
+            creator,
+          );
           if (role !== null) {
             return yield* new OrganizationRejected({
               message:
@@ -509,7 +517,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
       .handle("list", () =>
         Effect.gen(function* () {
           const caller = yield* CurrentUser;
-          const organizations = yield* OrganizationsRepo;
+          const organizations = yield* OrganizationMembersRepo;
           const active = yield* organizations.activeMembership(signInOf(caller));
           const all = yield* organizations.memberships(caller.user.id);
           return all
@@ -562,7 +570,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
             }),
           );
           // Like accepting an invitation: the sign-in that asked moves into what it made.
-          const switched = yield* (yield* OrganizationsRepo)
+          const switched = yield* (yield* OrganizationMembersRepo)
             .switchActive(signInOf(caller), created.id)
             .pipe(Effect.orDie);
           return new AccountOrganization({ ...switched, active: true });
@@ -571,7 +579,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
       .handle("switch", ({ payload }) =>
         Effect.gen(function* () {
           const caller = yield* CurrentUser;
-          const switched = yield* (yield* OrganizationsRepo)
+          const switched = yield* (yield* OrganizationMembersRepo)
             .switchActive(signInOf(caller), payload.organizationId)
             .pipe(
               Effect.catchTag(
@@ -587,7 +595,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
       .handle("leave", ({ params }) =>
         Effect.gen(function* () {
           const caller = yield* CurrentUser;
-          const all = yield* (yield* OrganizationsRepo).memberships(caller.user.id);
+          const all = yield* (yield* OrganizationMembersRepo).memberships(caller.user.id);
           if (!all.some((held) => held.organization.id === params.id)) {
             return yield* new NotFound({ id: params.id });
           }
@@ -611,8 +619,9 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
       .handle("acceptInvitation", ({ payload }) =>
         Effect.gen(function* () {
           const caller = yield* CurrentUser;
-          const organizations = yield* OrganizationsRepo;
-          const joined = yield* organizations
+          const organizationInvitations = yield* OrganizationInvitationsRepo;
+          const organizationMembers = yield* OrganizationMembersRepo;
+          const joined = yield* organizationInvitations
             .acceptInvitation(payload.token, { id: caller.user.id, email: caller.user.email })
             .pipe(
               Effect.catchTag("InvitationUnknownError", () => new NotFound({ id: "invitation" })),
@@ -635,7 +644,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
             subjectId: caller.user.id,
             data: { role: joined.member.role },
           });
-          yield* organizations
+          yield* organizationMembers
             .switchActive(signInOf(caller), joined.organization.id)
             .pipe(Effect.orDie);
           return new InvitationAccepted({
@@ -650,7 +659,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
 export const InvitationsGroupLive = HttpApiBuilder.group(MendApi, "invitations", (handlers) =>
   handlers.handle("preview", ({ payload }) =>
     Effect.gen(function* () {
-      const organizations = yield* OrganizationsRepo;
+      const organizations = yield* OrganizationInvitationsRepo;
       const resolved = yield* organizations
         .invitationByToken(payload.token)
         .pipe(Effect.catchTag("InvitationUnknownError", () => new NotFound({ id: "invitation" })));

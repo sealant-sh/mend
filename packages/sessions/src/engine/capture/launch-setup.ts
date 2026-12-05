@@ -1,4 +1,4 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, SessionLifecycleRepo } from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
@@ -93,7 +93,6 @@ export class CaptureLaunchSetup extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureLaunchSetupShape,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionPrincipals
@@ -103,6 +102,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | UserAgentLoginsRepo
     | WorktreesRepo
     | SessionWords
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const channelTokens = yield* SessionChannelTokensRepo;
@@ -205,7 +205,7 @@ export class CaptureLaunchSetup extends Context.Service<
       worktreeId: WorktreeId,
     ) {
       if (capture === null || sessionRepo.attachWorktree === undefined) return;
-      const chain = yield* capture.repo.headOf(worktreeId);
+      const chain = yield* capture.chains.headOf(worktreeId);
       if (chain?.head !== null && chain?.head !== undefined) return;
       yield* sessionRepo.attachWorktree(projectId, worktreeId);
     });
@@ -219,7 +219,7 @@ export class CaptureLaunchSetup extends Context.Service<
     const restoredCaptureOf = (worktreeId: WorktreeId): Effect.Effect<number | null> =>
       capture === null
         ? Effect.succeed(null)
-        : capture.repo
+        : capture.chains
             .headOf(worktreeId)
             .pipe(Effect.map((chain) => (chain !== null && chain.headN >= 1 ? chain.headN : null)));
 
@@ -266,7 +266,7 @@ export class CaptureLaunchSetup extends Context.Service<
           ).pipe(Effect.annotateLogs({ sessionId: session.id, probe: probe.stdout.slice(0, 80) }));
           return null;
         }
-        const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+        const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
         const read =
           head === null
             ? null
@@ -404,7 +404,6 @@ export class CaptureLaunchSetup extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureLaunchSetup,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionPrincipals
@@ -414,11 +413,11 @@ export class CaptureLaunchSetup extends Context.Service<
     | UserAgentLoginsRepo
     | WorktreesRepo
     | SessionWords
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureLaunchSetup,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionScopeRegistry
@@ -432,6 +431,8 @@ export class CaptureLaunchSetup extends Context.Service<
     | WorktreesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, SessionWords.layer)),

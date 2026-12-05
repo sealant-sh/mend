@@ -33,17 +33,40 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   SessionNotFoundError,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
   SessionsRepo,
-  PreviewsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionExecutorsRepo,
+  PreviewControlsRepo,
   WorktreesRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
-  SessionHistoryRepo,
-  AgentConversationRepo,
+  type OrganizationsRepo,
+  type SessionHistoryRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   CheckpointsRepo,
   SessionProcessesRepo,
   type EventPublisher,
@@ -205,13 +228,8 @@ export class SessionProvisioning extends Context.Service<
     SessionProvisioningShape,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | PreviewsRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionRunWrites
     | WorktreeCreation
@@ -221,12 +239,23 @@ export class SessionProvisioning extends Context.Service<
     | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
-    const previews = yield* PreviewsRepo;
+    const previews = yield* PreviewControlsRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
 
@@ -473,8 +502,8 @@ export class SessionProvisioning extends Context.Service<
         );
         if (!recorded) return;
       }
-      yield* sessions.setSealantIds(sessionId, sealantRunId, workspaceId);
-      yield* sessions.setStatus(sessionId, "running", [session.status]);
+      yield* sessionLaunchRecords.setSealantIds(sessionId, sealantRunId, workspaceId);
+      yield* sessionLifecycle.setStatus(sessionId, "running", [session.status]);
       yield* forkSupervision(sessionId, sealantRunId);
     });
 
@@ -485,9 +514,9 @@ export class SessionProvisioning extends Context.Service<
           (yield* processes.listLive()).map((process) => process.sealantWorkspaceId),
         );
         for (const workspaceId of workspaceIds) {
-          const creator = yield* sessions.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
           if (creator === null || creator.ownerUserId === null) continue;
-          const launch = yield* sessions.executorLaunchOf(creator.id);
+          const launch = yield* sessionExecutors.executorLaunchOf(creator.id);
           if (launch === null || launch.workspaceId !== workspaceId) continue;
           if ((yield* layoutSteps.layoutOfLaunch(launch.launchId)) !== "person") continue;
           const workspace = yield* owned(creator.id)(
@@ -545,13 +574,8 @@ export class SessionProvisioning extends Context.Service<
     SessionProvisioning,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | PreviewsRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | SessionPrincipals
     | SessionRunWrites
     | WorktreeCreation
@@ -561,18 +585,21 @@ export class SessionProvisioning extends Context.Service<
     | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | PreviewsRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | HarnessLayoutsRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionScopeRegistry
@@ -580,10 +607,8 @@ export class SessionProvisioning extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentConversationRepo
     | SessionRepository
     | HotWorkspacesRepo
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | RemovalFencesRepo
@@ -595,10 +620,8 @@ export class SessionProvisioning extends Context.Service<
     | MendKeys
     | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -638,6 +661,38 @@ export class SessionProvisioning extends Context.Service<
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

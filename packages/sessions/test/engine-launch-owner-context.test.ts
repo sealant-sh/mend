@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { AgentMemoryRepo, piProfileDigest, agentMemoryDigest } from "@mend/db";
+import { type AgentMemoryRepo, piProfileDigest, agentMemoryDigest } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { PiProfile, Project, SessionProcess } from "@mend/domain/workbench";
 import { SessionCreateActions, LaunchActions } from "@mend/sessions";

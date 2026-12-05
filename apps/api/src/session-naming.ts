@@ -1,4 +1,4 @@
-import { AgentConversationRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
+import { ConversationItemsRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { requestOfTurn, resolveAutomation } from "@mend/domain/workbench";
 import {
@@ -26,7 +26,7 @@ const OPENING_MESSAGES = 3;
  * Mend (a terminal session typed into), whose first prompts only its transcript holds.
  */
 const openingMessagesFromRecord = Effect.fnUntraced(function* (sessionId: SessionId) {
-  const inputs = yield* (yield* AgentConversationRepo).openingMessages(sessionId, OPENING_MESSAGES);
+  const inputs = yield* (yield* ConversationItemsRepo).openingMessages(sessionId, OPENING_MESSAGES);
   return inputs.map((input) => requestOfTurn(input).trim()).filter((text) => text !== "");
 });
 

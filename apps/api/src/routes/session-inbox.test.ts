@@ -94,9 +94,7 @@ describe("the sessions inbox read", () => {
       {
         implement: {
           engine: { launchUnderWay: () => false },
-          sessions: {
-            // One worktree: a named session, and two not named yet. The world's own session was
-            // sent "Continue"; the newest was sent nothing.
+          sessionLists: {
             listForInbox: () =>
               Effect.succeed([
                 inWorktree(SessionId.make("session-shared-a-newest"), null),

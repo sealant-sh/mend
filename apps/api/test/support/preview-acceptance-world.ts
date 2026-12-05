@@ -1,7 +1,7 @@
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { PreviewsRepo, EventBusLive } from "@mend/db";
+import { PreviewsRepo, PreviewControlsRepo, EventBusLive } from "@mend/db";
 import { PreviewId, SessionProcessId } from "@mend/domain";
 import {
   type PreviewStartRequest,
@@ -230,7 +230,7 @@ export interface PreviewSignIn {
   readonly originOf: (previewId: PreviewId) => string;
   readonly stop: (key: ServiceKey, userId: string) => Promise<void>;
   readonly run: <A, E>(
-    effect: Effect.Effect<A, E, SqlClient.SqlClient | PreviewsRepo>,
+    effect: Effect.Effect<A, E, SqlClient.SqlClient | PreviewsRepo | PreviewControlsRepo>,
   ) => Promise<A>;
   readonly dispose: () => Promise<void>;
 }
@@ -277,7 +277,7 @@ export const previewSignIn = (
     originOf,
     stop: (key, userId) =>
       runtime.runPromise(
-        Effect.flatMap(PreviewsRepo, (repo) =>
+        Effect.flatMap(PreviewControlsRepo, (repo) =>
           repo.changeControl(previews[key].id, { _tag: "Stop", by: userId, at: new Date() }),
         ).pipe(Effect.asVoid),
       ),

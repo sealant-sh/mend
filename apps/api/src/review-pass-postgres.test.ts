@@ -8,8 +8,8 @@ import {
   InferenceCallsRepoLive,
   MendDBLive,
   migrations,
-  ProjectsRepoLive,
-  SessionsRepoLive,
+  ProjectReposLayer,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -36,8 +36,8 @@ const repos = Layer.mergeAll(
   ChangePassesRepoLive,
   ChangeToursRepoLive,
   InferenceCallsRepoLive,
-  ProjectsRepoLive,
-  SessionsRepoLive,
+  ProjectReposLayer,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
 ).pipe(Layer.provideMerge(dataLayer));
 const CHANGE = ChangeId.make("tour-pass");

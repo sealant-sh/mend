@@ -33,14 +33,37 @@ import type {
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  HarnessLayoutsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  SessionRollbacksRepo,
+  CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  ConversationDispatchRepo,
+  ConversationItemsRepo,
+  ConversationProtocolStateRepo,
+  ConversationRequestsRepo,
+  ConversationSteersRepo,
+  ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ProjectsRepo,
+  type OrganizationsRepo,
+  ConversationTurnsRepo,
+  ConversationAdmissionsRepo,
+  ExecutorRetirementsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -128,18 +151,14 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
   static readonly make: Effect.Effect<
     PlannedRelaunchesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
     | TurnBoundaries
     | SessionLiveness
-    | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
@@ -147,18 +166,28 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProtocolLaunches
     | FreshLaunches
     | PreviewPreparations
+    | ExecutorRetirementsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationAdmissions = yield* ConversationAdmissionsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const processes = yield* SessionProcessesRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* ExecutorRetirementsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
     const { forkSelectionFor } = yield* TurnBoundaries;
@@ -246,7 +275,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // with the executor's heartbeats. Wait for either, bounded.
         const deadline = clock.currentTimeMillisUnsafe() + 60_000;
         while (clock.currentTimeMillisUnsafe() < deadline && !stoppedReplacing(session.id)) {
-          const lease = yield* capture.repo.leaseOf(session.worktreeId);
+          const lease = yield* capture.chains.leaseOf(session.worktreeId);
           if (lease === null || !lease.live) break;
           yield* Effect.sleep(Duration.seconds(2));
         }
@@ -302,7 +331,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
             yield* Effect.logWarning(`session engine: ${words}`).pipe(
               Effect.annotateLogs({ sessionId, launchCorrelationId: plan.launchCorrelationId }),
             );
-            yield* sessions.setSummary(sessionId, words);
+            yield* sessionLifecycle.setSummary(sessionId, words);
           }
           return "retained" as const;
         });
@@ -311,7 +340,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         const opening =
           prompt === ""
             ? null
-            : yield* conversations.byLaunchCorrelation(sessionId, plan.launchCorrelationId);
+            : yield* conversationTurns.byLaunchCorrelation(sessionId, plan.launchCorrelationId);
         // An opening turn still waiting for a process (SLNT-1237) was recorded, not taken.
         if (opening !== null && !isWaitingTurn(opening)) return "done" as const;
         const correlated = yield* processes.byLaunchCorrelation(plan.launchCorrelationId);
@@ -362,7 +391,11 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // A waiting opening turn goes with the fresh id, so the relaunch's submit finds it
         // rather than asking the same words again.
         if (opening !== null && correlation !== plan.launchCorrelationId)
-          yield* conversations.rekeyWaitingTurn(sessionId, plan.launchCorrelationId, correlation);
+          yield* conversationAdmissions.rekeyWaitingTurn(
+            sessionId,
+            plan.launchCorrelationId,
+            correlation,
+          );
         // The harness's saved state when there is one; a process that ended before anything
         // harvested it leaves none, and the opening prompt still goes (a protocol start resumes
         // by its own id).
@@ -398,7 +431,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // the next pass, read again then.
         const finishRelaunch = oneLaunch(session.id)(
           Effect.gen(function* () {
-            const stored = yield* sessions.relaunchOf(session.id);
+            const stored = yield* sessionCaptureDrains.relaunchOf(session.id);
             if (stored === null || relaunching.has(session.id) || stopUnderWay(session.id)) {
               return;
             }
@@ -482,7 +515,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // workspace now is theirs.
         if (
           session.captureDrain === "relaunch" &&
-          (yield* sessions.relaunchOf(session.id)) !== null
+          (yield* sessionCaptureDrains.relaunchOf(session.id)) !== null
         ) {
           const outcome = yield* drainThenTerminate(session.id, workspaceId, "relaunch", true);
           if (outcome === "terminated" || outcome === "stop-requested" || outcome === "gone") {
@@ -505,18 +538,14 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
   static readonly layerNoDeps: Layer.Layer<
     PlannedRelaunches,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
     | TurnBoundaries
     | SessionLiveness
-    | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
@@ -524,36 +553,35 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProtocolLaunches
     | FreshLaunches
     | PreviewPreparations
+    | ExecutorRetirementsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
     | SealantClient
     | SessionChannelTokensRepo
     | EventPublisher
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | SessionHistoryRepo
-    | OrganizationsRepo
     | SessionRepository
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | ResourceRuntime
     | UserGitAuthorRepo
@@ -561,7 +589,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | DopplerRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -602,6 +629,38 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

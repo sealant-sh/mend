@@ -5,15 +5,16 @@ import { NativeHistoryError, readNativeHistorySeed } from "@mend/agent-protocol"
 import {
   type ProjectNotFoundError,
   SessionsRepo,
-  AgentConversationRepo,
+  SessionLaunchRecordsRepo,
+  ConversationTurnsRepo,
+  ConversationTerminalTurnsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
+  SessionRollbacksRepo,
   WorktreesRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
-  type OrganizationsRepo,
   type UserGitAuthorRepo,
-  type AgentMemoryRepo,
   type RemovalFencesRepo,
   type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
@@ -24,6 +25,18 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type OrganizationSettingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -131,28 +144,34 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
   static readonly make: Effect.Effect<
     TurnBoundariesShape,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | SessionHistoryRepo
     | SessionRepository
     | SessionPrincipals
     | Checkpoints
     | CapturedHomes
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
+    const sessionRollbacks = yield* SessionRollbacksRepo;
     const sessionRepo = yield* SessionRepository;
     const { capture } = yield* SessionPrincipals;
     const { tryCheckpoint, takeWorktreeSnapshot } = yield* Checkpoints;
@@ -172,7 +191,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       const turnEnd = (barrier: boolean): TurnEnd => ({
         turnId: turn.id,
         barrier,
-        nextSent: conversations.turnSentAfter(session.id, turn.ordinal),
+        nextSent: conversationTurns.turnSentAfter(session.id, turn.ordinal),
       });
       if (native === undefined || cursor.sealantRunId === null) {
         yield* tryCheckpoint(session, "turn-boundary", cursor, undefined, turnEnd(false));
@@ -301,7 +320,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         boundary: {
           id,
           sessionId: session.id,
-          revision: (yield* history.historyPosition(session.id))?.historyRevision ?? 0,
+          revision: (yield* sessionRollbacks.historyPosition(session.id))?.historyRevision ?? 0,
           anchor: { kind: "turn", turnId: turn.id },
           checkpointId: taken.checkpoint.id,
           checkpointSha: taken.checkpoint.sha,
@@ -332,7 +351,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
           turnId: null,
           reason: "native_boundary_unknown",
         });
-      const local = yield* conversations.listTurns(session.id);
+      const local = yield* conversationTurns.listTurns(session.id);
       if (local.some((turn) => turn.providerTurnId !== null || turn.startedAt !== null))
         return yield* unavailable();
       const fork = yield* history.fork(session.id);
@@ -404,7 +423,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     ) {
       if (selected !== undefined) return selected;
       const fork = yield* history.fork(sessionId);
-      if (fork === null || (yield* conversations.listTurns(sessionId)).length > 0) return undefined;
+      if (fork === null || (yield* conversationTurns.listTurns(sessionId)).length > 0)
+        return undefined;
       return (yield* history.boundary(fork.provenance.sourceBoundaryId))?.selection;
     });
 
@@ -433,15 +453,15 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         fs.readFile(transcriptPath, "utf8").catch(() => null),
       );
       if (native === null || native === "") return;
-      const cursor = yield* sessions.nativeIngestCursor(session.id);
+      const cursor = yield* sessionLaunchRecords.nativeIngestCursor(session.id);
       const parsed = backfillFromNative(sourceAgent.harness, providerSessionId, native, cursor);
       if (parsed === null) return;
-      const landed = yield* conversations.backfillConversation(
+      const landed = yield* conversationTerminalTurns.backfillConversation(
         session.id,
         sourceAgent.id,
         parsed.turns,
       );
-      yield* sessions.setNativeIngestCursor(session.id, parsed.cursor);
+      yield* sessionLaunchRecords.setNativeIngestCursor(session.id, parsed.cursor);
       yield* Effect.logInfo("session engine: native history backfilled").pipe(
         Effect.annotateLogs({
           sessionId: session.id,
@@ -461,33 +481,29 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
   static readonly layerNoDeps: Layer.Layer<
     TurnBoundaries,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
-    | SessionHistoryRepo
     | SessionRepository
     | SessionPrincipals
     | Checkpoints
     | CapturedHomes
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TurnBoundaries,
     never,
-    | AgentConversationRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -503,12 +519,32 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | CheckpointsRepo
     | (
         | SessionsRepo
+        | SessionLaunchRecordsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

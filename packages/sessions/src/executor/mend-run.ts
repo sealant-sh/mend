@@ -3,7 +3,12 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { ExecutorIdentity } from "@mend/auth";
-import { ExecutorInstancesRepo, ExecutorRepo, type ExecutorInstanceRow } from "@mend/db";
+import {
+  ExecutorInstancesRepo,
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
+  type ExecutorInstanceRow,
+} from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import type { ExecutorManagedAction, ExecutorManagedStatus } from "@mend/domain/workbench";
 import { NetworkConfig } from "@mend/network";
@@ -75,7 +80,8 @@ export class MendRunExecutor extends Context.Service<
 
 type Dependencies =
   | ExecutorInstancesRepo
-  | ExecutorRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo
   | CallerServices
   | ExecutorTransport
   | SecretCipher
@@ -87,7 +93,8 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
     const instances = yield* ExecutorInstancesRepo;
     const identity = yield* ExecutorIdentity;
     const identityFailure = (error: { readonly message: string }) => failure(error.message);
-    const links = yield* ExecutorRepo;
+    const executorConfigurations = yield* ExecutorConfigurationsRepo;
+    const executorLinks = yield* ExecutorLinksRepo;
     const services = yield* CallerServices;
     const transport = yield* ExecutorTransport;
     const cipher = yield* SecretCipher;
@@ -166,7 +173,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
         organizationId,
         Effect.gen(function* () {
           if (reason !== null) return yield* failure(reason);
-          const configured = yield* links.configuration(organizationId);
+          const configured = yield* executorConfigurations.configuration(organizationId);
           if (configured !== null && configured.mode !== "mend-run")
             return yield* failure(
               "Clear the organization's own Executor address before starting a Mend-run Executor.",
@@ -253,7 +260,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
             });
             // The configuration cascades to all person/member grants and incomplete flows.
             yield* identity.remove(organizationId).pipe(Effect.mapError(identityFailure));
-            yield* links.deleteConfiguration(organizationId);
+            yield* executorConfigurations.deleteConfiguration(organizationId);
             yield* instances.remove(organizationId);
             return;
           }
@@ -333,7 +340,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
             );
           row = { ...row, appliedSpec: digest, image: EXECUTOR_IMAGE };
           yield* instances.save(row);
-          const current = yield* links.configuration(organizationId);
+          const current = yield* executorConfigurations.configuration(organizationId);
           if (current !== null && current.mode !== "mend-run")
             return yield* failure(
               "Remove the organization's own Executor configuration before starting a Mend-run Executor.",
@@ -344,8 +351,8 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
             mode: "mend-run",
             url: origin,
           };
-          yield* links.saveConfiguration(configuration);
-          if ((yield* links.link(configuration.id, "member")) === null) {
+          yield* executorConfigurations.saveConfiguration(configuration);
+          if ((yield* executorLinks.link(configuration.id, "member")) === null) {
             const signedIn = yield* signInExecutorOwner(
               endpoint,
               {
@@ -366,7 +373,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
                 ),
               );
             yield* instances.save({ ...row, executorOrganizationId: signedIn.organizationId });
-            yield* links.saveLink({
+            yield* executorLinks.saveLink({
               id: randomUUID(),
               configurationId: configuration.id,
               subject: "member",
@@ -416,12 +423,12 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
           const state = yield* unseal(row);
           if (state.removingInstanceId !== undefined)
             return yield* failure("This organization's Executor is being removed.");
-          const configuration = yield* links.configuration(organizationId);
+          const configuration = yield* executorConfigurations.configuration(organizationId);
           if (configuration?.mode !== "mend-run")
             return yield* failure("This organization no longer uses a Mend-run Executor.");
           const endpoint = yield* target(organizationId);
           const subject = `person:${userId}`;
-          const previous = yield* links.link(configuration.id, subject);
+          const previous = yield* executorLinks.link(configuration.id, subject);
           if (previous !== null) {
             const saved = yield* cipher.decrypt(previous.sealedCredentials).pipe(
               Effect.flatMap(
@@ -433,7 +440,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
             );
             yield* transport.revoke(endpoint, saved.registration, saved.tool);
             yield* transport.revoke(endpoint, saved.registration, saved.service);
-            yield* links.deleteLink(previous.id);
+            yield* executorLinks.deleteLink(previous.id);
           }
           const credentials = yield* signInExecutorPerson(
             endpoint,
@@ -474,7 +481,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
                     ),
                   );
                 yield* unrecorded.record(
-                  links.saveLink({
+                  executorLinks.saveLink({
                     id: randomUUID(),
                     configurationId: configuration.id,
                     subject,

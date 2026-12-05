@@ -1,18 +1,32 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
-import {
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLifecycleRepo,
   SessionsRepo,
+} from "@mend/db";
+import {
+  SessionListsRepo,
+  SessionLaunchRecordsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
-  OrganizationsRepo,
+  SessionProcessObservationsRepo,
+  type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
-  AgentMemoryRepo,
+  type SessionHistoryRepo,
 } from "@mend/db";
 import type { CaptureRow } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
@@ -150,18 +164,22 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
   static readonly make: Effect.Effect<
     CapturedHomesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureObservations
-    | SessionProcessesRepo
-    | ProjectsRepo
     | ExecutorLayouts
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const { observeCaptureFlush } = yield* CaptureObservations;
@@ -172,7 +190,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
      * hold: never this session's conversation, though they share the person's saved directory.
      */
     const conversationsOfOtherSessions = Effect.fnUntraced(function* (session: Session) {
-      const others = (yield* sessions.listForWorktree(session.worktreeId)).filter(
+      const others = (yield* sessionLists.listForWorktree(session.worktreeId)).filter(
         (member) => member.id !== session.id && member.ownerUserId === session.ownerUserId,
       );
       if (others.length === 0) return new Set<string>();
@@ -212,7 +230,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       const sharing =
         capture === null
           ? [session]
-          : (yield* sessions.listForWorktree(session.worktreeId)).filter(
+          : (yield* sessionLists.listForWorktree(session.worktreeId)).filter(
               (member) => place.kind !== "person" || member.ownerUserId === place.person,
             );
       const rows = yield* processes.listForSessions(sharing.map((row) => row.id));
@@ -274,7 +292,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
         );
         if (!(yield* caughtUp)) return null;
       }
-      const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       if (head === null) return [];
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -323,8 +341,8 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
             cause,
           }),
       });
-      yield* processes.setProviderSessionId(agent.id, providerSessionId);
-      yield* sessions.setProviderSessionId(session.id, providerSessionId);
+      yield* sessionProcessObservations.setProviderSessionId(agent.id, providerSessionId);
+      yield* sessionLaunchRecords.setProviderSessionId(session.id, providerSessionId);
       return { stateDir, manifest } satisfies LocatedHarnessState;
     });
 
@@ -340,8 +358,8 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       if (shape.liveTranscript === null && shape.stateFile === undefined) return null;
       const head =
         captureId === null
-          ? ((yield* capture.repo.headOf(session.worktreeId))?.head ?? null)
-          : yield* capture.repo.captureById(captureId);
+          ? ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null)
+          : yield* capture.chains.captureById(captureId);
       if (head === null) {
         return yield* new HarnessStateIOError({
           sessionId: session.id,
@@ -454,17 +472,18 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
   static readonly layerNoDeps: Layer.Layer<
     CapturedHomes,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureObservations
-    | SessionProcessesRepo
-    | ProjectsRepo
     | ExecutorLayouts
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CapturedHomes,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -474,17 +493,29 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

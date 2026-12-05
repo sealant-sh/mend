@@ -1,4 +1,4 @@
-import type { CaptureStoreRepo } from "@mend/db";
+import type { CaptureUploadAuthorityRepo } from "@mend/db";
 import { Effect } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -32,7 +32,9 @@ export interface ChannelState {
   readonly publicationGateOf: (ledger: Map<string, number>) => Semaphore.Semaphore;
 }
 
-export const makeChannelState = (repo: typeof CaptureStoreRepo.Service): ChannelState => {
+export const makeChannelState = (
+  uploadAuthority: CaptureUploadAuthorityRepo["Service"],
+): ChannelState => {
   /**
    * Per-executor (per launch) rolling counters of `upload.urls` calls that asked for a key the
    * executor had not been handed before; a Mend restart forgets them, which only ever relaxes.
@@ -74,13 +76,13 @@ export const makeChannelState = (repo: typeof CaptureStoreRepo.Service): Channel
     Effect.gen(function* () {
       const answers = input.upload_answers ?? [];
       rememberUploadAnswers(launch, answers);
-      yield* repo.noteLaunchAnswers(launch, answers);
+      yield* uploadAuthority.noteLaunchAnswers(launch, answers);
     });
   /** What `launch` listed when it planned, from the record when this process never saw it. */
   const recallUploadAnswers = (launch: string) =>
     Effect.gen(function* () {
       if (readsPresent.has(launch)) return;
-      const answers = yield* repo.launchAnswers(launch);
+      const answers = yield* uploadAuthority.launchAnswers(launch);
       if (answers !== null) rememberUploadAnswers(launch, answers);
     });
   /**

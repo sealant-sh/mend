@@ -1,7 +1,15 @@
 import {
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type ProjectsRepo,
   type SessionPagesRepo,
   type CheckpointsRepo,
@@ -43,6 +51,21 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -107,12 +130,18 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly make: Effect.Effect<
     AgentHooksShape,
     never,
-    SessionProcessesRepo | SessionPrincipals | TerminalTurns | SessionReconciles | ModeSwitches
+    | SessionPrincipals
+    | TerminalTurns
+    | SessionReconciles
+    | ModeSwitches
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { detach } = yield* SessionPrincipals;
     const { returnsPending, ingestTerminalTurns, deliverTerminalTurns, noOp, agentWaitChanges } =
       yield* TerminalTurns;
@@ -154,7 +183,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
         }
         if (
           target._tag === "claim" &&
-          !(yield* processes.claimProviderSessionId(
+          !(yield* sessionProcessObservations.claimProviderSessionId(
             target.process.id,
             sessionId,
             target.providerSessionId,
@@ -196,7 +225,9 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
           now,
         );
         if (retryAfterSeconds !== null) return { _tag: "too-many", retryAfterSeconds };
-        if (yield* processes.setWaiting(agent.id, sessionId, agent.waiting, next)) {
+        if (
+          yield* sessionProcessObservations.setWaiting(agent.id, sessionId, agent.waiting, next)
+        ) {
           yield* reconcileSession(sessionId, { sweep: false }).pipe(Effect.orDie);
           return "applied";
         }
@@ -210,22 +241,22 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentHooks,
     never,
-    SessionProcessesRepo | SessionPrincipals | TerminalTurns | SessionReconciles | ModeSwitches
+    | SessionPrincipals
+    | TerminalTurns
+    | SessionReconciles
+    | ModeSwitches
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentHooks,
     never,
-    | SessionProcessesRepo
     | SealantClient
-    | HarnessLayoutsRepo
-    | AgentConversationRepo
-    | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
@@ -237,10 +268,8 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | UserAgentLoginsRepo
@@ -250,7 +279,6 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | WorktreeChangesRepo
     | WorktreeReads
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | SourcePolicy
     | InstanceRolesRepo
     | MendKeys
@@ -288,6 +316,37 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
+    | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

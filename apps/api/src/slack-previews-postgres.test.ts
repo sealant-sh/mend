@@ -1,11 +1,11 @@
 import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   MendDBLive,
   migrations,
   notifyEvent,
@@ -14,15 +14,16 @@ import {
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
   PreviewsRepo,
-  PreviewsRepoLive,
+  PreviewControlsRepo,
+  PreviewReposLayer,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ReviewCommentsRepoLive,
   ServiceObservationsRepo,
   ServiceObservationsRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
   SlackInstallsRepo,
   SlackInstallsRepoLive,
   SlackThreadsRepo,
@@ -131,20 +132,20 @@ const pg = PgClient.layer({
 });
 const database = MendDBLive.pipe(Layer.provideMerge(pg));
 const repos = Layer.mergeAll(
-  ExecutorRepoLive,
-  AgentConversationRepoLive,
+  ExecutorReposLayer,
+  AgentConversationReposLayer,
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   PreviewPreparationsRepoLive,
-  PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
-  ProjectsRepoLive,
+  PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
+  ProjectReposLayer,
   ReviewCommentsRepoLive,
   ServiceObservationsRepoLive,
   ServicesRepoLive,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
   SlackInstallsRepoLive,
   SlackThreadsRepoLive,
   SlackProofDeliveriesRepoLive,
@@ -409,7 +410,7 @@ describe.skipIf(postgres.skip)("Slack previews, from Postgres to the thread", ()
 
     await run(
       Effect.gen(function* () {
-        const previews = yield* PreviewsRepo;
+        const previews = yield* PreviewControlsRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* previews.changeControl(previewId, {
           _tag: "Stop",

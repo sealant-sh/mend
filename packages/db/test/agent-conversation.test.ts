@@ -15,10 +15,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
+import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
+import { ConversationProtocolStateRepo } from "../src/repos/agent-conversation/conversation-protocol-state.ts";
+import { ConversationRequestsRepo } from "../src/repos/agent-conversation/conversation-requests.ts";
+import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { NO_PAYER, newAttempt, sendNext } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -35,13 +39,25 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = AgentConversationRepoLive.pipe(
+const reposLayer = AgentConversationReposLayer.pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const withConversation = <A, E>(
-  effect: Effect.Effect<A, E, AgentConversationRepo | SqlClient.SqlClient | PgClient.PgClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ConversationSteersRepo
+    | ConversationItemsRepo
+    | ConversationRequestsRepo
+    | ConversationProtocolStateRepo
+    | SqlClient.SqlClient
+    | PgClient.PgClient
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 let created = false;
 
@@ -68,7 +84,7 @@ const untilWaiting = (relation: string) =>
   });
 
 const runningTurn = Effect.gen(function* () {
-  const repo = yield* AgentConversationRepo;
+  const repo = yield* ConversationAdmissionsRepo;
   const session = SessionId.make("sess-codex");
   const process = SessionProcessId.make("p-codex-1");
   const turn = yield* repo.submitTurn(session, process, "start", "user-1");
@@ -120,7 +136,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("keeps a start's messages as waiting turns until its first process takes them (SLNT-1237)", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const sql = yield* SqlClient.SqlClient;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
@@ -133,7 +150,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         });
         // A running session takes no waiting turn: its process is the one to queue on.
         expect(
-          yield* repo
+          yield* conversationAdmissions
             .admitTurnMessage(
               follow("too late", "33333333-3333-4333-8333-333333333331"),
               null,
@@ -141,9 +158,11 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
             )
             .pipe(Effect.flip),
         ).toMatchObject({ _tag: "SessionStoppingError" });
-        expect(yield* repo.queueOpeningTurn(sessionId, "nope", "user-1", "opening:x")).toBeNull();
+        expect(
+          yield* conversationAdmissions.queueOpeningTurn(sessionId, "nope", "user-1", "opening:x"),
+        ).toBeNull();
         yield* sql`UPDATE agent_sessions SET status = 'starting' WHERE id = ${sessionId}`;
-        const opening = yield* repo.queueOpeningTurn(
+        const opening = yield* conversationAdmissions.queueOpeningTurn(
           sessionId,
           "Fix the login page.",
           "user-1",
@@ -153,10 +172,14 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         expect(opening !== null && isWaitingTurn(opening)).toBe(true);
         // Asked again under its id: the same turn, nothing new.
         expect(
-          (yield* repo.queueOpeningTurn(sessionId, "Fix the login page.", "user-1", "opening:a"))
-            ?.id,
+          (yield* conversationAdmissions.queueOpeningTurn(
+            sessionId,
+            "Fix the login page.",
+            "user-1",
+            "opening:a",
+          ))?.id,
         ).toBe(opening?.id);
-        const next = yield* repo.admitTurnMessage(
+        const next = yield* conversationAdmissions.admitTurnMessage(
           follow("Then add a test.", "33333333-3333-4333-8333-333333333332"),
           null,
           "no-own-running-turn",
@@ -168,10 +191,10 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
             Effect.flip,
           ),
         ).toBeDefined();
-        expect(yield* repo.takeWaitingTurns(sessionId, processId)).toBe(2);
-        expect(yield* repo.takeWaitingTurns(sessionId, processId)).toBe(0);
+        expect(yield* conversationAdmissions.takeWaitingTurns(sessionId, processId)).toBe(2);
+        expect(yield* conversationAdmissions.takeWaitingTurns(sessionId, processId)).toBe(0);
         // The launch's own submit under its id finds the opening turn where it is now.
-        const submitted = yield* repo.submitTurn(
+        const submitted = yield* conversationAdmissions.submitTurn(
           sessionId,
           processId,
           "Fix the login page.",
@@ -179,7 +202,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           "opening:a",
         );
         expect(submitted).toMatchObject({ id: opening?.id, processId, status: "queued" });
-        const claimed = yield* repo.claimNextTurn(processId, newAttempt());
+        const claimed = yield* conversationDispatch.claimNextTurn(processId, newAttempt());
         expect(claimed?.input).toBe("Fix the login page.");
       }),
     );
@@ -188,23 +211,34 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("ends waiting turns, and moves a waiting opening turn to a relaunch's id (SLNT-1237)", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
         yield* sql`UPDATE agent_sessions SET status = 'starting' WHERE id = ${sessionId}`;
-        const opening = yield* repo.queueOpeningTurn(sessionId, "first", "user-1", "opening:b");
-        yield* repo.rekeyWaitingTurn(sessionId, "opening:b", "relaunch:c");
-        expect((yield* repo.byLaunchCorrelation(sessionId, "relaunch:c"))?.id).toBe(opening?.id);
+        const opening = yield* conversationAdmissions.queueOpeningTurn(
+          sessionId,
+          "first",
+          "user-1",
+          "opening:b",
+        );
+        yield* conversationAdmissions.rekeyWaitingTurn(sessionId, "opening:b", "relaunch:c");
+        expect((yield* conversationTurns.byLaunchCorrelation(sessionId, "relaunch:c"))?.id).toBe(
+          opening?.id,
+        );
         expect(
-          yield* repo.endWaitingTurns(sessionId, { status: "failed", error: "didn't start" }),
+          yield* conversationAdmissions.endWaitingTurns(sessionId, {
+            status: "failed",
+            error: "didn't start",
+          }),
         ).toBe(1);
-        expect(yield* repo.byTurnId(opening!.id)).toMatchObject({
+        expect(yield* conversationTurns.byTurnId(opening!.id)).toMatchObject({
           status: "failed",
           error: "didn't start",
         });
         // An ended waiting turn stays where it was: no process takes it.
-        expect(yield* repo.takeWaitingTurns(sessionId, processId)).toBe(0);
+        expect(yield* conversationAdmissions.takeWaitingTurns(sessionId, processId)).toBe(0);
       }),
     );
   });
@@ -212,21 +246,28 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("captures defaults at admission and preserves queued choices and steer fallback", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
         yield* sql`UPDATE agent_sessions SET model = 'first', effort = 'low' WHERE id = ${session}`;
-        const first = yield* repo.submitTurn(session, process, "first", "user-1");
+        const first = yield* conversationAdmissions.submitTurn(session, process, "first", "user-1");
         yield* sql`UPDATE agent_sessions SET model = 'second', effort = 'high' WHERE id = ${session}`;
-        const second = yield* repo.submitTurn(session, process, "second", "user-1");
+        const second = yield* conversationAdmissions.submitTurn(
+          session,
+          process,
+          "second",
+          "user-1",
+        );
         const selection: TurnSelection = {
           harness: "codex",
           model: "steer",
           effort: null,
           interactionMode: "plan",
         };
-        const { steer } = yield* repo.admitTurnSteer({
+        const { steer } = yield* conversationSteers.admitTurnSteer({
           turnId: first.id,
           author: "user-1",
           input: "late",
@@ -234,22 +275,24 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           selection,
         });
         yield* sql`UPDATE agent_sessions SET model = 'third', effort = 'xhigh' WHERE id = ${session}`;
-        const carried = yield* repo.queueTurnSteer(steer.id, process, "turn-ended");
+        const carried = yield* conversationSteers.queueTurnSteer(steer.id, process, "turn-ended");
         expect(carried.delivery._tag).toBe("Queued");
-        expect((yield* repo.byTurnId(first.id))?.selection).toEqual({
+        expect((yield* conversationTurns.byTurnId(first.id))?.selection).toEqual({
           harness: "codex",
           model: "first",
           effort: "low",
           interactionMode: "default",
         });
-        expect((yield* repo.byTurnId(second.id))?.selection).toEqual({
+        expect((yield* conversationTurns.byTurnId(second.id))?.selection).toEqual({
           harness: "codex",
           model: "second",
           effort: "high",
           interactionMode: "default",
         });
         if (carried.delivery._tag === "Queued")
-          expect((yield* repo.byTurnId(carried.delivery.turnId))?.selection).toEqual(selection);
+          expect((yield* conversationTurns.byTurnId(carried.delivery.turnId))?.selection).toEqual(
+            selection,
+          );
       }),
     );
   });
@@ -257,7 +300,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("replays a keyed message before resolving new defaults and conflicts on changed explicit choices", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
@@ -268,12 +312,20 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           intent: "queue" as const,
           clientMessageId: ClientMessageId.make("22222222-2222-4222-8222-222222222222"),
         };
-        const first = yield* repo.admitTurnMessage(input, processId, "queue-requested");
+        const first = yield* conversationAdmissions.admitTurnMessage(
+          input,
+          processId,
+          "queue-requested",
+        );
         yield* sql`UPDATE agent_sessions SET model = 'changed', effort = 'high' WHERE id = ${sessionId}`;
-        const replay = yield* repo.admitTurnMessage(input, processId, "queue-requested");
+        const replay = yield* conversationAdmissions.admitTurnMessage(
+          input,
+          processId,
+          "queue-requested",
+        );
         expect(replay._tag).toBe("Replay");
         expect(replay.result).toEqual(first.result);
-        const error = yield* repo
+        const error = yield* conversationAdmissions
           .messageByClientId({
             ...input,
             selection: {
@@ -285,7 +337,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           })
           .pipe(Effect.flip);
         expect(error._tag).toBe("MessageKeyConflictError");
-        expect(yield* repo.listTurns(sessionId)).toHaveLength(1);
+        expect(yield* conversationTurns.listTurns(sessionId)).toHaveLength(1);
       }),
     );
   });
@@ -293,10 +345,16 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("keeps an item's stored text when output that skipped records rebuilds only its tail", async () => {
     const texts = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationItems = yield* ConversationItemsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const turn = yield* conversation.submitTurn(sessionId, processId, "tell me", "user-1");
+        const turn = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "tell me",
+          "user-1",
+        );
         yield* sendNext(sessionId, processId, "provider-turn-skipped");
         const write = (
           providerItemId: string,
@@ -304,7 +362,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           text: string,
           afterSkippedOutput: boolean,
         ) =>
-          conversation.upsertItem({
+          conversationItems.upsertItem({
             sessionId,
             processId,
             turnId: turn.id,
@@ -335,20 +393,28 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("preserves item id and seq through repository replay and cursor pagination", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationItems = yield* ConversationItemsRepo;
+        const conversationRequests = yield* ConversationRequestsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const turn = yield* conversation.submitTurn(sessionId, processId, "replay", "user-1");
+        const turn = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "replay",
+          "user-1",
+        );
         const bound = yield* sendNext(sessionId, processId, "provider-turn-repository");
         if (bound.id !== turn.id) return yield* Effect.die("provider turn was not bound");
-        const secondTurn = yield* conversation.submitTurn(
+        const secondTurn = yield* conversationAdmissions.submitTurn(
           sessionId,
           processId,
           "queued second",
           "user-2",
         );
-        const whileBusy = yield* conversation.claimNextTurn(processId, newAttempt());
-        const first = yield* conversation.upsertItem({
+        const whileBusy = yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        const first = yield* conversationItems.upsertItem({
           sessionId,
           processId,
           turnId: turn.id,
@@ -362,7 +428,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           text: "partial",
           data: null,
         });
-        const updated = yield* conversation.upsertItem({
+        const updated = yield* conversationItems.upsertItem({
           sessionId,
           processId,
           turnId: turn.id,
@@ -376,7 +442,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           text: "final",
           data: null,
         });
-        const replayed = yield* conversation.upsertItem({
+        const replayed = yield* conversationItems.upsertItem({
           sessionId,
           processId,
           turnId: turn.id,
@@ -390,7 +456,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           text: "final",
           data: null,
         });
-        const request = yield* conversation.openRequest({
+        const request = yield* conversationRequests.openRequest({
           sessionId,
           processId,
           turnId: turn.id,
@@ -402,14 +468,14 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           detail: { command: ["pnpm", "test"] },
           questions: null,
         });
-        const pendingBefore = yield* conversation.hasPendingRequests(sessionId);
-        const resolved = yield* conversation.resolveRequest(
+        const pendingBefore = yield* conversationRequests.hasPendingRequests(sessionId);
+        const resolved = yield* conversationRequests.resolveRequest(
           request.id,
           { decision: "accept" },
           "user-2",
         );
-        const pendingAfter = yield* conversation.hasPendingRequests(sessionId);
-        const raceRequest = yield* conversation.openRequest({
+        const pendingAfter = yield* conversationRequests.hasPendingRequests(sessionId);
+        const raceRequest = yield* conversationRequests.openRequest({
           sessionId,
           processId,
           turnId: turn.id,
@@ -421,22 +487,22 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           detail: null,
           questions: null,
         });
-        yield* conversation.prepareRequestResponse(
+        yield* conversationRequests.prepareRequestResponse(
           raceRequest.id,
           { decision: "accept" },
           "user-race",
         );
-        yield* conversation.cancelOpenForTurn(turn.id);
-        const raceResolved = yield* conversation.completeRequestResponse(raceRequest.id);
-        yield* conversation.completeTurn(
+        yield* conversationDispatch.cancelOpenForTurn(turn.id);
+        const raceResolved = yield* conversationRequests.completeRequestResponse(raceRequest.id);
+        yield* conversationDispatch.completeTurn(
           "provider-turn-repository",
           sessionId,
           "completed",
           null,
           null,
         );
-        const claimedSecond = yield* conversation.claimNextTurn(processId, newAttempt());
-        const deliveryRequest = yield* conversation.openRequest({
+        const claimedSecond = yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        const deliveryRequest = yield* conversationRequests.openRequest({
           sessionId,
           processId,
           turnId: secondTurn.id,
@@ -448,22 +514,22 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           detail: null,
           questions: null,
         });
-        yield* conversation.prepareRequestResponse(
+        yield* conversationRequests.prepareRequestResponse(
           deliveryRequest.id,
           { decision: "accept" },
           "user-3",
         );
-        yield* conversation.failRequestResponse(deliveryRequest.id);
-        yield* conversation.cancelOpenForProcess(processId);
-        const cancelledDecision = yield* conversation.byRequestId(deliveryRequest.id);
-        const systemTurn = yield* conversation.submitTurn(
+        yield* conversationRequests.failRequestResponse(deliveryRequest.id);
+        yield* conversationDispatch.cancelOpenForProcess(processId);
+        const cancelledDecision = yield* conversationRequests.byRequestId(deliveryRequest.id);
+        const systemTurn = yield* conversationAdmissions.submitTurn(
           sessionId,
           processId,
           "follow-up",
           null,
           "follow-up:1",
         );
-        const replayedSystemTurn = yield* conversation.submitTurn(
+        const replayedSystemTurn = yield* conversationAdmissions.submitTurn(
           sessionId,
           processId,
           "follow-up",
@@ -484,10 +550,10 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           cancelledDecision,
           systemTurn,
           replayedSystemTurn,
-          page: yield* conversation.listItems(sessionId, first.seq, 100),
-          after: yield* conversation.listItems(sessionId, updated.seq, 100),
-          turnMessages: yield* conversation.turnMessages(turn.id),
-          secondTurnMessages: yield* conversation.turnMessages(secondTurn.id),
+          page: yield* conversationItems.listItems(sessionId, first.seq, 100),
+          after: yield* conversationItems.listItems(sessionId, updated.seq, 100),
+          turnMessages: yield* conversationItems.turnMessages(turn.id),
+          secondTurnMessages: yield* conversationItems.turnMessages(secondTurn.id),
         };
       }),
     );
@@ -523,21 +589,22 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("requeues a turn with its key only when it surely never reached the agent", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
         const resend = (key: string) =>
-          conversation.submitTurn(sessionId, processId, key, null, key);
+          conversationAdmissions.submitTurn(sessionId, processId, key, null, key);
 
         const unconfirmed = yield* resend("follow-up:unconfirmed");
-        yield* conversation.claimNextTurn(processId, newAttempt());
-        yield* conversation.failUnconfirmedTurn(unconfirmed.id);
+        yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        yield* conversationDispatch.failUnconfirmedTurn(unconfirmed.id);
         const unconfirmedRetry = yield* resend("follow-up:unconfirmed");
 
         const refused = yield* resend("follow-up:refused");
         const refusedAttempt = newAttempt();
-        yield* conversation.claimNextTurn(processId, refusedAttempt);
-        yield* conversation.failOwn(
+        yield* conversationDispatch.claimNextTurn(processId, refusedAttempt);
+        yield* conversationDispatch.failOwn(
           { sessionId, processId, attempt: refusedAttempt },
           "Codex refused the turn.",
         );
@@ -562,17 +629,29 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("cancels a queued turn for a Stop in one statement, and never a claimed one", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const claimed = yield* conversation.submitTurn(sessionId, processId, "first", "user-1");
-        const queued = yield* conversation.submitTurn(sessionId, processId, "second", "user-1");
-        yield* conversation.claimNextTurn(processId, newAttempt());
+        const claimed = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "first",
+          "user-1",
+        );
+        const queued = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "second",
+          "user-1",
+        );
+        yield* conversationDispatch.claimNextTurn(processId, newAttempt());
         return {
-          claimed: yield* conversation.cancelQueuedTurn(claimed.id),
-          queued: yield* conversation.cancelQueuedTurn(queued.id),
-          claimedAfter: yield* conversation.byTurnId(claimed.id),
-          again: yield* conversation.cancelQueuedTurn(queued.id),
+          claimed: yield* conversationDispatch.cancelQueuedTurn(claimed.id),
+          queued: yield* conversationDispatch.cancelQueuedTurn(queued.id),
+          claimedAfter: yield* conversationTurns.byTurnId(claimed.id),
+          again: yield* conversationDispatch.cancelQueuedTurn(queued.id),
         };
       }),
     );
@@ -586,48 +665,67 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("records a turn the harness opened once the claim it waited for is put back", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
+        const conversationItems = yield* ConversationItemsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
         // This case creates the follow-up it claims, independently of replay tests.
-        yield* conversation.submitTurn(sessionId, processId, "follow-up", null, "follow-up:1");
+        yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "follow-up",
+          null,
+          "follow-up:1",
+        );
         const attempt = newAttempt();
-        const claimed = yield* conversation.claimNextTurn(processId, attempt);
+        const claimed = yield* conversationDispatch.claimNextTurn(processId, attempt);
         if (claimed === null) return yield* Effect.die("nothing to claim");
         const harness = {
           providerTurnId: "harness:init-1",
           reason: 'Dynamic workflow "tiny" completed',
           payer: NO_PAYER,
         };
-        const whileClaimed = yield* conversation.openHarnessTurn(
+        const whileClaimed = yield* conversationTurns.openHarnessTurn(
           sessionId,
           processId,
           harness.providerTurnId,
           harness.reason,
           harness.payer,
         );
-        const kept = yield* conversation.byTurnId(claimed.id);
+        const kept = yield* conversationTurns.byTurnId(claimed.id);
         // The harness was busy in its own turn: the claim goes back and that turn takes the slot.
-        const sentBack = yield* conversation.putBackOwn(
+        const sentBack = yield* conversationDispatch.putBackOwn(
           { sessionId, processId, attempt },
           { harness },
         );
-        const opened = yield* conversation.byProviderTurnId(sessionId, harness.providerTurnId);
-        const again = yield* conversation.openHarnessTurn(
+        const opened = yield* conversationTurns.byProviderTurnId(sessionId, harness.providerTurnId);
+        const again = yield* conversationTurns.openHarnessTurn(
           sessionId,
           processId,
           harness.providerTurnId,
           "ignored",
           { userId: null, accountId: null, accountName: "ignored" },
         );
-        const whileHarness = yield* conversation.claimNextTurn(processId, newAttempt());
-        yield* conversation.completeTurn("harness:init-1", sessionId, "completed", null, null);
+        const whileHarness = yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        yield* conversationDispatch.completeTurn(
+          "harness:init-1",
+          sessionId,
+          "completed",
+          null,
+          null,
+        );
         const retry = newAttempt();
-        const afterHarness = yield* conversation.claimNextTurn(processId, retry);
+        const afterHarness = yield* conversationDispatch.claimNextTurn(processId, retry);
         // Claimed again and refused by a busy harness: back in the queue, unsent.
-        const requeued = yield* conversation.putBackOwn({ sessionId, processId, attempt: retry });
+        const requeued = yield* conversationDispatch.putBackOwn({
+          sessionId,
+          processId,
+          attempt: retry,
+        });
         const task = (status: "in-progress" | "completed", seq: bigint, taskId = "wf1") =>
-          conversation.upsertItem({
+          conversationItems.upsertItem({
             sessionId,
             processId,
             turnId: claimed.id,
@@ -642,16 +740,16 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
             data: { taskId, status: status === "completed" ? "completed" : "running" },
           });
         yield* task("in-progress", 20n);
-        const tasksRunning = yield* conversation.taskActivity(processId);
+        const tasksRunning = yield* conversationTurns.taskActivity(processId);
         yield* task("completed", 21n);
-        const tasksAfter = yield* conversation.taskActivity(processId);
+        const tasksAfter = yield* conversationTurns.taskActivity(processId);
         // A task the process never reported ending reads stopped once the process ends.
         const orphan = yield* task("in-progress", 22n, "wf2");
-        yield* conversation.cancelOpenForProcess(processId);
-        const [stopped] = (yield* conversation.listItems(sessionId, orphan.seq, 10)).filter(
+        yield* conversationDispatch.cancelOpenForProcess(processId);
+        const [stopped] = (yield* conversationItems.listItems(sessionId, orphan.seq, 10)).filter(
           (item) => item.providerItemId === "task:wf2",
         );
-        const tasksEnded = yield* conversation.taskActivity(processId);
+        const tasksEnded = yield* conversationTurns.taskActivity(processId);
         return {
           claimed,
           whileClaimed,
@@ -701,18 +799,24 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("round-trips the turn payer independently of its author", async () => {
     const recorded = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const turn = yield* conversation.submitTurn(sessionId, processId, "from Maria", "u-maria");
-        const unsent = yield* conversation.byTurnId(turn.id);
-        const billed = yield* conversation.setTurnPayer(turn.id, {
+        const turn = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "from Maria",
+          "u-maria",
+        );
+        const unsent = yield* conversationTurns.byTurnId(turn.id);
+        const billed = yield* conversationTurns.setTurnPayer(turn.id, {
           userId: "u-payer",
           accountId: null,
           accountName: "default",
         });
-        const read = yield* conversation.byTurnId(turn.id);
+        const read = yield* conversationTurns.byTurnId(turn.id);
         return {
           unsent,
           billed,
@@ -749,17 +853,29 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("never fails a turn a Stop cancelled while it was being sent", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const sending = yield* conversation.submitTurn(sessionId, processId, "sending", "user-1");
-        yield* conversation.claimNextTurn(processId, newAttempt());
-        yield* conversation.cancelOpenForProcess(processId);
-        const refused = yield* conversation.failTurn(sending.id, "late").pipe(Effect.flip);
-        const queued = yield* conversation.submitTurn(sessionId, processId, "queued", "user-1");
-        yield* conversation.failTurn(queued.id, "first words");
-        const reworded = yield* conversation.failTurn(queued.id, "second words");
-        return { refused, cancelled: yield* conversation.byTurnId(sending.id), reworded };
+        const sending = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "sending",
+          "user-1",
+        );
+        yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        yield* conversationDispatch.cancelOpenForProcess(processId);
+        const refused = yield* conversationDispatch.failTurn(sending.id, "late").pipe(Effect.flip);
+        const queued = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "queued",
+          "user-1",
+        );
+        yield* conversationDispatch.failTurn(queued.id, "first words");
+        const reworded = yield* conversationDispatch.failTurn(queued.id, "second words");
+        return { refused, cancelled: yield* conversationTurns.byTurnId(sending.id), reworded };
       }),
     );
     expect(result.refused._tag).toBe("AgentTurnNotFoundError");
@@ -770,24 +886,47 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("fails an unconfirmed turn only while it runs and no provider turn is bound to it", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const bound = yield* conversation.submitTurn(sessionId, processId, "bound", "user-1");
+        const bound = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "bound",
+          "user-1",
+        );
         yield* sendNext(sessionId, processId, "provider-bound");
-        const keptBound = yield* conversation.failUnconfirmedTurn(bound.id);
-        yield* conversation.completeTurn("provider-bound", sessionId, "completed", null, null);
-        const unbound = yield* conversation.submitTurn(sessionId, processId, "unbound", "user-1");
-        yield* conversation.claimNextTurn(processId, newAttempt());
-        const settled = yield* conversation.failUnconfirmedTurn(unbound.id);
-        const queued = yield* conversation.submitTurn(sessionId, processId, "queued", "user-1");
-        const keptQueued = yield* conversation.failUnconfirmedTurn(queued.id);
+        const keptBound = yield* conversationDispatch.failUnconfirmedTurn(bound.id);
+        yield* conversationDispatch.completeTurn(
+          "provider-bound",
+          sessionId,
+          "completed",
+          null,
+          null,
+        );
+        const unbound = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "unbound",
+          "user-1",
+        );
+        yield* conversationDispatch.claimNextTurn(processId, newAttempt());
+        const settled = yield* conversationDispatch.failUnconfirmedTurn(unbound.id);
+        const queued = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "queued",
+          "user-1",
+        );
+        const keptQueued = yield* conversationDispatch.failUnconfirmedTurn(queued.id);
         return {
           keptBound,
-          bound: yield* conversation.byTurnId(bound.id),
+          bound: yield* conversationTurns.byTurnId(bound.id),
           settled,
           keptQueued,
-          queued: yield* conversation.byTurnId(queued.id),
+          queued: yield* conversationTurns.byTurnId(queued.id),
         };
       }),
     );
@@ -805,7 +944,9 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("moves a claimed, unsent turn only by the attempt that claimed it", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
         const claimOf = (attempt: ReturnType<typeof newAttempt>) => ({
@@ -813,46 +954,77 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           processId,
           attempt,
         });
-        const words = yield* conversation.submitTurn(sessionId, processId, "words", "user-1");
+        const words = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "words",
+          "user-1",
+        );
         const attempt = newAttempt();
-        yield* conversation.claimNextTurn(processId, attempt);
+        yield* conversationDispatch.claimNextTurn(processId, attempt);
         const stranger = claimOf(newAttempt());
         const strangerMoves = {
-          bind: yield* conversation.bindOwnSend(stranger, "provider-stranger", NO_PAYER),
-          putBack: yield* conversation.putBackOwn(stranger),
-          fail: yield* conversation.failOwn(stranger, "stranger"),
+          bind: yield* conversationDispatch.bindOwnSend(stranger, "provider-stranger", NO_PAYER),
+          putBack: yield* conversationDispatch.putBackOwn(stranger),
+          fail: yield* conversationDispatch.failOwn(stranger, "stranger"),
         };
-        const untouched = yield* conversation.byTurnId(words.id);
+        const untouched = yield* conversationTurns.byTurnId(words.id);
         const payer = { userId: "u-payer", accountId: "acct-1", accountName: "work" };
-        const bound = yield* conversation.bindOwnSend(claimOf(attempt), "provider-own", payer);
-        const boundAgain = yield* conversation.bindOwnSend(claimOf(attempt), "provider-own", payer);
-        const otherId = yield* conversation.bindOwnSend(claimOf(attempt), "provider-other", payer);
-        const putBackBound = yield* conversation.putBackOwn(claimOf(attempt));
-        yield* conversation.completeTurn("provider-own", sessionId, "completed", null, null);
-        const endedAgain = yield* conversation.bindOwnSend(claimOf(attempt), "provider-own", payer);
+        const bound = yield* conversationDispatch.bindOwnSend(
+          claimOf(attempt),
+          "provider-own",
+          payer,
+        );
+        const boundAgain = yield* conversationDispatch.bindOwnSend(
+          claimOf(attempt),
+          "provider-own",
+          payer,
+        );
+        const otherId = yield* conversationDispatch.bindOwnSend(
+          claimOf(attempt),
+          "provider-other",
+          payer,
+        );
+        const putBackBound = yield* conversationDispatch.putBackOwn(claimOf(attempt));
+        yield* conversationDispatch.completeTurn(
+          "provider-own",
+          sessionId,
+          "completed",
+          null,
+          null,
+        );
+        const endedAgain = yield* conversationDispatch.bindOwnSend(
+          claimOf(attempt),
+          "provider-own",
+          payer,
+        );
 
         // A Stop ended the claim first: its send binds nothing.
-        yield* conversation.submitTurn(sessionId, processId, "stopped", "user-1");
+        yield* conversationAdmissions.submitTurn(sessionId, processId, "stopped", "user-1");
         const stopped = newAttempt();
-        yield* conversation.claimNextTurn(processId, stopped);
-        yield* conversation.cancelOpenForProcess(processId);
-        const afterStop = yield* conversation.bindOwnSend(claimOf(stopped), "provider-late", payer);
+        yield* conversationDispatch.claimNextTurn(processId, stopped);
+        yield* conversationDispatch.cancelOpenForProcess(processId);
+        const afterStop = yield* conversationDispatch.bindOwnSend(
+          claimOf(stopped),
+          "provider-late",
+          payer,
+        );
 
         // Codex's own turn started while the send was out, and Codex rejected the send.
-        yield* conversation.submitTurn(sessionId, processId, "rejected", "user-1");
+        yield* conversationAdmissions.submitTurn(sessionId, processId, "rejected", "user-1");
         const rejected = newAttempt();
-        yield* conversation.claimNextTurn(processId, rejected);
-        yield* conversation.bindOwnSend(claimOf(rejected), "autonomous", payer);
-        const failed = yield* conversation.failOwn(claimOf(rejected), "model unavailable", {
+        yield* conversationDispatch.claimNextTurn(processId, rejected);
+        yield* conversationDispatch.bindOwnSend(claimOf(rejected), "autonomous", payer);
+        const failed = yield* conversationDispatch.failOwn(claimOf(rejected), "model unavailable", {
           bound: "autonomous",
         });
 
         // Codex answered with another id than the one that started during the send.
-        yield* conversation.submitTurn(sessionId, processId, "answered", "user-1");
+        yield* conversationAdmissions.submitTurn(sessionId, processId, "answered", "user-1");
         const answered = newAttempt();
-        yield* conversation.claimNextTurn(processId, answered);
-        yield* conversation.bindOwnSend(claimOf(answered), "started-meanwhile", payer);
-        const rebound = yield* conversation.bindOwnSend(
+        yield* conversationDispatch.claimNextTurn(processId, answered);
+        yield* conversationDispatch.bindOwnSend(claimOf(answered), "started-meanwhile", payer);
+        const rebound = yield* conversationDispatch.bindOwnSend(
           claimOf(answered),
           "answered-id",
           payer,
@@ -899,20 +1071,27 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("never moves a claim when the harness opens its own turn, and records one that ended waiting", async () => {
     const result = await withConversation(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const words = yield* conversation.submitTurn(sessionId, processId, "words", "user-1");
+        const words = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "words",
+          "user-1",
+        );
         const attempt = newAttempt();
-        yield* conversation.claimNextTurn(processId, attempt);
-        const opening = yield* conversation.openHarnessTurn(
+        yield* conversationDispatch.claimNextTurn(processId, attempt);
+        const opening = yield* conversationTurns.openHarnessTurn(
           sessionId,
           processId,
           "autonomous",
           "Codex started a turn on its own",
           NO_PAYER,
         );
-        const ended = yield* conversation.openHarnessTurn(
+        const ended = yield* conversationTurns.openHarnessTurn(
           sessionId,
           processId,
           "autonomous",
@@ -920,14 +1099,14 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           NO_PAYER,
           { status: "completed", usage: null, error: null },
         );
-        const claim = yield* conversation.byTurnId(words.id);
+        const claim = yield* conversationTurns.byTurnId(words.id);
         // The claim is failed: a harness turn that waits for the slot takes it in the same move.
-        const failed = yield* conversation.failOwn(
+        const failed = yield* conversationDispatch.failOwn(
           { sessionId, processId, attempt },
           "model unavailable",
           { harness: { providerTurnId: "waited", reason: "own turn", payer: NO_PAYER } },
         );
-        const waited = yield* conversation.byProviderTurnId(sessionId, "waited");
+        const waited = yield* conversationTurns.byProviderTurnId(sessionId, "waited");
         return { opening, ended, claim, failed, waited };
       }),
     );
@@ -946,19 +1125,33 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
     const result = await withConversation(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const sessionId = SessionId.make("sess-codex");
         const processId = SessionProcessId.make("p-codex-1");
-        const words = yield* conversation.submitTurn(sessionId, processId, "words", "user-1");
+        const words = yield* conversationAdmissions.submitTurn(
+          sessionId,
+          processId,
+          "words",
+          "user-1",
+        );
         const attempt = newAttempt();
-        yield* conversation.claimNextTurn(processId, attempt);
+        yield* conversationDispatch.claimNextTurn(processId, attempt);
         const [stamped] = yield* sql<{ readonly attempt: string | null }>`
           SELECT dispatch_attempt_id::text AS attempt FROM agent_turns WHERE id = ${words.id}`;
-        const live = yield* conversation.unsentClaim(processId);
+        const live = yield* conversationDispatch.unsentClaim(processId);
         yield* sql`UPDATE agent_turns SET dispatch_attempt_id = NULL WHERE id = ${words.id}`;
-        const older = yield* conversation.unsentClaim(processId);
-        const byLiveAttempt = yield* conversation.putBackOwn({ sessionId, processId, attempt });
-        const byEmpty = yield* conversation.putBackOwn({ sessionId, processId, attempt: null });
+        const older = yield* conversationDispatch.unsentClaim(processId);
+        const byLiveAttempt = yield* conversationDispatch.putBackOwn({
+          sessionId,
+          processId,
+          attempt,
+        });
+        const byEmpty = yield* conversationDispatch.putBackOwn({
+          sessionId,
+          processId,
+          attempt: null,
+        });
         return { stamped: stamped?.attempt, attempt, live, older, byLiveAttempt, byEmpty };
       }),
     );
@@ -985,21 +1178,24 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("keeps every admitted steer through completion and allocates ordinals once", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
-        const turn = yield* repo.submitTurn(session, process, "start", "user-1");
+        const turn = yield* conversationAdmissions.submitTurn(session, process, "start", "user-1");
         yield* sendNext(session, process, "native");
         const key = crypto.randomUUID();
         const [first, retry] = yield* Effect.all(
           [
-            repo.admitTurnSteer({
+            conversationSteers.admitTurnSteer({
               turnId: turn.id,
               author: "user-1",
               input: "  exact words\n",
               clientSteerId: key,
             }),
-            repo.admitTurnSteer({
+            conversationSteers.admitTurnSteer({
               turnId: turn.id,
               author: "user-1",
               input: "  exact words\n",
@@ -1012,33 +1208,42 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         expect([first.created, retry.created].filter(Boolean)).toHaveLength(1);
         const [racing, completed] = yield* Effect.all(
           [
-            repo.admitTurnSteer({
+            conversationSteers.admitTurnSteer({
               turnId: turn.id,
               author: "user-1",
               input: "race",
               clientSteerId: null,
             }),
-            repo.completeTurn("native", session, "completed", null, null),
+            conversationDispatch.completeTurn("native", session, "completed", null, null),
           ],
           { concurrency: "unbounded" },
         );
         expect(racing.created).toBe(true);
         expect(completed?.status).toBe("completed");
-        const after = yield* repo.admitTurnSteer({
+        const after = yield* conversationSteers.admitTurnSteer({
           turnId: turn.id,
           author: "user-1",
           input: "after",
           clientSteerId: null,
         });
-        yield* repo.settleTurnSteer(first.steer.id, {
+        yield* conversationSteers.settleTurnSteer(first.steer.id, {
           _tag: "Accepted",
           evidence: "provider-acknowledged",
         });
-        yield* repo.settleTurnSteer(first.steer.id, { _tag: "Unknown", reason: "failed" });
-        yield* repo.queueTurnSteer(first.steer.id, process, "turn-ended");
-        const carried = yield* repo.queueTurnSteer(after.steer.id, process, "turn-ended");
-        expect(yield* repo.queueTurnSteer(after.steer.id, process, "unsupported")).toEqual(carried);
-        const turns = yield* repo.listConversationTurns(session);
+        yield* conversationSteers.settleTurnSteer(first.steer.id, {
+          _tag: "Unknown",
+          reason: "failed",
+        });
+        yield* conversationSteers.queueTurnSteer(first.steer.id, process, "turn-ended");
+        const carried = yield* conversationSteers.queueTurnSteer(
+          after.steer.id,
+          process,
+          "turn-ended",
+        );
+        expect(
+          yield* conversationSteers.queueTurnSteer(after.steer.id, process, "unsupported"),
+        ).toEqual(carried);
+        const turns = yield* conversationTurns.listConversationTurns(session);
         expect(turns).toHaveLength(2);
         expect(turns[0]?.steers.map((steer) => steer.ordinal)).toEqual([0, 1, 2]);
         expect(turns[0]?.steers[0]).toMatchObject({
@@ -1051,7 +1256,10 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           input: "after",
           fromSteer: after.steer.id,
         });
-        const correlated = yield* repo.byLaunchCorrelation(session, `steer:${after.steer.id}`);
+        const correlated = yield* conversationTurns.byLaunchCorrelation(
+          session,
+          `steer:${after.steer.id}`,
+        );
         expect(correlated?.id).toBe(carried.queuedTurnId);
       }),
     );
@@ -1060,7 +1268,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("ends a running turn once, and a completion read again leaves the ended turn as it was", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const { session, turn } = yield* runningTurn;
         const usage = {
           inputTokens: 12,
@@ -1069,15 +1278,25 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           totalTokens: 15,
           contextWindow: null,
         };
-        const ended = yield* repo.completeTurn("native", session, "completed", usage, null);
+        const ended = yield* conversationDispatch.completeTurn(
+          "native",
+          session,
+          "completed",
+          usage,
+          null,
+        );
         expect(ended).toMatchObject({ id: turn.id, status: "completed", usage, error: null });
-        const endedAt = (yield* repo.byTurnId(turn.id))?.endedAt;
+        const endedAt = (yield* conversationTurns.byTurnId(turn.id))?.endedAt;
         expect(endedAt).toBeInstanceOf(Date);
         yield* Effect.sleep("20 millis");
         // A restart's replay reads the same `turn.completed`, or a late one says otherwise.
-        expect(yield* repo.completeTurn("native", session, "completed", null, null)).toBeNull();
-        expect(yield* repo.completeTurn("native", session, "failed", null, "late")).toBeNull();
-        expect(yield* repo.byTurnId(turn.id)).toMatchObject({
+        expect(
+          yield* conversationDispatch.completeTurn("native", session, "completed", null, null),
+        ).toBeNull();
+        expect(
+          yield* conversationDispatch.completeTurn("native", session, "failed", null, "late"),
+        ).toBeNull();
+        expect(yield* conversationTurns.byTurnId(turn.id)).toMatchObject({
           status: "completed",
           usage,
           error: null,
@@ -1090,15 +1309,16 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("deduplicates a person's key across turns and preserves every final delivery", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
-        const one = yield* repo.submitTurn(session, process, "one", "user-1");
-        const two = yield* repo.submitTurn(session, process, "two", "user-1");
+        const one = yield* conversationAdmissions.submitTurn(session, process, "one", "user-1");
+        const two = yield* conversationAdmissions.submitTurn(session, process, "two", "user-1");
         const key = crypto.randomUUID();
         const [left, right] = yield* Effect.all(
           [one, two].map((turn) =>
-            repo.admitTurnSteer({
+            conversationSteers.admitTurnSteer({
               turnId: turn.id,
               author: "user-1",
               input: turn.input,
@@ -1113,17 +1333,22 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           { _tag: "Unknown", reason: "uncertain" },
           { _tag: "NotSent", reason: "not-running" },
         ] as const) {
-          const { steer } = yield* repo.admitTurnSteer({
+          const { steer } = yield* conversationSteers.admitTurnSteer({
             turnId: one.id,
             author: "user-1",
             input: delivery._tag,
             clientSteerId: null,
           });
-          const settled = yield* repo.settleTurnSteer(steer.id, delivery);
+          const settled = yield* conversationSteers.settleTurnSteer(steer.id, delivery);
           expect(
-            yield* repo.settleTurnSteer(steer.id, { _tag: "Unknown", reason: "failed" }),
+            yield* conversationSteers.settleTurnSteer(steer.id, {
+              _tag: "Unknown",
+              reason: "failed",
+            }),
           ).toEqual(settled);
-          expect(yield* repo.queueTurnSteer(steer.id, process, "turn-ended")).toEqual(settled);
+          expect(yield* conversationSteers.queueTurnSteer(steer.id, process, "turn-ended")).toEqual(
+            settled,
+          );
         }
       }),
     );
@@ -1132,37 +1357,46 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("stamps when the agent took a steer, once, only for its own process and a steer that went in", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
-        const turn = yield* repo.submitTurn(session, process, "one", "user-1");
+        const turn = yield* conversationAdmissions.submitTurn(session, process, "one", "user-1");
         const admit = (input: string) =>
-          repo
+          conversationSteers
             .admitTurnSteer({ turnId: turn.id, author: "user-1", input, clientSteerId: null })
             .pipe(Effect.map(({ steer }) => steer));
 
         const accepted = yield* admit("accepted");
-        yield* repo.settleTurnSteer(accepted.id, {
+        yield* conversationSteers.settleTurnSteer(accepted.id, {
           _tag: "Accepted",
           evidence: "provider-acknowledged",
         });
         expect(accepted.takenAt).toBeNull();
         expect(
-          yield* repo.markTurnSteerTaken(accepted.id, SessionProcessId.make("p-other")),
+          yield* conversationSteers.markTurnSteerTaken(
+            accepted.id,
+            SessionProcessId.make("p-other"),
+          ),
         ).toBeNull();
-        const taken = yield* repo.markTurnSteerTaken(accepted.id, process);
+        const taken = yield* conversationSteers.markTurnSteerTaken(accepted.id, process);
         expect(taken?.takenAt).toBeInstanceOf(Date);
         expect(taken?.delivery).toEqual({ _tag: "Accepted", evidence: "provider-acknowledged" });
         // A replayed report changes nothing.
-        expect(yield* repo.markTurnSteerTaken(accepted.id, process)).toBeNull();
-        const [read] = (yield* repo.listConversationTurns(session)).flatMap((each) => each.steers);
+        expect(yield* conversationSteers.markTurnSteerTaken(accepted.id, process)).toBeNull();
+        const [read] = (yield* conversationTurns.listConversationTurns(session)).flatMap(
+          (each) => each.steers,
+        );
         expect(read?.takenAt).toEqual(taken?.takenAt);
 
         // Taken before the send's own answer is saved: the answer still settles it.
         const early = yield* admit("early");
-        expect((yield* repo.markTurnSteerTaken(early.id, process))?.takenAt).toBeInstanceOf(Date);
-        const settled = yield* repo.settleTurnSteer(early.id, {
+        expect(
+          (yield* conversationSteers.markTurnSteerTaken(early.id, process))?.takenAt,
+        ).toBeInstanceOf(Date);
+        const settled = yield* conversationSteers.settleTurnSteer(early.id, {
           _tag: "Accepted",
           evidence: "transport-written",
         });
@@ -1171,8 +1405,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
 
         // Words that went as a next turn were never taken into this one.
         const carried = yield* admit("carried");
-        yield* repo.queueTurnSteer(carried.id, process, "turn-ended");
-        expect(yield* repo.markTurnSteerTaken(carried.id, process)).toBeNull();
+        yield* conversationSteers.queueTurnSteer(carried.id, process, "turn-ended");
+        expect(yield* conversationSteers.markTurnSteerTaken(carried.id, process)).toBeNull();
         const [row] = yield* sql<{ readonly taken_at: Date | null }>`
           SELECT taken_at FROM agent_turn_steers WHERE id = ${carried.id}`;
         expect(row?.taken_at).toBeNull();
@@ -1183,32 +1417,34 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("keeps words as NotSent when the session stops, and never resends Sending after restart", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
-        const turn = yield* repo.submitTurn(session, process, "start", "user-1");
-        const { steer } = yield* repo.admitTurnSteer({
+        const turn = yield* conversationAdmissions.submitTurn(session, process, "start", "user-1");
+        const { steer } = yield* conversationSteers.admitTurnSteer({
           turnId: turn.id,
           author: "user-1",
           input: "keep me",
           clientSteerId: null,
         });
         yield* sql`UPDATE agent_sessions SET settled_at = now() WHERE id = ${session}`;
-        const notSent = yield* repo.queueTurnSteer(steer.id, process, "turn-ended");
+        const notSent = yield* conversationSteers.queueTurnSteer(steer.id, process, "turn-ended");
         expect(notSent).toMatchObject({
           input: "keep me",
           delivery: { _tag: "NotSent", reason: "turn-ended" },
           queuedTurnId: null,
         });
-        const pending = yield* repo.admitTurnSteer({
+        const pending = yield* conversationSteers.admitTurnSteer({
           turnId: turn.id,
           author: "user-1",
           input: "uncertain words",
           clientSteerId: null,
         });
-        yield* repo.recoverSendingSteers(process);
-        const turns = yield* repo.listConversationTurns(session);
+        yield* conversationSteers.recoverSendingSteers(process);
+        const turns = yield* conversationTurns.listConversationTurns(session);
         expect(turns).toHaveLength(1);
         expect(turns[0]?.steers.find((row) => row.id === pending.steer.id)).toMatchObject({
           input: "uncertain words",
@@ -1222,39 +1458,55 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("withdraws a carried steer's turn as NotSent unless a process took it", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const { session, process, turn } = yield* runningTurn;
         const admit = (input: string) =>
-          repo
+          conversationSteers
             .admitTurnSteer({ turnId: turn.id, author: "user-1", input, clientSteerId: null })
             .pipe(Effect.map(({ steer }) => steer));
-        const stranded = yield* repo.queueTurnSteer(
+        const stranded = yield* conversationSteers.queueTurnSteer(
           (yield* admit("stranded")).id,
           process,
           "turn-ended",
         );
-        const withdrawn = yield* repo.withdrawTurnSteer(stranded.id, process);
+        const withdrawn = yield* conversationSteers.withdrawTurnSteer(stranded.id, process);
         expect(withdrawn).toMatchObject({
           input: "stranded",
           delivery: { _tag: "NotSent", reason: "turn-ended" },
           queuedTurnId: null,
         });
-        expect((yield* repo.byTurnId(stranded.queuedTurnId ?? turn.id))?.status).toBe("cancelled");
-        expect(yield* repo.withdrawTurnSteer(stranded.id, process)).toEqual(withdrawn);
+        expect((yield* conversationTurns.byTurnId(stranded.queuedTurnId ?? turn.id))?.status).toBe(
+          "cancelled",
+        );
+        expect(yield* conversationSteers.withdrawTurnSteer(stranded.id, process)).toEqual(
+          withdrawn,
+        );
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO session_processes (id, session_id, sealant_workspace_id, kind, harness, status) VALUES ('next', ${session}, 'ws-1', 'agent-protocol', 'codex', 'running')`;
         const next = SessionProcessId.make("next");
-        const moved = yield* repo.queueTurnSteer((yield* admit("moved")).id, process, "turn-ended");
-        yield* repo.requeueQueuedTurns(process, next);
-        expect(yield* repo.withdrawTurnSteer(moved.id, process)).toEqual(moved);
-        expect(yield* repo.byTurnId(moved.queuedTurnId ?? turn.id)).toMatchObject({
+        const moved = yield* conversationSteers.queueTurnSteer(
+          (yield* admit("moved")).id,
+          process,
+          "turn-ended",
+        );
+        yield* conversationDispatch.requeueQueuedTurns(process, next);
+        expect(yield* conversationSteers.withdrawTurnSteer(moved.id, process)).toEqual(moved);
+        expect(yield* conversationTurns.byTurnId(moved.queuedTurnId ?? turn.id)).toMatchObject({
           status: "queued",
           processId: next,
         });
-        yield* repo.completeTurn("native", session, "completed", null, null);
-        const taken = yield* repo.queueTurnSteer((yield* admit("taken")).id, process, "turn-ended");
-        expect((yield* repo.claimNextTurn(process, newAttempt()))?.id).toBe(taken.queuedTurnId);
-        expect(yield* repo.withdrawTurnSteer(taken.id, process)).toEqual(taken);
+        yield* conversationDispatch.completeTurn("native", session, "completed", null, null);
+        const taken = yield* conversationSteers.queueTurnSteer(
+          (yield* admit("taken")).id,
+          process,
+          "turn-ended",
+        );
+        expect((yield* conversationDispatch.claimNextTurn(process, newAttempt()))?.id).toBe(
+          taken.queuedTurnId,
+        );
+        expect(yield* conversationSteers.withdrawTurnSteer(taken.id, process)).toEqual(taken);
       }),
     );
   });
@@ -1262,7 +1514,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("round trips the control journal and refuses a conflicting checkpoint", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const repo = yield* ConversationProtocolStateRepo;
         const process = SessionProcessId.make("p-codex-1");
         const control = {
           ordinal: 0,
@@ -1294,7 +1546,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("never reports a control whose journal row committed as not written", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const repo = yield* ConversationProtocolStateRepo;
         const sql = yield* SqlClient.SqlClient;
         const process = SessionProcessId.make("p-codex-1");
         yield* sql`ALTER TABLE agent_protocol_control_journal RENAME TO journal_rows`;
@@ -1327,7 +1579,9 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("admits a steer only after a completion holding the turn's row commits", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const { session, turn } = yield* runningTurn;
         const completing = yield* Deferred.make<void>();
@@ -1335,7 +1589,13 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         const completion = yield* sql
           .withTransaction(
             Effect.gen(function* () {
-              const ended = yield* repo.completeTurn("native", session, "completed", null, null);
+              const ended = yield* conversationDispatch.completeTurn(
+                "native",
+                session,
+                "completed",
+                null,
+                null,
+              );
               yield* Deferred.succeed(completing, undefined);
               yield* Deferred.await(release);
               return ended;
@@ -1343,7 +1603,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           )
           .pipe(Effect.forkChild);
         yield* Deferred.await(completing);
-        const admission = yield* repo
+        const admission = yield* conversationSteers
           .admitTurnSteer({ turnId: turn.id, author: "user-1", input: "late", clientSteerId: null })
           .pipe(Effect.forkChild);
         yield* untilWaiting("agent_turns");
@@ -1352,8 +1612,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         expect((yield* Fiber.join(completion))?.status).toBe("completed");
         const admitted = yield* Fiber.join(admission);
         expect(admitted).toMatchObject({ created: true, steer: { delivery: { _tag: "Sending" } } });
-        expect((yield* repo.byTurnId(turn.id))?.status).toBe("completed");
-        const turns = yield* repo.listConversationTurns(session);
+        expect((yield* conversationTurns.byTurnId(turn.id))?.status).toBe("completed");
+        const turns = yield* conversationTurns.listConversationTurns(session);
         expect(turns.map((row) => [row.status, row.steers.map((steer) => steer.input)])).toEqual([
           ["completed", ["late"]],
         ]);
@@ -1364,7 +1624,9 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
   it("completes a turn only after an admission holding its row commits the steer", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const { session, turn } = yield* runningTurn;
         const locked = yield* Deferred.make<void>();
@@ -1380,7 +1642,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           )
           .pipe(Effect.forkChild);
         yield* Deferred.await(locked);
-        const admission = yield* repo
+        const admission = yield* conversationSteers
           .admitTurnSteer({
             turnId: turn.id,
             author: "user-1",
@@ -1389,7 +1651,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           })
           .pipe(Effect.forkChild);
         yield* untilWaiting("agent_turn_steers");
-        const completion = yield* repo
+        const completion = yield* conversationDispatch
           .completeTurn("native", session, "completed", null, null)
           .pipe(Effect.forkChild);
         yield* Effect.sleep("200 millis");
@@ -1400,7 +1662,7 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
         const admitted = yield* Fiber.join(admission);
         expect((yield* Fiber.join(completion))?.status).toBe("completed");
         expect(admitted).toMatchObject({ created: true, steer: { ordinal: 0, input: "first" } });
-        const turns = yield* repo.listConversationTurns(session);
+        const turns = yield* conversationTurns.listConversationTurns(session);
         expect(turns.map((row) => [row.status, row.steers.map((steer) => steer.id)])).toEqual([
           ["completed", [admitted.steer.id]],
         ]);
@@ -1412,7 +1674,8 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
     await withConversation(
       Effect.scoped(
         Effect.gen(function* () {
-          const repo = yield* AgentConversationRepo;
+          const conversationTurns = yield* ConversationTurnsRepo;
+          const conversationSteers = yield* ConversationSteersRepo;
           const pg = yield* PgClient.PgClient;
           const { session, process, turn } = yield* runningTurn;
           const notices = yield* pg.listen(MEND_EVENTS_CHANNEL);
@@ -1422,10 +1685,10 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
               Schema.decodeUnknownSync(Schema.fromJsonString(MendPointer))(notice.payload),
             ),
           );
-          const steers = repo
+          const steers = conversationTurns
             .listConversationTurns(session)
             .pipe(Effect.map((turns) => turns.flatMap((row) => row.steers)));
-          const admitted = yield* repo.admitTurnSteer({
+          const admitted = yield* conversationSteers.admitTurnSteer({
             turnId: turn.id,
             author: "user-1",
             input: "visible at notification",
@@ -1433,22 +1696,26 @@ describe.skipIf(postgres.skip)("conversation repository against current migratio
           });
           expect(yield* next).toMatchObject({ type: "agent-conversation", sessionId: session });
           expect(yield* steers).toEqual([asRead(admitted.steer)]);
-          const accepted = yield* repo.settleTurnSteer(admitted.steer.id, {
+          const accepted = yield* conversationSteers.settleTurnSteer(admitted.steer.id, {
             _tag: "Accepted",
             evidence: "provider-acknowledged",
           });
           expect(yield* next).toMatchObject({ type: "agent-conversation", sessionId: session });
           expect(yield* steers).toEqual([asRead(accepted)]);
-          const second = yield* repo.admitTurnSteer({
+          const second = yield* conversationSteers.admitTurnSteer({
             turnId: turn.id,
             author: "user-1",
             input: "carried",
             clientSteerId: null,
           });
           yield* next;
-          const queued = yield* repo.queueTurnSteer(second.steer.id, process, "turn-ended");
+          const queued = yield* conversationSteers.queueTurnSteer(
+            second.steer.id,
+            process,
+            "turn-ended",
+          );
           expect(yield* next).toMatchObject({ type: "agent-conversation", sessionId: session });
-          const turns = yield* repo.listConversationTurns(session);
+          const turns = yield* conversationTurns.listConversationTurns(session);
           expect(turns.flatMap((row) => row.steers)).toEqual([asRead(accepted), asRead(queued)]);
           expect(turns.find((row) => row.id === queued.queuedTurnId)).toMatchObject({
             input: "carried",

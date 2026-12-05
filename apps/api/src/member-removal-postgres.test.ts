@@ -1,17 +1,18 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
+  AgentConversationReposLayer,
   AuditEventsRepoLive,
   DevicesRepo,
   DevicesRepoLive,
   MendDBLive,
   MemberRevocationsRepoLive,
   MemberRevocationsRepo,
-  OrganizationsRepoLive,
-  ProjectsRepoLive,
+  OrganizationReposLayer,
+  ProjectReposLayer,
   SessionControlEventsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   SlackLinksRepoLive,
   UserEvents,
   UsersRepoLive,
@@ -59,13 +60,13 @@ const observerLayer = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
 });
 const reposLayer = Layer.mergeAll(
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   AuditEventsRepoLive,
   DevicesRepoLive,
-  OrganizationsRepoLive,
-  ProjectsRepoLive,
+  OrganizationReposLayer,
+  ProjectReposLayer,
   SessionControlEventsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   SlackLinksRepoLive,
   UsersRepoLive,
 ).pipe(Layer.provideMerge(databaseLayer));
@@ -110,7 +111,8 @@ const externalLayer = Layer.mergeAll(
   Layer.mock(SshKeyRevoker, { attempt: () => Effect.succeed({ removed: 0, outstanding: 0 }) }),
   Layer.unwrap(
     Effect.gen(function* () {
-      const conversations = yield* AgentConversationRepo;
+      const conversationTurns = yield* ConversationTurnsRepo;
+      const conversationDispatch = yield* ConversationDispatchRepo;
       return Layer.mergeAll(
         Layer.mock(LaunchActions, {
           launchUnderWay: () => false,
@@ -119,11 +121,13 @@ const externalLayer = Layer.mergeAll(
           cancelQueuedTurnsBy: (userId, sessionIds) =>
             Effect.forEach(sessionIds, (sessionId) =>
               Effect.gen(function* () {
-                const turns = yield* conversations.openTurns(sessionId);
+                const turns = yield* conversationTurns.openTurns(sessionId);
                 const queued = turns.filter(
                   (turn) => turn.author === userId && turn.status === "queued",
                 );
-                yield* Effect.forEach(queued, (turn) => conversations.cancelOpenForTurn(turn.id));
+                yield* Effect.forEach(queued, (turn) =>
+                  conversationDispatch.cancelOpenForTurn(turn.id),
+                );
                 return queued.length;
               }),
             ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),

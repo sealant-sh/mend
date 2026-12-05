@@ -1,17 +1,20 @@
-import { SessionsRepo } from "@mend/db";
+import { SessionListsRepo, SessionCaptureDrainsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import { asSealantUser, SealantClient, type WorkspaceRef } from "@mend/sealant";
 import { Effect } from "effect";
 
 /** Resolve the writable workspace shared by resource reads and Add, excluding saved executors. */
 export const resourceWorkspace = Effect.gen(function* () {
-  const sessions = yield* SessionsRepo;
+  const sessionLists = yield* SessionListsRepo;
+  const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
   const sealant = yield* SealantClient;
   // A settled agent may still have a live shell.
   const liveWorkspace = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-    const members = yield* sessions.listForWorktree(worktreeId);
+    const members = yield* sessionLists.listForWorktree(worktreeId);
     const flushed = new Set(
-      yield* Effect.forEach(members, (member) => sessions.finalFlushedWorkspace(member.id)),
+      yield* Effect.forEach(members, (member) =>
+        sessionCaptureDrains.finalFlushedWorkspace(member.id),
+      ),
     );
     for (const session of members) {
       const id = session.sealantWorkspaceId;

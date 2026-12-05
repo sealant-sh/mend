@@ -1,9 +1,16 @@
 import {
-  AgentConversationRepo,
   McpAppsRepo,
   AgentTurnNotFoundError,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionProcessObservationsRepo,
+  SessionLaunchRecordsRepo,
+  ConversationAdmissionsRepo,
+  ConversationTurnsRepo,
+  ConversationSteersRepo,
+  ConversationProtocolStateRepo,
+  ConversationDispatchRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
 } from "@mend/db";
 import {
   AgentItemId,
@@ -95,123 +102,140 @@ const conversationWorld = () => {
     beforeFail: Effect.void,
     beforeRead: Effect.void,
   };
-  const layer = Layer.mock(AgentConversationRepo, {
-    ...makeSteerStore(turns),
-    listTurns: () => Effect.sync(ordered),
-    submitTurn: (_session, processId, input, author) =>
-      Effect.sync(() => {
-        const turn = new AgentTurn({
-          id: AgentTurnId.make(`turn-${ordinal}`),
-          sessionId,
-          processId,
-          ordinal: ordinal++,
-          author,
-          input,
-          status: "queued",
-          providerTurnId: null,
-          error: null,
-          usage: null,
-          createdAt: now(),
-          startedAt: null,
-          endedAt: null,
-        });
-        turns.set(turn.id, turn);
-        return turn;
-      }),
-    byTurnId: (id) =>
-      Effect.suspend(() => faults.beforeRead).pipe(Effect.as(turns.get(id) ?? null)),
-    byProviderTurnId: (_session, providerTurnId) =>
-      Effect.succeed(ordered().find((turn) => turn.providerTurnId === providerTurnId) ?? null),
-    openTurns: () =>
-      Effect.sync(() =>
-        ordered().filter((turn) => turn.status === "queued" || turn.status === "running"),
-      ),
-    ...makeDispatchStore(turns, () => ordinal++),
-    setTurnPayer: (id, payer) =>
-      Effect.sync(() =>
-        update(id, {
-          billedUserId: payer.userId,
-          billedAccountId: payer.accountId,
-          billedAccountName: payer.accountName,
-        }),
-      ),
-    failTurn: (id, error) =>
-      Effect.suspend(() => faults.beforeFail).pipe(
-        Effect.flatMap(() =>
-          ["queued", "running", "failed"].includes(turns.get(id)?.status ?? "")
-            ? Effect.succeed(update(id, { status: "failed", error, endedAt: now() }))
-            : Effect.fail(new AgentTurnNotFoundError({ turnId: id })),
-        ),
-      ),
-    completeTurn: (providerTurnId, _session, status, _usage, error) =>
-      Effect.sync(() => {
-        const turn = ordered().find((candidate) => candidate.providerTurnId === providerTurnId);
-        if (turn === undefined || (turn.status !== "running" && turn.status !== "queued")) {
-          return null;
-        }
-        return update(turn.id, { status, error, endedAt: now() });
-      }),
-    upsertItem: (input) =>
-      Effect.sync(
-        () =>
-          new AgentItem({
-            id: AgentItemId.make(input.providerItemId),
-            sessionId: input.sessionId,
-            processId: input.processId,
-            turnId: input.turnId,
-            seq: 0,
-            providerItemId: input.providerItemId,
-            kind: input.kind,
-            status: input.status,
-            title: input.title,
-            text: input.text,
-            data: input.data,
+  const steerStore = makeSteerStore(turns);
+  const dispatchStore = makeDispatchStore(turns, () => ordinal++);
+  const layer = Layer.mergeAll(
+    Layer.mock(ConversationAdmissionsRepo, {
+      ...steerStore.admissions,
+      submitTurn: (_session, processId, input, author) =>
+        Effect.sync(() => {
+          const turn = new AgentTurn({
+            id: AgentTurnId.make(`turn-${ordinal}`),
+            sessionId,
+            processId,
+            ordinal: ordinal++,
+            author,
+            input,
+            status: "queued",
+            providerTurnId: null,
+            error: null,
+            usage: null,
             createdAt: now(),
-            updatedAt: now(),
-          }),
-      ),
-    cancelOpenForTurn: (turnId) =>
-      Effect.sync(() => {
-        const turn = turns.get(turnId);
-        if (turn !== undefined && turn.status === "queued") {
+            startedAt: null,
+            endedAt: null,
+          });
+          turns.set(turn.id, turn);
+          return turn;
+        }),
+      takeWaitingTurns: () => Effect.succeed(0),
+    }),
+    Layer.mock(ConversationDispatchRepo, {
+      ...dispatchStore.dispatch,
+      failTurn: (id, error) =>
+        Effect.suspend(() => faults.beforeFail).pipe(
+          Effect.flatMap(() =>
+            ["queued", "running", "failed"].includes(turns.get(id)?.status ?? "")
+              ? Effect.succeed(update(id, { status: "failed", error, endedAt: now() }))
+              : Effect.fail(new AgentTurnNotFoundError({ turnId: id })),
+          ),
+        ),
+      completeTurn: (providerTurnId, _session, status, _usage, error) =>
+        Effect.sync(() => {
+          const turn = ordered().find((candidate) => candidate.providerTurnId === providerTurnId);
+          if (turn === undefined || (turn.status !== "running" && turn.status !== "queued")) {
+            return null;
+          }
+          return update(turn.id, { status, error, endedAt: now() });
+        }),
+      cancelOpenForTurn: (turnId) =>
+        Effect.sync(() => {
+          const turn = turns.get(turnId);
+          if (turn !== undefined && turn.status === "queued") {
+            update(turnId, { status: "cancelled", endedAt: now() });
+          }
+        }),
+      cancelQueuedTurn: (turnId) =>
+        Effect.sync(() => {
+          const turn = turns.get(turnId);
+          if (turn === undefined || turn.status !== "queued") return null;
           update(turnId, { status: "cancelled", endedAt: now() });
-        }
-      }),
-    cancelQueuedTurn: (turnId) =>
-      Effect.sync(() => {
-        const turn = turns.get(turnId);
-        if (turn === undefined || turn.status !== "queued") return null;
-        update(turnId, { status: "cancelled", endedAt: now() });
-        return turns.get(turnId) ?? null;
-      }),
-    // As the real repo: every queued or running turn of the process ends `cancelled`.
-    cancelOpenForProcess: (processId) =>
-      Effect.sync(() => {
-        for (const turn of ordered()) {
-          if (
-            turn.processId === processId &&
-            (turn.status === "queued" || turn.status === "running")
-          )
-            update(turn.id, { status: "cancelled", endedAt: now() });
-        }
-      }),
-    requeueQueuedTurns: (from, to) =>
-      Effect.sync(() => {
-        for (const turn of ordered()) {
-          if (turn.processId === from && turn.status === "queued")
-            update(turn.id, { processId: to });
-        }
-      }),
-    // Nothing waits for a first process here: every conversation has one (SLNT-1237).
-    takeWaitingTurns: () => Effect.succeed(0),
-    resolveProviderRequest: () => Effect.void,
-    // What a rehydrate reads: nothing pending, no cursor yet.
-    listRequests: () => Effect.succeed([]),
-    protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
-    saveProtocolCursor: () => Effect.void,
-    traceOf: () => Effect.succeed(null),
-    resetSendingResponses: () => Effect.void,
-  });
+          return turns.get(turnId) ?? null;
+        }),
+      cancelOpenForProcess: (processId) =>
+        Effect.sync(() => {
+          for (const turn of ordered()) {
+            if (
+              turn.processId === processId &&
+              (turn.status === "queued" || turn.status === "running")
+            )
+              update(turn.id, { status: "cancelled", endedAt: now() });
+          }
+        }),
+      requeueQueuedTurns: (from, to) =>
+        Effect.sync(() => {
+          for (const turn of ordered()) {
+            if (turn.processId === from && turn.status === "queued")
+              update(turn.id, { processId: to });
+          }
+        }),
+    }),
+    Layer.mock(ConversationSteersRepo, {
+      ...steerStore.steers,
+    }),
+    Layer.mock(ConversationTurnsRepo, {
+      ...steerStore.turns,
+      listTurns: () => Effect.sync(ordered),
+      byTurnId: (id) =>
+        Effect.suspend(() => faults.beforeRead).pipe(Effect.as(turns.get(id) ?? null)),
+      byProviderTurnId: (_session, providerTurnId) =>
+        Effect.succeed(ordered().find((turn) => turn.providerTurnId === providerTurnId) ?? null),
+      openTurns: () =>
+        Effect.sync(() =>
+          ordered().filter((turn) => turn.status === "queued" || turn.status === "running"),
+        ),
+      ...dispatchStore.turns,
+      setTurnPayer: (id, payer) =>
+        Effect.sync(() =>
+          update(id, {
+            billedUserId: payer.userId,
+            billedAccountId: payer.accountId,
+            billedAccountName: payer.accountName,
+          }),
+        ),
+      traceOf: () => Effect.succeed(null),
+    }),
+    Layer.mock(ConversationItemsRepo, {
+      upsertItem: (input) =>
+        Effect.sync(
+          () =>
+            new AgentItem({
+              id: AgentItemId.make(input.providerItemId),
+              sessionId: input.sessionId,
+              processId: input.processId,
+              turnId: input.turnId,
+              seq: 0,
+              providerItemId: input.providerItemId,
+              kind: input.kind,
+              status: input.status,
+              title: input.title,
+              text: input.text,
+              data: input.data,
+              createdAt: now(),
+              updatedAt: now(),
+            }),
+        ),
+    }),
+    Layer.mock(ConversationRequestsRepo, {
+      resolveProviderRequest: () => Effect.void,
+      listRequests: () => Effect.succeed([]),
+      resetSendingResponses: () => Effect.void,
+    }),
+    Layer.mock(ConversationProtocolStateRepo, {
+      ...steerStore.protocolState,
+      protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
+      saveProtocolCursor: () => Effect.void,
+    }),
+  );
   return { turns, layer, ordered, update, faults };
 };
 
@@ -395,12 +419,18 @@ const steeredWorld = (harness: "claude" | "codex") => {
    */
   const nextStart: { after: Effect.Effect<void> } = { after: Effect.void };
   const atStop: Array<boolean> = [];
-  const processes = Layer.mock(SessionProcessesRepo, {
-    listForSession: () =>
-      Effect.sync(() => [processA, processB].filter((process) => live.has(process.id))),
+  const processes = Layer.mergeAll(
+    Layer.mock(SessionProcessesRepo, {
+      listForSession: () =>
+        Effect.sync(() => [processA, processB].filter((process) => live.has(process.id))),
+    }),
+    Layer.mock(SessionProcessObservationsRepo, {
+      setProviderSessionId: () => Effect.void,
+    }),
+  );
+  const sessions = Layer.mock(SessionLaunchRecordsRepo, {
     setProviderSessionId: () => Effect.void,
   });
-  const sessions = Layer.mock(SessionsRepo, { setProviderSessionId: () => Effect.void });
   const host = ProtocolHost.layer.pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {

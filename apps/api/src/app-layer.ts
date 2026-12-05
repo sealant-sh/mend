@@ -12,21 +12,35 @@ import {
   type ExecutorIdentityFailure,
 } from "@mend/auth";
 import {
-  AgentConversationRepoLive,
-  SessionHistoryRepoLive,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  AgentConversationReposLayer,
+  SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   McpAppsRepoLive,
   BriefCommentsRepoLive,
   BriefsRepoLive,
-  CaptureStoreRepo,
-  CaptureStoreRepoLive,
+  type CaptureChainsRepo,
+  type CaptureSealsRepo,
+  type CaptureSummariesRepo,
+  type CaptureUploadAuthorityRepo,
+  type CaptureRetentionRepo,
+  CaptureStoreReposLayer,
   type StoreRefsRepo,
   StoreRefsRepoLive,
   type MendDB,
   ChangePassesRepo,
   ChangePassesRepoLive,
-  ProjectsRepo,
+  type ProjectsRepo,
+  ProjectReposLayer,
   SessionsRepo,
+  SessionReposLayer,
   SealantIdentityStoreLive,
   SettingsRepo,
   ChangesRepoLive,
@@ -61,10 +75,9 @@ import {
   SessionControlEventsRepoLive,
   SessionSharedControlRepoLive,
   FoldersRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   OrganizationSettingsRepoLive,
   InstanceRolesRepoLive,
-  ProjectsRepoLive,
   NotificationSettingsRepoLive,
   SessionInboxMarksRepoLive,
   QueuedSessionsRepoLive,
@@ -75,13 +88,13 @@ import {
   PersonSettingsRepoLive,
   SessionDefaultsRepoLive,
   PiProfilesRepoLive,
-  AgentMemoryRepoLive,
+  AgentMemoryReposLayer,
   SecretFilesRepoLive,
   SavedLayoutsRepoLive,
   McpServersRepoLive,
   DopplerRepoLive,
   GithubLoginsRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   ExecutorInstancesRepoLive,
   SshKeyRevocationsRepoLive,
   HarnessModelsRepoLive,
@@ -96,7 +109,7 @@ import {
   ServiceObservationsRepoLive,
   SetupRunsRepoLive,
   ServicesRepoLive,
-  PreviewsRepoLive,
+  PreviewReposLayer,
   ScreensRepoLive,
   PreviewGrantsRepoLive,
   PreviewPreparationsRepoLive,
@@ -112,7 +125,7 @@ import {
   RemovalFencesRepoLive,
   SessionGitOpsRepoLive,
   type SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionRunsRepoLive,
   SessionChannelTokensRepoLive,
   type SessionPagesRepo,
@@ -123,14 +136,12 @@ import {
   ProofArtifactsRepo,
   type ScreensRepo,
   type WorktreeChangesRepo,
-  type AgentConversationRepo,
-  SessionsRepoLive,
   BuiltInSettings,
   SettingsRepoLive,
   UserDotfilesRepoLive,
   UserGitAccessRepoLive,
   UserGitAuthorRepoLive,
-  HarnessLayoutsRepoLive,
+  HarnessLayoutReposLayer,
   UserEventsLive,
   EventPublisherLive,
   MemberRevocationsRepoLive,
@@ -418,22 +429,22 @@ const BuiltInSettingsLive: Layer.Layer<never> = Layer.effect(
 /** Every repository, over the database below them (`DatabaseLayer`). */
 const RepositoriesLayer = Layer.mergeAll(
   McpAppsRepoLive,
-  AgentConversationRepoLive,
-  SessionHistoryRepoLive,
+  AgentConversationReposLayer,
+  SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   UserDotfilesRepoLive,
   UserGitAccessRepoLive,
   UserGitAuthorRepoLive,
-  HarnessLayoutsRepoLive,
+  HarnessLayoutReposLayer,
   UsersRepoLive,
   UserEventsLive,
   EventPublisherLive,
   HotWorkspacesRepoLive,
   BoatKeysRepoLive,
   SessionGitOpsRepoLive,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   ServicesRepoLive,
-  PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
+  PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
   PreviewGrantsRepoLive,
   ScreensRepoLive,
   PreviewPreparationsRepoLive,
@@ -447,11 +458,11 @@ const RepositoriesLayer = Layer.mergeAll(
   SessionControlEventsRepoLive,
   SessionSharedControlRepoLive,
   FoldersRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   // A new organization's row copies the server's image, the built-in one until an operator saves.
   OrganizationSettingsRepoLive.pipe(Layer.provide(BuiltInSettingsLive)),
   InstanceRolesRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ProjectClusterBindingsRepoLive,
   ProjectEnvironmentRepoLive,
   ProjectMountsRepoLive,
@@ -488,13 +499,13 @@ const RepositoriesLayer = Layer.mergeAll(
   PersonSettingsRepoLive,
   SessionDefaultsRepoLive,
   PiProfilesRepoLive,
-  AgentMemoryRepoLive,
+  AgentMemoryReposLayer,
   SecretFilesRepoLive,
   SavedLayoutsRepoLive,
   McpServersRepoLive,
   DopplerRepoLive,
   GithubLoginsRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   ExecutorInstancesRepoLive,
   SshKeyRevocationsRepoLive,
   HarnessModelsRepoLive,
@@ -510,7 +521,7 @@ const RepositoriesLayer = Layer.mergeAll(
   RunsRepoLive,
   BriefsRepoLive,
   BriefCommentsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   SessionChannelTokensRepoLive,
   SessionPagesRepoLive,
   ProofArtifactsRepoLive,
@@ -614,9 +625,9 @@ const MendMcpLayer: Layer.Layer<
   | SessionEngineServices
   | ProofArtifactsRepo
   | WorktreeChangesRepo
-  | AgentConversationRepo
   | BlobStore
   | AccessPolicies
+  | ConversationTurnsRepo
 > = MendMcpLive.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(ProofCapturesLive),
@@ -671,13 +682,20 @@ const SessionEngineLayer = SessionEngineBaseLive.pipe(
 // above read, so both are one bucket.
 const BlobStoreLayer = BlobStoreLive.pipe(Layer.provide(BlobStoreConfigLive));
 const CaptureStoreLayer: Layer.Layer<
-  BlobStore | GitOpsRunner | CaptureStoreRepo | StoreRefsRepo,
+  | BlobStore
+  | GitOpsRunner
+  | CaptureChainsRepo
+  | CaptureSealsRepo
+  | CaptureSummariesRepo
+  | CaptureUploadAuthorityRepo
+  | CaptureRetentionRepo
+  | StoreRefsRepo,
   never,
   Store | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
   GitOpsRunnerLive.pipe(Layer.provide(BlobStoreLayer)),
-  CaptureStoreRepoLive,
+  CaptureStoreReposLayer,
   StoreRefsRepoLive,
 );
 // A project's resources on Sealant (docs/adr/0019): every launch prepares them, and the routes and
@@ -693,11 +711,11 @@ const PullRequestsLayer: Layer.Layer<
   PullRequests | PullRequestWorkspaces,
   never,
   | SealantClients
-  | SessionProcessesRepo
   | StoreConfig
   | ProofArtifactsRepo
   | PullRequestProofUploadsRepo
   | BlobStore
+  | SessionProcessesRepo
 > = Layer.mergeAll(
   PullRequestWorkspacesLive,
   PullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLive)),
@@ -909,7 +927,14 @@ const InferenceWorkersLive = Layer.effectDiscard(
       | SettingsRepo
       | SessionEngineServices
       | SessionNamer
-      | AgentConversationRepo
+      | ConversationAdmissionsRepo
+      | ConversationDispatchRepo
+      | ConversationSteersRepo
+      | ConversationTurnsRepo
+      | ConversationItemsRepo
+      | ConversationRequestsRepo
+      | ConversationTerminalTurnsRepo
+      | ConversationProtocolStateRepo
     >();
     yield* jobs.work("name-session", (payload) =>
       decodeNameSessionJob(payload).pipe(

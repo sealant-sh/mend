@@ -3,9 +3,10 @@ import {
   type ProjectNotFoundError,
   type AgentTurnNotFoundError,
   SessionsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
@@ -42,9 +43,20 @@ import {
   type SessionRunsRepo,
   type SessionPagesRepo,
   type ServiceObservationsRepo,
-  type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
+  type SessionProcessObservationsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -133,21 +145,23 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusalsShape,
     never,
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonDeliveries
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { owned, capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -197,7 +211,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const sender = agentProcess.runsAs;
       const harness = agentProcess.harness;
       if (sender === null || !isConversationHarness(harness)) return;
-      const previous = (yield* conversations.listTurns(turn.sessionId))
+      const previous = (yield* conversationTurns.listTurns(turn.sessionId))
         .filter(
           (earlier) =>
             earlier.ordinal < turn.ordinal &&
@@ -211,7 +225,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const members = yield* organizations.members(project.organizationId);
       const nameOf = (userId: string) =>
         members.find((member) => member.userId === userId)?.name ?? "another person";
-      yield* conversations.failTurn(
+      yield* conversationDispatch.failTurn(
         turn.id,
         foreignReasoningLine({
           harness,
@@ -320,23 +334,20 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusals,
     never,
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonDeliveries
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
     never,
-    | AgentConversationRepo
-    | SessionsRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -352,16 +363,13 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
-    | SessionProcessesRepo
     | ScreensRepo
     | ServicesRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -376,7 +384,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | ResourceRuntime
@@ -389,13 +396,33 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

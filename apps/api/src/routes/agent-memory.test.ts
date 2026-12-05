@@ -34,7 +34,7 @@ describe("agent memory import", () => {
   beforeAll(async () => {
     api = await createTenancyApi(undefined, {
       implement: {
-        agentMemory: {
+        agentMemoryImports: {
           importFiles: (input) =>
             Effect.sync(() => {
               imports.push({

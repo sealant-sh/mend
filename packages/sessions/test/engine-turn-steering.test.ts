@@ -1,4 +1,4 @@
-import { AgentConversationRepo, makeHarnessLayoutsMemoryState } from "@mend/db";
+import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import {
   SessionMessageId,
   AgentTurnId,
@@ -24,7 +24,7 @@ import { ProtocolHost } from "../src/protocol-host.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
-import { agentConversationStub, withEngineEffect } from "./engine/fixture.ts";
+import { conversationStubLayer, withEngineEffect } from "./engine/fixture.ts";
 import { MARIA, personPlatform } from "./engine/person-fixture.ts";
 
 describe("SessionEngine turn selection", () => {
@@ -194,10 +194,11 @@ describe.each(["steer", "message"] as const)("SessionEngine %s admission", (via)
         {
           captured: makeMemoryCaptureStore(),
           prepareWorld: (world) => world.members.set(MARIA, "member"),
-          conversationLayer: Layer.succeed(AgentConversationRepo, {
-            ...agentConversationStub,
-            openTurns: () => Effect.succeed([turn]),
-            byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
+          conversationLayer: conversationStubLayer({
+            turns: {
+              openTurns: () => Effect.succeed([turn]),
+              byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
+            },
           }),
           protocolHostLayer: Layer.succeed(ProtocolHost, {
             detachAfter: (_processId, stop) => stop,

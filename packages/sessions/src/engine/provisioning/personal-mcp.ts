@@ -6,13 +6,17 @@ import {
   type SealedMcpServer,
   PiProfilesRepo,
   McpServersRepo,
-  HarnessLayoutsRepo,
+  LinuxIdentitiesRepo,
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
   type OrganizationSettingsRepo,
   type SessionsRepo,
   type SessionChannelTokensRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import {
   type Session,
@@ -117,7 +121,7 @@ export class PersonalMcpDelivery extends Context.Service<
   static readonly make: Effect.Effect<
     PersonalMcpDeliveryShape,
     never,
-    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | HarnessLayoutsRepo
+    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | LinuxIdentitiesRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const piProfiles = yield* PiProfilesRepo;
@@ -127,7 +131,7 @@ export class PersonalMcpDelivery extends Context.Service<
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* LinuxIdentitiesRepo;
 
     /** A server's transport with its full URL: unsealed, or as a row from before sealing holds it. */
     const fullMcpTransportOf = (
@@ -389,14 +393,13 @@ export class PersonalMcpDelivery extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     PersonalMcpDelivery,
     never,
-    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | HarnessLayoutsRepo
+    WorkspaceFiles | PiProfilesRepo | McpServersRepo | SecretCipher | LinuxIdentitiesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PersonalMcpDelivery,
     never,
     | SealantClient
     | PiProfilesRepo
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -407,9 +410,14 @@ export class PersonalMcpDelivery extends Context.Service<
     | ResourceStatusReads
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | SecretCipher
     | McpServersRepo
+    | LinuxIdentitiesRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(WorkspaceFiles.layer))),
   );

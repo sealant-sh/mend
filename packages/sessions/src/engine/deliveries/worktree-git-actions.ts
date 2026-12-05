@@ -3,11 +3,12 @@ import {
   type ProjectNotFoundError,
   whileAdmittedOrRefused,
   SessionsRepo,
+  SessionListsRepo,
   ProjectsRepo,
   WorktreesRepo,
   SessionRunsRepo,
   RemovalFencesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   SessionProcessesRepo,
   CheckpointsRepo,
   type ServicesRepo,
@@ -48,6 +49,28 @@ import {
   type EventPublisher,
   type MessageSettingsRepo,
   type SessionGitOpsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -186,11 +209,7 @@ export class WorktreeGitActions extends Context.Service<
     WorktreeGitActionsShape,
     never,
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | CheckpointsRepo
@@ -206,10 +225,16 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceWakes
     | ChangeCheckpoints
     | Scope.Scope
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -328,7 +353,7 @@ export class WorktreeGitActions extends Context.Service<
                   code: "forbidden",
                   message: "Only the change's owner runs Git actions on this worktree.",
                 });
-              const members = yield* sessions.listForWorktree(session.worktreeId);
+              const members = yield* sessionLists.listForWorktree(session.worktreeId);
               if (mutationScope === "checkout" || mutationScope === "files") {
                 for (const member of members) {
                   if (
@@ -557,7 +582,7 @@ export class WorktreeGitActions extends Context.Service<
               ),
             ),
           );
-          const members = yield* sessions.listForWorktree(worktree.id);
+          const members = yield* sessionLists.listForWorktree(worktree.id);
           const restore = yield* checkpoints.recordRestore({
             worktreeId: worktree.id,
             sessionId,
@@ -598,11 +623,7 @@ export class WorktreeGitActions extends Context.Service<
     WorktreeGitActions,
     never,
     | SealantClient
-    | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | CheckpointsRepo
@@ -617,18 +638,20 @@ export class WorktreeGitActions extends Context.Service<
     | SessionProvisioning
     | WorkspaceWakes
     | ChangeCheckpoints
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
     never,
     | SealantClient
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
     | WorkspaceCaller
-    | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -636,13 +659,10 @@ export class WorktreeGitActions extends Context.Service<
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -650,12 +670,10 @@ export class WorktreeGitActions extends Context.Service<
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -679,7 +697,6 @@ export class WorktreeGitActions extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -695,6 +712,38 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

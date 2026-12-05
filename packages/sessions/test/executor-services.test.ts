@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 
 import { PgClient } from "@effect/sql-pg";
-import { ExecutorRepo, ExecutorRepoLive, MendDBLive, migrations } from "@mend/db";
+import {
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
+  ExecutorReposLayer,
+  MendDBLive,
+  migrations,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
 import { Effect, Layer, Redacted } from "effect";
@@ -20,9 +26,10 @@ const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const db = MendDBLive.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.href), maxConnections: 6 })),
 );
-const repos = ExecutorRepoLive.pipe(Layer.provideMerge(db));
-const run = <A, E>(effect: Effect.Effect<A, E, ExecutorRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
+const repos = ExecutorReposLayer.pipe(Layer.provideMerge(db));
+const run = <A, E>(
+  effect: Effect.Effect<A, E, ExecutorConfigurationsRepo | ExecutorLinksRepo | SqlClient.SqlClient>,
+) => Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
 const organization = OrganizationId.make("service-org");
 const callback = "http://localhost:3105/executor/service-callback";
 const grant = {
@@ -125,7 +132,8 @@ const server = createServer((req, res) => {
   })();
 });
 const management = Effect.gen(function* () {
-  const repo = yield* ExecutorRepo;
+  const executorLinks = yield* ExecutorLinksRepo;
+  const repo = yield* ExecutorConfigurationsRepo;
   return executorServiceManagement({
     repo,
     appUrl: "http://localhost:3105",
@@ -133,7 +141,7 @@ const management = Effect.gen(function* () {
       Effect.gen(function* () {
         if (target === "member" && actor !== "owner")
           return yield* new ExecutorFailure({ kind: "refused", message: "owner required" });
-        const link = yield* repo.linkById("service-link");
+        const link = yield* executorLinks.linkById("service-link");
         if (link === null)
           return yield* new ExecutorFailure({ kind: "refused", message: "link removed" });
         const selected: ServiceAccess = {
@@ -244,7 +252,7 @@ describe.skipIf(postgres.skip)("service connections through HTTP and migrated Po
   });
   it("refuses a removed link and deletes its pending connection", async () => {
     await connect();
-    await run(Effect.flatMap(ExecutorRepo, (repo) => repo.deleteLink("service-link")));
+    await run(Effect.flatMap(ExecutorLinksRepo, (repo) => repo.deleteLink("service-link")));
     await expect(finish()).rejects.toThrow("already completed");
     expect(completed).toBe(0);
   });
@@ -263,7 +271,9 @@ describe.skipIf(postgres.skip)("service connections through HTTP and migrated Po
     );
     expect(submitted).toEqual({ method: "key", fields: { apiKey: "synthetic-api-key" } });
     expect(
-      await run(Effect.flatMap(ExecutorRepo, (repo) => repo.serviceConnection(id, "person"))),
+      await run(
+        Effect.flatMap(ExecutorConfigurationsRepo, (repo) => repo.serviceConnection(id, "person")),
+      ),
     ).toBeNull();
   });
   it("a non-owner cannot start a shared account; an owner uses everyone's destination", async () => {

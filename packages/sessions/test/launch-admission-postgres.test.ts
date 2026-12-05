@@ -2,9 +2,10 @@ import { PgClient } from "@effect/sql-pg";
 import {
   MendDBLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionLifecycleRepo,
+  SessionReposLayer,
   migrations,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -21,7 +22,7 @@ const SCRATCH_DB = `mend_launch_admission_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pipe(
+const reposLayer = Layer.mergeAll(SessionReposLayer, SessionProcessReposLayer).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
@@ -32,7 +33,11 @@ const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessesRepoLive).pi
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const run = <A, E>(
-  effect: Effect.Effect<A, E, SessionsRepo | SessionProcessesRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    SessionsRepo | SessionLifecycleRepo | SessionProcessesRepo | SqlClient.SqlClient
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const PROJECT = ProjectId.make("p-web");
@@ -114,8 +119,13 @@ describe.skipIf(postgres.skip)("the attempt a client saw, through Postgres and t
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.settle(SESSION, "failed", "launch failed: the platform did not answer");
+        yield* sessionLifecycle.settle(
+          SESSION,
+          "failed",
+          "launch failed: the platform did not answer",
+        );
         // Postgres keeps microseconds and a client sees milliseconds: the stored instant is given
         // sub-millisecond digits whatever the clock said, so a comparison at the stored precision
         // would refuse the very attempt the client read.
@@ -131,7 +141,7 @@ describe.skipIf(postgres.skip)("the attempt a client saw, through Postgres and t
         const admitted = refusalOf(Expected(seen.settledAt), fresh);
 
         // Another client's resume: its agent runs and the session reopens.
-        yield* sessions.reopen(SESSION, "running");
+        yield* sessionLifecycle.reopen(SESSION, "running");
         yield* (yield* SessionProcessesRepo).create({
           sessionId: SESSION,
           sealantWorkspaceId: SealantWorkspaceId.make("ws-2"),
@@ -144,7 +154,7 @@ describe.skipIf(postgres.skip)("the attempt a client saw, through Postgres and t
         const afterResume = refusalOf(Expected(seen.settledAt), yield* observed);
 
         // That attempt fails in turn: a new settled attempt the client never saw.
-        yield* sessions.settle(SESSION, "failed", "launch failed: again");
+        yield* sessionLifecycle.settle(SESSION, "failed", "launch failed: again");
         const afterSecond = yield* observed;
         const afterSecondRefusal = refusalOf(Expected(seen.settledAt), afterSecond);
         const secondSeen = refusalOf(
@@ -183,12 +193,17 @@ describe.skipIf(postgres.skip)("the attempt a client saw, through Postgres and t
   it("keeps the attempt a client saw when a retry fails before its agent starts: the precondition admits it again", async () => {
     const result = await run(
       Effect.gen(function* () {
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.settle(RETRIED, "failed", "launch failed: the platform did not answer");
+        yield* sessionLifecycle.settle(
+          RETRIED,
+          "failed",
+          "launch failed: the platform did not answer",
+        );
         const seen = asClientReads(yield* sessions.byId(RETRIED));
         // The retry the precondition admitted: it fails before any agent runs, so nothing
         // reopens the session, and its settle finds the first one in place.
-        yield* sessions.settle(RETRIED, "failed", "launch failed: again");
+        yield* sessionLifecycle.settle(RETRIED, "failed", "launch failed: again");
         const after = yield* sessions.byId(RETRIED);
         return {
           seen,

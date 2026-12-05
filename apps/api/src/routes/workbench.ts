@@ -95,9 +95,14 @@ import {
   RemovedProjectsDisk,
 } from "@mend/api-contracts";
 import {
+  CaptureSummariesRepo,
   ProjectLinksRepo,
-  AgentConversationRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
+  ConversationTurnsRepo,
   SessionHistoryRepo,
+  SessionMergeBacksRepo,
+  SessionRollbacksRepo,
   AuditEventsRepo,
   SessionControlEventsRepo,
   SessionSharedControlRepo,
@@ -111,7 +116,7 @@ import {
   HotWorkspacesRepo,
   ImportedConversationsRepo,
   OrganizationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectClusterBindingsRepo,
   ProjectEnvironmentRepo,
   ProjectMountsRepo,
@@ -119,6 +124,7 @@ import {
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ProjectEnvironmentDuplicateNameError,
   ProjectEnvironmentInvalidInputError,
   ProjectEnvironmentLimitError,
@@ -134,6 +140,8 @@ import {
   WorktreesRepo,
   HarnessModelsRepo,
   SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionInboxMarksRepo,
   type SessionAnnotationRow,
   type HistoryCursor,
@@ -622,7 +630,7 @@ export const withSignerContext = <A, E, R>(
 const refuseUnrunnableForCaller = (image: WorkspaceImage) =>
   Effect.gen(function* () {
     const caller = yield* CurrentUser;
-    const found = yield* (yield* OrganizationsRepo).activeMembership(signInOf(caller));
+    const found = yield* (yield* OrganizationMembersRepo).activeMembership(signInOf(caller));
     if (found !== null) yield* refuseUnrunnableEnvironment(found.organization.id, image);
   });
 
@@ -757,7 +765,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
             const sourceIssue = repositoryCloneUrlIssue(payload.source);
             if (sourceIssue !== null) return yield* new StoreFailure({ message: sourceIssue });
             const source = RepositoryCloneUrl.make(payload.source);
-            const organizations = yield* OrganizationsRepo;
+            const organizations = yield* OrganizationMembersRepo;
             const membership = yield* organizations.activeMembership(signInOf(caller));
             if (membership === null) {
               return yield* new StoreFailure({
@@ -872,7 +880,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("detail", ({ params, query }) =>
       Effect.gen(function* () {
         const access = yield* ProjectAccess;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const changes = yield* WorktreeChangesRepo;
         const worktrees = yield* WorktreesRepo;
         const project = yield* access.project(params.id);
@@ -1001,7 +1009,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("automation", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         return yield* projects
           .setAutomation(params.id, {
             autoTour: payload.autoTour,
@@ -1020,7 +1028,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           return yield* new StoreFailure({ message: AMBIENT_REMOVED_GUIDANCE });
         }
         const mode = payload.gitAuthMode;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Resolving the env generates the key on first mend-key use, so the
         // settings card can show a public key the moment the mode lands.
         // Bridge is NOT resolved here: switching to it must work before the
@@ -1045,6 +1053,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
+        const projectSettings = yield* ProjectSettingsRepo;
         const current = yield* projects
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
@@ -1053,7 +1062,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           // organization's starting image now, which later changes to that image don't follow.
           const starting = (yield* (yield* OrganizationSettingsRepo).get(current.organizationId))
             .workspaceImage;
-          const project = yield* projects
+          const project = yield* projectSettings
             .setWorkspaceImage(params.id, starting)
             .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
           yield* rewarmHotSessions(params.id);
@@ -1068,7 +1077,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         if (resolved.workspaceImage === null) {
           return new ProjectWorkspaceImageSaveResult({ saved: false, project: null, resolutions });
         }
-        const project = yield* projects
+        const project = yield* projectSettings
           .setWorkspaceImage(params.id, resolved.workspaceImage)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* rewarmHotSessions(params.id);
@@ -1078,7 +1087,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("applyDotfiles", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setApplyDotfiles(params.id, payload.applyDotfiles)
@@ -1091,7 +1100,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("defaultShellProfile", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Written at launch, not at workspace creation: a ready standby picks it up at claim, so
         // the pool keeps its workspaces.
         return yield* projects
@@ -1102,7 +1111,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("newWorktreesUseProjectResources", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Written at launch, not at workspace creation: a ready standby picks it up at claim, so
         // the pool keeps its workspaces.
         return yield* projects
@@ -1113,7 +1122,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("inheritUserSkills", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setInheritUserSkills(params.id, payload.inheritUserSkills)
@@ -1126,7 +1135,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("hotSessions", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setHotSessions(params.id, payload.hotSessions)
@@ -1139,7 +1148,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const caller = yield* CurrentUser;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallCommand(params.id, payload.installCommand?.trim() ?? null)
@@ -1188,7 +1197,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         const before = yield* (yield* ProjectAccess).manageProject(params.id);
         const caller = yield* CurrentUser;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallEnabled(params.id, payload.installEnabled)
@@ -2911,7 +2920,7 @@ const withWorkspaceFacts = (rows: ReadonlyArray<Session>, lines: ResourceLines) 
     const launchers =
       missing.length === 0
         ? new Map<string, string>()
-        : yield* (yield* SessionsRepo).launchersOf(missing);
+        : yield* (yield* SessionExecutorsRepo).launchersOf(missing);
     const importedWaiting = yield* importedWaitingOf(rows);
     return rows.map((row) => {
       const launcher =
@@ -2953,7 +2962,8 @@ const inboxRowsOf = (input: {
   Effect.gen(function* () {
     const sessionIds = input.sessions.map((session) => session.id);
     const launching = asLaunching((yield* LaunchActions).launchUnderWay);
-    const conversations = yield* AgentConversationRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     // What a running agent is doing: the newest item of only the running sessions, one index
     // step each.
     const running = input.sessions.flatMap((session) =>
@@ -2969,11 +2979,11 @@ const inboxRowsOf = (input: {
         [
           (yield* SessionProcessesRepo).listForSessions(sessionIds),
           (yield* ServicesRepo).liveCountsForSessions(sessionIds),
-          conversations.oldestPendingRequests(sessionIds),
-          conversations.newestItems(running),
+          conversationRequests.oldestPendingRequests(sessionIds),
+          conversationItems.newestItems(running),
           (yield* SessionSharedControlRepo).asksOnOwnSessions(reader.user.id, sessionIds),
-          conversations.inboxTurnFacts(sessionIds),
-          conversations.firstMessages(unnamed),
+          conversationItems.inboxTurnFacts(sessionIds),
+          conversationItems.firstMessages(unnamed),
         ],
         { concurrency: "unbounded" },
       );
@@ -3064,7 +3074,7 @@ const INBOX_ENDED_SESSIONS = 100;
 const sessionInbox = Effect.gen(function* () {
   const caller = yield* CurrentUser;
   const projects = yield* (yield* ProjectAccess).visibleProjects();
-  const sessionRows = yield* (yield* SessionsRepo).listForInbox(
+  const sessionRows = yield* (yield* SessionListsRepo).listForInbox(
     projects.map((project) => project.id),
     caller.user.id,
     INBOX_ENDED_SESSIONS,
@@ -3089,7 +3099,7 @@ const sessionInboxRow = (id: SessionId) =>
     const project = yield* access.project(session.projectId);
     const [members, worktree, annotations] = yield* Effect.all(
       [
-        (yield* SessionsRepo).listForWorktree(session.worktreeId),
+        (yield* SessionListsRepo).listForWorktree(session.worktreeId),
         (yield* WorktreesRepo)
           .byId(session.worktreeId)
           .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null))),
@@ -3144,7 +3154,7 @@ const historyWindowOf = (
       Number.isSafeInteger(rawLimit) && rawLimit > 0
         ? Math.min(rawLimit, HISTORY_ITEMS_MAX)
         : HISTORY_ITEMS;
-    return yield* (yield* AgentConversationRepo).historyWindow(id, before, limit);
+    return yield* (yield* ConversationItemsRepo).historyWindow(id, before, limit);
   });
 
 export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (handlers) =>
@@ -3178,6 +3188,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("listActive", ({ query }) =>
       Effect.gen(function* () {
+        const sessionLists = yield* SessionListsRepo;
         const sessions = yield* SessionsRepo;
         const access = yield* ProjectAccess;
         // With the people live in each executor (docs/adr/0016, decision 13), in the same query,
@@ -3185,8 +3196,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const active = yield* withWorkspaceFacts(
           yield* access.filterByProject(
             (yield* (yield* LaunchActions).personLayoutPossible())
-              ? yield* sessions.listActiveView()
-              : yield* sessions.listActive(),
+              ? yield* sessionLists.listActiveView()
+              : yield* sessionLists.listActive(),
           ),
           "list",
         );
@@ -3603,14 +3614,14 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("listTurns", ({ params }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationTurnsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         return yield* conversation.listConversationTurns(params.id);
       }),
     )
     .handle("listItems", ({ params, query }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationItemsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         const rawAfter = Number(query.after ?? "0");
         const rawLimit = Number(query.limit ?? "100");
@@ -3634,7 +3645,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const window = yield* historyWindowOf(params.id, query);
         return new ConversationTurnsPage({
-          turns: yield* (yield* AgentConversationRepo).turnsInRange(params.id, window.range),
+          turns: yield* (yield* ConversationItemsRepo).turnsInRange(params.id, window.range),
           next: historyCursorText(window.next),
         });
       }),
@@ -3643,14 +3654,14 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const window = yield* historyWindowOf(params.id, query);
         return new ConversationRequestsPage({
-          requests: yield* (yield* AgentConversationRepo).requestsInRange(params.id, window.range),
+          requests: yield* (yield* ConversationItemsRepo).requestsInRange(params.id, window.range),
           next: historyCursorText(window.next),
         });
       }),
     )
     .handle("listAgentRequests", ({ params, query }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationRequestsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         return yield* conversation.listRequests(params.id, query.pending === "1");
       }),
@@ -4023,6 +4034,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         const session = yield* steering.owned(params.id);
         const sessions = yield* SessionsRepo;
+        const sessionLists = yield* SessionListsRepo;
         const projects = yield* ProjectsRepo;
         const processes = yield* SessionProcessesRepo;
         const services = yield* ServicesRepo;
@@ -4065,7 +4077,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // (DELETE /worktrees/:id). The legacy-bench diff guard still protects a
         // bench whose LAST conversation is leaving.
         if (session.harness === "shell" && session.label === "bench") {
-          const siblings = yield* sessions.listForWorktree(session.worktreeId);
+          const siblings = yield* sessionLists.listForWorktree(session.worktreeId);
           if (siblings.every((sibling) => sibling.id === session.id)) {
             const reads = yield* WorktreeReads;
             const diff = (yield* reads
@@ -4177,9 +4189,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const reach = yield* (yield* LaunchActions)
           .stopSessionReach(session.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        const members = yield* (yield* SessionsRepo).listForWorktree(session.worktreeId);
+        const members = yield* (yield* SessionListsRepo).listForWorktree(session.worktreeId);
         const users = yield* UsersRepo;
-        const firstMessages = yield* (yield* AgentConversationRepo).firstMessages(
+        const firstMessages = yield* (yield* ConversationItemsRepo).firstMessages(
           members.flatMap((member) =>
             member.label === null && reach.runningSessions.includes(member.id) ? [member.id] : [],
           ),
@@ -4424,7 +4436,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("mergeBack", ({ params, payload }) =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
-        return yield* (yield* SessionHistoryRepo).mergeBack({
+        return yield* (yield* SessionMergeBacksRepo).mergeBack({
           actorId: caller.user.id,
           commandId: payload.commandId,
           sourceSessionId: params.id,
@@ -4452,7 +4464,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("rollbackReceipt", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const receipt = yield* (yield* SessionHistoryRepo).rollback(params.operationId);
+        const receipt = yield* (yield* SessionRollbacksRepo).rollback(params.operationId);
         if (receipt === null || receipt.intent.sessionId !== params.id)
           return yield* new NotFound({ id: params.operationId });
         return receipt;
@@ -4461,7 +4473,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("recoverRollback", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const receipt = yield* (yield* SessionHistoryRepo).rollback(params.operationId);
+        const receipt = yield* (yield* SessionRollbacksRepo).rollback(params.operationId);
         if (receipt === null || receipt.intent.sessionId !== params.id)
           return yield* new NotFound({ id: params.operationId });
         const caller = yield* CurrentUser;
@@ -5173,6 +5185,7 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         const projects = yield* ProjectsRepo;
         const reads = yield* WorktreeReads;
         const capture = yield* CaptureRuntime;
+        const captureSummaries = yield* CaptureSummariesRepo;
         const change = yield* changes
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
@@ -5187,8 +5200,8 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         // stamped `claimed` until the observed pass recomputes it on a runner; a head without
         // a summary is computed here — "compute it", never an error.
         if (capture.enabled) {
-          const head = (yield* capture.repo.headOf(worktreeRow.id))?.head ?? null;
-          const summaryRow = head === null ? null : yield* capture.repo.summaryOf(head.id);
+          const head = (yield* capture.chains.headOf(worktreeRow.id))?.head ?? null;
+          const summaryRow = head === null ? null : yield* captureSummaries.summaryOf(head.id);
           if (head !== null && summaryRow !== null) {
             const posted = yield* capture.blobs.get(summaryRow.key).pipe(
               Effect.flatMap((bytes) =>

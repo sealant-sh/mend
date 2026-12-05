@@ -5,6 +5,7 @@ import {
   type PreviewGrantStanding,
   type PreviewGrantSubject,
   previewTicketScope,
+  PreviewTailnetPortsRepo,
   PreviewsRepo,
   type SignIn,
   type TicketCredential,
@@ -193,13 +194,20 @@ interface Admitted extends Admission {
 export const PreviewIdentityLive: Layer.Layer<
   PreviewIdentity,
   Config.ConfigError,
-  PreviewConfig | PreviewGrantsRepo | PreviewsRepo | UpgradeTicketsRepo | ProjectAccess | EventBus
+  | PreviewConfig
+  | PreviewGrantsRepo
+  | UpgradeTicketsRepo
+  | ProjectAccess
+  | EventBus
+  | PreviewTailnetPortsRepo
+  | PreviewsRepo
 > = Layer.effect(
   PreviewIdentity,
   Effect.gen(function* () {
     const timing = yield* PreviewTimingConfig;
     const config = yield* PreviewConfig;
     const grants = yield* PreviewGrantsRepo;
+    const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
     const previews = yield* PreviewsRepo;
     const tickets = yield* UpgradeTicketsRepo;
     const access = yield* ProjectAccess;
@@ -218,7 +226,7 @@ export const PreviewIdentityLive: Layer.Layer<
       const routed = yield* routing;
       const at = previewAtOrigin(routed, origin);
       if (at === null) return yield* new PreviewNotFound();
-      const held = "label" in at ? null : yield* previews.byTailnetPort(at.tailnetPort);
+      const held = "label" in at ? null : yield* previewTailnetPorts.byTailnetPort(at.tailnetPort);
       const preview =
         "label" in at
           ? yield* previews.byLabel(at.label).pipe(Effect.mapError(unavailable))
@@ -260,7 +268,7 @@ export const PreviewIdentityLive: Layer.Layer<
           if (verdict._tag === "Refused") return yield* Effect.fail(verdict.refusal);
           if (
             renewPort !== null &&
-            (yield* previews.renewTailnetPort(renewPort, preview.id)) === "Moved"
+            (yield* previewTailnetPorts.renewTailnetPort(renewPort, preview.id)) === "Moved"
           ) {
             return yield* new PreviewNoIdentity({ reason: "port-moved", previewId: preview.id });
           }
@@ -289,7 +297,7 @@ export const PreviewIdentityLive: Layer.Layer<
       ports: ReadonlyArray<number>,
     ): Effect.Effect<number, PreviewNotFound | PreviewPoolFull | PreviewUnavailable> =>
       Effect.gen(function* () {
-        const assignment = yield* previews.assignTailnetPort(previewId, ports);
+        const assignment = yield* previewTailnetPorts.assignTailnetPort(previewId, ports);
         switch (assignment._tag) {
           case "Assigned":
             return assignment.port;
@@ -339,7 +347,8 @@ export const PreviewIdentityLive: Layer.Layer<
         const routed = yield* routing;
         const at = previewAtOrigin(routed, origin);
         if (at === null || !("tailnetPort" in at)) return false;
-        if (!(yield* previews.tailnetPortReused(at.tailnetPort, preview.id))) return false;
+        if (!(yield* previewTailnetPorts.tailnetPortReused(at.tailnetPort, preview.id)))
+          return false;
         if (presented === null) return true;
         const [standing = null] = yield* grants
           .standing([{ grant: presented, previewId: preview.id, origin }])
@@ -386,7 +395,7 @@ export const PreviewIdentityLive: Layer.Layer<
         if (routed === null) return yield* unavailable();
         const held =
           routed.mode === "tailnet-https"
-            ? yield* previews.tailnetPorts(batch.map(({ viewer }) => viewer.preview.id))
+            ? yield* previewTailnetPorts.tailnetPorts(batch.map(({ viewer }) => viewer.preview.id))
             : new Map<PreviewId, number>();
         const current = yield* previews.byIds(batch.map(({ viewer }) => viewer.preview.id));
         return batch.map(({ viewer, key }): PreviewRefusal | null =>
@@ -425,7 +434,7 @@ export const PreviewIdentityLive: Layer.Layer<
         if (config.routing?.mode !== "tailnet-https" || ids.length === 0) return;
         const now = yield* Clock.currentTimeMillis;
         for (const id of ids) lastStamped.set(id, now);
-        yield* previews.touchTailnetPorts(ids);
+        yield* previewTailnetPorts.touchTailnetPorts(ids);
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)

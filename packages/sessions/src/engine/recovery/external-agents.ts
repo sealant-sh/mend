@@ -35,14 +35,32 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  OrganizationMembersRepo,
+  PreviewControlsRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  SessionListsRepo,
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ProjectsRepo,
-  OrganizationsRepo,
-  AgentConversationRepo,
-  HarnessLayoutsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
   ServiceForwardsRepo,
@@ -127,20 +145,24 @@ export class ExternalAgentObserver extends Context.Service<
   static readonly make: Effect.Effect<
     ExternalAgentObserverShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const { inOneReadPass } = yield* CapturedHomes;
@@ -314,7 +336,7 @@ export class ExternalAgentObserver extends Context.Service<
       if (layout === "person" && person === null) return null;
       const place = person === null ? SHARED_PLACE : personalPlaceOf(person);
       // The head as this pass finds it; one still saving its workspace says nothing yet.
-      const found = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const found = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       const head =
         found === null ||
         (typeof found.sections === "object" &&
@@ -323,7 +345,7 @@ export class ExternalAgentObserver extends Context.Service<
           found.sections.workspace === "pending")
           ? null
           : found;
-      const members = yield* sessions.listForWorktree(session.worktreeId);
+      const members = yield* sessionLists.listForWorktree(session.worktreeId);
       const known = yield* processes.listForSessions(members.map((member) => member.id));
       const ownerOf = new Map(members.map((member) => [member.id, member.ownerUserId]));
       // The home is the worktree's, so siblings read the same transcripts: a conversation
@@ -421,7 +443,10 @@ export class ExternalAgentObserver extends Context.Service<
             transcript.providerSessionId !== null &&
             observed.providerSessionId !== transcript.providerSessionId
           ) {
-            yield* processes.setProviderSessionId(observed.id, transcript.providerSessionId);
+            yield* sessionProcessObservations.setProviderSessionId(
+              observed.id,
+              transcript.providerSessionId,
+            );
           }
           continue;
         }
@@ -492,7 +517,7 @@ export class ExternalAgentObserver extends Context.Service<
       observationPass += 1;
       const live = yield* processes.listLive();
       const sessionIds = new Set(live.map((row) => row.sessionId));
-      for (const settled of yield* sessions.listRecentlySettled()) {
+      for (const settled of yield* sessionLists.listRecentlySettled()) {
         sessionIds.add(settled.id);
       }
       for (const sessionId of sessionIds) {
@@ -515,39 +540,34 @@ export class ExternalAgentObserver extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     ExternalAgentObserver,
     never,
-    | SessionsRepo
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExternalAgentObserver,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
-    | ProjectsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | HarnessLayoutsRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -555,12 +575,10 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
@@ -597,6 +615,33 @@ export class ExternalAgentObserver extends Context.Service<
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | SessionSocketHost
+    | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | ExecutorRetirementsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
+    | ConversationRequestsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ConversationAdmissionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

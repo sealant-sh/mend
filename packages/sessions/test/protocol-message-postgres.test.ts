@@ -1,13 +1,14 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationTurnsRepo,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
-  AgentConversationRepoLive,
   MendDB,
   MendDBLive,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
-  SessionsRepoLive,
+  SessionProcessReposLayer,
+  SessionReposLayer,
   migrations,
   type MendDatabase,
 } from "@mend/db";
@@ -60,9 +61,9 @@ const lostAcknowledgement = Layer.effect(
 );
 const repos = Layer.mergeAll(
   McpAppsRepoLive,
-  AgentConversationRepoLive.pipe(Layer.provide(lostAcknowledgement)),
-  SessionsRepoLive,
-  SessionProcessesRepoLive,
+  AgentConversationReposLayer.pipe(Layer.provide(lostAcknowledgement)),
+  SessionReposLayer,
+  SessionProcessReposLayer,
 );
 const testLayer = Layer.mergeAll(ProtocolHost.layer.pipe(Layer.provide(repos)), repos).pipe(
   Layer.provideMerge(
@@ -75,7 +76,11 @@ const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    ProtocolHost | AgentConversationRepo | SessionProcessesRepo | SqlClient.SqlClient
+    | ProtocolHost
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | SqlClient.SqlClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(testLayer), Effect.scoped));
 
@@ -156,14 +161,15 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
     await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const conversations = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const host = yield* ProtocolHost;
         const sessionId = SessionId.make("sess-start");
         const processId = SessionProcessId.make("p-start");
         // SLNT-1237: a start the server knows of before any agent process of it exists.
         yield* sql`INSERT INTO agent_sessions (id,project_id,worktree_id,owner_user_id,harness,worktree,branch,base_sha,status)
           VALUES (${sessionId},'proj-1','wt-1','user-1','codex','fixture','mend/fixture',${"a".repeat(40)},'starting')`;
-        const opening = yield* conversations.queueOpeningTurn(
+        const opening = yield* conversationAdmissions.queueOpeningTurn(
           sessionId,
           "Fix the login page.",
           "user-1",
@@ -177,7 +183,7 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
         );
         expect(receipt).toMatchObject({ _tag: "Turn", turn: { status: "queued" } });
         // Read again, as a reload would: both are the session's, in order, before its agent runs.
-        expect((yield* conversations.listTurns(sessionId)).map((turn) => turn.input)).toEqual([
+        expect((yield* conversationTurns.listTurns(sessionId)).map((turn) => turn.input)).toEqual([
           "Fix the login page.",
           "Then add a test.",
         ]);

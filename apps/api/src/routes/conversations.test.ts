@@ -277,10 +277,8 @@ const worldWith = async (limits: Parameters<typeof createTenancyApi>[0] = {}) =>
   const made = await createTenancyApi(limits, {
     sessions: [unlaunched(HANDED_OFF, "alice"), unlaunched(CAROLS, "carol")],
     implement: {
-      sessions: {
-        setLabel: (id, label) => update(id, { label }),
-        setLaunchOptions: (id, options) => update(id, options),
-      },
+      sessions: { setLabel: (id, label) => update(id, { label }) },
+      sessionLaunchRecords: { setLaunchOptions: (id, options) => update(id, options) },
       engine: {
         launchUnderWay: (id) => launching.has(id),
         provisionSessionIn,

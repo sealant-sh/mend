@@ -1,10 +1,19 @@
 import {
   SessionsRepo,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ServiceForwardsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type UserGitAuthorRepo,
@@ -45,6 +54,20 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import {
@@ -127,11 +150,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     never,
     | Scope.Scope
     | WorkspaceCaller
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
@@ -146,6 +166,11 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServiceAttempts
     | ProcessOwnership
     | PreviewPreparations
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -157,9 +182,11 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     const workspaceCaller = yield* WorkspaceCaller;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
+    const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const forwardAdapter = yield* ForwardAdapter;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { withServiceLifecycle } = yield* ServiceLifecycles;
@@ -226,7 +253,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
             : joinStep(earlier.id);
         }
         // One that answered and then ended is the newer source: this request's is stale.
-        return yield* (yield* processes.reached(earlier.id))
+        return yield* (yield* sessionProcessObservations.reached(earlier.id))
           ? previewRefused("control-changed")
           : previewRefused("command-failed", "an earlier start of this intent never answered");
       }
@@ -340,7 +367,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
       );
       return yield* withServiceLifecycle(
         Effect.gen(function* () {
-          const control = yield* previews.controlOf(request.previewId);
+          const control = yield* previewControls.controlOf(request.previewId);
           const current = yield* processes.byId(attempt.id);
           const live = current !== null && current.exitedAt === null;
           if (control._tag === "Stopped" || control.revision !== request.revision) {
@@ -459,7 +486,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
           progress: () => Effect.void,
           admit: Effect.gen(function* () {
             if (previewRemainingMs(request.deadline) === 0) return "claim-lost";
-            const control = yield* previews.controlOf(request.previewId);
+            const control = yield* previewControls.controlOf(request.previewId);
             return control._tag === "Stopped" || control.revision !== request.revision
               ? "stopped"
               : null;
@@ -543,11 +570,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     PreviewStarts,
     never,
     | WorkspaceCaller
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
@@ -562,20 +586,21 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServiceAttempts
     | ProcessOwnership
     | PreviewPreparations
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewStarts,
     never,
     | WorkspaceCaller
-    | SessionsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | SealantClient
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -584,21 +609,17 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -608,7 +629,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
-    | HarnessLayoutsRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | SessionScopeRegistry
@@ -640,6 +660,38 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

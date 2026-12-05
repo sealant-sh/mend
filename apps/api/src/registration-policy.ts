@@ -1,5 +1,10 @@
 import { RegistrationPolicy, type RegistrationDecision } from "@mend/auth";
-import { AuditEventsRepo, OrganizationsRepo, UsersRepo } from "@mend/db";
+import {
+  AuditEventsRepo,
+  OrganizationInvitationsRepo,
+  OrganizationsRepo,
+  UsersRepo,
+} from "@mend/db";
 import { Effect, Layer } from "effect";
 
 const BY_INVITATION = "Registration is by invitation. Ask an owner of this Mend for a link.";
@@ -18,12 +23,13 @@ const SPENT: Record<"accepted" | "revoked" | "expired", string> = {
 export const RegistrationPolicyLive: Layer.Layer<
   RegistrationPolicy,
   never,
-  AuditEventsRepo | UsersRepo | OrganizationsRepo
+  AuditEventsRepo | UsersRepo | OrganizationInvitationsRepo | OrganizationsRepo
 > = Layer.effect(
   RegistrationPolicy,
   Effect.gen(function* () {
     const audit = yield* AuditEventsRepo;
     const users = yield* UsersRepo;
+    const organizationInvitations = yield* OrganizationInvitationsRepo;
     const organizations = yield* OrganizationsRepo;
 
     const decide = Effect.fnUntraced(function* (input: {
@@ -39,7 +45,7 @@ export const RegistrationPolicyLive: Layer.Layer<
         const refused: RegistrationDecision = { kind: "refused", message: BY_INVITATION };
         return refused;
       }
-      const resolved = yield* organizations
+      const resolved = yield* organizationInvitations
         .invitationByToken(token)
         .pipe(Effect.catchTag("InvitationUnknownError", () => Effect.succeed(null)));
       const decision: RegistrationDecision =
@@ -73,20 +79,22 @@ export const RegistrationPolicyLive: Layer.Layer<
       // An invitation is spent first: that is what an invited sign-up asked for. Bootstrap is the
       // fallback, for the first account on an unclaimed instance (with or without a stray token).
       if (invitationToken !== null) {
-        const accepted = yield* organizations.acceptInvitation(invitationToken, user).pipe(
-          Effect.tap((joined) =>
-            audit.record({
-              organizationId: joined.organization.id,
-              actorUserId: user.id,
-              action: "invitation.accepted",
-              subjectType: "member",
-              subjectId: user.id,
-              data: { role: joined.member.role },
-            }),
-          ),
-          Effect.as(null),
-          Effect.catch((error) => Effect.succeed(error._tag)),
-        );
+        const accepted = yield* organizationInvitations
+          .acceptInvitation(invitationToken, user)
+          .pipe(
+            Effect.tap((joined) =>
+              audit.record({
+                organizationId: joined.organization.id,
+                actorUserId: user.id,
+                action: "invitation.accepted",
+                subjectType: "member",
+                subjectId: user.id,
+                data: { role: joined.member.role },
+              }),
+            ),
+            Effect.as(null),
+            Effect.catch((error) => Effect.succeed(error._tag)),
+          );
         if (accepted === null) return;
         if (yield* organizations.bootstrapFirstAccount(user.id)) return;
         return yield* strand(user.id, accepted);

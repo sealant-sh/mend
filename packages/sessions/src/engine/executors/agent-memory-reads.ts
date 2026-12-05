@@ -1,16 +1,31 @@
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
+  ExecutorRetirementsRepo,
+  SharedConversationsRepo,
+  LinuxIdentitiesRepo,
+  CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionsRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+} from "@mend/db";
 import {
   agentMemoryDigest,
-  SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
-  HarnessLayoutsRepo,
-  OrganizationsRepo,
+  type HarnessLayoutsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
-  SessionHistoryRepo,
+  type SessionHistoryRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import type { AgentMemoryReadBack } from "@mend/db";
 import type { AgentMemoryHome } from "@mend/db";
@@ -203,17 +218,21 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     AgentMemoryReadsShape,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SessionWords
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const agentMemory = yield* AgentMemoryRepo;
+    const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
@@ -233,7 +252,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       place: ConversationPlace = SHARED_PLACE,
     ) {
       if (capture === null) return null;
-      const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       if (head === null) return null;
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -323,8 +342,8 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       const leased = yield* launchLoginOfWorkspace(session, workspaceId);
       if (leased !== null) return leased;
       let launcher: Session | null = null;
-      for (const member of yield* sessions.listForWorktree(session.worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(session.worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch?.workspaceId !== workspaceId) continue;
         if (
           launcher === null ||
@@ -349,8 +368,8 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       excludedWorkspace: string | null,
     ) {
       let latest: Session | null = null;
-      for (const member of yield* sessions.listForWorktree(worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch === null || launch.workspaceId === excludedWorkspace) continue;
         const ran = (yield* processes.listForSession(member.id)).some(
           (process) => process.sealantWorkspaceId === launch.workspaceId,
@@ -425,19 +444,19 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
      * launched before the record).
      */
     const recordedHomeOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const homes = yield* agentMemory.homeOf(worktreeId);
+      const homes = yield* agentMemoryHomes.homeOf(worktreeId);
       if (homes === null) return null;
       const pending = homes.pending;
       if (pending !== null && capture !== null) {
         // Saved: a capture of that executor's epoch, taken after its hand-over's move, is on the
         // worktree's chain, which every later executor restores. Mend's own checkpoints
         // register under epochs of their own.
-        const chain = yield* capture.repo.listChain(worktreeId);
+        const chain = yield* capture.chains.listChain(worktreeId);
         if (
           pending.n !== null &&
           chain.some((row) => row.epoch === pending.epoch && row.n >= (pending.n ?? 0))
         ) {
-          yield* agentMemory.settleHome(worktreeId, pending.epoch);
+          yield* agentMemoryHomes.settleHome(worktreeId, pending.epoch);
           return { settled: pending, pendingWorkspaceId: null };
         }
       }
@@ -474,7 +493,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       session: Session,
       workspaceId: SealantWorkspaceId,
     ) {
-      const homes = yield* agentMemory.homeOf(session.worktreeId);
+      const homes = yield* agentMemoryHomes.homeOf(session.worktreeId);
       if (homes?.pending?.workspaceId === workspaceId) return homes.pending.userId;
       return yield* homeOwnerOf(session, workspaceId);
     });
@@ -559,40 +578,54 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     AgentMemoryReads,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SessionWords
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryReads,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SealantClient
     | ResourceRuntime
     | CaptureDrainPolicy
-    | ProjectsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
-    | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

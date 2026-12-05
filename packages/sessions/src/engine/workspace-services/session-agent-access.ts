@@ -2,9 +2,10 @@ import {
   type SessionNotFoundError,
   SessionsRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   DopplerRepo,
   type OrganizationSettingsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import { type SessionId, type ProjectId } from "@mend/domain";
 import {
@@ -100,12 +101,17 @@ export class SessionAgentAccess extends Context.Service<
   static readonly make: Effect.Effect<
     SessionAgentAccessShape,
     never,
-    SessionsRepo | DopplerRepo | ProjectsRepo | OrganizationsRepo | SecretCipher | SessionWords
+    | DopplerRepo
+    | SecretCipher
+    | SessionWords
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const doppler = yield* DopplerRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const secretCipher = yield* SecretCipher;
     const { launchLoginOfWorkspace } = yield* SessionWords;
 
@@ -227,14 +233,17 @@ export class SessionAgentAccess extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SessionAgentAccess,
     never,
-    SessionsRepo | DopplerRepo | ProjectsRepo | OrganizationsRepo | SecretCipher | SessionWords
+    | DopplerRepo
+    | SecretCipher
+    | SessionWords
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionAgentAccess,
     never,
-    | OrganizationsRepo
     | DopplerRepo
-    | ProjectsRepo
     | SecretCipher
     | (
         | SealantClient
@@ -247,5 +256,8 @@ export class SessionAgentAccess extends Context.Service<
         | CaptureDrainPolicy
         | ResourceRuntime
       )
+    | OrganizationMembersRepo
+    | SessionLifecycleRepo
+    | ProjectsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer))));
 }

@@ -1,14 +1,29 @@
 import { CodexAdapter, ITEM_TEXT_GAP, ITEM_TEXT_LIMIT } from "@mend/agent-protocol";
 import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import {
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
   McpAppsRepo,
   AgentControlJournalError,
   AgentTurnNotFoundError,
   ConversationStorageError,
   SessionProcessesRepo,
+  SessionProcessObservationsRepo,
   SessionsRepo,
+  SessionListsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureObservationsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
   SessionStoppingError,
+  ConversationTurnsRepo,
+  ConversationSteersRepo,
+  ConversationProtocolStateRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { ClientMessageId } from "@mend/domain";
 import {
@@ -74,6 +89,7 @@ import {
 } from "../src/protocol-host.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import type { PipeStatus } from "../src/resumable-attachment.ts";
+import type { ConversationRepos } from "./engine/fixture.ts";
 import { makePipe, PeerRequest } from "./support/codex-peer.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
 import { type PipeAttachments, pipeOf } from "./support/protocol-pipe.ts";
@@ -203,297 +219,328 @@ const makeConversationWorld = () => {
   };
   const requeued = Effect.runSync(Deferred.make<void>());
   const items = new Map<string, AgentItem>();
-  const requestWrites: Array<Parameters<AgentConversationRepo["Service"]["openRequest"]>[0]> = [];
-  const itemWrites: Array<Parameters<AgentConversationRepo["Service"]["upsertItem"]>[0]> = [];
+  const requestWrites: Array<Parameters<ConversationRequestsRepo["Service"]["openRequest"]>[0]> =
+    [];
+  const itemWrites: Array<Parameters<ConversationItemsRepo["Service"]["upsertItem"]>[0]> = [];
   const cancelSweeps: Array<AgentTurnId> = [];
   const steerStore = makeSteerStore(turns, () => admission.stopping);
   const dispatch = makeDispatchStore(turns, () => ordinal++);
-  const layer = Layer.succeed(AgentConversationRepo, {
-    ...steerStore,
-    recoverSendingSteers: (onProcess) =>
-      Effect.suspend(() => admission.beforeRecoverSteers).pipe(
-        Effect.andThen(steerStore.recoverSendingSteers(onProcess)),
-      ),
-    withdrawMessageTurn: (id, onProcess) =>
-      Effect.suspend(() => admission.beforeWithdraw).pipe(
-        Effect.andThen(steerStore.withdrawMessageTurn(id, onProcess)),
-      ),
-    admitSteerMessage: (input, turnId) =>
-      admission.beforeAdmit.pipe(
-        Effect.andThen(steerStore.admitSteerMessage(input, turnId)),
-        Effect.tap(() => admission.afterMessageAdmit),
-        Effect.tap((admitted) =>
-          admitted._tag === "Created" ? admission.afterSteerAdmit : Effect.void,
+  const layer = Layer.mergeAll(
+    Layer.succeed(ConversationAdmissionsRepo, {
+      ...steerStore.admissions,
+      withdrawMessageTurn: (id, onProcess) =>
+        Effect.suspend(() => admission.beforeWithdraw).pipe(
+          Effect.andThen(steerStore.admissions.withdrawMessageTurn(id, onProcess)),
         ),
-      ),
-    admitTurnMessage: (input, onProcess, reason) =>
-      admission.beforeAdmit.pipe(
-        Effect.andThen(steerStore.admitTurnMessage(input, onProcess, reason)),
-        Effect.tap(() => admission.afterMessageAdmit),
-      ),
-    admitTurnSteer: (input) =>
-      steerStore.admitTurnSteer(input).pipe(Effect.tap(() => admission.afterSteerAdmit)),
-    queueTurnSteer: (id, onProcess, reason) =>
-      Effect.suspend(() => admission.beforeSteerQueue).pipe(
-        Effect.andThen(steerStore.queueTurnSteer(id, onProcess, reason)),
-        Effect.tap(() => Effect.suspend(() => admission.afterSteerQueue)),
-      ),
-    recordProtocolControl: (id, control) =>
-      admission.journalFailure
-        ? Effect.fail(new AgentControlJournalError({ message: "journal unavailable", cause: null }))
-        : steerStore.recordProtocolControl(id, control),
-    listTurns: () =>
-      Effect.suspend(() => admission.beforeListTurns).pipe(
-        Effect.andThen(Effect.sync(() => [...turns.values()])),
-      ),
-    turnSentAfter: (session, after) =>
-      Effect.succeed(
-        [...turns.values()].some(
-          (turn) => turn.sessionId === session && turn.ordinal > after && turn.startedAt !== null,
+      admitSteerMessage: (input, turnId) =>
+        admission.beforeAdmit.pipe(
+          Effect.andThen(steerStore.admissions.admitSteerMessage(input, turnId)),
+          Effect.tap(() => admission.afterMessageAdmit),
+          Effect.tap((admitted) =>
+            admitted._tag === "Created" ? admission.afterSteerAdmit : Effect.void,
+          ),
         ),
-      ),
-    submitTurn: (_session, _process, input) =>
-      admission.beforeAdmit.pipe(
-        Effect.andThen(
-          admission.stopping
-            ? Effect.fail(new SessionStoppingError({ sessionId }))
-            : Effect.sync(() => seed(input)),
+      admitTurnMessage: (input, onProcess, reason) =>
+        admission.beforeAdmit.pipe(
+          Effect.andThen(steerStore.admissions.admitTurnMessage(input, onProcess, reason)),
+          Effect.tap(() => admission.afterMessageAdmit),
         ),
-        Effect.tap(() => admission.afterMessageAdmit),
-      ),
-    byTurnId: (id) => Effect.succeed(turns.get(id) ?? null),
-    byLaunchCorrelation: () => Effect.succeed(null),
-    byProviderTurnId: (_session, providerTurnId) =>
-      Effect.succeed(
-        [...turns.values()].find((turn) => turn.providerTurnId === providerTurnId) ?? null,
-      ),
-    openTurns: () =>
-      Effect.succeed(
-        [...turns.values()].filter((turn) => turn.status === "queued" || turn.status === "running"),
-      ),
-    claimNextTurn: (onProcess, attempt) =>
-      Effect.suspend(() => admission.beforeClaim).pipe(
-        Effect.andThen(dispatch.claimNextTurn(onProcess, attempt)),
-        Effect.tap(() => Effect.suspend(() => admission.afterClaim)),
-      ),
-    openHarnessTurn: (session, onProcess, providerTurnId, reason, payer, ended) =>
-      admission.beforeHarnessTurn.pipe(
-        Effect.andThen(
-          dispatch.openHarnessTurn(session, onProcess, providerTurnId, reason, payer, ended),
+      submitTurn: (_session, _process, input) =>
+        admission.beforeAdmit.pipe(
+          Effect.andThen(
+            admission.stopping
+              ? Effect.fail(new SessionStoppingError({ sessionId }))
+              : Effect.sync(() => seed(input)),
+          ),
+          Effect.tap(() => admission.afterMessageAdmit),
         ),
-      ),
-    unsentClaim: dispatch.unsentClaim,
-    putBackOwn: (claim, release) =>
-      Effect.suspend(() => admission.beforeRequeue).pipe(
-        Effect.andThen(dispatch.putBackOwn(claim, release)),
-        Effect.tap(() => Deferred.succeed(requeued, undefined)),
-      ),
-    bindOwnSend: (claim, providerTurnId, payer, replacing) =>
-      Effect.suspend(() => admission.beforeBind).pipe(
-        Effect.andThen(Effect.suspend(() => admission.beforePayer)),
-        Effect.andThen(dispatch.bindOwnSend(claim, providerTurnId, payer, replacing)),
-      ),
-    failOwn: (claim, error, release) =>
-      Effect.suspend(() => admission.beforeFail).pipe(
-        Effect.andThen(dispatch.failOwn(claim, error, release)),
-        Effect.tap(() =>
-          error === TURN_DELIVERY_UNCONFIRMED
-            ? Effect.suspend(() => admission.afterUnconfirmed)
-            : Effect.void,
+      queueOpeningTurn: () => Effect.succeed(null),
+      takeWaitingTurns: (session, to) =>
+        Effect.suspend(() => admission.beforeTakeWaiting).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              let taken = 0;
+              for (const turn of [...turns.values()].toSorted((a, b) => a.ordinal - b.ordinal))
+                if (isWaitingTurn(turn) && turn.sessionId === session && turn.status === "queued") {
+                  update(turn.id, { processId: to });
+                  taken++;
+                }
+              return taken;
+            }),
+          ),
         ),
-      ),
-    setTurnPayer: (id, payer) =>
-      Effect.suspend(() => admission.beforePayer).pipe(
-        Effect.map(() =>
-          update(id, {
-            billedUserId: payer.userId,
-            billedAccountId: payer.accountId,
-            billedAccountName: payer.accountName,
-          }),
-        ),
-      ),
-    failTurn: (id, error) =>
-      Effect.suspend(() => admission.beforeFail).pipe(
-        Effect.flatMap(() =>
-          ["queued", "running", "failed"].includes(turns.get(id)?.status ?? "")
-            ? Effect.succeed(update(id, { status: "failed", error, endedAt: now() }))
-            : Effect.fail(new AgentTurnNotFoundError({ turnId: id })),
-        ),
-      ),
-    failUnconfirmedTurn: (id) =>
-      Effect.suspend(() => admission.beforeFail).pipe(
-        Effect.map(() => {
-          const turn = turns.get(id);
-          return turn?.status === "running" && turn.providerTurnId === null
-            ? update(id, { status: "failed", error: TURN_DELIVERY_UNCONFIRMED, endedAt: now() })
-            : null;
-        }),
-        Effect.tap(() => Effect.suspend(() => admission.afterUnconfirmed)),
-      ),
-    setTurnMemoryLimit: () => Effect.die("not in test"),
-    setTurnIntent: () => Effect.die("not in test"),
-    claimTurnLanding: () => Effect.die("not in test"),
-    decideTurnLanding: () => Effect.die("not in test"),
-    completeTurn: (providerTurnId, _session, status, usage, error, unreachable) =>
-      admission.beforeComplete.pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            // As the repo does: only an open turn ends; one that already ended keeps its end.
-            const turn = [...turns.values()].find(
-              (candidate) =>
-                candidate.providerTurnId === providerTurnId &&
-                (candidate.status === "queued" || candidate.status === "running"),
-            );
-            return turn === undefined
-              ? null
-              : update(turn.id, {
-                  status,
-                  usage,
-                  error,
-                  unreachable: unreachable ?? null,
-                  endedAt: now(),
-                });
-          }),
-        ),
-      ),
-    upsertItem: (input) =>
-      Effect.andThen(
-        admission.beforeUpsert,
+      endWaitingTurns: (session, end) =>
         Effect.sync(() => {
-          const item = new AgentItem({
-            id: AgentItemId.make(input.providerItemId),
-            sessionId: input.sessionId,
-            processId: input.processId,
-            turnId: input.turnId,
-            seq: items.size,
-            providerItemId: input.providerItemId,
-            kind: input.kind,
-            status: input.status,
-            title: input.title,
-            text: input.text,
-            data: input.data,
-            createdAt: now(),
-            updatedAt: now(),
-          });
-          items.set(input.providerItemId, item);
-          itemWrites.push(input);
-          return item;
-        }),
-      ),
-    listItems: () => Effect.succeed([]),
-    turnMessages: () => Effect.succeed([]),
-    turnItems: () => Effect.succeed([]),
-    openRequest: (input) =>
-      admission.beforeRequest.pipe(
-        Effect.tap(() => Effect.sync(() => void requestWrites.push(input))),
-        Effect.as(
-          new AgentRequest({
-            ...input,
-            id: AgentRequestId.make(input.providerRequestId),
-            status: "pending",
-            decision: null,
-            decidedBy: null,
-            answers: null,
-            createdAt: now(),
-            decidedAt: null,
-          }),
-        ),
-      ),
-    byRequestId: () => Effect.succeed(null),
-    listRequests: () => Effect.succeed([]),
-    hasPendingRequests: () => Effect.succeed(false),
-    oldestPendingRequests: () => Effect.succeed([]),
-    newestItems: () => Effect.succeed([]),
-    inboxTurnFacts: () => Effect.succeed([]),
-    firstMessages: () => Effect.succeed([]),
-    openingMessages: () => Effect.succeed([]),
-    historyWindow: () => Effect.die("not in test"),
-    turnsInRange: () => Effect.die("not in test"),
-    requestsInRange: () => Effect.die("not in test"),
-    taskActivity: () => Effect.succeed({ running: 0, lastUpdatedAt: null }),
-    prepareRequestResponse: () => Effect.die("not in test"),
-    completeRequestResponse: () => Effect.die("not in test"),
-    failRequestResponse: () => Effect.void,
-    resolveRequest: () => Effect.die("not in test"),
-    resolveProviderRequest: () => Effect.void,
-    cancelOpenForTurn: (turnId) =>
-      Effect.suspend(() => admission.beforeCancel).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            cancelSweeps.push(turnId);
-            const turn = turns.get(turnId);
-            if (turn !== undefined && turn.status === "queued") {
-              update(turnId, { status: "cancelled", endedAt: now() });
+          let ended = 0;
+          for (const turn of turns.values())
+            if (isWaitingTurn(turn) && turn.sessionId === session && turn.status === "queued") {
+              update(turn.id, { status: end.status, error: end.error, endedAt: now() });
+              ended++;
             }
-          }),
+          return ended;
+        }),
+      rekeyWaitingTurn: () => Effect.void,
+    }),
+    Layer.succeed(ConversationDispatchRepo, {
+      claimNextTurn: (onProcess, attempt) =>
+        Effect.suspend(() => admission.beforeClaim).pipe(
+          Effect.andThen(dispatch.dispatch.claimNextTurn(onProcess, attempt)),
+          Effect.tap(() => Effect.suspend(() => admission.afterClaim)),
         ),
-      ),
-    cancelQueuedTurn: (turnId) =>
-      Effect.suspend(() => admission.beforeCancel).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            cancelSweeps.push(turnId);
-            const turn = turns.get(turnId);
-            if (turn === undefined || turn.status !== "queued") return null;
-            update(turnId, { status: "cancelled", endedAt: now() });
-            return turns.get(turnId) ?? null;
-          }),
+      unsentClaim: dispatch.dispatch.unsentClaim,
+      putBackOwn: (claim, release) =>
+        Effect.suspend(() => admission.beforeRequeue).pipe(
+          Effect.andThen(dispatch.dispatch.putBackOwn(claim, release)),
+          Effect.tap(() => Deferred.succeed(requeued, undefined)),
         ),
-      ),
-    cancelOpenForProcess: (onProcess) =>
-      Effect.suspend(() => admission.beforeCancelForProcess).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            for (const turn of turns.values())
-              if (
-                turn.processId === onProcess &&
-                (turn.status === "queued" || turn.status === "running")
-              )
-                update(turn.id, { status: "cancelled", endedAt: now() });
-          }),
+      bindOwnSend: (claim, providerTurnId, payer, replacing) =>
+        Effect.suspend(() => admission.beforeBind).pipe(
+          Effect.andThen(Effect.suspend(() => admission.beforePayer)),
+          Effect.andThen(dispatch.dispatch.bindOwnSend(claim, providerTurnId, payer, replacing)),
         ),
-      ),
-    protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
-    backfillConversation: () => Effect.succeed(0),
-    startTerminalTurn: () => Effect.succeed(null),
-    requeueTerminalTurn: () => Effect.void,
-    settleTerminalTurns: () => Effect.void,
-    resetSendingResponses: () => Effect.void,
-    requeueQueuedTurns: (from, to) =>
-      Effect.sync(() => {
-        for (const turn of turns.values())
-          if (turn.processId === from && turn.status === "queued")
-            update(turn.id, { processId: to });
-      }),
-    queueOpeningTurn: () => Effect.succeed(null),
-    takeWaitingTurns: (session, to) =>
-      Effect.suspend(() => admission.beforeTakeWaiting).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            let taken = 0;
-            for (const turn of [...turns.values()].toSorted((a, b) => a.ordinal - b.ordinal))
-              if (isWaitingTurn(turn) && turn.sessionId === session && turn.status === "queued") {
-                update(turn.id, { processId: to });
-                taken++;
+      failOwn: (claim, error, release) =>
+        Effect.suspend(() => admission.beforeFail).pipe(
+          Effect.andThen(dispatch.dispatch.failOwn(claim, error, release)),
+          Effect.tap(() =>
+            error === TURN_DELIVERY_UNCONFIRMED
+              ? Effect.suspend(() => admission.afterUnconfirmed)
+              : Effect.void,
+          ),
+        ),
+      failTurn: (id, error) =>
+        Effect.suspend(() => admission.beforeFail).pipe(
+          Effect.flatMap(() =>
+            ["queued", "running", "failed"].includes(turns.get(id)?.status ?? "")
+              ? Effect.succeed(update(id, { status: "failed", error, endedAt: now() }))
+              : Effect.fail(new AgentTurnNotFoundError({ turnId: id })),
+          ),
+        ),
+      failUnconfirmedTurn: (id) =>
+        Effect.suspend(() => admission.beforeFail).pipe(
+          Effect.map(() => {
+            const turn = turns.get(id);
+            return turn?.status === "running" && turn.providerTurnId === null
+              ? update(id, { status: "failed", error: TURN_DELIVERY_UNCONFIRMED, endedAt: now() })
+              : null;
+          }),
+          Effect.tap(() => Effect.suspend(() => admission.afterUnconfirmed)),
+        ),
+      completeTurn: (providerTurnId, _session, status, usage, error, unreachable) =>
+        admission.beforeComplete.pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              // As the repo does: only an open turn ends; one that already ended keeps its end.
+              const turn = [...turns.values()].find(
+                (candidate) =>
+                  candidate.providerTurnId === providerTurnId &&
+                  (candidate.status === "queued" || candidate.status === "running"),
+              );
+              return turn === undefined
+                ? null
+                : update(turn.id, {
+                    status,
+                    usage,
+                    error,
+                    unreachable: unreachable ?? null,
+                    endedAt: now(),
+                  });
+            }),
+          ),
+        ),
+      cancelOpenForTurn: (turnId) =>
+        Effect.suspend(() => admission.beforeCancel).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              cancelSweeps.push(turnId);
+              const turn = turns.get(turnId);
+              if (turn !== undefined && turn.status === "queued") {
+                update(turnId, { status: "cancelled", endedAt: now() });
               }
-            return taken;
+            }),
+          ),
+        ),
+      cancelQueuedTurn: (turnId) =>
+        Effect.suspend(() => admission.beforeCancel).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              cancelSweeps.push(turnId);
+              const turn = turns.get(turnId);
+              if (turn === undefined || turn.status !== "queued") return null;
+              update(turnId, { status: "cancelled", endedAt: now() });
+              return turns.get(turnId) ?? null;
+            }),
+          ),
+        ),
+      cancelOpenForProcess: (onProcess) =>
+        Effect.suspend(() => admission.beforeCancelForProcess).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              for (const turn of turns.values())
+                if (
+                  turn.processId === onProcess &&
+                  (turn.status === "queued" || turn.status === "running")
+                )
+                  update(turn.id, { status: "cancelled", endedAt: now() });
+            }),
+          ),
+        ),
+      requeueQueuedTurns: (from, to) =>
+        Effect.sync(() => {
+          for (const turn of turns.values())
+            if (turn.processId === from && turn.status === "queued")
+              update(turn.id, { processId: to });
+        }),
+    }),
+    Layer.succeed(ConversationSteersRepo, {
+      ...steerStore.steers,
+      recoverSendingSteers: (onProcess) =>
+        Effect.suspend(() => admission.beforeRecoverSteers).pipe(
+          Effect.andThen(steerStore.steers.recoverSendingSteers(onProcess)),
+        ),
+      admitTurnSteer: (input) =>
+        steerStore.steers.admitTurnSteer(input).pipe(Effect.tap(() => admission.afterSteerAdmit)),
+      queueTurnSteer: (id, onProcess, reason) =>
+        Effect.suspend(() => admission.beforeSteerQueue).pipe(
+          Effect.andThen(steerStore.steers.queueTurnSteer(id, onProcess, reason)),
+          Effect.tap(() => Effect.suspend(() => admission.afterSteerQueue)),
+        ),
+    }),
+    Layer.succeed(ConversationTurnsRepo, {
+      ...steerStore.turns,
+      listTurns: () =>
+        Effect.suspend(() => admission.beforeListTurns).pipe(
+          Effect.andThen(Effect.sync(() => [...turns.values()])),
+        ),
+      turnSentAfter: (session, after) =>
+        Effect.succeed(
+          [...turns.values()].some(
+            (turn) => turn.sessionId === session && turn.ordinal > after && turn.startedAt !== null,
+          ),
+        ),
+      byTurnId: (id) => Effect.succeed(turns.get(id) ?? null),
+      byLaunchCorrelation: () => Effect.succeed(null),
+      byProviderTurnId: (_session, providerTurnId) =>
+        Effect.succeed(
+          [...turns.values()].find((turn) => turn.providerTurnId === providerTurnId) ?? null,
+        ),
+      openTurns: () =>
+        Effect.succeed(
+          [...turns.values()].filter(
+            (turn) => turn.status === "queued" || turn.status === "running",
+          ),
+        ),
+      openHarnessTurn: (session, onProcess, providerTurnId, reason, payer, ended) =>
+        admission.beforeHarnessTurn.pipe(
+          Effect.andThen(
+            dispatch.turns.openHarnessTurn(
+              session,
+              onProcess,
+              providerTurnId,
+              reason,
+              payer,
+              ended,
+            ),
+          ),
+        ),
+      setTurnPayer: (id, payer) =>
+        Effect.suspend(() => admission.beforePayer).pipe(
+          Effect.map(() =>
+            update(id, {
+              billedUserId: payer.userId,
+              billedAccountId: payer.accountId,
+              billedAccountName: payer.accountName,
+            }),
+          ),
+        ),
+      setTurnMemoryLimit: () => Effect.die("not in test"),
+      setTurnIntent: () => Effect.die("not in test"),
+      claimTurnLanding: () => Effect.die("not in test"),
+      decideTurnLanding: () => Effect.die("not in test"),
+      taskActivity: () => Effect.succeed({ running: 0, lastUpdatedAt: null }),
+      traceOf: () => Effect.succeed(null),
+    }),
+    Layer.succeed(ConversationItemsRepo, {
+      upsertItem: (input) =>
+        Effect.andThen(
+          admission.beforeUpsert,
+          Effect.sync(() => {
+            const item = new AgentItem({
+              id: AgentItemId.make(input.providerItemId),
+              sessionId: input.sessionId,
+              processId: input.processId,
+              turnId: input.turnId,
+              seq: items.size,
+              providerItemId: input.providerItemId,
+              kind: input.kind,
+              status: input.status,
+              title: input.title,
+              text: input.text,
+              data: input.data,
+              createdAt: now(),
+              updatedAt: now(),
+            });
+            items.set(input.providerItemId, item);
+            itemWrites.push(input);
+            return item;
           }),
         ),
-      ),
-    endWaitingTurns: (session, end) =>
-      Effect.sync(() => {
-        let ended = 0;
-        for (const turn of turns.values())
-          if (isWaitingTurn(turn) && turn.sessionId === session && turn.status === "queued") {
-            update(turn.id, { status: end.status, error: end.error, endedAt: now() });
-            ended++;
-          }
-        return ended;
-      }),
-    rekeyWaitingTurn: () => Effect.void,
-    saveProtocolCursor: () => Effect.void,
-    traceOf: () => Effect.succeed(null),
-  });
+      listItems: () => Effect.succeed([]),
+      turnMessages: () => Effect.succeed([]),
+      turnItems: () => Effect.succeed([]),
+      newestItems: () => Effect.succeed([]),
+      inboxTurnFacts: () => Effect.succeed([]),
+      firstMessages: () => Effect.succeed([]),
+      openingMessages: () => Effect.succeed([]),
+      historyWindow: () => Effect.die("not in test"),
+      turnsInRange: () => Effect.die("not in test"),
+      requestsInRange: () => Effect.die("not in test"),
+    }),
+    Layer.succeed(ConversationRequestsRepo, {
+      openRequest: (input) =>
+        admission.beforeRequest.pipe(
+          Effect.tap(() => Effect.sync(() => void requestWrites.push(input))),
+          Effect.as(
+            new AgentRequest({
+              ...input,
+              id: AgentRequestId.make(input.providerRequestId),
+              status: "pending",
+              decision: null,
+              decidedBy: null,
+              answers: null,
+              createdAt: now(),
+              decidedAt: null,
+            }),
+          ),
+        ),
+      byRequestId: () => Effect.succeed(null),
+      listRequests: () => Effect.succeed([]),
+      hasPendingRequests: () => Effect.succeed(false),
+      oldestPendingRequests: () => Effect.succeed([]),
+      prepareRequestResponse: () => Effect.die("not in test"),
+      completeRequestResponse: () => Effect.die("not in test"),
+      failRequestResponse: () => Effect.void,
+      resolveRequest: () => Effect.die("not in test"),
+      resolveProviderRequest: () => Effect.void,
+      resetSendingResponses: () => Effect.void,
+    }),
+    Layer.succeed(ConversationTerminalTurnsRepo, {
+      backfillConversation: () => Effect.succeed(0),
+      startTerminalTurn: () => Effect.succeed(null),
+      requeueTerminalTurn: () => Effect.void,
+      settleTerminalTurns: () => Effect.void,
+    }),
+    Layer.succeed(ConversationProtocolStateRepo, {
+      ...steerStore.protocolState,
+      recordProtocolControl: (id, control) =>
+        admission.journalFailure
+          ? Effect.fail(
+              new AgentControlJournalError({ message: "journal unavailable", cause: null }),
+            )
+          : steerStore.protocolState.recordProtocolControl(id, control),
+      protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
+      saveProtocolCursor: () => Effect.void,
+    }),
+  );
   return {
     layer,
     turns,
@@ -509,122 +556,142 @@ const makeConversationWorld = () => {
 };
 
 const processesLayer = (rows: ReadonlyArray<SessionProcess> = [agentProcess]) =>
-  Layer.succeed(SessionProcessesRepo, {
-    create: () => Effect.die("not in test"),
-    byId: (id) => Effect.succeed(rows.find((row) => row.id === id) ?? null),
-    launchOf: () => Effect.succeed(null),
-    byLaunchCorrelation: () => Effect.succeed(null),
-    listForSession: () => Effect.succeed(rows),
-    listForSessions: () => Effect.succeed(rows),
-    listForService: () => Effect.succeed([]),
-    listLiveForWorkspace: () => Effect.succeed([]),
-    existsForWorkspace: () => Effect.succeed(false),
-    listLive: () => Effect.succeed([]),
-    listRecentServices: () => Effect.succeed([]),
-    setStatus: () => Effect.void,
-    setLabel: () => Effect.void,
-    setProviderSessionId: () => Effect.void,
-    markFirstOutput: () => Effect.succeed(false),
-    markReached: () => Effect.void,
-    reached: () => Effect.succeed(false),
-    setHostPort: () => Effect.void,
-    setSealantSessionId: () => Effect.void,
-    claimProviderSessionId: () => Effect.die("not in test"),
-    setWaiting: () => Effect.die("not in test"),
-    markExited: () => Effect.die("not in test"),
-    reapLiveForWorkspace: () => Effect.succeed([]),
-  });
+  Layer.mergeAll(
+    Layer.succeed(SessionProcessesRepo, {
+      create: () => Effect.die("not in test"),
+      byId: (id) => Effect.succeed(rows.find((row) => row.id === id) ?? null),
+      launchOf: () => Effect.succeed(null),
+      byLaunchCorrelation: () => Effect.succeed(null),
+      listForSession: () => Effect.succeed(rows),
+      listForSessions: () => Effect.succeed(rows),
+      listForService: () => Effect.succeed([]),
+      listLiveForWorkspace: () => Effect.succeed([]),
+      existsForWorkspace: () => Effect.succeed(false),
+      listLive: () => Effect.succeed([]),
+      listRecentServices: () => Effect.succeed([]),
+      setStatus: () => Effect.void,
+      setLabel: () => Effect.void,
+      markExited: () => Effect.die("not in test"),
+      reapLiveForWorkspace: () => Effect.succeed([]),
+    }),
+    Layer.succeed(SessionProcessObservationsRepo, {
+      setProviderSessionId: () => Effect.void,
+      markFirstOutput: () => Effect.succeed(false),
+      markReached: () => Effect.void,
+      reached: () => Effect.succeed(false),
+      setHostPort: () => Effect.void,
+      setSealantSessionId: () => Effect.void,
+      claimProviderSessionId: () => Effect.die("not in test"),
+      setWaiting: () => Effect.die("not in test"),
+    }),
+  );
 
 /** Only setProviderSessionId is reachable from the host; everything else dies loudly. */
-const sessionsLayer = Layer.succeed(SessionsRepo, {
-  create: () => Effect.die("not in test"),
-  byId: () => Effect.die("not in test"),
-  listForProject: () => Effect.succeed([]),
-  listForInbox: () => Effect.succeed([]),
-  listForWorktree: () => Effect.succeed([]),
-  listActive: () => Effect.succeed([]),
-  liveMarkNow: () => Effect.succeed(0),
-  listActiveView: () => Effect.succeed([]),
-  listForProjectView: () => Effect.die("not in test"),
-  viewById: () => Effect.die("not in test"),
-  listUnsettled: () => Effect.succeed([]),
-  setSharedControl: () => Effect.die("not in test"),
-  listUnsettledForOwner: () => Effect.succeed([]),
-  countUnsettledForOrganization: () => Effect.succeed(0),
-  recentOwnersForProject: () => Effect.succeed([]),
-  listRecentlySettled: () => Effect.succeed([]),
-  setSealantIds: () => Effect.die("not in test"),
-  recordWorkspaceTtlRenewal: () => Effect.void,
-  recordWorkspaceTtlRenewalFailure: () => Effect.void,
-  setSealantSessionId: () => Effect.void,
-  setWorkspaceImage: () => Effect.void,
-  setDotfiles: () => Effect.void,
-  setBoatKey: () => Effect.void,
-  setHasTranscript: () => Effect.die("not in test"),
-  listSettledUnclassified: () => Effect.succeed([]),
-  setProviderSessionId: () => Effect.void,
-  setReferenceMounts: () => Effect.void,
-  setExtraMounts: () => Effect.void,
-  setStatus: () => Effect.succeed(true),
-  nativeIngestCursor: () => Effect.succeed(null),
-  setNativeIngestCursor: () => Effect.void,
-  setMode: () => Effect.void,
-  saveLastSeenSequence: () => Effect.void,
-  notifyProgress: () => Effect.void,
-  settle: () => Effect.die("not in test"),
-  reopen: () => Effect.succeed(false),
-  claimIdleStop: () => Effect.succeed(false),
-  releaseIdleStop: () => Effect.void,
-  setStopSummary: () => Effect.void,
-  touchTerminal: () => Effect.void,
-  terminalActivity: () => Effect.succeed(new Map()),
-  setSummary: () => Effect.void,
-  noteMemoryKills: () => Effect.succeed(false),
-  restate: () => Effect.void,
-  setLabel: () => Effect.void,
-  setLabelIfUnset: () => Effect.succeed(false),
-  remove: () => Effect.die("not in test"),
-  setHarness: () => Effect.void,
-  setLaunchOptions: () => Effect.void,
-  recordCaptureObservation: () => Effect.void,
-  beginCaptureDrain: () => Effect.void,
-  planRelaunch: () => Effect.succeed("written"),
-  swapRelaunch: () => Effect.succeed("written"),
-  clearRelaunch: () => Effect.void,
-  stopCaptureDrain: () => Effect.void,
-  relaunchOf: () => Effect.succeed(null),
-  markFinalFlush: () => Effect.void,
-  finalFlushedWorkspace: () => Effect.succeed(null),
-  recordCaptureSaved: () => Effect.void,
-  captureSavedOf: () => Effect.succeed(null),
-  recordCaptureUnsaved: () => Effect.void,
-  captureUnsavedOf: () => Effect.succeed(null),
-  recordExecutorEvidence: () => Effect.succeed(0),
-  executorEvidenceOf: () => Effect.succeed(null),
-  openEvidenceFence: () => Effect.succeed(0),
-  closeEvidenceFence: () => Effect.void,
-  evidenceFenced: () => Effect.succeed(false),
-  publishExecutorReading: () => Effect.succeed(0),
-  captureObservedPositionOf: () => Effect.succeed(null),
-  recordCaptureDrainProgress: () => Effect.void,
-  markCaptureNotSaved: () => Effect.succeed(false),
-  endCaptureDrain: () => Effect.void,
-  listCaptureDrains: () => Effect.succeed([]),
-  setExecutorStartedAt: () => Effect.void,
-  recordAcceptedWorkspace: () => Effect.void,
-  recordExecutorResource: () => Effect.void,
-  recordExecutorCreate: () => Effect.void,
-  clearExecutorCreate: () => Effect.void,
-  executorCreateOf: () => Effect.succeed(null),
-  listExecutorCreates: () => Effect.succeed([]),
-  executorResourceOf: () => Effect.succeed(null),
-  executorLaunchOf: () => Effect.succeed(null),
-  executorSessionOf: () => Effect.succeed(null),
-  launchersOf: () => Effect.succeed(new Map()),
-  executorAccessOf: () => Effect.succeed(null),
-  requestRemoval: () => Effect.void,
-  listRemovalRequested: () => Effect.succeed([]),
-});
+const sessionsLayer = Layer.mergeAll(
+  Layer.succeed(SessionsRepo, {
+    create: () => Effect.die("not in test"),
+    byId: () => Effect.die("not in test"),
+    viewById: () => Effect.die("not in test"),
+    setSharedControl: () => Effect.die("not in test"),
+    setLabel: () => Effect.void,
+    setLabelIfUnset: () => Effect.succeed(false),
+    remove: () => Effect.die("not in test"),
+    requestRemoval: () => Effect.void,
+    listRemovalRequested: () => Effect.succeed([]),
+  }),
+  Layer.succeed(SessionListsRepo, {
+    listForProject: () => Effect.succeed([]),
+    listForInbox: () => Effect.succeed([]),
+    listForWorktree: () => Effect.succeed([]),
+    listActive: () => Effect.succeed([]),
+    liveMarkNow: () => Effect.succeed(0),
+    listActiveView: () => Effect.succeed([]),
+    listForProjectView: () => Effect.die("not in test"),
+    listUnsettled: () => Effect.succeed([]),
+    listUnsettledForOwner: () => Effect.succeed([]),
+    countUnsettledForOrganization: () => Effect.succeed(0),
+    recentOwnersForProject: () => Effect.succeed([]),
+    listRecentlySettled: () => Effect.succeed([]),
+    listSettledUnclassified: () => Effect.succeed([]),
+  }),
+  Layer.succeed(SessionLaunchRecordsRepo, {
+    setSealantIds: () => Effect.die("not in test"),
+    recordWorkspaceTtlRenewal: () => Effect.void,
+    recordWorkspaceTtlRenewalFailure: () => Effect.void,
+    setSealantSessionId: () => Effect.void,
+    setWorkspaceImage: () => Effect.void,
+    setDotfiles: () => Effect.void,
+    setBoatKey: () => Effect.void,
+    setProviderSessionId: () => Effect.void,
+    setReferenceMounts: () => Effect.void,
+    setExtraMounts: () => Effect.void,
+    nativeIngestCursor: () => Effect.succeed(null),
+    setNativeIngestCursor: () => Effect.void,
+    setMode: () => Effect.void,
+    setHarness: () => Effect.void,
+    setLaunchOptions: () => Effect.void,
+    setExecutorStartedAt: () => Effect.void,
+  }),
+  Layer.succeed(SessionLifecycleRepo, {
+    setHasTranscript: () => Effect.die("not in test"),
+    setStatus: () => Effect.succeed(true),
+    saveLastSeenSequence: () => Effect.void,
+    notifyProgress: () => Effect.void,
+    settle: () => Effect.die("not in test"),
+    reopen: () => Effect.succeed(false),
+    claimIdleStop: () => Effect.succeed(false),
+    releaseIdleStop: () => Effect.void,
+    setStopSummary: () => Effect.void,
+    touchTerminal: () => Effect.void,
+    terminalActivity: () => Effect.succeed(new Map()),
+    setSummary: () => Effect.void,
+    noteMemoryKills: () => Effect.succeed(false),
+    restate: () => Effect.void,
+  }),
+  Layer.succeed(SessionCaptureObservationsRepo, {
+    recordCaptureObservation: () => Effect.void,
+    recordCaptureSaved: () => Effect.void,
+    captureSavedOf: () => Effect.succeed(null),
+    recordCaptureUnsaved: () => Effect.void,
+    captureUnsavedOf: () => Effect.succeed(null),
+    captureObservedPositionOf: () => Effect.succeed(null),
+    markCaptureNotSaved: () => Effect.succeed(false),
+  }),
+  Layer.succeed(SessionCaptureDrainsRepo, {
+    beginCaptureDrain: () => Effect.void,
+    planRelaunch: () => Effect.succeed("written"),
+    swapRelaunch: () => Effect.succeed("written"),
+    clearRelaunch: () => Effect.void,
+    stopCaptureDrain: () => Effect.void,
+    relaunchOf: () => Effect.succeed(null),
+    markFinalFlush: () => Effect.void,
+    finalFlushedWorkspace: () => Effect.succeed(null),
+    recordCaptureDrainProgress: () => Effect.void,
+    endCaptureDrain: () => Effect.void,
+    listCaptureDrains: () => Effect.succeed([]),
+  }),
+  Layer.succeed(SessionExecutorEvidenceRepo, {
+    recordExecutorEvidence: () => Effect.succeed(0),
+    executorEvidenceOf: () => Effect.succeed(null),
+    openEvidenceFence: () => Effect.succeed(0),
+    closeEvidenceFence: () => Effect.void,
+    evidenceFenced: () => Effect.succeed(false),
+    publishExecutorReading: () => Effect.succeed(0),
+  }),
+  Layer.succeed(SessionExecutorsRepo, {
+    recordAcceptedWorkspace: () => Effect.void,
+    recordExecutorResource: () => Effect.void,
+    recordExecutorCreate: () => Effect.void,
+    clearExecutorCreate: () => Effect.void,
+    executorCreateOf: () => Effect.succeed(null),
+    listExecutorCreates: () => Effect.succeed([]),
+    executorResourceOf: () => Effect.succeed(null),
+    executorLaunchOf: () => Effect.succeed(null),
+    executorSessionOf: () => Effect.succeed(null),
+    launchersOf: () => Effect.succeed(new Map()),
+    executorAccessOf: () => Effect.succeed(null),
+  }),
+);
 
 /** A Claude Code on the far side of a pipe: records what Mend sends, says what the test pushes. */
 const makeClaudePipe = () => {
@@ -756,7 +823,7 @@ const claudeTextDelta = (text: string) =>
   });
 
 const hostLayer = (
-  conversation: Layer.Layer<AgentConversationRepo>,
+  conversation: Layer.Layer<ConversationRepos>,
   rows?: ReadonlyArray<SessionProcess>,
 ) =>
   // The open host, so a test that reads the session scope registry holds the host's own.
@@ -1348,7 +1415,11 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   const sendSteer = (
     host: ProtocolHost["Service"],
     input: SteerTurnInput,
-  ): Effect.Effect<AgentTurnSteer, MessageSendError | TurnSteerError, AgentConversationRepo> =>
+  ): Effect.Effect<
+    AgentTurnSteer,
+    MessageSendError | TurnSteerError,
+    ConversationAdmissionsRepo | ConversationDispatchRepo
+  > =>
     via === "turn"
       ? host.steerTurn(input)
       : Effect.gen(function* () {
@@ -1363,7 +1434,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             intent: "default" as const,
           };
           const result =
-            (yield* (yield* AgentConversationRepo).messageByClientId(message)) ??
+            (yield* (yield* ConversationAdmissionsRepo).messageByClientId(message)) ??
             (yield* host.sendMessage(message, { _tag: "Steer", turnId: input.turnId }));
           if (result._tag !== "Steer") return yield* Effect.die("expected steer");
           return result.steer;
@@ -3251,7 +3322,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         }).pipe(Effect.forkChild);
         yield* Effect.sleep("300 millis");
         expect(steerFrames()).toEqual([]);
-        const saved = (yield* world.steerStore.listConversationTurns(sessionId)).flatMap(
+        const saved = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
           (turn) => turn.steers,
         );
         expect(saved.map((steer) => steer.delivery)).toEqual([{ _tag: "Sending" }]);
@@ -3368,7 +3439,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         // Codex takes the words at its next step, recording them under the steer's id.
         expect(receipt.takenAt).toBeNull();
         const saved = () =>
-          world.steerStore
+          world.steerStore.turns
             .listConversationTurns(sessionId)
             .pipe(Effect.map((all) => all.flatMap((each) => each.steers)[0]));
         peer.push({
@@ -3493,7 +3564,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             _tag: "TurnSteerForbiddenError",
             reason: "no-sender",
           });
-          expect((yield* world.steerStore.listConversationTurns(sessionId))[0]?.steers).toEqual([]);
+          expect(
+            (yield* world.steerStore.turns.listConversationTurns(sessionId))[0]?.steers,
+          ).toEqual([]);
         }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
       },
     );
@@ -3585,7 +3658,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const turn = world.seed("start");
     const { steer } = Effect.runSync(
-      world.steerStore.admitTurnSteer({
+      world.steerStore.steers.admitTurnSteer({
         turnId: turn.id,
         author: "user-1",
         input: "in flight elsewhere",
@@ -3594,7 +3667,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     );
     return Effect.gen(function* () {
       yield* ProtocolHost;
-      const steers = (yield* world.steerStore.listConversationTurns(sessionId)).flatMap(
+      const steers = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
         (row) => row.steers,
       );
       expect(steers.map((row) => [row.id, row.delivery])).toEqual([
@@ -3618,7 +3691,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         input: "lost in delivery",
       }).pipe(Effect.exit);
       expect(attempt._tag).toBe(via === "turn" ? "Failure" : "Success");
-      const steers = (yield* world.steerStore.listConversationTurns(sessionId)).flatMap(
+      const steers = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
         (row) => row.steers,
       );
       expect(steers.map((row) => [row.input, row.delivery])).toEqual([
@@ -3658,7 +3731,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       ).toEqual(receipt);
       expect(peer.written.filter((frame) => frame.method === "turn/steer")).toHaveLength(1);
       expect(
-        (yield* world.steerStore.listConversationTurns(sessionId)).flatMap((each) => each.steers),
+        (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
+          (each) => each.steers,
+        ),
       ).toEqual([new ConversationSteer({ ...receipt, clientMessageId: null })]);
       expect(world.turns.size).toBe(2);
       yield* host.detach(processId);
@@ -3684,9 +3759,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       expect(receipt.delivery).toEqual({ _tag: "Unknown", reason: "uncertain" });
       expect(yield* sendSteer(host, input)).toEqual(receipt);
       expect(world.turns.size).toBe(1);
-      expect((yield* world.steerStore.listConversationTurns(sessionId))[0]?.steers[0]?.input).toBe(
-        input.input,
-      );
+      expect(
+        (yield* world.steerStore.turns.listConversationTurns(sessionId))[0]?.steers[0]?.input,
+      ).toBe(input.input);
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
@@ -3911,7 +3986,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           failure: { _tag: "ProtocolHostNotLiveError" },
         });
         expect(
-          (yield* world.steerStore.listConversationTurns(sessionId)).flatMap((row) =>
+          (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap((row) =>
             row.steers.map((steer) => steer.input),
           ),
         ).toEqual(["already admitted"]);
@@ -4133,7 +4208,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       expect(completions).toEqual([]);
       expect(world.turns.get(turn.id)).toMatchObject({ status: "running", error: null });
       yield* Effect.gen(function* () {
-        const conversations = yield* AgentConversationRepo;
+        const conversations = yield* ConversationDispatchRepo;
         yield* conversations.cancelOpenForProcess(processId);
       }).pipe(Effect.provide(world.layer));
       expect(world.turns.get(turn.id)).toMatchObject({ status: "cancelled", error: null });
@@ -4816,7 +4891,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           input: "Keep the shape",
         });
         expect(receipt.delivery).toEqual({ _tag: "Accepted", evidence: "transport-written" });
-        const journal = yield* world.steerStore.protocolControls(processId);
+        const journal = yield* world.steerStore.protocolState.protocolControls(processId);
         expect(journal).toEqual([
           {
             ordinal: 0,
@@ -4883,7 +4958,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         expect(peer.sent).toHaveLength(2);
         expect(world.turns.get(turn.id)?.status).toBe("running");
         expect(
-          (yield* world.steerStore.listConversationTurns(sessionId))[0]?.steers[0]?.input,
+          (yield* world.steerStore.turns.listConversationTurns(sessionId))[0]?.steers[0]?.input,
         ).toBe("keep unsent words");
         yield* host.detach(processId);
       }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
@@ -4912,7 +4987,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       expect(world.turns.get(next.id)?.status).toBe("running");
       expect(peer.sent.filter((line) => line.includes('"type":"user"'))).toHaveLength(3);
       expect(
-        (yield* world.steerStore.protocolControls(processId)).map((row) => row.action),
+        (yield* world.steerStore.protocolState.protocolControls(processId)).map(
+          (row) => row.action,
+        ),
       ).toEqual(["steer-now", "interrupt"]);
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
@@ -4967,7 +5044,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         peer.push(aborted);
         peer.push(marker);
         yield* waitUntil(() => world.items.has("task:marker"));
-        yield* world.steerStore.admitTurnSteer({
+        yield* world.steerStore.steers.admitTurnSteer({
           turnId: turn.id,
           author: "user-1",
           input: "saved before crash",
@@ -5007,14 +5084,14 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             usage: { inputTokens: 30, outputTokens: 5 },
           });
           expect(replay.sent).toEqual([]);
-          const turns = yield* world.steerStore.listConversationTurns(sessionId);
+          const turns = yield* world.steerStore.turns.listConversationTurns(sessionId);
           expect(turns).toHaveLength(1);
           expect(turns[0]?.steers.map((row) => [row.input, row.delivery._tag])).toEqual([
             ["accepted before restart", "Accepted"],
             ["saved before crash", "Unknown"],
           ]);
           expect(turns[0]?.steers[1]?.delivery).toEqual({ _tag: "Unknown", reason: "restart" });
-          expect(yield* world.steerStore.protocolControls(processId)).toHaveLength(1);
+          expect(yield* world.steerStore.protocolState.protocolControls(processId)).toHaveLength(1);
           yield* host.detach(processId);
         }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
       });
@@ -5369,7 +5446,7 @@ describe("ProtocolHost message turn admission", () => {
           explanation: "not sent · the turn was cancelled before it started",
           turn: { status: "cancelled", input: input.input },
         });
-        expect(yield* world.steerStore.messageByClientId(input)).toEqual(result);
+        expect(yield* world.steerStore.admissions.messageByClientId(input)).toEqual(result);
         expect(peer.written.filter((frame) => frame.method === "turn/start")).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
     },
@@ -5463,7 +5540,7 @@ describe("ProtocolHost message turn admission", () => {
           .sendMessage(input, { _tag: "Turn", reason: "queue-requested" })
           .pipe(Effect.flip),
       ).toMatchObject({ _tag: "ProtocolHostNotLiveError" });
-      expect(yield* world.steerStore.messageByClientId(input)).toBeNull();
+      expect(yield* world.steerStore.admissions.messageByClientId(input)).toBeNull();
       expect(world.turns.size).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });

@@ -6,13 +6,16 @@ import {
   SessionNotFoundError,
   whileAdmitted,
   SessionProcessesRepo,
+  SessionExecutorsRepo,
   SessionsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
   WorktreesRepo,
   ProjectsRepo,
   HotWorkspacesRepo,
   SessionHistoryRepo,
-  HarnessLayoutsRepo,
-  AgentConversationRepo,
+  SharedConversationsRepo,
+  ConversationDispatchRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
   type ProjectNotFoundError,
@@ -50,6 +53,26 @@ import {
   type ProjectEnvironmentRepo,
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type PreviewControlsRepo,
+  type HarnessLayoutsRepo,
+  type ExecutorRetirementsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -406,20 +429,14 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | SessionWords
@@ -457,6 +474,15 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProcessWatch
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
@@ -473,14 +499,17 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const drainPolicy = yield* CaptureDrainPolicy;
 
     // Whether the host whose Docker runs the workspaces lets their Docker services start, read
     // at each launch (`launchInternal`).
     const hostUserNamespaces = yield* WorkspaceHostUserNamespaces;
     const protocolHost = yield* ProtocolHost;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const processes = yield* SessionProcessesRepo;
     const socketHost = yield* SessionSocketHost;
@@ -493,7 +522,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
-    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const harnessLayouts = yield* SharedConversationsRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { owned, capture } = yield* SessionPrincipals;
     const {
@@ -578,7 +607,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       // launch identity and its token with it); a platform that cannot say refuses the launch.
       let reusedCreateKey: string | null = null;
       if (capture !== null) {
-        const pending = yield* sessions.executorCreateOf(sessionId);
+        const pending = yield* sessionExecutors.executorCreateOf(sessionId);
         if (pending !== null) {
           const resolved = creatingExecutors.has(sessionId)
             ? ("in-flight" as const)
@@ -696,12 +725,12 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
             const carrying = relaunching.get(sessionId);
             const at = new Date(clock.currentTimeMillisUnsafe());
             while (true) {
-              const stored = yield* sessions.relaunchOf(sessionId);
+              const stored = yield* sessionCaptureDrains.relaunchOf(sessionId);
               const next = encodeRelaunchPlan({
                 ...relaunch,
                 pickup: pickupTakenOver(stored, carrying),
               });
-              const wrote = yield* sessions.planRelaunch(sessionId, stored, next, at);
+              const wrote = yield* sessionCaptureDrains.planRelaunch(sessionId, stored, next, at);
               if (wrote === "written") break;
               if (wrote === "gone") return yield* new SessionNotFoundError({ sessionId });
             }
@@ -725,7 +754,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
             return yield* error;
           }
           // The owner stopped the session while its old executor saved: nothing relaunches.
-          const planned = capture === null ? null : yield* sessions.relaunchOf(sessionId);
+          const planned =
+            capture === null ? null : yield* sessionCaptureDrains.relaunchOf(sessionId);
           if (
             capture !== null &&
             (stopUnderWay(sessionId) ||
@@ -887,13 +917,13 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       // An unusable standby (dead, half-stamped) was never replanned: nothing of the session's
       // is on it, so its claim is released at once rather than waited out by the cold path.
       if (capture !== null && claimedEntry !== null && adopted === null) {
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (
           lease !== null &&
           lease.executorId === sessionId &&
           lease.launchId === standbyLaunchIdOf(claimedEntry.id)
         ) {
-          yield* capture.repo.release(session.worktreeId, lease.epoch);
+          yield* capture.chains.release(session.worktreeId, lease.epoch);
           yield* Effect.logInfo(
             "session engine: capture mode · claimed standby unusable · its claim released · cold launch",
           ).pipe(Effect.annotateLogs({ sessionId, epoch: lease.epoch }));
@@ -1037,7 +1067,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       const reusedClaim =
         capture === null || reusedCreateKey === null
           ? null
-          : yield* capture.repo.leaseOf(session.worktreeId);
+          : yield* capture.chains.leaseOf(session.worktreeId);
       const reusedHeld =
         reusedClaim !== null &&
         reusedClaim.executorId === sessionId &&
@@ -1048,7 +1078,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         reusedClaim !== null &&
         reusedHeld &&
         !reusedClaim.live &&
-        (yield* capture.repo.heartbeat(
+        (yield* capture.chains.heartbeat(
           session.worktreeId,
           reusedClaim.epoch,
           LAUNCH_CLAIM_TTL_SECONDS,
@@ -1063,7 +1093,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       ) {
         launchClaim = { epoch: reusedClaim.epoch };
       } else if (capture !== null && adopted === null) {
-        launchClaim = yield* capture.repo
+        launchClaim = yield* capture.chains
           .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, coldLaunchKey)
           .pipe(
             Effect.mapError(
@@ -1092,7 +1122,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         Effect.gen(function* () {
           executorCreated = true;
           if (capture === null) return;
-          yield* sessions.recordAcceptedWorkspace(
+          yield* sessionExecutors.recordAcceptedWorkspace(
             sessionId,
             SealantWorkspaceId.make(workspace.id),
             executorStartedAt,
@@ -1149,13 +1179,13 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         // an executor found under it, or the platform's fence (`resolveExecutorCreate`).
         if (
           reusedCreateKey !== null &&
-          (yield* sessions.executorCreateOf(sessionId)) === reusedCreateKey
+          (yield* sessionExecutors.executorCreateOf(sessionId)) === reusedCreateKey
         ) {
           return;
         }
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (lease?.executorId !== sessionId || lease.epoch !== launchClaim.epoch) return;
-        yield* capture.repo.release(session.worktreeId, launchClaim.epoch);
+        yield* capture.chains.release(session.worktreeId, launchClaim.epoch);
         yield* Effect.logInfo(
           "session engine: capture mode · launch failed before any executor · lease released",
         ).pipe(Effect.annotateLogs({ sessionId, epoch: launchClaim.epoch }));
@@ -1264,7 +1294,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
                   key,
                   onAsking: Effect.gen(function* () {
                     creatingExecutors.add(sessionId);
-                    yield* sessions.recordExecutorCreate(sessionId, key);
+                    yield* sessionExecutors.recordExecutorCreate(sessionId, key);
                     createKey = key;
                   }),
                 },
@@ -1297,7 +1327,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
                         error: error.value.message,
                       }),
                     )
-                  : sessions
+                  : sessionExecutors
                       .clearExecutorCreate(sessionId, createKey)
                       .pipe(Effect.andThen(releaseUnusedClaim))
                 : resolveExecutorCreate(sessionId, createKey).pipe(Effect.asVoid);
@@ -1429,7 +1459,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
           // A cold launch of its own: its layout is decided for its own executor, as any cold
           // launch's is, never carried over from the standby's.
           launchLayout = yield* decideLayout(fallbackKey, null);
-          launchClaim = yield* capture.repo
+          launchClaim = yield* capture.chains
             .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, fallbackKey)
             .pipe(
               Effect.mapError(
@@ -1560,12 +1590,12 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         );
         yield* bindLinkedProjects(workspace, project, ownerUserId);
       }
-      yield* sessions.setWorkspaceImage(sessionId, workspaceImage);
+      yield* sessionLaunchRecords.setWorkspaceImage(sessionId, workspaceImage);
       // Stamped alongside the image: what this session ACTUALLY launched with — the repo
       // url+ref that was cloned and the exact snapshot sha the store packed (for a hot
       // workspace: whatever the prewarm actually applied).
-      yield* sessions.setDotfiles(sessionId, launched.dotfiles);
-      yield* sessions.setBoatKey(sessionId, provisioned.boatKey);
+      yield* sessionLaunchRecords.setDotfiles(sessionId, launched.dotfiles);
+      yield* sessionLaunchRecords.setBoatKey(sessionId, provisioned.boatKey);
       // The owner's git author (docs/GIT-ACCESS.md, "Git author"), for a cold workspace and a
       // claimed standby alike: system config, written before the harness starts, so dotfiles
       // and repository config still decide over it.
@@ -1735,10 +1765,10 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       }
 
       if (provisioned.referenceMounts.length > 0) {
-        yield* sessions.setReferenceMounts(sessionId, provisioned.referenceMounts);
+        yield* sessionLaunchRecords.setReferenceMounts(sessionId, provisioned.referenceMounts);
       }
       if (provisioned.extraMounts.length > 0) {
-        yield* sessions.setExtraMounts(sessionId, provisioned.extraMounts);
+        yield* sessionLaunchRecords.setExtraMounts(sessionId, provisioned.extraMounts);
       }
       // Make harness state durable from the first turn. Restore, connected-account injection and
       // native imports write into $HOME first; this step moves them into the durable root and
@@ -2151,21 +2181,21 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
                 ...environmentManifest,
               });
             }
-            yield* sessions.setSealantIds(
+            yield* sessionLaunchRecords.setSealantIds(
               sessionId,
               records.recordsRun ? sealantRunId : null,
               SealantWorkspaceId.make(workspace.id),
             );
             if (capture === null) {
-              yield* sessions.recordAcceptedWorkspace(
+              yield* sessionExecutors.recordAcceptedWorkspace(
                 sessionId,
                 SealantWorkspaceId.make(workspace.id),
                 executorStartedAt,
                 launchId ?? standbyLaunchIdOf(sessionId),
               );
               workspaceRecorded = true;
-            } else yield* sessions.setExecutorStartedAt(sessionId, executorStartedAt);
-            yield* sessions.setSealantSessionId(sessionId, pty.id);
+            } else yield* sessionLaunchRecords.setExecutorStartedAt(sessionId, executorStartedAt);
+            yield* sessionLaunchRecords.setSealantSessionId(sessionId, pty.id);
             // The skeleton is consumed: the session row now owns the workspace,
             // worktree, and socket, and the pool entry has nothing left to say.
             if (adopted !== null) {
@@ -2222,7 +2252,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       );
       // The session runs this way from here on (SLNT-1235): its agent has started.
       const startedMode = launchModeOf(plan);
-      if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
+      if (startedMode !== null) yield* sessionLaunchRecords.setMode(sessionId, startedMode);
       if (inConversation !== null && inConversation.fence !== null) {
         // An agent its close did not end still runs: nothing settles while it does
         // (`endBrokenStart`), and its watcher settles the session when it ends.
@@ -2503,20 +2533,14 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | SessionWords
@@ -2554,6 +2578,15 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProcessWatch
     | SessionReconciles
     | AgentEnds
+    | SharedConversationsRepo
+    | SessionHistoryRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     FreshLaunches,
@@ -2561,20 +2594,14 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
-    | SessionsRepo
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
-    | SessionHistoryRepo
     | ImportedConversationsRepo
-    | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
     | DeploymentConfig
@@ -2588,17 +2615,14 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | UserGitAuthorRepo
     | McpServersRepo
     | SessionRunsRepo
@@ -2629,6 +2653,38 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
+    | OrganizationsRepo
+    | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | ExecutorRetirementsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | SessionRollbacksRepo
+    | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

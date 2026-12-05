@@ -10,7 +10,7 @@ import {
   SessionChannelTokensRepo,
   SessionChannelTokensRepoMemory,
   SessionProcessesRepo,
-  SessionProcessesRepoLive,
+  SessionProcessReposLayer,
   UsersRepoLive,
   migrations,
 } from "@mend/db";
@@ -98,7 +98,7 @@ const appLayer = Layer.mergeAll(
   ),
 ).pipe(
   Layer.provideMerge(
-    Layer.mergeAll(ScreensRepoLive, SessionProcessesRepoLive, SessionChannelTokensRepoMemory),
+    Layer.mergeAll(ScreensRepoLive, SessionProcessReposLayer, SessionChannelTokensRepoMemory),
   ),
   Layer.provideMerge(dbLayer),
 );

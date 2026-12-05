@@ -1,7 +1,7 @@
 import * as path from "node:path";
 
 import {
-  SessionsRepo,
+  SessionListsRepo,
   AgentMemoryRepo,
   SessionProcessesRepo,
   type OrganizationSettingsRepo,
@@ -12,9 +12,21 @@ import {
   type HotWorkspacesRepo,
   type ProjectsRepo,
   type UserAgentLoginsRepo,
-  type OrganizationsRepo,
   type SessionHistoryRepo,
   type HarnessLayoutsRepo,
+  type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
+  type ExecutorRetirementsRepo,
+  type SharedConversationsRepo,
+  type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
 } from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -141,13 +153,13 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
+    | AgentMemoryRepo
+    | SessionListsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -155,7 +167,7 @@ export class ConversationCarries extends Context.Service<
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -392,7 +404,7 @@ export class ConversationCarries extends Context.Service<
           );
         };
         const place = personalPlaceOf(as.person.accountId);
-        const chain = [...(yield* capture.repo.listChain(session.worktreeId))].toSorted(
+        const chain = [...(yield* capture.chains.listChain(session.worktreeId))].toSorted(
           (left, right) => left.n - right.n,
         );
         const head = chain.at(-1);
@@ -536,19 +548,18 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
+    | AgentMemoryRepo
+    | SessionListsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationCarries,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -559,19 +570,32 @@ export class ConversationCarries extends Context.Service<
     | ResourceStatusReads
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
-    | ProjectsRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
-    | SessionHistoryRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
+    | OrganizationMembersRepo
+    | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SharedConversationsRepo
+    | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
+    | SessionHistoryRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
