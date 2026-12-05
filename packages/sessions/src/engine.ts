@@ -49,7 +49,6 @@ import {
   type EventPublisher,
   EngineLease,
 } from "@mend/db";
-import { type SessionId } from "@mend/domain";
 import { WAITING_TURN_IN_TERMINAL } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -84,7 +83,7 @@ import { SessionRollbacks } from "./engine/deliveries/session-rollbacks.ts";
 import { WorktreeGitActions } from "./engine/deliveries/worktree-git-actions.ts";
 import { ProcessWatch } from "./engine/drains/process-watch.ts";
 import { SessionReconciles } from "./engine/drains/session-reconciles.ts";
-import { HoldUnsupportedError, SessionResumeRefusedError } from "./engine/errors.ts";
+import { HoldUnsupportedError } from "./engine/errors.ts";
 import { ExecutorLayouts } from "./engine/executors/layouts.ts";
 import { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts";
 import { Transcripts } from "./engine/executors/transcripts.ts";
@@ -110,7 +109,6 @@ import { ExternalAgentObserver } from "./engine/recovery/external-agents.ts";
 import { RetirementChecks } from "./engine/recovery/retirement-checks.ts";
 import { Retirements } from "./engine/recovery/retirements.ts";
 import { SessionDiscards } from "./engine/recovery/session-discards.ts";
-import { type SessionBusyError } from "./engine/refusals.ts";
 import { planKey } from "./engine/service-starts.ts";
 import { ServiceAttempts } from "./engine/service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "./engine/service-starts/service-plan-runs.ts";
@@ -139,18 +137,7 @@ import { type SessionSocketHost } from "./session-socket.ts";
 import { type WorkspaceCaller } from "./workspace-caller.ts";
 import { type WorkspaceGitHooks } from "./workspace-git-hooks.ts";
 import { type WorktreeReads } from "./worktree-reads.ts";
-
-/**
- * A resume refused because the session's agent is live or another launch of it is under way,
- * with the resume's own tag; any other busy session as it is.
- */
-const resumeRefusalOf = (
-  sessionId: SessionId,
-  error: SessionBusyError,
-): SessionResumeRefusedError | SessionBusyError =>
-  error.reason === "agent-live" || error.reason === "launch-under-way"
-    ? new SessionResumeRefusedError({ sessionId, reason: error.reason, message: error.message })
-    : error;
+import { interactive, resumeRefusalOf } from "./engine/actions/owner-calls.ts";
 
 type SessionEngineRequirements =
   | AccessPolicies
@@ -227,11 +214,6 @@ type SessionEngineRequirements =
   | PreviewUrls
   | NetworkConfig
   | WorktreeReads;
-
-const interactive =
-  <Args extends Array<unknown>, A, E, R>(call: (...args: Args) => Effect.Effect<A, E, R>) =>
-  (...args: Args) =>
-    call(...args).pipe(withInteractiveSealant);
 
 const make: Effect.Effect<
   SessionEngine["Service"],
