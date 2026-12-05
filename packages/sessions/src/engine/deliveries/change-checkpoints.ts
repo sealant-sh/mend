@@ -83,7 +83,7 @@ import { LANDING_FLUSH_ATTEMPTS, LANDING_FLUSH_PAUSE } from "../deliveries.ts";
 import { CapturesBehindError } from "../errors.ts";
 import { sourcedOf } from "../executors.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
-import { SessionLaunches } from "../launches.ts";
+import { SessionStops } from "../launches/stop.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type CaptureFlushObservation } from "../service.ts";
@@ -137,7 +137,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
-    | SessionLaunches
+    | SessionStops
   > = Effect.gen(function* () {
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
@@ -149,7 +149,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     const { withCheckpointWriter, takeWorktreeSnapshot, refreshChangeHead, takeCheckpoint } =
       yield* Checkpoints;
 
-    const { awaitStopSettled, executorStopping } = yield* SessionLaunches;
+    const { awaitStopSettled, executorStopping } = yield* SessionStops;
 
     /**
      * Bring the worktree's registered captures up to its disk: the lease holder's flush, after
@@ -276,7 +276,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
-    | SessionLaunches
+    | SessionStops
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ChangeCheckpoints,
@@ -359,7 +359,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          SessionLaunches.layer,
+          SessionStops.layer,
           Checkpoints.layer,
           LeaseHolderFlushes.layer,
         ),

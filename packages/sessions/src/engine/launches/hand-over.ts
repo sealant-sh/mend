@@ -7,6 +7,44 @@ import {
   HarnessLayoutsRepo,
   AgentConversationRepo,
   OrganizationsRepo,
+  type SessionNotFoundError,
+  type ProjectNotFoundError,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type AgentMemoryRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ServicesRepo,
+  type WorktreesRepo,
+  type RemovalFencesRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type InstanceRolesRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type HotWorkspacesRepo,
+  type SetupRunsRepo,
+  type ServiceForwardsRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type WorktreeChangesRepo,
+  type CheckpointsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import {
@@ -14,7 +52,9 @@ import {
   canSteerSession,
   sharesControl,
   canSeeProject,
+  type Session,
 } from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   forkSealantBackground,
@@ -22,12 +62,29 @@ import {
   PersonLayoutPlatform,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { Effect, Cause, Clock } from "effect";
+import type {
+  DeploymentConfig,
+  DotfilesStore,
+  SourcePolicy,
+  SecretCipher,
+  MendKeys,
+  AgentBridge,
+} from "@mend/store";
+import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
 
+import type { AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { isConversationHarness, isForeignReasoningRefusal } from "../../conversation-home.ts";
 import { handOverFailed } from "../../conversation-steps.ts";
-import { type Continuation } from "../../end-ownership.ts";
-import { layoutRefused, isAuthenticationFailure } from "../../harness-layout-steps.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { Continuation } from "../../end-ownership.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import {
+  layoutRefused,
+  isAuthenticationFailure,
+  type HarnessLayoutConfig,
+} from "../../harness-layout-steps.ts";
+import type { HarnessStateIOError, HarnessStateCommandError } from "../../harness-state.ts";
 import { LAUNCH_UNDER_WAY_WORDS } from "../../launch-gate.ts";
 import {
   type ProtocolSharedControl,
@@ -35,7 +92,17 @@ import {
   type ProtocolHostHooks,
   type RehydrateProtocolProcessInput,
   ProtocolHost,
+  type ProtocolPipe,
 } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { ConversationWaits } from "../conversation-state/conversation-waits.ts";
 import { SessionLiveness } from "../conversation-state/session-liveness.ts";
@@ -43,9 +110,11 @@ import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
 import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
+import type { SessionNotLiveError } from "../errors.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import {
@@ -55,11 +124,13 @@ import {
   isEngineRefusal,
   type EngineRefusal,
 } from "../refusals.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { SessionAgentAccess } from "../workspace-services/session-agent-access.ts";
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
-import type { Gating } from "./gate.ts";
+import { LaunchGating } from "./gate.ts";
+import { LaunchHooksLink } from "./hooks-link.ts";
 import {
   type ConversationStart,
   type RetainedLaunch,
@@ -67,7 +138,7 @@ import {
   causeWords,
   conversationStartOf,
 } from "./launch-plan.ts";
-import type { RetainedLaunches } from "./retained-launch.ts";
+import { RetainedLaunches } from "./retained-launch.ts";
 
 /** How long a hand-over to a sender that failed after its stop is not tried again (review 2, P3-3). */
 const HAND_OVER_BACKOFF_MS = 60_000;
@@ -76,56 +147,111 @@ const HAND_OVER_BACKOFF_MS = 60_000;
 const steerWords = (message: string) =>
   message.replace("to start a session here.", "to steer this session.");
 
-export type HandOversDeps = Pick<RetainedLaunches, "launchInRetainedWorkspace"> &
-  Pick<Gating, "gatedLaunch">;
+/** A conversation handed over to a new process: its input rehydrated, its protocol hooks, and its relaunch. */
+export interface HandOversShape {
+  readonly rehydrateInputOf: (
+    protocolProcess: SessionProcess,
+    pipe: ProtocolPipe,
+  ) => Effect.Effect<
+    {
+      process: SessionProcess;
+      pipe: ProtocolPipe;
+      cwd: string;
+      claudePlanFile:
+        | ((filePath: string, blockedPath: string) => Effect.Effect<boolean>)
+        | undefined;
+      model: string | undefined;
+      effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+      permissionMode: "bypass" | "ask";
+      hooks: ProtocolHostHooks;
+      launchedWithLoginOf: string | null;
+      runsAs: string | null;
+    },
+    SessionNotFoundError | LaunchRefusedError
+  >;
+  /** The engine-side observations a protocol adapter reports back; both launch paths and rehydrate share them. */
+  readonly protocolHooksFor: (agentProcess: SessionProcess, fresh?: boolean) => ProtocolHostHooks;
+  readonly launchConversation: (
+    sessionId: SessionId,
+    next: ConversationStart,
+    workspace: WorkspaceRef,
+    handOver: NonNullable<RetainedLaunch["handOver"]>,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | SealantPlatformError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+  >;
+}
 
-/**
- * Shared steering of a protocol agent (docs/adr/0016, decision 6): a turn from another sender hands
- * the conversation to a new process; and the hooks a protocol adapter reports back through.
- */
-export const makeHandOvers = (deps: HandOversDeps) =>
-  Effect.gen(function* () {
-    const { gatedLaunch, launchInRetainedWorkspace } = deps;
-
+/** A conversation handed over to a new process: its input rehydrated, its protocol hooks, and its relaunch. */
+export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
+  "@mend/sessions/engine/launches/HandOvers",
+) {
+  static readonly make: Effect.Effect<
+    HandOversShape,
+    never,
+    | LaunchHooksLink
+    | LaunchGating
+    | RetainedLaunches
+    | Scope.Scope
+    | SealantClient
+    | AgentConversationRepo
+    | ProtocolHost
+    | SessionsRepo
+    | SessionRunsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionHistoryRepo
+    | OrganizationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | Checkpoints
+    | ExecutorLayouts
+    | ExecutorEnds
+    | ConversationStarts
+    | SteeringRefusals
+    | ConversationWaits
+    | SessionLiveness
+    | TurnBoundaries
+    | ProcessExits
+    | TerminalTurns
+    | SessionAgentAccess
+    | SessionReconciles
+    | AgentEnds
+  > = Effect.gen(function* () {
+    const { gatedLaunch } = yield* LaunchGating;
+    const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const scope = yield* Effect.scope;
-
     const sealant = yield* SealantClient;
-
     const conversations = yield* AgentConversationRepo;
-
     const protocolHost = yield* ProtocolHost;
-
     const sessions = yield* SessionsRepo;
-
     const sessionRuns = yield* SessionRunsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const projects = yield* ProjectsRepo;
-
     const history = yield* SessionHistoryRepo;
-
     const organizations = yield* OrganizationsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { capture } = yield* SessionPrincipals;
-
     const { noteLaunchWords } = yield* SessionWords;
-
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
-
     const { refreshChangeHead } = yield* Checkpoints;
     const { requireReplacementSender, layoutSteps } = yield* ExecutorLayouts;
     const { endOwnership, memoryLimitHitOf } = yield* ExecutorEnds;
-
     const { claudePlanFileFor } = yield* ConversationStarts;
-
     const {
       OWNERS_PROCESS_ONLY,
       STEERED_AFTER_SHARING_OFF,
@@ -137,11 +263,9 @@ export const makeHandOvers = (deps: HandOversDeps) =>
     const { recordConversationWait, namesFor } = yield* ConversationWaits;
     const { failedHandOvers } = yield* SessionLiveness;
     const { sealSessionOrigin, sealTurnBoundary } = yield* TurnBoundaries;
-
     const { closeProcessPty } = yield* ProcessExits;
     const { restoreNotesOf } = yield* TerminalTurns;
     const { launchLoginOfProcess } = yield* SessionAgentAccess;
-
     const { reconcileSession } = yield* SessionReconciles;
     const { endAgentProcess, finishAgentProcess } = yield* AgentEnds;
 
@@ -670,7 +794,142 @@ export const makeHandOvers = (deps: HandOversDeps) =>
       } satisfies RehydrateProtocolProcessInput;
     });
 
-    return { rehydrateInputOf, protocolHooksFor, launchConversation };
+    // The launches reach this through the link (`LaunchHooksLink`), bound once it exists.
+    yield* (yield* LaunchHooksLink).bindProtocolHooks(protocolHooksFor);
+    return HandOvers.of({ rehydrateInputOf, protocolHooksFor, launchConversation });
   });
-
-export type HandOvers = Effect.Success<ReturnType<typeof makeHandOvers>>;
+  static readonly layerNoDeps: Layer.Layer<
+    HandOvers,
+    never,
+    | LaunchHooksLink
+    | LaunchGating
+    | RetainedLaunches
+    | SealantClient
+    | AgentConversationRepo
+    | ProtocolHost
+    | SessionsRepo
+    | SessionRunsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionHistoryRepo
+    | OrganizationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | Checkpoints
+    | ExecutorLayouts
+    | ExecutorEnds
+    | ConversationStarts
+    | SteeringRefusals
+    | ConversationWaits
+    | SessionLiveness
+    | TurnBoundaries
+    | ProcessExits
+    | TerminalTurns
+    | SessionAgentAccess
+    | SessionReconciles
+    | AgentEnds
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    HandOvers,
+    never,
+    | SealantClient
+    | AgentConversationRepo
+    | ProtocolHost
+    | SessionsRepo
+    | SessionRunsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionHistoryRepo
+    | OrganizationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserAgentLoginsRepo
+    | UserGitAuthorRepo
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | CaptureDrainPolicy
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | AgentMemoryRepo
+    | SecretFilesRepo
+    | McpServersRepo
+    | DopplerRepo
+    | ScreensRepo
+    | ServicesRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | ServiceForwardsRepo
+    | SessionRepository
+    | SessionPagesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | EventPublisher
+    | WorkspaceCaller
+    | WorkspaceGitHooks
+    | PreviewUrls
+    | ForwardAdapter
+    | SessionSocketHost
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          LaunchHooksLink.layer,
+          ExecutorLayouts.layer,
+          ExecutorIdentity.layer,
+          SessionPrincipals.layer,
+          SteeringRefusals.layer,
+          ConversationWaits.layer,
+          ProcessExits.layer,
+          AgentEnds.layer,
+          RetainedLaunches.layer,
+          LaunchGating.layer,
+          SessionLiveness.layer,
+          ExecutorEnds.layer,
+          SessionReconciles.layer,
+          SessionWords.layer,
+          TurnBoundaries.layer,
+          TerminalTurns.layer,
+          Checkpoints.layer,
+          SessionAgentAccess.layer,
+          ConversationStarts.layer,
+        ),
+      ),
+    ),
+  );
+}

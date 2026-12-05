@@ -93,7 +93,7 @@ import { type WorktreeReads } from "../../worktree-reads.ts";
 import { workspaceIsLive } from "../capture.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { settleWaiters, type LeavingBoatAccount, type HotReconcileState } from "../hot-pool.ts";
-import { SessionLaunches } from "../launches.ts";
+import { SocketApis } from "../launches/socket-api.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type BoatAccountStandbys } from "../service.ts";
@@ -131,7 +131,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
-    | SessionLaunches
+    | SocketApis
     | HotWorkspaceInputs
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -150,7 +150,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     const { newWorktreeRuntime } = yield* SessionPrincipals;
     const { WORKSPACE_TTL_SECONDS } = yield* ExecutorWiring;
     const { drainHotWorkspace } = yield* Standbys;
-    const { socketApiFor } = yield* SessionLaunches;
+    const { socketApiFor } = yield* SocketApis;
     const { standbyLayoutOf, hotInputsFor, provisionHotWorkspace } = yield* HotWorkspaceInputs;
 
     /**
@@ -519,7 +519,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
-    | SessionLaunches
+    | SocketApis
     | HotWorkspaceInputs
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -605,7 +605,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
           Standbys.layer,
           SessionPrincipals.layer,
           ExecutorWiring.layer,
-          SessionLaunches.layer,
+          SocketApis.layer,
           HotWorkspaceInputs.layer,
         ),
       ),

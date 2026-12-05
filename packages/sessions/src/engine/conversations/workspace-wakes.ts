@@ -93,8 +93,7 @@ import { workspaceMissing } from "../capture.ts";
 import { HOLD_LAUNCH } from "../conversations.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { LegacyBenchReadOnlyError, type SessionLaunchSetupError } from "../errors.ts";
-import { SessionLaunches } from "../launches.ts";
-import { launchEndWords } from "../launches/fresh-launch.ts";
+import { launchEndWords, FreshLaunches } from "../launches/fresh-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type EngineRefusal } from "../refusals.ts";
@@ -156,13 +155,13 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly make: Effect.Effect<
     WorkspaceWakesShape,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | SessionLaunches
+    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | FreshLaunches
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { settleSession } = yield* ProcessWatch;
-    const { launchInternal } = yield* SessionLaunches;
+    const { launchInternal } = yield* FreshLaunches;
 
     /**
      * Whether nothing was ever launched for the session: it never settled, nothing opened a
@@ -243,7 +242,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceWakes,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | SessionLaunches
+    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | FreshLaunches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceWakes,
@@ -323,9 +322,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | ForwardAdapter
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
-      Layer.provide(
-        Layer.mergeAll(SessionLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer),
-      ),
+      Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),
     ),
   );
 }

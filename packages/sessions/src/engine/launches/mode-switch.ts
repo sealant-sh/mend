@@ -1,4 +1,51 @@
-import { SessionProcessesRepo, SessionsRepo, ProjectsRepo, HarnessLayoutsRepo } from "@mend/db";
+import {
+  SessionProcessesRepo,
+  SessionsRepo,
+  ProjectsRepo,
+  HarnessLayoutsRepo,
+  type SessionNotFoundError,
+  type ProjectNotFoundError,
+  type OrganizationSettingsRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type SessionRunsRepo,
+  type AgentConversationRepo,
+  type SessionChannelTokensRepo,
+  type EventPublisher,
+  type DopplerRepo,
+  type ServicesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type CheckpointsRepo,
+  type OrganizationsRepo,
+  type ProjectServiceRecipesRepo,
+  type UserAgentLoginsRepo,
+  type WorktreesRepo,
+  type UserGitAuthorRepo,
+  type McpServersRepo,
+  type SessionPagesRepo,
+  type WorktreeChangesRepo,
+  type RemovalFencesRepo,
+  type SessionHistoryRepo,
+  type InstanceRolesRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+} from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
   isLiveProcess,
@@ -17,14 +64,49 @@ import {
   nextAgentWait,
   TERMINAL_HOOK_HARNESSES,
   agentProcessesOf,
+  type ProtocolHarnessUnsupportedError,
 } from "@mend/domain/workbench";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
-import { processStatePathOf } from "@mend/store";
-import { Effect, Duration, Cause, Exit, Clock } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import {
+  SealantClient,
+  type WorkspaceRef,
+  type SealantPlatformError,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
+import {
+  processStatePathOf,
+  type DeploymentConfig,
+  type SecretCipher,
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DotfilesStore,
+} from "@mend/store";
+import { Effect, Duration, Cause, Exit, Clock, Context, Layer } from "effect";
 
-import { readHarnessStateManifest } from "../../harness-state.ts";
+import { type AccessPolicyStore } from "../../access-policy.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { type DotfilesResolveError, type DotfilesCloner } from "../../dotfiles.ts";
+import { type ForwardAdapter } from "../../forward.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import {
+  readHarnessStateManifest,
+  type HarnessStateIOError,
+  type HarnessStateCommandError,
+  type HarnessStateNotFoundError,
+  type HarnessStateInvalidError,
+} from "../../harness-state.ts";
+import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
-import { type AgentHookOutcome } from "../../session-socket.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
+import { type SessionRepository } from "../../session-repository.ts";
+import { type AgentHookOutcome, type SessionSocketHost } from "../../session-socket.ts";
+import { type WorkspaceCaller } from "../../workspace-caller.ts";
+import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { type SwitchStep } from "../conversation-state.ts";
 import { ConversationWaits } from "../conversation-state/conversation-waits.ts";
@@ -32,19 +114,26 @@ import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
-import { LegacyBenchReadOnlyError, ModeSwitchUnsupportedError } from "../errors.ts";
+import {
+  LegacyBenchReadOnlyError,
+  ModeSwitchUnsupportedError,
+  type SessionLaunchSetupError,
+  type SessionNotLiveError,
+} from "../errors.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { Harvests } from "../executors/harvests.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type TakenAhead, TakenAheadRef } from "../provisioning/conversation-start.ts";
-import { ModeSwitchFailedError, launchUnderWayError } from "../refusals.ts";
+import { ModeSwitchFailedError, launchUnderWayError, type EngineRefusal } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { isLegacyBench } from "../workspace-services.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
-import type { HandOvers } from "./hand-over.ts";
+import { HandOvers } from "./hand-over.ts";
 import { causeWords, conversationStartOf } from "./launch-plan.ts";
-import type { ProtocolLaunches } from "./protocol-launch.ts";
+import { ProtocolLaunches } from "./protocol-launch.ts";
 
 const conversationEndedMeanwhile = () =>
   Effect.fail(
@@ -100,49 +189,122 @@ const tookOverConversation = (rows: ReadonlyArray<SessionProcess>, agent: Sessio
   return at > 0 && agents[at - 1]?.kind === "agent-protocol";
 };
 
-export type ModeSwitchesDeps = Pick<HandOvers, "launchConversation" | "rehydrateInputOf"> &
-  Pick<ProtocolLaunches, "launchProtocol" | "resumeSession">;
+/** A session switched between its terminal and its conversation, and the agent hooks that ask for it. */
+export interface ModeSwitchesShape {
+  readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>;
+  /**
+   * A session taken over in a terminal goes back to being a conversation once no terminal is
+   * open on it (SLNT-1235): only past the grace, only at a turn boundary, never while the
+   * agent asks something in the terminal, and only for a session that was a conversation
+   * before the takeover. A turn still running is waited for (`returnsPending`), never ended.
+   * Words typed there and not sent are lost with the TUI; the conversation says so.
+   */
+  readonly returnToConversation: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<
+    void,
+    | SessionNotFoundError
+    | SealantPlatformError
+    | LegacyBenchReadOnlyError
+    | ModeSwitchUnsupportedError
+    | ProtocolHarnessUnsupportedError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | DotfilesResolveError
+    | SessionLaunchSetupError
+    | SessionNotLiveError
+  >;
+  /**
+   * Cross-mode pickup: one live agent process at a time, the provider
+   * session id the durable identity. Ends the other-mode agent gracefully
+   * (harvesting synchronously — the relaunch needs the provider id and
+   * transcript now), backfills PTY-era history for protocol pickups, and
+   * continues the same conversation in the requested mode.
+   */
+  readonly switchMode: (
+    sessionId: SessionId,
+    to: "protocol" | "pty",
+    start: LaunchStart,
+    author: string | null,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SealantPlatformError
+    | LegacyBenchReadOnlyError
+    | ModeSwitchUnsupportedError
+    | ProtocolHarnessUnsupportedError
+    | EngineRefusal
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | DotfilesResolveError
+    | SessionLaunchSetupError
+    | SessionNotLiveError
+  >;
+  readonly agentHook: (
+    sessionId: SessionId,
+    report: AgentHookReport,
+  ) => Effect.Effect<AgentHookOutcome>;
+}
 
-/**
- * A session's mode switch between its terminal and its conversation, the return to the conversation
- * after a terminal turn, and the hooks a terminal agent reports.
- */
-export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
-  Effect.gen(function* () {
-    const { launchConversation, launchProtocol, rehydrateInputOf, resumeSession } = deps;
+/** A session switched between its terminal and its conversation, and the agent hooks that ask for it. */
+export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShape>()(
+  "@mend/sessions/engine/launches/ModeSwitches",
+) {
+  static readonly make: Effect.Effect<
+    ModeSwitchesShape,
+    never,
+    | HandOvers
+    | ProtocolLaunches
+    | SealantClient
+    | ProtocolHost
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | HarnessLayoutsRepo
+    | SessionPrincipals
+    | SessionWords
+    | SessionGates
+    | ExecutorEnds
+    | Harvests
+    | ConversationWaits
+    | SessionLiveness
+    | TurnBoundaries
+    | ProcessExits
+    | TerminalTurns
+    | SessionReconciles
+    | AgentEnds
+  > = Effect.gen(function* () {
+    const { launchConversation, rehydrateInputOf } = yield* HandOvers;
+    const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
 
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-
     const sealant = yield* SealantClient;
-
     const protocolHost = yield* ProtocolHost;
-
     const sessions = yield* SessionsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const projects = yield* ProjectsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const { owned, detach } = yield* SessionPrincipals;
-
     const { noteLaunchWords } = yield* SessionWords;
-
     const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
-
     const { endOwnership } = yield* ExecutorEnds;
     const { flushBeforeHarvest, tryHarvest, harvestOrFail } = yield* Harvests;
-
     const { letGoForSwitch } = yield* ConversationWaits;
     const { probeConversation, sharedConversationIn } = yield* SessionLiveness;
     const { backfillNativeHistory } = yield* TurnBoundaries;
-
     const { closeProcessPty, notStopped } = yield* ProcessExits;
     const {
       terminalClients,
@@ -155,7 +317,6 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       noOp,
       agentWaitChanges,
     } = yield* TerminalTurns;
-
     const { reconcileSession } = yield* SessionReconciles;
     const { endAgentProcess } = yield* AgentEnds;
 
@@ -744,7 +905,126 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       return "unchanged";
     });
 
-    return { returnLater, returnToConversation, switchMode, agentHook };
+    return ModeSwitches.of({ returnLater, returnToConversation, switchMode, agentHook });
   });
-
-export type ModeSwitches = Effect.Success<ReturnType<typeof makeModeSwitches>>;
+  static readonly layerNoDeps: Layer.Layer<
+    ModeSwitches,
+    never,
+    | HandOvers
+    | ProtocolLaunches
+    | SealantClient
+    | ProtocolHost
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | HarnessLayoutsRepo
+    | SessionPrincipals
+    | SessionWords
+    | SessionGates
+    | ExecutorEnds
+    | Harvests
+    | ConversationWaits
+    | SessionLiveness
+    | TurnBoundaries
+    | ProcessExits
+    | TerminalTurns
+    | SessionReconciles
+    | AgentEnds
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    ModeSwitches,
+    never,
+    | SealantClient
+    | ProtocolHost
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | HarnessLayoutsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | CaptureDrainPolicy
+    | HotWorkspacesRepo
+    | SessionRepository
+    | AgentMemoryRepo
+    | ServiceForwardsRepo
+    | SetupRunsRepo
+    | SessionRunsRepo
+    | AgentConversationRepo
+    | SessionChannelTokensRepo
+    | ResourceRuntime
+    | EventPublisher
+    | WorkspaceCaller
+    | PreviewUrls
+    | DopplerRepo
+    | ServicesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | ForwardAdapter
+    | CheckpointsRepo
+    | OrganizationsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | UserAgentLoginsRepo
+    | WorktreesRepo
+    | UserGitAuthorRepo
+    | McpServersRepo
+    | SessionPagesRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | RemovalFencesRepo
+    | SessionHistoryRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | MendKeys
+    | AgentBridge
+    | HarnessLayoutConfig
+    | PersonLayoutPlatform
+    | ResourceStatusReads
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | SecretFilesRepo
+    | ScreensRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | WorkspaceGitHooks
+    | SessionSocketHost
+    | WorkspaceHostUserNamespaces
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ExecutorEnds.layer,
+          SessionReconciles.layer,
+          HandOvers.layer,
+          ConversationWaits.layer,
+          ProcessExits.layer,
+          AgentEnds.layer,
+          Harvests.layer,
+          SessionLiveness.layer,
+          SessionGates.layer,
+          ProtocolLaunches.layer,
+          SessionWords.layer,
+          TurnBoundaries.layer,
+          TerminalTurns.layer,
+          SessionPrincipals.layer,
+        ),
+      ),
+    ),
+  );
+}

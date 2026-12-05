@@ -1,7 +1,68 @@
-import { SessionProcessesRepo, SessionsRepo } from "@mend/db";
+import {
+  SessionProcessesRepo,
+  SessionsRepo,
+  type SessionNotFoundError,
+  type AgentConversationRepo,
+  type SessionRunsRepo,
+  type ServiceForwardsRepo,
+  type OrganizationSettingsRepo,
+  type SetupRunsRepo,
+  type EventPublisher,
+  type DopplerRepo,
+  type ServicesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type ProjectsRepo,
+  type CheckpointsRepo,
+  type OrganizationsRepo,
+  type ProjectServiceRecipesRepo,
+  type HarnessLayoutsRepo,
+  type SessionChannelTokensRepo,
+  type HotWorkspacesRepo,
+  type UserAgentLoginsRepo,
+  type AgentMemoryRepo,
+  type WorktreesRepo,
+  type UserGitAuthorRepo,
+  type McpServersRepo,
+  type SessionPagesRepo,
+  type WorktreeChangesRepo,
+  type RemovalFencesRepo,
+  type SessionHistoryRepo,
+  type InstanceRolesRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+} from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { Effect, Fiber } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type DeploymentConfig,
+  type SecretCipher,
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DotfilesStore,
+} from "@mend/store";
+import { Effect, Fiber, Context, Layer, type Scope } from "effect";
 
+import { type AccessPolicyStore } from "../../access-policy.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type ForwardAdapter } from "../../forward.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import {
   type LaunchAdmission,
   Restart,
@@ -9,34 +70,96 @@ import {
   underWayRefusal,
   refusalOf,
   agentRanIn,
+  type SessionMovedOnError,
+  type SessionAgentLiveError,
 } from "../../launch-admission.ts";
+import { type ProtocolHost } from "../../protocol-host.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type ServiceHost } from "../../service-host.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
+import { type SessionRepository } from "../../session-repository.ts";
+import { type SessionSocketHost } from "../../session-socket.ts";
+import { type WorkspaceCaller } from "../../workspace-caller.ts";
+import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import { type WorktreeReads } from "../../worktree-reads.ts";
 import { launchCancelled } from "../capture.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { SessionLiveness } from "../conversation-state/session-liveness.ts";
-import { LaunchCancelledError, launchUnderWayError } from "../refusals.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
+import { LaunchCancelledError, launchUnderWayError, type SessionBusyError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
-import type { Stops } from "./stop.ts";
+import { SessionStops } from "./stop.ts";
 
-export type GatingDeps = Pick<Stops, "stopAfterStoppedLaunch">;
+/** One launch at a time for each session: launches detached from their caller, queued, admitted or gated behind the one under way. */
+export interface LaunchGatingShape {
+  /**
+   * A launch verb, run detached and joined: the caller waits for it as before, but a caller
+   * interrupted meanwhile (an HTTP client that gave up, a phone app sent to the background)
+   * interrupts only its wait. Before, it cut the launch wherever it stood — after the agent
+   * started and before its process row and `running` were written (alpha 2026-09-30).
+   */
+  readonly detached: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>;
+  readonly oneLaunch: (
+    sessionId: SessionId,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, SessionBusyError | E | LaunchCancelledError, R>;
+  /**
+   * An agent Mend recovers on its own after a restart (SLNT-167). It waits for a launch under
+   * way instead of being refused, then holds the gate as any launch does: no launch is admitted
+   * against the agent it is about to replace, and it never starts over what such a launch
+   * started. It reads what it recovers again once it holds the gate.
+   */
+  readonly queuedLaunch: (
+    sessionId: SessionId,
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, LaunchCancelledError | E, R>;
+  /**
+   * The public launch verbs only (SLNT-167): the launch runs over what its caller named, as
+   * the session reads once the launch holds the gate, after any Stop queued ahead of it. A
+   * refusal tears nothing down and writes nothing; while another launch verb holds the gate,
+   * the refusal says so in the same terms. Resume, handoff and follow-up keep `oneLaunch`.
+   */
+  readonly admittedLaunch: (
+    sessionId: SessionId,
+    { over, onAdmitted }?: LaunchAdmission,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<
+    A,
+    LaunchCancelledError | E | SessionNotFoundError | SessionMovedOnError | SessionAgentLiveError,
+    R
+  >;
+  readonly gatedLaunch: <A2, E2, R2>(
+    sessionId: SessionId,
+    refused: Effect.Effect<A2, E2, R2>,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A2 | A, E2 | E | LaunchCancelledError, R2 | R>;
+}
 
-/**
- * The launch gate around every launch verb: one launch at a time per session, a Stop that came in
- * during a launch run once it ends, and the public verbs' admission (SLNT-167).
- */
-export const makeGating = (deps: GatingDeps) =>
-  Effect.gen(function* () {
-    const { stopAfterStoppedLaunch } = deps;
-
+/** One launch at a time for each session: launches detached from their caller, queued, admitted or gated behind the one under way. */
+export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShape>()(
+  "@mend/sessions/engine/launches/LaunchGating",
+) {
+  static readonly make: Effect.Effect<
+    LaunchGatingShape,
+    never,
+    | SessionStops
+    | Scope.Scope
+    | SessionsRepo
+    | SessionProcessesRepo
+    | SessionGates
+    | SessionLiveness
+    | ProcessExits
+  > = Effect.gen(function* () {
+    const { stopAfterStoppedLaunch } = yield* SessionStops;
     const scope = yield* Effect.scope;
-
     const sessions = yield* SessionsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const { launchGate, stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
-
     const { agentIsLive } = yield* SessionLiveness;
-
     const { holdingLaunch } = yield* ProcessExits;
 
     const stoppedLaunch =
@@ -136,7 +259,101 @@ export const makeGating = (deps: GatingDeps) =>
           }),
         );
 
-    return { detached, oneLaunch, queuedLaunch, admittedLaunch, gatedLaunch };
+    return LaunchGating.of({ detached, oneLaunch, queuedLaunch, admittedLaunch, gatedLaunch });
   });
-
-export type Gating = Effect.Success<ReturnType<typeof makeGating>>;
+  static readonly layerNoDeps: Layer.Layer<
+    LaunchGating,
+    never,
+    | SessionStops
+    | SessionsRepo
+    | SessionProcessesRepo
+    | SessionGates
+    | SessionLiveness
+    | ProcessExits
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    LaunchGating,
+    never,
+    | SessionsRepo
+    | SessionProcessesRepo
+    | SessionScopeRegistry
+    | AgentConversationRepo
+    | ProtocolHost
+    | SessionRunsRepo
+    | ServiceForwardsRepo
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | CaptureDrainPolicy
+    | SetupRunsRepo
+    | SealantClient
+    | EventPublisher
+    | WorkspaceCaller
+    | PreviewUrls
+    | DopplerRepo
+    | ServicesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | ForwardAdapter
+    | ProjectsRepo
+    | CheckpointsRepo
+    | OrganizationsRepo
+    | SecretCipher
+    | ProjectServiceRecipesRepo
+    | SessionRepository
+    | HarnessLayoutsRepo
+    | ResourceRuntime
+    | SessionChannelTokensRepo
+    | HotWorkspacesRepo
+    | UserAgentLoginsRepo
+    | AgentMemoryRepo
+    | WorktreesRepo
+    | UserGitAuthorRepo
+    | McpServersRepo
+    | SessionPagesRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | RemovalFencesRepo
+    | SessionHistoryRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | MendKeys
+    | AgentBridge
+    | HarnessLayoutConfig
+    | PersonLayoutPlatform
+    | ResourceStatusReads
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | SecretFilesRepo
+    | ScreensRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | WorkspaceGitHooks
+    | SessionSocketHost
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionGates.layer,
+          SessionStops.layer,
+          ProcessExits.layer,
+          SessionLiveness.layer,
+        ),
+      ),
+    ),
+  );
+}

@@ -114,9 +114,12 @@ import {
   type SessionNotLiveError,
 } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
-import { SessionLaunches } from "../launches.ts";
+import { FreshLaunches } from "../launches/fresh-launch.ts";
+import { LaunchGating } from "../launches/gate.ts";
 import { promptArgv, agentLaunch } from "../launches/launch-plan.ts";
 import { TERMINAL_TRANSCRIPT_HARNESSES } from "../launches/mode-switch.ts";
+import { ProtocolLaunches } from "../launches/protocol-launch.ts";
+import { RetainedLaunches } from "../launches/retained-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
@@ -192,7 +195,10 @@ export class ConversationMessages extends Context.Service<
     | ConversationWaits
     | SessionLiveness
     | TerminalTurns
-    | SessionLaunches
+    | LaunchGating
+    | ProtocolLaunches
+    | RetainedLaunches
+    | FreshLaunches
     | Conversations
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
@@ -211,8 +217,10 @@ export class ConversationMessages extends Context.Service<
     const { namesFor } = yield* ConversationWaits;
     const { agentIsLive, retainedWorkspaceAvailable } = yield* SessionLiveness;
     const { deliverTerminalTurns } = yield* TerminalTurns;
-    const { detached, launchProtocol, launchInRetainedWorkspace, launchInternal } =
-      yield* SessionLaunches;
+    const { detached } = yield* LaunchGating;
+    const { launchProtocol } = yield* ProtocolLaunches;
+    const { launchInRetainedWorkspace } = yield* RetainedLaunches;
+    const { launchInternal } = yield* FreshLaunches;
     const { queueingTurn } = yield* Conversations;
 
     /**
@@ -467,7 +475,10 @@ export class ConversationMessages extends Context.Service<
     | ConversationWaits
     | SessionLiveness
     | TerminalTurns
-    | SessionLaunches
+    | LaunchGating
+    | ProtocolLaunches
+    | RetainedLaunches
+    | FreshLaunches
     | Conversations
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -552,7 +563,10 @@ export class ConversationMessages extends Context.Service<
       Layer.provide(
         Layer.mergeAll(
           SessionGates.layer,
-          SessionLaunches.layer,
+          LaunchGating.layer,
+          ProtocolLaunches.layer,
+          RetainedLaunches.layer,
+          FreshLaunches.layer,
           SessionPrincipals.layer,
           ExecutorLayouts.layer,
           SteeringRefusals.layer,

@@ -7,19 +7,63 @@ import {
   RemovalFencesRepo,
   OrganizationsRepo,
   SessionGitOpsRepo,
+  type DopplerRepo,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserGitAuthorRepo,
+  type HotWorkspacesRepo,
+  type HarnessLayoutsRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type AgentConversationRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type AgentMemoryRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type ScreensRepo,
+  type WorktreesRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type InstanceRolesRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type SetupRunsRepo,
+  type ServiceForwardsRepo,
+  type SessionRunsRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
+  type WorktreeChangesRepo,
+  type CheckpointsRepo,
+  type EventPublisher,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { canSteerSession, isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
+import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
 import {
   NO_SIGNER_MESSAGE,
   sshTransportArgs,
   SecretCipher,
   MendKeys,
   AgentBridge,
+  type DeploymentConfig,
+  type DotfilesStore,
+  type SourcePolicy,
 } from "@mend/store";
-import { Effect, Cause } from "effect";
+import { Effect, Cause, Context, Layer } from "effect";
 
-import { AccessPolicies } from "../../access-policy.ts";
+import { AccessPolicies, type AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
 import {
   containerTokenRefused,
   CHANNEL_TOKEN_NOT_ACCEPTED,
@@ -27,8 +71,12 @@ import {
   CHANNEL_MAY_NOT_ACT,
   pickupOnly,
 } from "../../channel-identity.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
 import { decideGitTransport } from "../../git-policy.ts";
 import { parseGitRemoteCommand } from "../../git-transport.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { agentProcessRefOf } from "../../mend-mcp/caller.ts";
 import { mcpPersonOf } from "../../mend-mcp/personal.ts";
 import {
@@ -36,8 +84,16 @@ import {
   signInFenceOf,
   type KeepSignInsAnswer,
 } from "../../mend-mcp/sign-ins.ts";
-import { type SessionSocketApi } from "../../session-socket.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketApi, SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { CaptureApis } from "../capture/capture-apis.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
@@ -47,6 +103,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
@@ -54,12 +111,14 @@ import { WORKSPACE_STOP } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { SessionAgentAccess } from "../workspace-services/session-agent-access.ts";
-import type { ModeSwitches } from "./mode-switch.ts";
-import type { Stops } from "./stop.ts";
+import { LaunchHooksLink } from "./hooks-link.ts";
+import { ModeSwitches } from "./mode-switch.ts";
+import { SessionStops } from "./stop.ts";
 
 /** Whether a push's ref commands created or moved a branch (not a tag, not a delete). */
 const pushedBranches = (refUpdates: ReadonlyArray<string> | null): boolean =>
@@ -68,60 +127,80 @@ const pushedBranches = (refUpdates: ReadonlyArray<string> | null): boolean =>
 /** A harvest of MCP sign-ins the channel keeps nothing of, and why (docs/adr/0024). */
 const signInsRefused = (why: string): KeepSignInsAnswer => ({ _tag: "Refused", why });
 
-export type SocketApisDeps = Pick<Stops, "stopSession"> & Pick<ModeSwitches, "agentHook">;
+/** What a session's in-workspace socket serves, every closure scoped to that one session. */
+export interface SocketApisShape {
+  readonly socketApiFor: (sessionId: SessionId) => SessionSocketApi;
+}
 
-/**
- * What a session's socket and its network channel serve, and what each channel token is granted.
- */
-export const makeSocketApis = (deps: SocketApisDeps) =>
-  Effect.gen(function* () {
-    const { agentHook, stopSession } = deps;
-
+/** What a session's in-workspace socket serves, every closure scoped to that one session. */
+export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
+  "@mend/sessions/engine/launches/SocketApis",
+) {
+  static readonly make: Effect.Effect<
+    SocketApisShape,
+    never,
+    | LaunchHooksLink
+    | ModeSwitches
+    | SessionStops
+    | SessionsRepo
+    | WorkspaceGitHooks
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | RemovalFencesRepo
+    | OrganizationsRepo
+    | AccessPolicies
+    | SecretCipher
+    | SessionGitOpsRepo
+    | MendKeys
+    | AgentBridge
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | CaptureApis
+    | LaunchRegistry
+    | ExecutorLayouts
+    | ExecutorPickups
+    | ServiceLifecycles
+    | ExecutorWiring
+    | PersonalMcpDelivery
+    | SessionRepositoryLinks
+    | SessionAgentAccess
+    | ServiceRecipes
+    | ServiceRecords
+    | ServicePlanRuns
+    | ServiceAttempts
+    | ServiceStops
+  > = Effect.gen(function* () {
+    const { agentHook } = yield* ModeSwitches;
+    const { stopSession } = yield* SessionStops;
     const sessions = yield* SessionsRepo;
-
     const gitHooks = yield* WorkspaceGitHooks;
-
     const processes = yield* SessionProcessesRepo;
-
     const services = yield* ServicesRepo;
-
     const projects = yield* ProjectsRepo;
-
     const removalFences = yield* RemovalFencesRepo;
-
     const organizations = yield* OrganizationsRepo;
-
     const accessPolicies = yield* AccessPolicies;
-
     const secretCipher = yield* SecretCipher;
-
     const gitOps = yield* SessionGitOpsRepo;
-
     const mendKeys = yield* MendKeys;
-
     const agentBridge = yield* AgentBridge;
-
     const { capture, ownedSocketApi } = yield* SessionPrincipals;
-
     const { launchLoginOfWorkspace } = yield* SessionWords;
-
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { captureApiFor } = yield* CaptureApis;
     const { screenPasswords } = yield* LaunchRegistry;
-
     const { layoutSteps } = yield* ExecutorLayouts;
     const { redeemPickup } = yield* ExecutorPickups;
     const { readServiceView } = yield* ServiceLifecycles;
     const { bindTransportToOrigin, bridgeContexts } = yield* ExecutorWiring;
-
     const { keepMcpSignIn } = yield* PersonalMcpDelivery;
     const { listRepositories, addableProjects, addRepository, sessionRepositoryOrigins } =
       yield* SessionRepositoryLinks;
-
     const { sessionDoppler, mayRunCommand } = yield* SessionAgentAccess;
     const { listServiceRecipes } = yield* ServiceRecipes;
     const { addService } = yield* ServiceRecords;
-
     const { runServiceRecipe } = yield* ServicePlanRuns;
     const { runService } = yield* ServiceAttempts;
     const { stopService, restartService } = yield* ServiceStops;
@@ -564,7 +643,148 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
       };
     };
 
-    return { socketApiFor };
+    // The launches reach this through the link (`LaunchHooksLink`), bound once it exists.
+    yield* (yield* LaunchHooksLink).bindSocketApi(socketApiFor);
+    return SocketApis.of({ socketApiFor });
   });
-
-export type SocketApis = Effect.Success<ReturnType<typeof makeSocketApis>>;
+  static readonly layerNoDeps: Layer.Layer<
+    SocketApis,
+    never,
+    | LaunchHooksLink
+    | ModeSwitches
+    | SessionStops
+    | SessionsRepo
+    | WorkspaceGitHooks
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | RemovalFencesRepo
+    | OrganizationsRepo
+    | AccessPolicies
+    | SecretCipher
+    | SessionGitOpsRepo
+    | MendKeys
+    | AgentBridge
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | CaptureApis
+    | LaunchRegistry
+    | ExecutorLayouts
+    | ExecutorPickups
+    | ServiceLifecycles
+    | ExecutorWiring
+    | PersonalMcpDelivery
+    | SessionRepositoryLinks
+    | SessionAgentAccess
+    | ServiceRecipes
+    | ServiceRecords
+    | ServicePlanRuns
+    | ServiceAttempts
+    | ServiceStops
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    SocketApis,
+    never,
+    | SessionsRepo
+    | WorkspaceGitHooks
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | RemovalFencesRepo
+    | OrganizationsRepo
+    | AccessPolicies
+    | SecretCipher
+    | SessionGitOpsRepo
+    | MendKeys
+    | AgentBridge
+    | DopplerRepo
+    | SealantClient
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | CaptureDrainPolicy
+    | ResourceRuntime
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | HotWorkspacesRepo
+    | SessionRepository
+    | HarnessLayoutsRepo
+    | UserAgentLoginsRepo
+    | SessionHistoryRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | ResourceStatusReads
+    | AgentConversationRepo
+    | BoatKeysRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SkillsRepo
+    | PiProfilesRepo
+    | AgentMemoryRepo
+    | SecretFilesRepo
+    | McpServersRepo
+    | ScreensRepo
+    | WorktreesRepo
+    | ImportedConversationsRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | SessionRepositoriesRepo
+    | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | ProjectServiceRecipesRepo
+    | SetupRunsRepo
+    | ServiceForwardsRepo
+    | SessionRunsRepo
+    | SessionPagesRepo
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | ServiceHost
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | PreviewUrls
+    | ForwardAdapter
+    | EventPublisher
+    | ProtocolHost
+    | WorkspaceCaller
+    | SessionSocketHost
+    | WorkspaceHostUserNamespaces
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          LaunchHooksLink.layer,
+          SessionAgentAccess.layer,
+          ExecutorPickups.layer,
+          SessionPrincipals.layer,
+          CaptureApis.layer,
+          ServiceRecipes.layer,
+          ServiceLifecycles.layer,
+          ServicePlanRuns.layer,
+          ServiceAttempts.layer,
+          ServiceRecords.layer,
+          ServiceStops.layer,
+          SessionStops.layer,
+          ModeSwitches.layer,
+          LaunchRegistry.layer,
+          SessionWords.layer,
+          PersonalMcpDelivery.layer,
+          SessionRepositoryLinks.layer,
+          ExecutorWiring.layer,
+          ExecutorLayouts.layer,
+          ExecutorIdentity.layer,
+        ),
+      ),
+    ),
+  );
+}

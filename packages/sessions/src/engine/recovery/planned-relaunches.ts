@@ -94,8 +94,10 @@ import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
-import { SessionLaunches } from "../launches.ts";
+import { FreshLaunches } from "../launches/fresh-launch.ts";
+import { LaunchGating } from "../launches/gate.ts";
 import { agentLaunch } from "../launches/launch-plan.ts";
+import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
@@ -141,7 +143,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
-    | SessionLaunches
+    | LaunchGating
+    | ProtocolLaunches
+    | FreshLaunches
     | PreviewPreparations
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -159,7 +163,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     const { capture } = yield* SessionPrincipals;
     const { forkSelectionFor } = yield* TurnBoundaries;
     const { agentIsLive } = yield* SessionLiveness;
-    const { oneLaunch, resumeSession, launchInternalBody } = yield* SessionLaunches;
+    const { oneLaunch } = yield* LaunchGating;
+    const { resumeSession } = yield* ProtocolLaunches;
+    const { launchInternalBody } = yield* FreshLaunches;
     const { restartReplacedServices } = yield* PreviewPreparations;
     const { stoppedDuringReplacement, updatePlan, replacing, relaunching, endPlannedLaunch } =
       yield* LaunchRegistry;
@@ -514,7 +520,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | WorkspaceTermination
     | SessionReconciles
     | CaptureHarvests
-    | SessionLaunches
+    | LaunchGating
+    | ProtocolLaunches
+    | FreshLaunches
     | PreviewPreparations
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -607,7 +615,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
           WorkspaceTermination.layer,
           SessionReconciles.layer,
           CaptureHarvests.layer,
-          SessionLaunches.layer,
+          LaunchGating.layer,
+          ProtocolLaunches.layer,
+          FreshLaunches.layer,
           PreviewPreparations.layer,
         ),
       ),

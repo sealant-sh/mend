@@ -103,7 +103,7 @@ import { type WorktreeReads } from "../../worktree-reads.ts";
 import { standbyLaunchIdOf } from "../capture.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
-import { SessionLaunches } from "../launches.ts";
+import { SocketApis } from "../launches/socket-api.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
@@ -223,7 +223,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceCreates
     | WorkspaceFiles
     | PersonDotfiles
-    | SessionLaunches
+    | SocketApis
   > = Effect.gen(function* () {
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const boatKeys = yield* BoatKeysRepo;
@@ -249,7 +249,7 @@ export class HotWorkspaceInputs extends Context.Service<
     const { provisionWorkspace } = yield* WorkspaceCreates;
     const { appendWorkspaceNote } = yield* WorkspaceFiles;
     const { dotfilesNotPerPerson } = yield* PersonDotfiles;
-    const { socketApiFor } = yield* SessionLaunches;
+    const { socketApiFor } = yield* SocketApis;
 
     // -----------------------------------------------------------------------------------------
     // Hot sessions — the per-project pool of pre-provisioned session skeletons. A skeleton is a
@@ -570,7 +570,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceCreates
     | WorkspaceFiles
     | PersonDotfiles
-    | SessionLaunches
+    | SocketApis
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotWorkspaceInputs,
@@ -657,7 +657,7 @@ export class HotWorkspaceInputs extends Context.Service<
           WorkspaceFiles.layer,
           PersonDotfiles.layer,
           SessionPrincipals.layer,
-          SessionLaunches.layer,
+          SocketApis.layer,
           LaunchRegistry.layer,
           ExecutorLayouts.layer,
         ),

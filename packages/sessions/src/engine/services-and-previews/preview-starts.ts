@@ -87,7 +87,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { PreviewStartRefused, PreviewStartDeclined } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
-import { SessionLaunches } from "../launches.ts";
+import { ProcessOwnership } from "../launches/process-ownership.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { planKey } from "../service-starts.ts";
@@ -144,7 +144,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServicePlanRuns
     | ServiceDependencies
     | ServiceAttempts
-    | SessionLaunches
+    | ProcessOwnership
     | PreviewPreparations
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -172,7 +172,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     const { beginRecipePlan } = yield* ServicePlanRuns;
     const { attemptDependencyAddressesOf } = yield* ServiceDependencies;
     const { openServiceAttemptAsOwner, awaitServicePort } = yield* ServiceAttempts;
-    const { ownedByProcess } = yield* SessionLaunches;
+    const { ownedByProcess } = yield* ProcessOwnership;
     const { workspaceForPreview } = yield* PreviewPreparations;
 
     const previewLaunches = new Map<
@@ -560,7 +560,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServicePlanRuns
     | ServiceDependencies
     | ServiceAttempts
-    | SessionLaunches
+    | ProcessOwnership
     | PreviewPreparations
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -655,7 +655,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
           ServicePlanRegistry.layer,
           ServiceRecipes.layer,
           ServicePlanRuns.layer,
-          SessionLaunches.layer,
+          ProcessOwnership.layer,
           PreviewPreparations.layer,
         ),
       ),

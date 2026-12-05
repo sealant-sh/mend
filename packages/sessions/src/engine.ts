@@ -90,7 +90,12 @@ import { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts
 import { Transcripts } from "./engine/executors/transcripts.ts";
 import { WorktreeCreation } from "./engine/executors/worktree-creation.ts";
 import { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
-import { SessionLaunches } from "./engine/launches.ts";
+import { FreshLaunches } from "./engine/launches/fresh-launch.ts";
+import { LaunchGating } from "./engine/launches/gate.ts";
+import { ModeSwitches } from "./engine/launches/mode-switch.ts";
+import { ProcessOwnership } from "./engine/launches/process-ownership.ts";
+import { ProtocolLaunches } from "./engine/launches/protocol-launch.ts";
+import { SessionStops } from "./engine/launches/stop.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
 import {
   refuseUnsupportedProject,
@@ -253,7 +258,12 @@ const make: Effect.Effect<
   | ServiceAttempts
   | ServicePlanRuns
   | ServiceStops
-  | SessionLaunches
+  | LaunchGating
+  | FreshLaunches
+  | ProtocolLaunches
+  | SessionStops
+  | ProcessOwnership
+  | ModeSwitches
   | HotPoolReconciles
   | SessionForks
   | SessionProvisioning
@@ -306,21 +316,12 @@ const make: Effect.Effect<
   const { runService } = yield* ServiceAttempts;
   const { runServiceRecipe } = yield* ServicePlanRuns;
   const { restartService, stopService, stopServices } = yield* ServiceStops;
-  const {
-    detached,
-    admittedLaunch,
-    launch,
-    launchProtocol,
-    oneLaunch,
-    stop,
-    stopSession,
-    queuedLaunch,
-    ownedByProcess,
-    ownedByService,
-    resumeSession,
-    gatedLaunch,
-    switchMode,
-  } = yield* SessionLaunches;
+  const { detached, admittedLaunch, oneLaunch, queuedLaunch, gatedLaunch } = yield* LaunchGating;
+  const { launch } = yield* FreshLaunches;
+  const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
+  const { stop, stopSession } = yield* SessionStops;
+  const { ownedByProcess, ownedByService } = yield* ProcessOwnership;
+  const { switchMode } = yield* ModeSwitches;
   const { requestHotReconcile, changingBoatKey } = yield* HotPoolReconciles;
   const { forkSession } = yield* SessionForks;
   const {
@@ -661,7 +662,12 @@ export const SessionEngineNoDeps: Layer.Layer<
   | ServiceAttempts
   | ServicePlanRuns
   | ServiceStops
-  | SessionLaunches
+  | LaunchGating
+  | FreshLaunches
+  | ProtocolLaunches
+  | SessionStops
+  | ProcessOwnership
+  | ModeSwitches
   | HotPoolReconciles
   | SessionForks
   | SessionProvisioning
@@ -717,7 +723,12 @@ export const SessionEngineLive: Layer.Layer<
           ServiceAttempts.layer,
           ServicePlanRuns.layer,
           ServiceStops.layer,
-          SessionLaunches.layer,
+          LaunchGating.layer,
+          FreshLaunches.layer,
+          ProtocolLaunches.layer,
+          SessionStops.layer,
+          ProcessOwnership.layer,
+          ModeSwitches.layer,
           HotPoolReconciles.layer,
           SessionForks.layer,
           Layer.mergeAll(SessionForks.layer, SessionProvisioning.layer),

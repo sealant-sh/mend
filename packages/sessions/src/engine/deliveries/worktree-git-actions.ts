@@ -120,7 +120,7 @@ import { restoreRefused } from "../deliveries.ts";
 import { type PersonExec } from "../executors.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
-import { SessionLaunches } from "../launches.ts";
+import { LaunchGating } from "../launches/gate.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
@@ -201,7 +201,7 @@ export class WorktreeGitActions extends Context.Service<
     | Checkpoints
     | WorkspaceFiles
     | PersonDeliveries
-    | SessionLaunches
+    | LaunchGating
     | SessionProvisioning
     | WorkspaceWakes
     | ChangeCheckpoints
@@ -225,7 +225,7 @@ export class WorktreeGitActions extends Context.Service<
     const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
     const { startAsPerson } = yield* PersonDeliveries;
 
-    const { oneLaunch } = yield* SessionLaunches;
+    const { oneLaunch } = yield* LaunchGating;
     const { withWorktreeGit } = yield* SessionProvisioning;
     const { wakeWorkspace } = yield* WorkspaceWakes;
     const { flushCaptures } = yield* ChangeCheckpoints;
@@ -613,7 +613,7 @@ export class WorktreeGitActions extends Context.Service<
     | Checkpoints
     | WorkspaceFiles
     | PersonDeliveries
-    | SessionLaunches
+    | LaunchGating
     | SessionProvisioning
     | WorkspaceWakes
     | ChangeCheckpoints
@@ -702,7 +702,7 @@ export class WorktreeGitActions extends Context.Service<
           SessionPrincipals.layer,
           WorkspaceFiles.layer,
           PersonDeliveries.layer,
-          SessionLaunches.layer,
+          LaunchGating.layer,
           WorkspaceWakes.layer,
           ExecutorLayouts.layer,
           ExecutorIdentity.layer,

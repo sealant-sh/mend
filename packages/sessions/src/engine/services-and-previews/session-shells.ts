@@ -109,8 +109,8 @@ import {
 } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
-import { SessionLaunches } from "../launches.ts";
 import { interactiveShellArgv } from "../launches/launch-plan.ts";
+import { ModeSwitches } from "../launches/mode-switch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
@@ -186,7 +186,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | TerminalTurns
     | SessionReconciles
     | ProcessWatch
-    | SessionLaunches
+    | ModeSwitches
     | WorkspaceWakes
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -207,7 +207,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       yield* TerminalTurns;
     const { reconcileSession } = yield* SessionReconciles;
     const { watchProcess, screenProcess } = yield* ProcessWatch;
-    const { returnLater } = yield* SessionLaunches;
+    const { returnLater } = yield* ModeSwitches;
     const { wakeWorkspace } = yield* WorkspaceWakes;
 
     const openShellBody = Effect.fn("SessionEngine.openShell")(function* (
@@ -387,7 +387,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | TerminalTurns
     | SessionReconciles
     | ProcessWatch
-    | SessionLaunches
+    | ModeSwitches
     | WorkspaceWakes
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -481,7 +481,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
           ProcessWatch.layer,
           WorkspaceWakes.layer,
           TerminalTurns.layer,
-          SessionLaunches.layer,
+          ModeSwitches.layer,
         ),
       ),
     ),

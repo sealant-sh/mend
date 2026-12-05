@@ -108,7 +108,7 @@ import { SessionRunWrites } from "./executors/session-runs.ts";
 import { WorktreeCreation } from "./executors/worktree-creation.ts";
 import { HotPoolReconciles } from "./hot-pool/hot-pool-reconciles.ts";
 import { HotSessionClaims } from "./hot-pool/hot-session-claims.ts";
-import { SessionLaunches } from "./launches.ts";
+import { LaunchSupervision } from "./launches/supervision.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
@@ -218,7 +218,7 @@ export class SessionProvisioning extends Context.Service<
     | Checkpoints
     | ExecutorLayouts
     | PersonDeliveries
-    | SessionLaunches
+    | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
   > = Effect.gen(function* () {
@@ -240,7 +240,7 @@ export class SessionProvisioning extends Context.Service<
     const { tryCheckpoint } = yield* Checkpoints;
     const { layoutSteps, conversationSteps } = yield* ExecutorLayouts;
     const { peopleLiveIn } = yield* PersonDeliveries;
-    const { forkSupervision } = yield* SessionLaunches;
+    const { forkSupervision } = yield* LaunchSupervision;
     const { claimHotSession } = yield* HotSessionClaims;
     const { requestHotReconcile } = yield* HotPoolReconciles;
 
@@ -558,7 +558,7 @@ export class SessionProvisioning extends Context.Service<
     | Checkpoints
     | ExecutorLayouts
     | PersonDeliveries
-    | SessionLaunches
+    | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
   > = Layer.effect(this, this.make);
@@ -648,7 +648,7 @@ export class SessionProvisioning extends Context.Service<
           HotSessionClaims.layer,
           HotPoolReconciles.layer,
           ExecutorLayouts.layer,
-          SessionLaunches.layer,
+          LaunchSupervision.layer,
           SessionPrincipals.layer,
           PersonDeliveries.layer,
         ),

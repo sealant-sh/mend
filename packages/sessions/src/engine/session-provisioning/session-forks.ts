@@ -96,7 +96,7 @@ import { type WorktreeReads } from "../../worktree-reads.ts";
 import { worktreeIdentityFor } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { WorktreeCreation } from "../executors/worktree-creation.ts";
-import { SessionLaunches } from "../launches.ts";
+import { LaunchGating } from "../launches/gate.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { forkRefused } from "../session-provisioning.ts";
@@ -166,7 +166,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
-    | SessionLaunches
+    | LaunchGating
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -188,7 +188,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     const { capture, newWorktreeRuntime } = yield* SessionPrincipals;
     const { completeWorktreeCreation } = yield* WorktreeCreation;
     const { layoutSteps } = yield* ExecutorLayouts;
-    const { detached } = yield* SessionLaunches;
+    const { detached } = yield* LaunchGating;
 
     const forkSession = (input: {
       readonly actor: string;
@@ -536,7 +536,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionPrincipals
     | WorktreeCreation
     | ExecutorLayouts
-    | SessionLaunches
+    | LaunchGating
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
@@ -618,7 +618,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          SessionLaunches.layer,
+          LaunchGating.layer,
           SessionPrincipals.layer,
           ExecutorLayouts.layer,
           WorktreeCreation.layer,

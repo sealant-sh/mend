@@ -80,7 +80,7 @@ import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
-import { SessionLaunches } from "../launches.ts";
+import { ProcessOwnership } from "../launches/process-ownership.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -116,7 +116,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ServiceLifecycles
     | ServicePlanRegistry
     | ServiceStops
-    | SessionLaunches
+    | ProcessOwnership
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -134,7 +134,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     const { withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
     const { servicePlans } = yield* ServicePlanRegistry;
     const { stopServiceUnlocked } = yield* ServiceStops;
-    const { ownedByProcess } = yield* SessionLaunches;
+    const { ownedByProcess } = yield* ProcessOwnership;
 
     const stopIdlePreview = (
       previewId: PreviewId,
@@ -235,7 +235,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ServiceLifecycles
     | ServicePlanRegistry
     | ServiceStops
-    | SessionLaunches
+    | ProcessOwnership
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
@@ -317,7 +317,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          SessionLaunches.layer,
+          ProcessOwnership.layer,
           ServiceLifecycles.layer,
           SessionGates.layer,
           LaunchRegistry.layer,

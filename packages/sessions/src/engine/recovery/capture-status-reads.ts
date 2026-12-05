@@ -88,7 +88,7 @@ import { DrainRegistry } from "../capture/drain-registry.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { WorktreeLeases } from "../capture/worktree-leases.ts";
-import { SessionLaunches } from "../launches.ts";
+import { SessionStops } from "../launches/stop.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type CaptureHold } from "../service.ts";
@@ -130,7 +130,7 @@ export class CaptureStatusReads extends Context.Service<
     | DeferredWork
     | WorktreeLeases
     | WorkspaceLookups
-    | SessionLaunches
+    | SessionStops
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -142,7 +142,7 @@ export class CaptureStatusReads extends Context.Service<
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const { capture } = yield* SessionPrincipals;
-    const { stop } = yield* SessionLaunches;
+    const { stop } = yield* SessionStops;
     const { drains } = yield* DrainRegistry;
     const { observeCaptureStatus, endedOutsideMend, observeCaptureFlush } =
       yield* CaptureObservations;
@@ -336,7 +336,7 @@ export class CaptureStatusReads extends Context.Service<
     | DeferredWork
     | WorktreeLeases
     | WorkspaceLookups
-    | SessionLaunches
+    | SessionStops
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureStatusReads,
@@ -425,7 +425,7 @@ export class CaptureStatusReads extends Context.Service<
           DeferredWork.layer,
           WorktreeLeases.layer,
           WorkspaceLookups.layer,
-          SessionLaunches.layer,
+          SessionStops.layer,
         ),
       ),
     ),
