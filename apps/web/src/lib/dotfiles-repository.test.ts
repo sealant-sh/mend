@@ -119,4 +119,15 @@ describe("cloneRefusal", () => {
       "Mend couldn't clone https://github.com/me/gone.git, so it didn't save it. Git answered: fatal: could not read Username for 'https://github.com': terminal prompts disabled. Check the address, and that your Git key can read the repository.",
     );
   });
+
+  it("doesn't send someone to check an address the host answered for, when it says to try again", () => {
+    const refusal = cloneRefusal(
+      "https://github.com/octocat/Hello-World.git",
+      "dotfiles clone of https://github.com/octocat/Hello-World.git failed: GitHub answered the start of this read, then refused the rest because Mend sent no credential. The repository is public. GitHub sometimes refuses reads without a credential for a while. Try again in a few minutes, or save its SSH URL (git@host:owner/repo.git), which Mend clones as you, with your Mend key or your connected signer. (observed: fatal: could not read Username for 'https://github.com': terminal prompts disabled; fatal: expected flush after ref listing)",
+    );
+    expect(refusal).toMatch(
+      /^Mend couldn't clone https:\/\/github\.com\/octocat\/Hello-World\.git, so it didn't save it\. Git answered: GitHub answered/,
+    );
+    expect(refusal).not.toContain("Check the address");
+  });
 });

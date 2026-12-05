@@ -273,6 +273,42 @@ describe("describeGitRemoteFailure", () => {
     expect(refused).toContain("Add your Mend public key");
   });
 
+  // Mend's image (git 2.39.5) adopting from a stand-in that answers the ref listing and refuses the
+  // next request with a 401, as GitHub did on 30 Nov and 4 Dec (SLNT-1512); host as GitHub's.
+  const refusedAfterListing =
+    "Cloning into bare repository '/var/lib/mend/store/x/repo.git'...\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\nfatal: expected flush after ref listing";
+
+  it.each(["mend-key", "bridge"] as const)(
+    "a public repository GitHub stopped answering part-way is never called private (%s)",
+    (mode) => {
+      const described = describeGitRemoteFailure(refusedAfterListing, mode, {
+        remote: "https://github.com/octocat/Hello-World.git",
+      });
+      expect(described).toContain(
+        "GitHub answered the start of this read, then refused the rest because Mend sent no credential. The repository is public.",
+      );
+      expect(described).toContain(
+        "Try again in a few minutes, or adopt git@github.com:octocat/Hello-World.git",
+      );
+      expect(described).toContain(
+        "(observed: fatal: could not read Username for 'https://github.com': terminal prompts disabled; fatal: expected flush after ref listing)",
+      );
+      expect(described).not.toContain("this one is private");
+      expect(described).not.toContain("public repositories only");
+    },
+  );
+
+  it("another host that stopped answering part-way is not said to be public", () => {
+    const described = describeGitRemoteFailure(
+      refusedAfterListing.replaceAll("https://github.com", "https://git.example.test"),
+      "mend-key",
+      { remote: "https://git.example.test/acme/api.git" },
+    );
+    expect(described).toContain("The git host answered the start of this read");
+    expect(described).not.toContain("public");
+    expect(described).not.toContain("this one is private");
+  });
+
   it("a push to a public https repository says the push wanted the credential", () => {
     const described = describeGitRemoteFailure(httpsRefusal, "mend-key", {
       remote: "https://github.com/acme/api.git",
