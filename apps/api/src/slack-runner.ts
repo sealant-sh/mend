@@ -116,7 +116,7 @@ import {
 } from "@mend/slack";
 import { SlackApi, type SlackApiError, updateRefusalOf } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
-import { SecretCipher, Store } from "@mend/store";
+import { SecretCipher, StoreReads, type StoreServices } from "@mend/store";
 import { Cause, Clock, Config, Effect, FiberSet, Layer, Option, Schema, type Fiber } from "effect";
 import * as Context from "effect/Context";
 
@@ -713,7 +713,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const start = yield* SessionStart;
     const sealant = yield* SealantClients;
     const reader = yield* ThreadProjectReader;
-    const store = yield* Store;
+    const storeReads = yield* StoreReads;
     const conversationActions = yield* ConversationActions;
     const launchActions = yield* LaunchActions;
     const engineConversationActions = yield* ConversationActions;
@@ -1035,7 +1035,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         const described = yield* Effect.forEach(
           shown,
           (project) =>
-            store
+            storeReads
               .listTopLevel(project.storePath, project.defaultBranch, THREAD_PROJECT_ENTRY_LIMIT)
               .pipe(
                 Effect.map((listing) => listing.files),
@@ -2317,7 +2317,7 @@ export const SlackRunnerLive: Layer.Layer<
   | SlackLinksRepo
   | SlackReports
   | SlackThreadsRepo
-  | Store
+  | StoreServices
   | ThreadProjectReader
   | WorktreesRepo
   | SessionsRepo

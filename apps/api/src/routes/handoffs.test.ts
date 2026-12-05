@@ -1,3 +1,4 @@
+import { testStore, type StoreShape } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,7 +18,7 @@ import {
 import { SealantPlatformError } from "@mend/sealant";
 import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
 import { type EngineServices } from "@mend/sessions/testing";
-import { skippedFreshen, Store, StoreConfig } from "@mend/store";
+import { skippedFreshen, StoreConfig, StoreServicesLayer } from "@mend/store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -31,14 +32,14 @@ const BUNDLE = { "content-type": GIT_BUNDLE_CONTENT_TYPE };
 
 let tmp: string;
 let world: ReturnType<typeof makeHandoffWorld>;
-let realStore: Store["Service"];
+let realStore: StoreShape;
 beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-handoff-route-"));
   world = makeHandoffWorld(tmp);
   realStore = await Effect.runPromise(
-    Store.pipe(
+    testStore.pipe(
       Effect.provide(
-        Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store-root")))),
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store-root")))),
       ),
     ),
   );

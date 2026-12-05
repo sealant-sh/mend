@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -7,7 +8,7 @@ import { promisify } from "node:util";
 import { ProjectPublicationUnconfirmed, ProjectsRepo } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { GitAuthor, Project, ResolvedGitAuthor } from "@mend/domain/workbench";
-import { Store, StoreConfig, UNSETTLED_REPOSITORY_MARKER } from "@mend/store";
+import { StoreConfig, UNSETTLED_REPOSITORY_MARKER, StoreServicesLayer } from "@mend/store";
 import { Duration, Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -27,7 +28,7 @@ const fixture = async (
     email: "alice@example.com",
   });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mend-project-creation-"));
-  const layer = Store.layer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })));
+  const layer = StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })));
   const api = await createTenancyApi(
     {},
     {
@@ -39,19 +40,19 @@ const fixture = async (
         store: {
           createRepository: (directory, commit) =>
             Effect.gen(function* () {
-              return yield* (yield* Store).createRepository(directory, commit);
+              return yield* (yield* testStore).createRepository(directory, commit);
             }).pipe(Effect.provide(layer)),
           settleCreatedRepository: (storePath) =>
             Effect.gen(function* () {
-              return yield* (yield* Store).settleCreatedRepository(storePath);
+              return yield* (yield* testStore).settleCreatedRepository(storePath);
             }).pipe(Effect.provide(layer)),
           removeProjectStore: (storePath) =>
             Effect.gen(function* () {
-              return yield* (yield* Store).removeProjectStore(storePath);
+              return yield* (yield* testStore).removeProjectStore(storePath);
             }).pipe(Effect.provide(layer)),
           listBranches: (storePath) =>
             Effect.gen(function* () {
-              return yield* (yield* Store).listBranches(storePath);
+              return yield* (yield* testStore).listBranches(storePath);
             }).pipe(Effect.provide(layer)),
         },
         gitAuthor: {
@@ -324,11 +325,11 @@ describe("repositories no project row claimed", () => {
       if (unconfirmedId === undefined) throw new Error("the unconfirmed repository is gone");
       const unconfirmed = path.join(f.root, unconfirmedId, "repo.git");
       expect(marked(unconfirmed)).toBe(true);
-      const store = Store.layer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root: f.root })));
+      const store = StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root: f.root })));
       const createdOnly = (id: string) =>
         Effect.runPromise(
           Effect.gen(function* () {
-            return yield* (yield* Store).createRepository(id, {
+            return yield* (yield* testStore).createRepository(id, {
               readme: "# lost\n",
               author: { name: "alice", email: "alice@example.invalid" },
               at: new Date(),

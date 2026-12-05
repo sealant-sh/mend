@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -269,11 +270,12 @@ import {
   GitOpsRunnerLive,
   MendKeys,
   SecretCipher,
-  Store,
   StoreConfig,
   harnessHomePathOf,
   makeSourcePolicy,
   SourcePolicy,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
 import type {
   CreateOptions,
@@ -4050,7 +4052,7 @@ export const setup = (tmp: string, world: World) => {
 
   return Effect.gen(function* () {
     const source = yield* serveGitOrigin(tmp);
-    const store = yield* Store;
+    const store = yield* testStore;
     const adopted = yield* store.adopt("fixture", source, { GIT_TERMINAL_PROMPT: "0" });
     const project = new Project({
       id: ProjectId.make("proj-1"),
@@ -4108,7 +4110,7 @@ export const setupSibling = (tmp: string, world: World, name: string, fixtureOri
   run("commit", "-m", "core base");
   return Effect.gen(function* () {
     const source = RepositoryCloneUrl.make(fixtureOrigin.replace(/\/origin$/, `/${name}-origin`));
-    const store = yield* Store;
+    const store = yield* testStore;
     const adopted = yield* store.adopt(name, source, { GIT_TERMINAL_PROMPT: "0" });
     const project = new Project({
       id: ProjectId.make(`proj-${name}`),
@@ -4528,7 +4530,7 @@ export const withEngine = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions & { readonly signal?: AbortSignal } = {},
 ): Promise<A> =>
   Effect.runPromise(
@@ -4541,7 +4543,7 @@ export const withEngineEffect = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   withPreparedEngineEffect(
@@ -4561,12 +4563,12 @@ export const withPreparedEngineEffect = <B, A, E>(
   before: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<B, unknown, Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<B, unknown, StoreServices | WorktreesRepo | Scope.Scope>,
   work: (
     world: World,
     tmp: string,
     prepared: B,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   Effect.gen(function* () {
@@ -4588,8 +4590,8 @@ export const withPreparedEngineEffect = <B, A, E>(
     options.prepareWorld?.(world, tmp);
     const storeConfigLayer = StoreConfig.layerFor(path.join(tmp, "store"));
     // Built here, once: `before` and the engine share this store instance.
-    const storeLayer: Layer.Layer<Store> = Layer.succeedContext(
-      yield* Layer.build(Store.layer.pipe(Layer.provide(storeConfigLayer))),
+    const storeLayer: Layer.Layer<StoreServices> = Layer.succeedContext(
+      yield* Layer.build(StoreServicesLayer.pipe(Layer.provide(storeConfigLayer))),
     );
     const prepared = yield* before(world, tmp).pipe(
       Effect.provide(Layer.mergeAll(storeLayer, worktreesLayer(world))),

@@ -31,10 +31,11 @@ import {
   INDEX_TREE_REF,
   packIdxKeyOf,
   sha256Hex,
-  Store,
   WORKTREE_TREE_REF,
   worktreePathOf,
   resolveWorktreeBranchTarget,
+  StoreWorktrees,
+  type StoreServices,
 } from "@mend/store";
 import { Clock, Duration, Effect, Layer } from "effect";
 
@@ -166,7 +167,7 @@ const initialWorkspaceTree = (worktreeId: string, epoch: number) => {
 export const SessionRepositoryCapturedLive: Layer.Layer<
   SessionRepository,
   never,
-  | Store
+  | StoreServices
   | WorktreesRepo
   | BlobStore
   | StoreRefsRepo
@@ -179,7 +180,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {
-    const store = yield* Store;
+    const storeWorktrees = yield* StoreWorktrees;
     const projects = yield* ProjectsRepo;
     const worktrees = yield* WorktreesRepo;
     const history = yield* SessionHistoryRepo;
@@ -350,7 +351,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
           const resolved =
             existing ??
             (yield* Effect.gen(function* () {
-              const base = yield* store.resolveBase(project.storePath, name, null);
+              const base = yield* storeWorktrees.resolveBase(project.storePath, name, null);
               return yield* refs
                 .set(projectId, name, base.baseSha, null)
                 .pipe(Effect.catchTag("StoreRefConflictError", () => refs.get(projectId, name)));
@@ -477,7 +478,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
         }
         const selectedBase = start.base;
         const saved = selectedBase === null ? null : yield* prepareBranch(selectedBase);
-        const resolved = yield* store.resolveBase(
+        const resolved = yield* storeWorktrees.resolveBase(
           project.storePath,
           saved?.savedHead ?? selectedBase,
           remoteEnv,
@@ -684,7 +685,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
       worktreeId: WorktreeId,
     ) {
       const headSha = Sha.make(yield* git(["rev-parse", "--verify", "HEAD"], dir));
-      const snapshot = yield* store.checkpoint(dir, `backfill-${worktreeId}`, 0, headSha);
+      const snapshot = yield* storeWorktrees.checkpoint(dir, `backfill-${worktreeId}`, 0, headSha);
       void storePath;
       return { headSha, checkpointSha: snapshot.sha };
     });
@@ -989,7 +990,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const project = yield* projects.byId(projectId);
-        const base = baseSha ?? (yield* store.resolveBase(project.storePath, null, null)).baseSha;
+        const base = baseSha ?? (yield* storeWorktrees.resolveBase(project.storePath, null, null)).baseSha;
         const basePack = yield* uploadBasePack(projectId, project.storePath, base);
         const baseTree = yield* git(["rev-parse", "--verify", `${base}^{tree}`], project.storePath);
         // As capture 0 names it (e2e8 F4).

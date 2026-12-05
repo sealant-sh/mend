@@ -36,11 +36,15 @@ import {
   pathsBeyondGit,
   type RunnerCache,
   sha256Hex,
-  Store,
   type StoreBranch,
   rawTreeOf,
   worktreePathOf,
   worktreeTreeOf,
+  StoreReads,
+  type StoreReadsShape,
+  StoreRepositories,
+  type StoreRepositoriesShape,
+  type StoreServices,
 } from "@mend/store";
 import { Deferred, Duration, Effect, Layer, Option, Schema, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
@@ -124,15 +128,18 @@ const defaultBranchUnavailable = () =>
  * session bases on it (`listBranches`, origin's view merged with local heads). Never fetches.
  */
 const readDefaultBranchBlob = Effect.fnUntraced(function* (
-  store: Store["Service"],
+  store: {
+    readonly repositories: StoreRepositoriesShape;
+    readonly reads: StoreReadsShape;
+  },
   project: { readonly storePath: string; readonly defaultBranch: string },
   relative: string,
   maxBytes: number,
 ) {
-  const branches = yield* store.listBranches(project.storePath);
+  const branches = yield* store.repositories.listBranches(project.storePath);
   const branch = branches.find((row) => row.name === project.defaultBranch);
   if (branch === undefined) return yield* defaultBranchUnavailable();
-  return yield* store.readBlob(project.storePath, branch.sha, relative, maxBytes);
+  return yield* store.reads.readBlob(project.storePath, branch.sha, relative, maxBytes);
 });
 
 export type WorktreeReadError =
@@ -328,11 +335,12 @@ export class WorktreeReads extends Context.Service<
 export const WorktreeReadsColocatedLive: Layer.Layer<
   WorktreeReads,
   never,
-  Store | WorktreesRepo | RawBlobCache | ProjectsRepo
+  StoreServices | WorktreesRepo | RawBlobCache | ProjectsRepo
 > = Layer.effect(
   WorktreeReads,
   Effect.gen(function* () {
-    const store = yield* Store;
+    const storeRepositories = yield* StoreRepositories;
+    const storeReads = yield* StoreReads;
     const projects = yield* ProjectsRepo;
     const worktrees = yield* WorktreesRepo;
     const rawFiles = yield* rawFilesOf;
@@ -347,14 +355,14 @@ export const WorktreeReadsColocatedLive: Layer.Layer<
       listBranches: (projectId, worktreeId) =>
         pathOf(projectId, worktreeId).pipe(
           Effect.flatMap((dir) =>
-            store.listBranches(dir, { localOnly: true, includeSessionBranches: true }),
+            storeRepositories.listBranches(dir, { localOnly: true, includeSessionBranches: true }),
           ),
           Effect.map(stamped),
         ),
       openDefaultBranchRawFile: (projectId, target) =>
         Effect.gen(function* () {
           const project = yield* projects.byId(projectId);
-          const branches = yield* store.listBranches(project.storePath);
+          const branches = yield* storeRepositories.listBranches(project.storePath);
           const branch = branches.find((row) => row.name === project.defaultBranch);
           if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
           const commit = yield* parseImmutableTree(branch.sha);
@@ -371,41 +379,48 @@ export const WorktreeReadsColocatedLive: Layer.Layer<
       readDefaultBranchFile: (projectId, relative, maxBytes) =>
         Effect.gen(function* () {
           const project = yield* projects.byId(projectId);
-          return stamped(yield* readDefaultBranchBlob(store, project, relative, maxBytes));
+          return stamped(
+            yield* readDefaultBranchBlob(
+              { repositories: storeRepositories, reads: storeReads },
+              project,
+              relative,
+              maxBytes,
+            ),
+          );
         }),
       diffWorktree: (projectId, worktreeId, base) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.diffWorktree(dir, base)),
+          Effect.flatMap((dir) => storeReads.diffWorktree(dir, base)),
           Effect.map(stamped),
         ),
       changedFiles: (projectId, worktreeId, base) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.changedFiles(dir, base, null)),
+          Effect.flatMap((dir) => storeReads.changedFiles(dir, base, null)),
           Effect.map(stamped),
         ),
       diffRange: (projectId, worktreeId, a, b, options) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.diffRange(dir, a, b, options)),
+          Effect.flatMap((dir) => storeReads.diffRange(dir, a, b, options)),
           Effect.map(stamped),
         ),
       diffFileFacts: (projectId, worktreeId, a, b, options) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.diffFileFacts(dir, a, b, options)),
+          Effect.flatMap((dir) => storeReads.diffFileFacts(dir, a, b, options)),
           Effect.map(stamped),
         ),
       diffFileFactsBounded: (projectId, worktreeId, a, b, options) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.diffFileFactsBounded(dir, a, b, options)),
+          Effect.flatMap((dir) => storeReads.diffFileFactsBounded(dir, a, b, options)),
           Effect.map(stamped),
         ),
       worktreeMatchesCommit: (projectId, worktreeId, commit) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.worktreeMatchesCommit(dir, commit)),
+          Effect.flatMap((dir) => storeReads.worktreeMatchesCommit(dir, commit)),
           Effect.map(stamped),
         ),
       listWorktreeFiles: (projectId, worktreeId, limit, after) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.listWorktreeFiles(dir, limit, after)),
+          Effect.flatMap((dir) => storeReads.listWorktreeFiles(dir, limit, after)),
           Effect.map(stamped),
         ),
       openRawFile: (projectId, worktreeId, target) =>
@@ -431,20 +446,20 @@ export const WorktreeReadsColocatedLive: Layer.Layer<
           const dir = yield* pathOf(projectId, worktreeId).pipe(
             Effect.mapError(() => new RawReadError({ reason: "missing" })),
           );
-          return yield* store.openRawWorktreeFile(dir, target.path, target.within);
+          return yield* storeReads.openRawWorktreeFile(dir, target.path, target.within);
         }),
       readFile: (projectId, worktreeId, relative, at, maxBytes) =>
         pathOf(projectId, worktreeId).pipe(
           Effect.flatMap((dir) =>
             at === null
-              ? store.readWorktreeFile(dir, relative, maxBytes)
-              : store.readBlob(dir, at, relative, maxBytes),
+              ? storeReads.readWorktreeFile(dir, relative, maxBytes)
+              : storeReads.readBlob(dir, at, relative, maxBytes),
           ),
           Effect.map(stamped),
         ),
       searchFiles: (projectId, worktreeId, query, limit) =>
         pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => store.grep(dir, null, query, limit)),
+          Effect.flatMap((dir) => storeReads.grep(dir, null, query, limit)),
           Effect.map(stamped),
         ),
       pathsBeyondGit: () => Effect.succeed(null),
@@ -692,7 +707,10 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
     const captureRetention = yield* CaptureRetentionRepo;
     const projects = yield* ProjectsRepo;
     // The project's store holds the default branch; a composition without one reads none.
-    const store = yield* Effect.serviceOption(Store);
+    const store = Option.all({
+      repositories: yield* Effect.serviceOption(StoreRepositories),
+      reads: yield* Effect.serviceOption(StoreReads),
+    });
     const blobs = yield* BlobStore;
     const runner = yield* GitOpsRunner;
     const refs = yield* StoreRefsRepo;
@@ -751,7 +769,7 @@ export const WorktreeReadsCapturedLive: Layer.Layer<
         Effect.gen(function* () {
           if (Option.isNone(store)) return yield* new RawReadError({ reason: "missing" });
           const project = yield* projects.byId(projectId);
-          const branches = yield* store.value.listBranches(project.storePath);
+          const branches = yield* store.value.repositories.listBranches(project.storePath);
           const branch = branches.find((row) => row.name === project.defaultBranch);
           if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
           const commit = yield* parseImmutableTree(branch.sha);

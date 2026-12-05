@@ -1,3 +1,4 @@
+import { storeMock } from "@mend/store/test-store";
 import {
   SkillInvalidError,
   type SkillBundleInput,
@@ -44,10 +45,11 @@ import {
   type FileListing,
   GitError,
   MendKeys,
-  Store,
   SourcePolicy,
   makeSourcePolicy,
   StoreConfig,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { execFileSync } from "node:child_process";
@@ -359,7 +361,7 @@ type ProjectRouteServices =
   | ProjectsRepo
   | ProjectSettingsRepo
   | AgentBridge
-  | Store
+  | StoreServices
   | UserGitAccessRepo
   | MendKeys
   | SessionsRepo
@@ -428,7 +430,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
     }),
   ),
   Layer.mock(AgentBridge, { socketPath: () => "/unused/project-detail-agent-bridge.sock" }),
-  Layer.mock(Store, {}),
+  storeMock({}),
   Layer.mock(SkillsRepo, {}),
   Layer.mock(UserGitAccessRepo, { mode: () => Effect.succeed("mend-key") }),
   Layer.mock(MendKeys, {}),
@@ -510,10 +512,10 @@ const requestRoute = async (
   authorization: string | null = AUTHORIZATION,
   init: RequestInit = {},
   overrides:
-    | Layer.Layer<JobRunner | Store>
-    | Layer.Layer<JobRunner | Store | SkillsRepo> = Layer.mergeAll(
+    | Layer.Layer<JobRunner | StoreServices>
+    | Layer.Layer<JobRunner | StoreServices | SkillsRepo> = Layer.mergeAll(
     Layer.mock(JobRunner, {}),
-    Layer.mock(Store, {}),
+    storeMock({}),
   ),
 ): Promise<{ readonly response: Response; readonly body: unknown }> => {
   const projectRouteDependencies = ProjectAccessLive.pipe(
@@ -776,7 +778,7 @@ describe("GET /projects/:id response", () => {
         { method: "POST" },
         Layer.mergeAll(
           Layer.mock(JobRunner, {}),
-          Store.layer.pipe(Layer.provide(StoreConfig.layerFor(root))),
+          StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))),
         ),
       );
       expect(response.status).toBe(422);
@@ -823,7 +825,7 @@ describe("GET /projects/:id response", () => {
         { method: "POST" },
         Layer.mergeAll(
           Layer.mock(JobRunner, {}),
-          Layer.mock(Store, { refreshFromOrigin: () => refuseRemoteCredentials(gitDir) }),
+          storeMock({ refreshFromOrigin: () => refuseRemoteCredentials(gitDir) }),
         ),
       );
       const body = await response.text();
@@ -896,7 +898,7 @@ describe("GET /projects/:id response", () => {
     const adoptedSha = Sha.make("1111111111111111111111111111111111111111");
     const skillMd = "---\nname: linear\ndescription: Linear ticket workflow\n---\nUse SLNT.\n";
     const encoder = new TextEncoder();
-    const storeOverride = Layer.mock(Store, {
+    const storeOverride = storeMock({
       adopt: () =>
         Effect.succeed({
           storePath: "/store/agent-home/repo.git",
@@ -1063,7 +1065,7 @@ describe("automatic install routes", () => {
           `/api/projects/${caller.projectId}/install-enabled`,
           caller.authorization,
           put({ installEnabled: after }),
-          Layer.mergeAll(recordingJobs(enqueued), Layer.mock(Store, {})),
+          Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
         );
         expect(response.status).toBe(200);
         expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
@@ -1087,7 +1089,7 @@ describe("automatic install routes", () => {
           `/api/projects/${caller.projectId}/install-command`,
           caller.authorization,
           put({ installCommand: "  pnpm install  " }),
-          Layer.mergeAll(recordingJobs(enqueued), Layer.mock(Store, {})),
+          Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
         );
         expect(response.status).toBe(200);
         expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
@@ -1136,7 +1138,7 @@ describe("automatic install routes", () => {
               );
             },
           }),
-          Layer.mock(Store, {}),
+          storeMock({}),
         ),
       );
       expect(response.status).toBe(200);
@@ -1158,7 +1160,7 @@ describe("automatic install routes", () => {
       {},
       Layer.mergeAll(
         Layer.mock(JobRunner, {}),
-        Layer.mock(Store, { listTopLevel: (_dir, ref) => listTopLevel(ref) }),
+        storeMock({ listTopLevel: (_dir, ref) => listTopLevel(ref) }),
       ),
     );
     expect(response.status).toBe(200);

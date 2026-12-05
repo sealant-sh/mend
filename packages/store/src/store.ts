@@ -4,59 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
-import {
-  type FirstCommit,
-  RepositoryCloneUrl,
-  redactRepositoryUrl,
-  type WorktreeBranchTarget,
-} from "@mend/domain/workbench";
-import { Clock, Effect, Exit, Fiber, Layer, Result, Schema, type Scope } from "effect";
+import { RepositoryCloneUrl } from "@mend/domain/workbench";
+import { Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
-import { noSignerGitEnv, readOnceMoreOverHttp1 } from "./git-auth.ts";
 import type { GitProgress } from "./git-progress.ts";
-import {
-  type CappedBytes,
-  git,
-  gitCapped,
-  gitCappedBytes,
-  gitCommitOf,
-  GitError,
-  gitHead,
-  gitReportingProgress,
-} from "./git.ts";
-import {
-  type AdmittedHandoff,
-  type AdmitHandoffOptions,
-  admitHandoff as admitHandoffIn,
-  failedFreshen,
-  fetchedFreshen,
-  type FreshenOutcome,
-  type HandoffFileOverBudgetError,
-  type HandoffRefusedError,
-  skippedFreshen,
-  sweepHandoffQuarantines as sweepQuarantinesUnder,
-} from "./handoff.ts";
-import {
-  type BundleEmptyError,
-  type BundleInput,
-  type BundleTooLargeError,
-  type ChangeBundle,
-  createChangeBundle,
-  type InvalidBranchError,
-  landedRefOf,
-  type LandingCommit,
-  type LandingCommitInput,
-  type ProbeInput,
-  probeRemoteBranch,
-  pushBranch,
-  type PushInput,
-  type Pushed,
-  type PushRefusedError,
-  type RemoteBranchState,
-  writeLandingCommit,
-} from "./landing.ts";
-import { createLocalWorktree as createLocalWorktreeIn } from "./local-worktree.ts";
+import { type CappedBytes, git, GitError, gitHead } from "./git.ts";
+import { type LandingCommitInput } from "./landing.ts";
 import { mendHome } from "./paths.ts";
 import {
   RawReadError,
@@ -64,9 +18,6 @@ import {
   readRawDescriptor,
   revisionFingerprint,
 } from "./raw-file.ts";
-import { refuseRemoteCredentials } from "./remote-credentials.ts";
-import { gitRemoteEnvironment, type GitRemoteEnvironment } from "./remote-operation-env.ts";
-import { resolveWorktreeBranchTarget } from "./worktree-branch-target.ts";
 
 /** Where the store lives on disk. One root, one directory per project. */
 export class StoreConfig extends Context.Service<
@@ -337,7 +288,7 @@ export const isWorktreeRelativePath = (relative: string): boolean => {
   );
 };
 
-const binaryOf = (bytes: Uint8Array): boolean => bytes.subarray(0, 8000).includes(0);
+export const binaryOf = (bytes: Uint8Array): boolean => bytes.subarray(0, 8000).includes(0);
 
 /** How many links one read follows inside a worktree before it gives up. */
 const CONTAINED_LINK_HOPS = 16;
@@ -388,7 +339,7 @@ interface ContainedFile {
  * starts again from `root` on its target, only while that target stays inside `root` and `.git` is
  * not on it. Null when there is nothing (left) to read there.
  */
-const openContained = (root: string, relative: string): ContainedFile | null => {
+export const openContained = (root: string, relative: string): ContainedFile | null => {
   const c = fs.constants;
   const enter = c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW;
   let parts = relative.split("/");
@@ -449,7 +400,7 @@ const openContained = (root: string, relative: string): ContainedFile | null => 
  * (its link under the descriptor directory it was reached through), not by the path that named
  * it. A descriptor whose place cannot be read is not inside.
  */
-const descriptorInside = (file: ContainedFile, root: string): boolean => {
+export const descriptorInside = (file: ContainedFile, root: string): boolean => {
   let real: string;
   try {
     real = fs.readlinkSync(`${file.base}${file.fd}`);
@@ -462,7 +413,7 @@ const descriptorInside = (file: ContainedFile, root: string): boolean => {
 const validRawPath = (value: string) =>
   isWorktreeRelativePath(value) && !value.includes("\\") && Buffer.byteLength(value) <= 4096;
 
-const openRawWorktreeFile = (
+export const openRawWorktreeFile = (
   worktreePath: string,
   relative: string,
   within: string,
@@ -640,7 +591,7 @@ const statusOf = (token: string): DiffFileStatus => {
   }
 };
 
-const parseNumstat = (raw: string): ReadonlyArray<NumstatEntry> => {
+export const parseNumstat = (raw: string): ReadonlyArray<NumstatEntry> => {
   const entries: Array<NumstatEntry> = [];
   let cursor = 0;
   while (cursor < raw.length) {
@@ -674,7 +625,7 @@ const parseNumstat = (raw: string): ReadonlyArray<NumstatEntry> => {
   return entries;
 };
 
-const parseNameStatus = (
+export const parseNameStatus = (
   raw: string,
   numstat: ReadonlyArray<NumstatEntry>,
 ): ReadonlyArray<DiffFileFact> => {
@@ -711,7 +662,7 @@ interface NameStatusRecord {
  * `--name-status -z` records whose every part git ended with a NUL: output cut short (a byte cap,
  * a deadline) loses its half record, never reads one as whole.
  */
-const nameStatusRecords = (raw: string): ReadonlyArray<NameStatusRecord> => {
+export const nameStatusRecords = (raw: string): ReadonlyArray<NameStatusRecord> => {
   const tokens = raw.split("\0");
   // Every token but the last was ended by a NUL.
   const ended = tokens.length - 1;
@@ -740,7 +691,7 @@ interface NumstatRecord extends NumstatEntry {
 }
 
 /** `--numstat -z` records git ended, as `nameStatusRecords` takes them. */
-const numstatRecords = (raw: string): ReadonlyArray<NumstatRecord> => {
+export const numstatRecords = (raw: string): ReadonlyArray<NumstatRecord> => {
   const records: Array<NumstatRecord> = [];
   let cursor = 0;
   while (cursor < raw.length) {
@@ -848,10 +799,10 @@ const lsTreeEntries = (raw: Buffer, side: "old" | "new"): ReadonlyArray<TreeLeve
 };
 
 /** A git run under the budget left to the operation that asks for it. */
-type CappedRun = (args: ReadonlyArray<string>) => Effect.Effect<CappedBytes, GitError>;
+export type CappedRun = (args: ReadonlyArray<string>) => Effect.Effect<CappedBytes, GitError>;
 
 /** One pathspec of a floor: a file, or a directory the walk took whole (every file below it). */
-interface SelectedPath {
+export interface SelectedPath {
   readonly path: Buffer;
   readonly whole: boolean;
 }
@@ -860,7 +811,7 @@ interface SelectedPath {
  * The first files of a range, as pathspecs: `complete` when they cover all of its files, `cut`
  * when a directory read was cut short (past the budget, or the bytes), so no wider walk helps.
  */
-interface Selection {
+export interface Selection {
   readonly items: ReadonlyArray<SelectedPath>;
   readonly complete: boolean;
   readonly cut: boolean;
@@ -878,7 +829,7 @@ const SLASH = Buffer.from("/");
  * A directory read cut short (past the budget, or the bytes) leaves the selection incomplete.
  * Renames are not paired: a moved file is its old path and its new one.
  */
-const firstChangedPaths = (
+export const firstChangedPaths = (
   a: string,
   b: string,
   limit: number,
@@ -938,7 +889,7 @@ const firstChangedPaths = (
   });
 
 /** What a floor's pathspecs may add up to: well inside every platform's argument limit. */
-const SELECTION_BYTES = 256 * 1024;
+export const SELECTION_BYTES = 256 * 1024;
 
 /** A valid UTF-8 character at `at`, as its byte length, or 0 where the bytes are not one. */
 const utf8Length = (bytes: Buffer, at: number): number => {
@@ -959,7 +910,7 @@ const GLOB_META = new Set(["\\", "*", "?", "[", "]"]);
  * listing is then filtered to the names selected, in case the glob matched a sibling too.
  * A directory taken whole matches as its own name and as everything below it.
  */
-const pathspecsOf = ({ path: name, whole }: SelectedPath): ReadonlyArray<string> => {
+export const pathspecsOf = ({ path: name, whole }: SelectedPath): ReadonlyArray<string> => {
   const text = name.toString("utf8");
   if (Buffer.from(text, "utf8").equals(name)) {
     return [`:(literal)${text}`];
@@ -980,7 +931,7 @@ const pathspecsOf = ({ path: name, whole }: SelectedPath): ReadonlyArray<string>
 };
 
 /** The paths of each `--name-status -z` record, as git wrote them: bytes, for an exact match. */
-const rawNameStatusPaths = (
+export const rawNameStatusPaths = (
   raw: Buffer,
 ): ReadonlyArray<{ readonly oldPath: Buffer | null; readonly newPath: Buffer | null }> => {
   const fields = nulFields(raw);
@@ -1002,7 +953,7 @@ const rawNameStatusPaths = (
 };
 
 /** Whether a listed path, as git wrote it, is one the selection asked for: the same bytes. */
-const selectedBy =
+export const selectedBy =
   (items: ReadonlyArray<SelectedPath>) =>
   (listed: Buffer | null): boolean =>
     listed !== null &&
@@ -1015,12 +966,12 @@ const selectedBy =
           listed[name.length] === SLASH[0]),
     );
 
-const sha = (value: string) => Sha.make(value);
+export const sha = (value: string) => Sha.make(value);
 
 const commitOf = (storePath: string, ref: string) =>
   git(["rev-parse", `${ref}^{commit}`], storePath);
 
-const knownBaseSha = (storePath: string, baseRef: string) =>
+export const knownBaseSha = (storePath: string, baseRef: string) =>
   commitOf(storePath, `refs/remotes/origin/${baseRef}`).pipe(
     Effect.catch(() => commitOf(storePath, baseRef)),
   );
@@ -1029,7 +980,7 @@ const knownBaseSha = (storePath: string, baseRef: string) =>
  * Every session branch Mend makes (`mend/<name>`, `mend/wt/<id>`, `mend/session/<id>`), and the
  * name a landing pushes one under on origin (docs/adr/0007-landing.md).
  */
-const SESSION_BRANCHES = "refs/heads/mend/*";
+export const SESSION_BRANCHES = "refs/heads/mend/*";
 
 /** A short branch name that is one of Mend's session branches, or a landed one. */
 export const isSessionBranch = (name: string): boolean => name.startsWith("mend/");
@@ -1039,7 +990,7 @@ export const isSessionBranch = (name: string): boolean => name.startsWith("mend/
  * `core.sharedRepository=group`. Entries another uid owns are skipped silently: chmod is the
  * owner's privilege, and the policy exists precisely so future writes stop needing this.
  */
-const shareTree = (root: string): void => {
+export const shareTree = (root: string): void => {
   const stack: Array<string> = [root];
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -1065,12 +1016,12 @@ const shareTree = (root: string): void => {
 };
 
 /** Untracked paths — invisible to `git diff <base>` but part of the change. */
-const untrackedIn = (worktreePath: string) =>
+export const untrackedIn = (worktreePath: string) =>
   git(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath).pipe(
     Effect.map((out) => out.split("\0").filter((name) => name !== "")),
   );
 
-const capListing = (paths: ReadonlyArray<string>, limit: number, after?: string): FileListing => {
+export const capListing = (paths: ReadonlyArray<string>, limit: number, after?: string): FileListing => {
   const sorted = paths
     .filter((entry) => entry !== "" && (after === undefined || entry > after))
     .toSorted();
@@ -1078,10 +1029,10 @@ const capListing = (paths: ReadonlyArray<string>, limit: number, after?: string)
 };
 
 /** File system lookups a disk measurement keeps in flight at once. */
-const DISK_WALK_IN_FLIGHT = 64;
+export const DISK_WALK_IN_FLIGHT = 64;
 
 /** Only a lookup that answers ENOENT proves a path is gone: a refused one says nothing. */
-const confirmedAbsent = (target: string): boolean => {
+export const confirmedAbsent = (target: string): boolean => {
   try {
     fs.lstatSync(target);
     return false;
@@ -1090,7 +1041,7 @@ const confirmedAbsent = (target: string): boolean => {
   }
 };
 
-const rmBestEffort = (target: string): { readonly leftover: string | null } => {
+export const rmBestEffort = (target: string): { readonly leftover: string | null } => {
   try {
     fs.rmSync(target, { recursive: true, force: true });
   } catch {
@@ -1166,1680 +1117,3 @@ export const parseSubtreeBlobListing = (
   }
   return entries;
 };
-
-/**
- * The central repository store (plan §5.2, §8.1.A): bare clone per project,
- * one git worktree per session, checkpoints as commits on hidden refs that
- * never touch the visible branch. Everything here is host-side plain git —
- * no Sealant dependency; workspaces mount the worktrees this service creates.
- */
-export class Store extends Context.Service<
-  Store,
-  {
-    /**
-     * Create a bare repository at the store path segment `directory` holding only `firstCommit` on
-     * `main`, with no origin.
-     */
-    readonly createRepository: (
-      directory: string,
-      firstCommit: FirstCommit,
-    ) => Effect.Effect<AdoptedRepo, CreateRepositoryError>;
-    /** Its project row exists: the created repository is no longer the sweep's to decide. */
-    readonly settleCreatedRepository: (storePath: string) => Effect.Effect<void>;
-    /** Created repositories not yet settled, oldest first. */
-    readonly unsettledRepositories: () => Effect.Effect<ReadonlyArray<UnsettledRepository>>;
-    /**
-     * Clone a parsed network Git `source` into the store as a bare repo.
-     * `remoteEnv` carries the resolved auth (`GIT_SSH_COMMAND`, prompt policy)
-     * from the git-auth seam — the store itself never decides credentials. `directory` is the
-     * store path segment: the project id for projects adopted after organizations, because names
-     * are unique only within an organization (docs/adr/0003-organizations-and-tenancy.md).
-     */
-    readonly adopt: (
-      directory: string,
-      source: RepositoryCloneUrl,
-      remoteEnv: GitRemoteEnvironment,
-      /** Hears each step as it happens: git's own progress while it clones, then the checks. */
-      onProgress?: (progress: AdoptProgress) => void,
-    ) => Effect.Effect<AdoptedRepo, AdoptError>;
-    /**
-     * Create a worktree on its own branch from `base` (default branch when null). The caller
-     * owns identity: `directory` under the store's `worktrees/` parent and the full `branch`
-     * name. `remoteEnv` freshens the base from origin first — best-effort, so an unreachable
-     * remote costs currency, never the session; null skips the fetch (caller had no credentials).
-     * `targetBranch` instead checks out an existing named branch or creates the requested branch
-     * from a ref. It is mutually exclusive with a non-null base.
-     */
-    readonly createWorktree: (
-      storePath: string,
-      identity: { readonly directory: string; readonly branch: string },
-      base: string | null,
-      remoteEnv: GitRemoteEnvironment | null,
-      targetBranch?: WorktreeBranchTarget,
-    ) => Effect.Effect<SessionWorktree, GitError>;
-    /** A new visible branch at recorded HEAD with the selected checkpoint restored unstaged. */
-    readonly forkWorktree: (
-      storePath: string,
-      identity: { readonly directory: string; readonly branch: string },
-      source: {
-        readonly gitHead: Sha;
-        readonly checkpointSha: Sha;
-        readonly reviewBase: { readonly sha: Sha; readonly ref: string };
-      },
-    ) => Effect.Effect<SessionWorktree, GitError>;
-    /** Local's existing default branch, never reset or checked out a second time. */
-    readonly createLocalWorktree: (
-      storePath: string,
-      directory: string,
-      defaultBranch: string,
-    ) => Effect.Effect<SessionWorktree, GitError>;
-    /**
-     * The base a new worktree starts from, resolved the way `createWorktree` resolves it (the
-     * default branch when null; origin freshened first when credentials are given) — for
-     * adapters that create no directory here (the capture store).
-     */
-    readonly resolveBase: (
-      storePath: string,
-      base: string | null,
-      remoteEnv: GitRemoteEnvironment | null,
-    ) => Effect.Effect<{ readonly baseRef: string; readonly baseSha: Sha }, GitError>;
-    /**
-     * Rename the branch a worktree is on in place (`git branch -m`) — the display-identity
-     * half of a rename; the directory never moves (workspace bind mounts point there).
-     */
-    readonly renameBranch: (
-      worktreePath: string,
-      newBranch: string,
-    ) => Effect.Effect<void, GitError>;
-    /**
-     * Freshen an existing worktree to `base` (default branch when null) without recreating it:
-     * hard-reset the session branch, then clean untracked files. Ignore rules — including the
-     * store-level excludes — keep dependency stores in place. For a bind-mounted worktree the
-     * reset is immediately visible inside a running workspace.
-     */
-    readonly resetWorktree: (
-      storePath: string,
-      name: string,
-      base: string | null,
-      remoteEnv: GitRemoteEnvironment | null,
-    ) => Effect.Effect<
-      { readonly path: string; readonly baseSha: Sha; readonly baseRef: string },
-      GitError
-    >;
-    /**
-     * Fetch every origin branch into the store — remote-tracking names AND local heads, so
-     * session bases and the default-branch tree both read current. Never prunes: session
-     * branches live in `refs/heads` and a deleted upstream branch must not take them along.
-     */
-    readonly refreshFromOrigin: (
-      storePath: string,
-      remoteEnv: GitRemoteEnvironment,
-    ) => Effect.Effect<void, GitError>;
-    /** Branches a session can base on — origin's view merged with local-only heads. */
-    readonly listBranches: (
-      storePath: string,
-      options?: BranchListingOptions,
-    ) => Effect.Effect<ReadonlyArray<StoreBranch>, GitError>;
-    /** Remove a session worktree; checkpoint refs survive in the bare repo. */
-    readonly removeWorktree: (storePath: string, name: string) => Effect.Effect<void, GitError>;
-    /**
-     * Best-effort worktree removal for session deletion: git first, then a
-     * plain rm for what git refuses (container-uid files from workspace
-     * builds). Never fails — a surviving path is reported, not thrown.
-     */
-    readonly removeWorktreeForce: (
-      storePath: string,
-      name: string,
-    ) => Effect.Effect<{ readonly leftover: string | null }>;
-    /**
-     * Why a removed project's kept files cannot be restored as they are (the bare repository and,
-     * for each of `directories`, its worktree checkout), in words for the person; null: they can.
-     */
-    readonly retainedStoreProblem: (
-      storePath: string,
-      directories: ReadonlyArray<string>,
-    ) => Effect.Effect<string | null>;
-    /** Bytes on disk under the project's store directory; null when it cannot be measured. */
-    readonly projectDiskUsage: (storePath: string) => Effect.Effect<number | null>;
-    /**
-     * Remove the project's whole store directory (bare repo + worktrees).
-     * Same honesty contract: a path that would not delete is the answer, and only a lookup that
-     * found nothing there counts as deleted. `outsideRoot`: the recorded directory is outside the
-     * store root Mend runs with now (`MEND_STORE_ROOT` changed since adoption), so nothing was
-     * touched.
-     */
-    readonly removeProjectStore: (
-      storePath: string,
-    ) => Effect.Effect<{ readonly leftover: string | null; readonly outsideRoot?: string }>;
-    /**
-     * Snapshot the worktree without touching HEAD, index, or files: throwaway
-     * index → write-tree → commit-tree (parented on the previous checkpoint)
-     * → update-ref `refs/mend/checkpoints/<scope>/<n>`. `scope` is the chain's
-     * namespace — the worktree id (legacy refs used session ids; rows store
-     * their refs, so both stay resolvable).
-     */
-    readonly checkpoint: (
-      worktreePath: string,
-      scope: string,
-      index: number,
-      parent: Sha | null,
-    ) => Effect.Effect<CheckpointSnapshot, GitError>;
-    /** Unified diff between two commits (a checkpoint slice: `refA..refB`). */
-    readonly diffRange: (
-      dir: string,
-      a: string,
-      b: string,
-      options?: DiffRangeOptions,
-    ) => Effect.Effect<string, GitError>;
-    /** Unified diff of the live worktree against a base commit. */
-    readonly diffWorktree: (worktreePath: string, base: string) => Effect.Effect<string, GitError>;
-    /** Compare the full current worktree tree, including untracked files, to one commit tree. */
-    readonly worktreeMatchesCommit: (
-      worktreePath: string,
-      commit: string,
-    ) => Effect.Effect<boolean, GitError>;
-    /** Per-file +/− counts for a range (`--numstat`); binary files count as 0/0. */
-    readonly changedFiles: (
-      dir: string,
-      a: string,
-      b: string | null,
-    ) => Effect.Effect<ReadonlyArray<ChangedFile>, GitError>;
-    /** Rename-aware file facts for an immutable commit range. */
-    readonly diffFileFacts: (
-      dir: string,
-      a: string,
-      b: string,
-      options?: { readonly ignoreWhitespace?: boolean },
-    ) => Effect.Effect<ReadonlyArray<DiffFileFact>, GitError>;
-    /**
-     * `diffFileFacts` within a budget: each of git's listings read up to `maxBytes` and
-     * `deadlineMs`, a cut one answering its first whole records and `cut`, never a buffer failure.
-     * `paths` lists only those files, without enumerating the range.
-     */
-    readonly diffFileFactsBounded: (
-      dir: string,
-      a: string,
-      b: string,
-      options: DiffFileFactsOptions,
-    ) => Effect.Effect<DiffFileFactsListing, GitError>;
-    readonly headSha: (dir: string) => Effect.Effect<Sha, GitError>;
-    /**
-     * Every path a session worktree holds right now — tracked plus untracked,
-     * ignore rules applied (so dependency stores never appear). Sorted, capped
-     * at `limit`; `truncated` says the cap bit.
-     */
-    readonly listWorktreeFiles: (
-      worktreePath: string,
-      limit: number,
-      after?: string,
-    ) => Effect.Effect<FileListing, GitError>;
-    /**
-     * The start of one file of a commit's tree (`cat-file blob rev:path`), at most `maxBytes`;
-     * null when the tree has no file there. Read-only.
-     */
-    readonly readBlob: (
-      dir: string,
-      rev: string,
-      relative: string,
-      maxBytes: number,
-    ) => Effect.Effect<FileRead | null, GitError>;
-    /** Current bytes from a contained regular file, without buffering the whole file. */
-    readonly openRawWorktreeFile: (
-      worktreePath: string,
-      relative: string,
-      within: string,
-    ) => Effect.Effect<OpenRawFile, RawReadError, Scope.Scope>;
-    /**
-     * The start of one file of a worktree as it stands on disk, at most `maxBytes`; null when
-     * nothing readable is there, or the path leaves the worktree (a symlink out of it, `.git`).
-     */
-    readonly readWorktreeFile: (
-      worktreePath: string,
-      relative: string,
-      maxBytes: number,
-    ) => Effect.Effect<FileRead | null, GitError>;
-    /**
-     * Lines matching `query` (`git grep`), in a commit's tree, or with `rev` null in a worktree
-     * as it stands, untracked files included and ignored ones not; at most `limit`.
-     */
-    readonly grep: (
-      dir: string,
-      rev: string | null,
-      query: GrepQuery,
-      limit: number,
-    ) => Effect.Effect<GrepResult, GitError>;
-    /** Every path in one commit's tree (`ls-tree -r`), for the bare store when no worktree is in play. */
-    readonly listTreeFiles: (
-      dir: string,
-      ref: string,
-      limit: number,
-      after?: string,
-    ) => Effect.Effect<FileListing, GitError>;
-    /**
-     * Regular blob entries under `prefix` in one commit's tree (`ls-tree -r -l -z <rev> -- <prefix>`),
-     * excluding symlinks and submodules, up to `limit`.
-     */
-    readonly listSubtreeBlobs: (
-      dir: string,
-      rev: string,
-      prefix: string,
-      limit: number,
-    ) => Effect.Effect<ReadonlyArray<SubtreeBlobEntry>, GitError>;
-    /**
-     * The entries at the root of one commit's tree (`ls-tree`, not recursive), a directory with
-     * a trailing `/`: what a project holds at a glance, without walking a large repository.
-     */
-    readonly listTopLevel: (
-      dir: string,
-      ref: string,
-      limit: number,
-    ) => Effect.Effect<FileListing, GitError>;
-    /**
-     * Clone `source` shallow into `directory` (relative to the store root) as read-only source
-     * material (plan §17, decided 2026-08-01). References belong to an organization, so callers
-     * pass `referenceDirectory(organizationId, referenceId)`. `ref` pins a branch or tag; null
-     * follows the remote's default branch. A working clone, not bare — the point is an agent
-     * reading files.
-     */
-    readonly cloneReference: (
-      directory: string,
-      source: string,
-      ref: string | null,
-      remoteEnv: GitRemoteEnvironment,
-    ) => Effect.Effect<ReferenceClone, ReferenceCloneError>;
-    /** Re-fetch the pinned ref (or the clone's branch) shallow and hard-reset to it. */
-    readonly refreshReference: (
-      clonePath: string,
-      ref: string | null,
-      remoteEnv: GitRemoteEnvironment,
-    ) => Effect.Effect<ReferenceClone, GitError>;
-    /** Delete the clone directory. Selection rows are the caller's concern. */
-    readonly removeReference: (clonePath: string) => Effect.Effect<void>;
-    /**
-     * Landing step 2 (docs/adr/0007-landing.md) in the project store: Mend's commit of the
-     * checkpoint's tree, parented by `planLanding` on the last landing and the agent's head, or
-     * nothing when an existing commit already is what lands. The session's branch never moves:
-     * the landed head is kept under `refs/mend/landed/<worktree>` when `keepFor` names one.
-     * `commit-tree` and `update-ref` in the bare store only, so the worktree's files, index and
-     * HEAD file are never touched.
-     */
-    readonly landingCommit: (
-      storePath: string,
-      input: StoreLandingCommitInput,
-    ) => Effect.Effect<LandingCommit, GitError>;
-    /** Landing step 3: fast-forward-only push; a refusal is typed and in the remote's words. */
-    readonly push: (
-      storePath: string,
-      input: PushInput,
-    ) => Effect.Effect<Pushed, GitError | InvalidBranchError | PushRefusedError>;
-    /** Origin's branch against a local commit: "origin has moved", "the landed commit is on origin". */
-    readonly probeRemote: (
-      storePath: string,
-      input: ProbeInput,
-    ) => Effect.Effect<RemoteBranchState, GitError | InvalidBranchError>;
-    /** A git bundle of `base..tip` naming the branch, for `mend pull`; refused over the limit. */
-    readonly bundle: (
-      storePath: string,
-      input: BundleInput,
-    ) => Effect.Effect<
-      ChangeBundle,
-      GitError | InvalidBranchError | BundleTooLargeError | BundleEmptyError
-    >;
-    readonly freshenBase: (
-      storePath: string,
-      baseRef: string,
-      remoteEnv: GitRemoteEnvironment | null,
-    ) => Effect.Effect<FreshenOutcome>;
-    readonly admitHandoff: (
-      storePath: string,
-      defaultBranch: string,
-      bundle: Uint8Array,
-      options: AdmitHandoffOptions,
-    ) => Effect.Effect<
-      AdmittedHandoff,
-      HandoffRefusedError | HandoffFileOverBudgetError | GitError
-    >;
-    readonly sweepHandoffQuarantines: () => Effect.Effect<ReadonlyArray<string>>;
-  }
->()("@mend/store/Store") {
-  static readonly layer = Layer.effect(
-    Store,
-    Effect.gen(function* () {
-      const config = yield* StoreConfig;
-
-      /**
-       * Dependency and artifact stores are never review content. This is
-       * git-level policy — `$GIT_COMMON_DIR/info/exclude`, which every linked
-       * worktree inherits — so diffs, status, and checkpoints all agree,
-       * without touching the project's own .gitignore. Found live: a workspace
-       * `pnpm install` dumped `.pnpm-store` (62k files) into the worktree of a
-       * repo that doesn't ignore it, and the review diff drowned.
-       */
-      const MEND_EXCLUDES = ["node_modules/", ".pnpm-store/", ".npm/", "__pycache__/", ".venv/"];
-      const ensureExcludes = (storePath: string) =>
-        Effect.sync(() => {
-          const file = path.join(storePath, "info", "exclude");
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-          const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-          const missing = MEND_EXCLUDES.filter((entry) => !current.includes(entry));
-          if (missing.length > 0) {
-            fs.appendFileSync(
-              file,
-              `\n# mend: dependency stores are not review content\n${missing.join("\n")}\n`,
-            );
-          }
-        });
-
-      /**
-       * Root-uid defense (a 2026-08-30 bug): workspace containers run git as ROOT
-       * against this very gitdir (the worktree's real state lives here, so the pod mounts it),
-       * and a root-side `git gc --auto` used to leave `packed-refs` and `refs/heads/mend/`
-       * root-owned — after which this process (uid 1000) could not create a session ref and
-       * every provision failed. `core.sharedRepository=group` makes every git — root's
-       * included — create group-writable files and setgid directories, so whatever uid wrote
-       * last, the group keeps write. The one-time walk repairs what THIS uid already owns;
-       * files another uid left behind need the out-of-band chown (only root may re-group them).
-       * Skipped entirely once the config records the policy — the walk must not tax every
-       * worktree create.
-       */
-      const ensureSharedGroup = Effect.fnUntraced(function* (storePath: string) {
-        const current = yield* git(["config", "--get", "core.sharedRepository"], storePath).pipe(
-          Effect.catch(() => Effect.succeed("")),
-        );
-        if (current === "group") return;
-        yield* git(["config", "core.sharedRepository", "group"], storePath);
-        yield* Effect.sync(() => shareTree(storePath));
-      });
-
-      const createRepository = Effect.fn("Store.createRepository")(function* (
-        directory: string,
-        firstCommit: FirstCommit,
-      ) {
-        const projectDir = path.join(config.root, directory);
-        const storePath = path.join(projectDir, "repo.git");
-        let claimed = false;
-        const attempt = Effect.gen(function* () {
-          yield* Effect.try({
-            try: () => {
-              if (directory === "." || directory === ".." || path.basename(directory) !== directory)
-                throw new Error("Invalid store directory");
-              fs.mkdirSync(config.root, { recursive: true });
-              fs.mkdirSync(projectDir);
-              claimed = true;
-              fs.writeFileSync(path.join(projectDir, UNSETTLED_REPOSITORY_MARKER), "", {
-                flag: "wx",
-              });
-            },
-            catch: (cause) =>
-              new CreateRepositoryError({
-                directory,
-                message: "Could not create the project directory.",
-                cause,
-              }),
-          });
-          const at = yield* Effect.try({
-            try: () => firstCommit.at.toISOString(),
-            catch: (cause) =>
-              new CreateRepositoryError({
-                directory,
-                message: "Invalid first commit date.",
-                cause,
-              }),
-          });
-          // The host's global and system git config (hooks, templates, identity) never reach it.
-          const env = {
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_SYSTEM: "/dev/null",
-            GIT_CONFIG_COUNT: "0",
-            GIT_AUTHOR_NAME: firstCommit.author.name,
-            GIT_AUTHOR_EMAIL: firstCommit.author.email,
-            GIT_AUTHOR_DATE: at,
-            GIT_COMMITTER_NAME: firstCommit.author.name,
-            GIT_COMMITTER_EMAIL: firstCommit.author.email,
-            GIT_COMMITTER_DATE: at,
-          };
-          yield* git(
-            [
-              "init",
-              "--bare",
-              "--initial-branch=main",
-              "--object-format=sha1",
-              "--template=",
-              storePath,
-            ],
-            config.root,
-            env,
-          );
-          const blob = yield* git(
-            ["hash-object", "-w", "--stdin"],
-            storePath,
-            env,
-            undefined,
-            firstCommit.readme,
-          );
-          const tree = yield* git(
-            ["mktree"],
-            storePath,
-            env,
-            undefined,
-            `100644 blob ${blob}\tREADME.md\n`,
-          );
-          const head = yield* git(
-            ["-c", "commit.gpgSign=false", "commit-tree", tree, "-m", "Initial commit"],
-            storePath,
-            env,
-          );
-          yield* git(["update-ref", "refs/heads/main", head, "0".repeat(40)], storePath, env);
-          yield* ensureExcludes(storePath);
-          yield* ensureSharedGroup(storePath);
-          return { storePath, defaultBranch: "main", headSha: Sha.make(head) };
-        });
-        return yield* attempt.pipe(
-          Effect.mapError((cause) =>
-            cause instanceof CreateRepositoryError
-              ? cause
-              : new CreateRepositoryError({
-                  directory,
-                  message: "Could not initialize the project repository.",
-                  cause,
-                }),
-          ),
-          Effect.onExit((exit) =>
-            Exit.isSuccess(exit) || !claimed
-              ? Effect.void
-              : Effect.sync(() => fs.rmSync(projectDir, { recursive: true, force: true })),
-          ),
-        );
-      });
-
-      const settleCreatedRepository = Effect.fnUntraced(function* (storePath: string) {
-        const marker = path.join(path.dirname(storePath), UNSETTLED_REPOSITORY_MARKER);
-        yield* Effect.try(() => fs.rmSync(marker, { force: true })).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("store: a created repository's marker was not removed").pipe(
-              Effect.annotateLogs({ marker, error: String(error) }),
-            ),
-          ),
-        );
-      });
-
-      const unsettledRepositories = Effect.fnUntraced(function* () {
-        const entries = yield* Effect.try(() =>
-          fs.existsSync(config.root) ? fs.readdirSync(config.root) : [],
-        ).pipe(
-          Effect.catch((error) =>
-            Effect.as(
-              Effect.logWarning("store: the store root could not be listed").pipe(
-                Effect.annotateLogs({ root: config.root, error: String(error) }),
-              ),
-              [],
-            ),
-          ),
-        );
-        const unsettled: Array<UnsettledRepository> = [];
-        for (const entry of entries) {
-          const marker = path.join(config.root, entry, UNSETTLED_REPOSITORY_MARKER);
-          const stat = yield* Effect.try(() => fs.statSync(marker, { throwIfNoEntry: false })).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("store: an unsettled marker could not be read").pipe(
-                Effect.annotateLogs({ marker, error: String(error) }),
-                Effect.as(undefined),
-              ),
-            ),
-          );
-          if (stat?.isFile() === true)
-            unsettled.push({
-              storePath: path.join(config.root, entry, "repo.git"),
-              markedAtMs: stat.mtimeMs,
-            });
-        }
-        return unsettled.toSorted((a, b) => a.markedAtMs - b.markedAtMs);
-      });
-
-      const adopt = Effect.fn("Store.adopt")(function* (
-        directory: string,
-        source: RepositoryCloneUrl,
-        remoteEnv: GitRemoteEnvironment,
-        onProgress: (progress: AdoptProgress) => void = () => undefined,
-      ) {
-        const projectDir = path.join(config.root, directory);
-        const storePath = path.join(projectDir, "repo.git");
-        const attempt = Effect.gen(function* () {
-          yield* Effect.sync(() => fs.mkdirSync(config.root, { recursive: true }));
-          const env = yield* gitRemoteEnvironment(remoteEnv, {
-            direction: "clone",
-            remote: source,
-            env: {},
-            cwd: config.root,
-            destinationPath: storePath,
-            cloneKind: "bare",
-          });
-          onProgress({ _tag: "Cloning", git: null });
-          yield* readOnceMoreOverHttp1(
-            (http) =>
-              gitReportingProgress(
-                [...http, "clone", "--bare", "--progress", "--", source, storePath],
-                config.root,
-                env,
-                (progress) => onProgress({ _tag: "Cloning", git: progress }),
-              ),
-            (error) => error.stderr,
-          );
-          onProgress({ _tag: "Checking" });
-          // A SHA-256 repository is refused before anything is made of it, and the clone it just
-          // made is removed (and the project directory, when that left it empty).
-          // Refused, died or interrupted there: nothing would remove that clone after.
-          yield* refuseUnsupportedRepository(storePath).pipe(
-            Effect.onError(() =>
-              Effect.sync(() => {
-                fs.rmSync(storePath, { recursive: true, force: true });
-                if (fs.existsSync(projectDir) && fs.readdirSync(projectDir).length === 0) {
-                  fs.rmdirSync(projectDir);
-                }
-              }),
-            ),
-          );
-          // Bare clones don't fetch new branches by default — make later syncs sane.
-          yield* git(
-            ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
-            storePath,
-          );
-          yield* ensureExcludes(storePath);
-          yield* ensureSharedGroup(storePath);
-          const defaultBranch = yield* git(["symbolic-ref", "--short", "HEAD"], storePath);
-          const head = yield* git(["rev-parse", "HEAD"], storePath);
-          return { storePath, defaultBranch, headSha: sha(head) };
-        });
-        return yield* attempt.pipe(
-          Effect.catch((cause) => Effect.fail(new AdoptError({ directory, source, cause }))),
-        );
-      }, Effect.scoped);
-
-      /**
-       * Freshen one base ref from the project origin before resolving it — best-effort by
-       * contract: a session must start offline, on a disconnected bridge, or against a gone
-       * remote, just on the base the store already has. `remoteEnv` null means the caller could
-       * not resolve credentials (and said why); no fetch is attempted at all.
-       */
-      const freshenBase = Effect.fn("Store.freshenBase")(function* (
-        storePath: string,
-        baseRef: string,
-        remoteEnv: GitRemoteEnvironment | null,
-      ) {
-        if (remoteEnv === null) {
-          return skippedFreshen("this server has no credential of yours for origin");
-        }
-        const fetched = yield* refuseRemoteCredentials(storePath).pipe(
-          Effect.andThen(
-            gitRemoteEnvironment(remoteEnv, {
-              direction: "read",
-              remote: "origin",
-              repositoryPath: storePath,
-              env: {},
-            }),
-          ),
-          Effect.flatMap((env) => git(["fetch", "origin", baseRef], storePath, env)),
-          Effect.result,
-        );
-        if (Result.isSuccess(fetched)) return fetchedFreshen;
-        yield* Effect.logDebug("store: base freshen skipped").pipe(
-          Effect.annotateLogs({ storePath, baseRef, stderr: fetched.failure.stderr }),
-        );
-        return failedFreshen(fetched.failure.stderr);
-      }, Effect.scoped);
-
-      /**
-       * Resolve a requested base to a commit, preferring what origin says over the store's own
-       * head: local `refs/heads/*` freeze at adoption, while `refs/remotes/origin/*` move with
-       * every fetch — so the remote-tracking name is the current answer and the local name is
-       * the fallback (shas, tags, and never-pushed local branches). A base the store does not
-       * know at all gets one authenticated fetch (a branch pushed but never fetched — adopt
-       * configures the refspec for exactly this). If git then proves both names missing, a
-       * successful fetch reports the unknown base; a failed fetch or refusal keeps its original
-       * reason, and a resolution that failed any other way keeps its own.
-       */
-      const resolveBaseSha = Effect.fnUntraced(function* (
-        storePath: string,
-        baseRef: string,
-        remoteEnv: GitRemoteEnvironment | null,
-      ) {
-        return yield* knownBaseSha(storePath, baseRef).pipe(
-          Effect.catch(() =>
-            Effect.gen(function* () {
-              const fetched = yield* refuseRemoteCredentials(storePath).pipe(
-                Effect.andThen(
-                  // Without a signer, ssh refuses rather than answer as the server process.
-                  gitRemoteEnvironment(remoteEnv ?? noSignerGitEnv(), {
-                    direction: "read",
-                    remote: "origin",
-                    repositoryPath: storePath,
-                    env: {},
-                  }).pipe(Effect.flatMap((env) => git(["fetch", "origin"], storePath, env))),
-                ),
-                Effect.result,
-              );
-              // A ref that became available locally still wins after a failed best-effort fetch.
-              const commit = yield* gitCommitOf(baseRef, storePath).pipe(
-                Effect.flatMap((found) =>
-                  found === null
-                    ? gitCommitOf(`origin/${baseRef}`, storePath)
-                    : Effect.succeed(found),
-                ),
-                Effect.mapError((cause) => (Result.isFailure(fetched) ? fetched.failure : cause)),
-              );
-              if (commit !== null) return commit;
-              return yield* Effect.fail(
-                Result.isFailure(fetched)
-                  ? fetched.failure
-                  : new GitError({
-                      args: ["rev-parse", `${baseRef}^{commit}`],
-                      cwd: storePath,
-                      exitCode: 1,
-                      stderr: `base "${baseRef}" is not a branch, tag, or commit this project's store knows (origin was fetched and it is still unknown) — push it to the project origin or start from another base`,
-                      unknownBase: baseRef,
-                    }),
-              );
-            }),
-          ),
-        );
-      }, Effect.scoped);
-
-      const createWorktree = Effect.fn("Store.createWorktree")(function* (
-        storePath: string,
-        identity: { readonly directory: string; readonly branch: string },
-        base: string | null,
-        remoteEnv: GitRemoteEnvironment | null,
-        targetBranch?: WorktreeBranchTarget,
-      ) {
-        if (targetBranch !== undefined && base !== null)
-          return yield* new GitError({
-            args: ["worktree", "add"],
-            cwd: storePath,
-            exitCode: null,
-            stderr: "Choose either base or targetBranch, not both.",
-          });
-        // The worktree's admin dir, and on the co-located store the whole store, reach a workspace.
-        yield* refuseRemoteCredentials(storePath);
-        // Idempotent: stores adopted before the exclude or shared-group policies get them here.
-        yield* ensureExcludes(storePath);
-        yield* ensureSharedGroup(storePath);
-        const baseRef =
-          targetBranch?.refName ??
-          base ??
-          (yield* git(["symbolic-ref", "--short", "HEAD"], storePath));
-        if (targetBranch !== undefined) {
-          const target = yield* resolveWorktreeBranchTarget(storePath, targetBranch);
-          const worktreePath = path.join(path.dirname(storePath), "worktrees", identity.directory);
-          yield* git(
-            target.create
-              ? [
-                  "worktree",
-                  "add",
-                  "--no-track",
-                  "-b",
-                  target.branch,
-                  "--",
-                  worktreePath,
-                  target.sha,
-                ]
-              : ["worktree", "add", "--", worktreePath, target.branch],
-            storePath,
-          );
-          if (target.upstream !== null)
-            yield* git(
-              ["branch", `--set-upstream-to=${target.upstream}`, target.branch],
-              storePath,
-            );
-          yield* Effect.sync(() =>
-            shareTree(path.join(storePath, "worktrees", identity.directory)),
-          );
-          return {
-            path: worktreePath,
-            name: identity.directory,
-            branch: target.branch,
-            baseSha: target.sha,
-            baseRef,
-          };
-        }
-        yield* freshenBase(storePath, baseRef, remoteEnv);
-        const baseSha = yield* resolveBaseSha(storePath, baseRef, remoteEnv);
-        const { directory, branch } = identity;
-        // Backstop behind the worktrees table's uniqueness: a branch that already
-        // exists means the name is in use (possibly by a pre-pivot session row).
-        const taken = yield* git(
-          ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
-          storePath,
-        ).pipe(Effect.result);
-        if (taken._tag === "Success") {
-          return yield* new GitError({
-            args: ["worktree", "add"],
-            cwd: storePath,
-            exitCode: null,
-            stderr: `branch "${branch}" already exists in this project — pick another worktree name`,
-          });
-        }
-        const worktreePath = path.join(path.dirname(storePath), "worktrees", directory);
-        yield* git(["worktree", "add", "-b", branch, worktreePath, baseSha], storePath);
-        // `git worktree add` does not shared-perm its admin dir the way ref writes are; the
-        // checkpoint index and HEAD for this worktree live there, so share it explicitly.
-        yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", directory)));
-        return { path: worktreePath, name: directory, branch, baseSha: sha(baseSha), baseRef };
-      });
-
-      const resolveBase = Effect.fn("Store.resolveBase")(function* (
-        storePath: string,
-        base: string | null,
-        remoteEnv: GitRemoteEnvironment | null,
-      ) {
-        const baseRef = base ?? (yield* git(["symbolic-ref", "--short", "HEAD"], storePath));
-        yield* freshenBase(storePath, baseRef, remoteEnv);
-        const baseSha = yield* resolveBaseSha(storePath, baseRef, remoteEnv);
-        return { baseRef, baseSha: sha(baseSha) };
-      });
-
-      const forkWorktree: Store["Service"]["forkWorktree"] = (storePath, identity, source) =>
-        Effect.gen(function* () {
-          yield* git(
-            ["merge-base", "--is-ancestor", source.reviewBase.sha, source.gitHead],
-            storePath,
-          );
-          yield* git(["cat-file", "-e", `${source.checkpointSha}^{tree}`], storePath);
-          const target = worktreePathOf(storePath, identity.directory);
-          const retainedRef = `refs/mend/forks/${identity.directory}`;
-          const exists = fs.existsSync(path.join(target, ".git"));
-          if (!exists) {
-            yield* git(
-              ["worktree", "add", "--no-track", "-b", identity.branch, target, source.gitHead],
-              storePath,
-            );
-          } else {
-            const head = yield* git(["rev-parse", "HEAD"], target);
-            const branch = yield* git(["symbolic-ref", "--short", "HEAD"], target);
-            if (head !== source.gitHead || branch !== identity.branch)
-              return yield* new GitError({
-                args: ["fork"],
-                cwd: target,
-                exitCode: null,
-                stderr: "The reserved fork worktree has changed. Recovery is required.",
-              });
-          }
-          // Only the new, not-yet-published child is touched. A retry after preparation uses its
-          // durable receipt and never calls this again after child turns can be admitted.
-          yield* git(["read-tree", "--reset", "-u", source.checkpointSha], target);
-          yield* git(["reset", "--mixed", source.gitHead], target);
-          yield* git(["update-ref", retainedRef, source.checkpointSha], storePath);
-          yield* Effect.sync(() =>
-            shareTree(path.join(storePath, "worktrees", identity.directory)),
-          );
-          return {
-            path: target,
-            name: identity.directory,
-            branch: identity.branch,
-            baseSha: source.reviewBase.sha,
-            baseRef: source.reviewBase.ref,
-          };
-        });
-      const createLocalWorktree = Effect.fnUntraced(function* (
-        storePath: string,
-        directory: string,
-        defaultBranch: string,
-      ) {
-        yield* refuseRemoteCredentials(storePath);
-        yield* ensureExcludes(storePath);
-        yield* ensureSharedGroup(storePath);
-        const created = yield* createLocalWorktreeIn(storePath, directory, defaultBranch);
-        yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", directory)));
-        return created;
-      });
-
-      const quarantineRoot = path.join(config.root, "tmp");
-
-      const admitHandoff: Store["Service"]["admitHandoff"] = (
-        storePath,
-        defaultBranch,
-        bundle,
-        options,
-      ) =>
-        admitHandoffIn({
-          storePath,
-          defaultBranch,
-          bundle,
-          quarantineRoot,
-          fileBytes: options.fileBytes,
-          defaultTip: knownBaseSha(storePath, defaultBranch).pipe(
-            Effect.map((tip): string | null => tip),
-            Effect.catch(() => Effect.succeed<string | null>(null)),
-          ),
-          freshenDefault: options.freshen,
-        });
-
-      const sweepHandoffQuarantines: Store["Service"]["sweepHandoffQuarantines"] = () =>
-        Clock.currentTimeMillis.pipe(
-          Effect.flatMap((now) => sweepQuarantinesUnder(quarantineRoot, now)),
-        );
-
-      const renameBranch = Effect.fnUntraced(function* (worktreePath: string, newBranch: string) {
-        yield* git(["branch", "-m", newBranch], worktreePath);
-      });
-
-      const resetWorktree = Effect.fn("Store.resetWorktree")(function* (
-        storePath: string,
-        name: string,
-        base: string | null,
-        remoteEnv: GitRemoteEnvironment | null,
-      ) {
-        const worktreePath = path.join(path.dirname(storePath), "worktrees", name);
-        yield* refuseRemoteCredentials(storePath);
-        const baseRef = base ?? (yield* git(["symbolic-ref", "--short", "HEAD"], storePath));
-        yield* freshenBase(storePath, baseRef, remoteEnv);
-        const baseSha = yield* resolveBaseSha(storePath, baseRef, remoteEnv);
-        yield* git(["reset", "--hard", baseSha], worktreePath);
-        yield* git(["clean", "-fd"], worktreePath);
-        return { path: worktreePath, baseSha: sha(baseSha), baseRef };
-      });
-
-      const refreshFromOrigin = Effect.fn("Store.refreshFromOrigin")(function* (
-        storePath: string,
-        remoteEnv: GitRemoteEnvironment,
-      ) {
-        // Both refspecs in one fetch: heads for the store's own tree reads (files listing,
-        // default-branch resolution), remote-tracking for base resolution. Forced — the store
-        // holds no local work on origin's branches. Sessions commit on `mend/*` only, and
-        // landings push `mend/*` to origin (docs/adr/0007-landing.md), so the negative refspec
-        // keeps origin's `mend/*` from overwriting, or refusing to fetch into, a session branch a
-        // worktree has checked out.
-        yield* refuseRemoteCredentials(storePath);
-        const env = yield* gitRemoteEnvironment(remoteEnv, {
-          direction: "read",
-          remote: "origin",
-          repositoryPath: storePath,
-          env: {},
-        });
-        yield* git(
-          [
-            "fetch",
-            "origin",
-            "+refs/heads/*:refs/heads/*",
-            "+refs/heads/*:refs/remotes/origin/*",
-            `^${SESSION_BRANCHES}`,
-          ],
-          storePath,
-          env,
-        );
-      }, Effect.scoped);
-
-      /** `for-each-ref` line → parts; the formats below join with a tab (refnames cannot hold one). */
-      const branchLine = (line: string): { name: string; sha: Sha; committedAt: string } | null => {
-        const [name, refSha, committedAt] = line.split("\t");
-        if (name === undefined || name === "" || refSha === undefined || committedAt === undefined)
-          return null;
-        return { name, sha: sha(refSha), committedAt };
-      };
-
-      const listBranches = Effect.fnUntraced(function* (
-        storePath: string,
-        options?: BranchListingOptions,
-      ) {
-        const fields = "%09%(objectname)%09%(committerdate:iso-strict)";
-        const defaultBranch = yield* git(["symbolic-ref", "--short", "HEAD"], storePath);
-        // Origin's view wins where both exist: local heads freeze at adoption, remote-tracking
-        // refs move with every fetch. Local-only heads still list (bases can be local).
-        const remote = options?.localOnly
-          ? ""
-          : yield* git(
-              ["for-each-ref", `--format=%(refname:lstrip=3)${fields}`, "refs/remotes/origin"],
-              storePath,
-            );
-        const local = yield* git(
-          ["for-each-ref", `--format=%(refname:lstrip=2)${fields}`, "refs/heads"],
-          storePath,
-        );
-        const byName = new Map<string, { name: string; sha: Sha; committedAt: string }>();
-        // Session branches (`mend/<name>`, `mend/wt/<id>`, `mend/session/<id>`) and the branches
-        // landings push to origin under the same names are never a base.
-        for (const line of local.split("\n")) {
-          const parsed = branchLine(line);
-          if (parsed === null || (!options?.includeSessionBranches && isSessionBranch(parsed.name)))
-            continue;
-          byName.set(parsed.name, parsed);
-        }
-        for (const line of remote.split("\n")) {
-          const parsed = branchLine(line);
-          if (
-            parsed === null ||
-            parsed.name === "HEAD" ||
-            (!options?.includeSessionBranches && isSessionBranch(parsed.name))
-          )
-            continue;
-          byName.set(parsed.name, parsed);
-        }
-        return [...byName.values()]
-          .toSorted((a, b) => b.committedAt.localeCompare(a.committedAt))
-          .map((entry) => ({ ...entry, isDefault: entry.name === defaultBranch }));
-      });
-
-      const removeWorktree = Effect.fn("Store.removeWorktree")(function* (
-        storePath: string,
-        name: string,
-      ) {
-        const worktreePath = path.join(path.dirname(storePath), "worktrees", name);
-        yield* git(["worktree", "remove", "--force", worktreePath], storePath);
-      });
-
-      const removeWorktreeForce = Effect.fnUntraced(function* (storePath: string, name: string) {
-        const worktreePath = path.join(path.dirname(storePath), "worktrees", name);
-        yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(
-          Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
-        );
-        const result = yield* Effect.sync(() => rmBestEffort(worktreePath));
-        // Drop the stale registration when the directory did go away.
-        yield* git(["worktree", "prune"], storePath).pipe(
-          Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
-        );
-        return result;
-      });
-
-      const withinStore = (directory: string) => {
-        const relative = path.relative(path.resolve(config.root), path.resolve(directory));
-        return (
-          relative !== "" &&
-          relative !== ".." &&
-          !relative.startsWith(`..${path.sep}`) &&
-          !path.isAbsolute(relative)
-        );
-      };
-
-      /** Throws when `entry` is missing. A configured root reached through a link is fine. */
-      const linkFreeBelowRoot = (entry: string) =>
-        fs.realpathSync(entry) ===
-        path.join(
-          fs.realpathSync(config.root),
-          path.relative(path.resolve(config.root), path.resolve(entry)),
-        );
-
-      const retainedStoreProblem = Effect.fnUntraced(function* (
-        storePath: string,
-        directories: ReadonlyArray<string>,
-      ) {
-        const problem = yield* Effect.sync(() => {
-          const parent = path.dirname(storePath);
-          if (!withinStore(parent))
-            return `The kept repository is at ${storePath}, outside the store root ${config.root} Mend runs with now. Run Mend with the store root it was adopted under to restore it.`;
-          try {
-            if (!linkFreeBelowRoot(storePath))
-              return "The kept repository uses a symbolic link. Its identity needs recovery.";
-            if (!fs.statSync(storePath).isDirectory()) return "The kept repository is missing.";
-            for (const directory of directories) {
-              const base = path.join(parent, "worktrees");
-              const checkout = path.resolve(base, directory);
-              if (!checkout.startsWith(`${base}${path.sep}`))
-                return "A kept worktree path is outside its project.";
-              if (!linkFreeBelowRoot(checkout) || !fs.statSync(checkout).isDirectory())
-                return `The kept worktree ${directory} is missing.`;
-            }
-            return null;
-          } catch {
-            return "The kept repository or one of its worktrees is missing or unreadable.";
-          }
-        });
-        if (problem !== null) return problem;
-        return yield* git(["rev-parse", "--is-bare-repository"], storePath).pipe(
-          Effect.map((value) =>
-            value.trim() === "true" ? null : "The kept repository is not a bare repository.",
-          ),
-          Effect.orElseSucceed(() => "The kept repository cannot be read by git."),
-        );
-      });
-
-      // Off the event loop: a kept project's worktrees can hold hundreds of thousands of files.
-      const projectDiskUsage = Effect.fnUntraced(function* (storePath: string) {
-        const parent = path.dirname(storePath);
-        if (!withinStore(parent)) return null;
-        return yield* Effect.promise(async () => {
-          try {
-            if (!linkFreeBelowRoot(parent)) return null;
-            const seen = new Set<string>();
-            let total = 0;
-            let pending = [parent];
-            while (pending.length > 0) {
-              const level = pending;
-              pending = [];
-              for (let start = 0; start < level.length; start += DISK_WALK_IN_FLIGHT) {
-                await Promise.all(
-                  level.slice(start, start + DISK_WALK_IN_FLIGHT).map(async (entry) => {
-                    const stat = await fs.promises.lstat(entry);
-                    const identity = `${stat.dev}:${stat.ino}`;
-                    if (seen.has(identity)) return;
-                    seen.add(identity);
-                    total += stat.blocks * 512;
-                    if (stat.isDirectory())
-                      for (const child of await fs.promises.readdir(entry))
-                        pending.push(path.join(entry, child));
-                  }),
-                );
-              }
-            }
-            return total;
-          } catch {
-            return null;
-          }
-        });
-      });
-
-      const removeProjectStore = Effect.fn("Store.removeProjectStore")(function* (
-        storePath: string,
-      ) {
-        return yield* Effect.sync(() => {
-          const parent = path.dirname(storePath);
-          if (!withinStore(parent)) return { leftover: parent, outsideRoot: config.root };
-          if (confirmedAbsent(parent)) return { leftover: null };
-          try {
-            if (!linkFreeBelowRoot(parent)) return { leftover: parent };
-          } catch {
-            return { leftover: parent };
-          }
-          return rmBestEffort(parent);
-        });
-      });
-
-      const checkpoint = Effect.fn("Store.checkpoint")(function* (
-        worktreePath: string,
-        scope: string,
-        index: number,
-        parent: Sha | null,
-      ) {
-        const tmpIndex = path.join(os.tmpdir(), `mend-checkpoint-${scope}-${index}-${process.pid}`);
-        const env = { GIT_INDEX_FILE: tmpIndex };
-        const snapshot = Effect.gen(function* () {
-          yield* git(["add", "-A"], worktreePath, env);
-          const tree = yield* git(["write-tree"], worktreePath, env);
-          const message = `mend checkpoint ${index}`;
-          const commitArgs =
-            parent === null
-              ? ["commit-tree", tree, "-m", message]
-              : ["commit-tree", tree, "-p", parent, "-m", message];
-          const commit = yield* git(commitArgs, worktreePath);
-          const ref = `refs/mend/checkpoints/${scope}/${index}`;
-          yield* git(["update-ref", ref, commit], worktreePath);
-          const observedHead = sha(yield* git(["rev-parse", "HEAD"], worktreePath));
-          return { ref, sha: sha(commit), gitHead: observedHead };
-        });
-        return yield* snapshot.pipe(
-          Effect.ensuring(Effect.sync(() => fs.rmSync(tmpIndex, { force: true }))),
-        );
-      });
-
-      const diffRange = Effect.fnUntraced(function* (
-        dir: string,
-        a: string,
-        b: string,
-        options?: DiffRangeOptions,
-      ) {
-        const args = options?.paths === undefined ? [] : ["--literal-pathspecs"];
-        args.push("diff", "--find-renames");
-        if (options?.ignoreWhitespace === true) args.push("--ignore-all-space");
-        if (options?.contextLines !== undefined) args.push(`--unified=${options.contextLines}`);
-        args.push(a, b);
-        if (options?.paths !== undefined) args.push("--", ...options.paths);
-        if (options?.maxBytes === undefined) return yield* git(args, dir);
-        const out = yield* gitCapped(args, dir, options.maxBytes);
-        if (!out.cut) return out.stdout;
-        // Cut: only the files rendered whole stay; a half file is no patch.
-        const last = out.stdout.lastIndexOf("\ndiff --git ");
-        return last <= 0 ? "" : out.stdout.slice(0, last);
-      });
-
-      const worktreeMatchesCommit = Effect.fnUntraced(function* (
-        worktreePath: string,
-        commit: string,
-      ) {
-        const tmpIndex = path.join(
-          os.tmpdir(),
-          `mend-tree-compare-${process.pid}-${crypto.randomUUID()}`,
-        );
-        const currentTree = yield* Effect.gen(function* () {
-          const env = { GIT_INDEX_FILE: tmpIndex };
-          yield* git(["add", "-A"], worktreePath, env);
-          return yield* git(["write-tree"], worktreePath, env);
-        }).pipe(Effect.ensuring(Effect.sync(() => fs.rmSync(tmpIndex, { force: true }))));
-        const expectedTree = yield* git(["rev-parse", `${commit}^{tree}`], worktreePath);
-        return currentTree === expectedTree;
-      });
-
-      /**
-       * Rendering an untracked file costs one `git diff --no-index` spawn, so
-       * an unreviewable explosion (a dependency store dumped into the worktree
-       * escaped every ignore rule once: 62k files, one spawn each — the review
-       * page "hung") is capped hard. The excluded tail is a count the caller
-       * can surface; it is never silently dropped git-side.
-       */
-      const UNTRACKED_RENDER_LIMIT = 200;
-
-      const diffWorktree = Effect.fn("Store.diffWorktree")(function* (
-        worktreePath: string,
-        base: string,
-      ) {
-        const tracked = yield* git(["diff", base], worktreePath);
-        const untracked = yield* untrackedIn(worktreePath);
-        const rendered = untracked.slice(0, UNTRACKED_RENDER_LIMIT);
-        if (untracked.length > rendered.length) {
-          yield* Effect.logWarning("store: untracked files over render limit").pipe(
-            Effect.annotateLogs({ worktreePath, untracked: untracked.length }),
-          );
-        }
-        const additions = yield* Effect.forEach(rendered, (file) =>
-          // Exit 1 means "the files differ" — for /dev/null vs a new file, that IS the diff.
-          git(["diff", "--no-index", "--", "/dev/null", file], worktreePath, undefined, [1]),
-        );
-        return [tracked, ...additions].filter((part) => part !== "").join("\n");
-      });
-
-      const changedFiles = Effect.fnUntraced(function* (dir: string, a: string, b: string | null) {
-        const args =
-          b === null ? ["diff", "--numstat", "-z", a] : ["diff", "--numstat", "-z", a, b];
-        const out = yield* git(args, dir);
-        const tracked = parseNumstat(out).map(({ path: file, additions, deletions }) => ({
-          path: file,
-          additions,
-          deletions,
-        }));
-        // A live-worktree comparison (b = null) also owns its untracked files.
-        if (b !== null) return tracked;
-        const untracked = yield* untrackedIn(dir);
-        const rendered = untracked.slice(0, UNTRACKED_RENDER_LIMIT);
-        const elided = untracked.length - rendered.length;
-        const additions = yield* Effect.forEach(rendered, (file) =>
-          git(
-            ["diff", "--no-index", "--numstat", "--", "/dev/null", file],
-            dir,
-            undefined,
-            [1],
-          ).pipe(
-            Effect.map((line) => {
-              const [added = "0"] = line.split("\t");
-              return {
-                path: file,
-                additions: added === "-" ? 0 : Number(added),
-                deletions: 0,
-              };
-            }),
-          ),
-        );
-        // The elided tail still COUNTS — an honest row instead of silence.
-        return elided > 0
-          ? [
-              ...tracked,
-              ...additions,
-              {
-                path: `… ${elided} more untracked files (not rendered)`,
-                additions: 0,
-                deletions: 0,
-              },
-            ]
-          : [...tracked, ...additions];
-      });
-
-      const diffFileFacts = Effect.fnUntraced(function* (
-        dir: string,
-        a: string,
-        b: string,
-        options?: { readonly ignoreWhitespace?: boolean },
-      ) {
-        const whitespace = options?.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
-        const [names, counts] = yield* Effect.all([
-          git(["diff", "--name-status", "-z", "--find-renames", ...whitespace, a, b], dir),
-          git(["diff", "--numstat", "-z", "--find-renames", ...whitespace, a, b], dir),
-        ]);
-        return parseNameStatus(names, parseNumstat(counts));
-      });
-
-      const diffFileFactsBounded = Effect.fnUntraced(function* (
-        dir: string,
-        a: string,
-        b: string,
-        options: DiffFileFactsOptions,
-      ) {
-        // One budget for the operation: every git run takes what is left of it.
-        const started = yield* Clock.currentTimeMillis;
-        const left = (until: number | undefined) =>
-          until === undefined
-            ? Effect.succeed(undefined)
-            : Effect.map(Clock.currentTimeMillis, (now) => Math.max(0, until - (now - started)));
-        const run =
-          (until: number | undefined): CappedRun =>
-          (args) =>
-            Effect.flatMap(left(until), (budget) =>
-              budget === 0
-                ? Effect.succeed({ stdout: Buffer.alloc(0), cut: true })
-                : gitCappedBytes(args, dir, options.maxBytes, budget),
-            );
-        const listing = (format: string, pathspecs: ReadonlyArray<string> | undefined) =>
-          Effect.flatMap(left(options.deadlineMs), (budget) => {
-            if (budget === 0) return Effect.succeed({ stdout: Buffer.alloc(0), cut: true });
-            // The caller's paths are literal by flag; a floor's carry their own magic.
-            const args =
-              options.paths === undefined
-                ? pathspecs === undefined
-                  ? []
-                  : ["--no-literal-pathspecs"]
-                : ["--literal-pathspecs"];
-            args.push("diff", format, "-z", "--find-renames");
-            if (options.ignoreWhitespace === true) args.push("--ignore-all-space");
-            args.push(a, b);
-            if (options.paths !== undefined) args.push("--", ...options.paths);
-            else if (pathspecs !== undefined) args.push("--", ...pathspecs);
-            return gitCappedBytes(args, dir, options.maxBytes, budget);
-          });
-        const list = Effect.fn(function* (
-          pathspecs: ReadonlyArray<string> | undefined,
-          keep?: (listed: Buffer | null) => boolean,
-        ) {
-          const [names, counts] = yield* Effect.all(
-            [listing("--name-status", pathspecs), listing("--numstat", pathspecs)],
-            { concurrency: 2 },
-          );
-          // Both listings are git's, record for record: a record kept or dropped in one is in
-          // the other, by its index, before either is read as text.
-          const kept =
-            keep === undefined
-              ? undefined
-              : rawNameStatusPaths(names.stdout).map(
-                  (record) => keep(record.newPath) || keep(record.oldPath),
-                );
-          const records = nameStatusRecords(names.stdout.toString("utf8")).filter(
-            (_, index) => kept === undefined || kept[index] === true,
-          );
-          const numbers = numstatRecords(counts.stdout.toString("utf8")).filter(
-            (_, index) => kept === undefined || kept[index] === true,
-          );
-          // Both listings are git's, in the same order: joined record by record while they agree.
-          const facts: Array<DiffFileFact> = [];
-          for (const [index, record] of records.entries()) {
-            const count = numbers[index];
-            if (count === undefined || count.path !== (record.newPath ?? record.oldPath)) break;
-            facts.push({
-              oldPath: record.oldPath,
-              newPath: record.newPath,
-              status: record.status,
-              additions: count.additions,
-              deletions: count.deletions,
-              binary: count.binary,
-            });
-          }
-          return {
-            facts,
-            cut: names.cut || counts.cut || facts.length < records.length,
-          } satisfies DiffFileFactsListing;
-        });
-        const minFiles = options.minFiles;
-        if (
-          options.paths !== undefined ||
-          minFiles === undefined ||
-          options.deadlineMs === undefined
-        ) {
-          return yield* list(undefined);
-        }
-        // Git prints a range's files only after walking the whole range, so a deadline mid-walk
-        // lists nothing. The first files are found directory by directory and listed by path,
-        // beside the whole listing, from half the deadline on (the whole listing usually answers
-        // first) until it ends: the walk until half of what is then left, the listing by path
-        // until the deadline, so the files the walk found are listed within it.
-        const deadlineMs = options.deadlineMs;
-        const floor = Effect.gen(function* () {
-          yield* Effect.sleep(deadlineMs / 2);
-          const elapsed = (yield* Clock.currentTimeMillis) - started;
-          const walkUntil = elapsed + (deadlineMs - elapsed) / 2;
-          let found: DiffFileFactsListing = { facts: [], cut: true };
-          for (let limit = minFiles; ; limit *= 2) {
-            const selection = yield* firstChangedPaths(a, b, limit, run(walkUntil));
-            // One command line for both listings, within every platform's limit: a selection
-            // past it is shortened, never split, since each listing pairs renames on its own.
-            const items: Array<SelectedPath> = [];
-            const pathspecs: Array<string> = [];
-            let bytes = 0;
-            for (const item of selection.items) {
-              const specs = pathspecsOf(item);
-              bytes += specs.reduce((sum, spec) => sum + Buffer.byteLength(spec) + 1, 0);
-              if (bytes > SELECTION_BYTES) break;
-              items.push(item);
-              pathspecs.push(...specs);
-            }
-            if (items.length === 0) return found;
-            // A host whose argument limit is below the bound refuses the command line (E2BIG):
-            // half the selection is listed instead, as many halvings as it takes, the same
-            // selection for both listings. One pathspec refused answers nothing, cut.
-            let listed: DiffFileFactsListing | undefined;
-            while (listed === undefined) {
-              const attempt = yield* list(pathspecs, selectedBy(items)).pipe(
-                Effect.catchIf(
-                  (error) => error.code === "E2BIG",
-                  () => Effect.succeed(undefined),
-                ),
-              );
-              if (attempt !== undefined) listed = attempt;
-              else if (items.length <= 1) listed = { facts: [], cut: true };
-              else {
-                items.splice(Math.ceil(items.length / 2));
-                pathspecs.splice(0, pathspecs.length, ...items.flatMap(pathspecsOf));
-              }
-            }
-            const shortened = items.length < selection.items.length;
-            const facts = listed.facts;
-            const complete = selection.complete && !shortened && !listed.cut;
-            if (facts.length >= found.facts.length) found = { facts, cut: !complete };
-            // Renames pair two paths into one fact: more paths until the facts reach the floor.
-            if (complete || shortened || facts.length >= minFiles || selection.cut) {
-              return found;
-            }
-            if ((yield* left(deadlineMs)) === 0) return found;
-          }
-        }).pipe(Effect.forkChild);
-        const floorFiber = yield* floor;
-        const whole = yield* list(undefined);
-        if (!whole.cut || whole.facts.length >= minFiles) {
-          yield* Fiber.interrupt(floorFiber);
-          return whole;
-        }
-        const found = yield* Fiber.join(floorFiber);
-        return found.facts.length > whole.facts.length || !found.cut ? found : whole;
-      });
-
-      const listWorktreeFiles = Effect.fnUntraced(function* (
-        worktreePath: string,
-        limit: number,
-        after?: string,
-      ) {
-        // --cached --others in one call: tracked and untracked, ignore rules
-        // applied (the store-level excludes keep dependency stores out). -z so
-        // unusual names survive; git prints paths relative to the cwd.
-        const out = yield* git(
-          ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-          worktreePath,
-        );
-        return capListing([...new Set(out.split("\0"))], limit, after);
-      });
-
-      const readBlob = Effect.fnUntraced(function* (
-        dir: string,
-        rev: string,
-        relative: string,
-        maxBytes: number,
-      ) {
-        if (!isWorktreeRelativePath(relative)) return null;
-        const spec = `${rev}:${relative}`;
-        // 128: git found nothing at that path.
-        const type = yield* git(["cat-file", "-t", spec], dir, undefined, [128]);
-        if (type !== "blob") return null;
-        const size = Number.parseInt(yield* git(["cat-file", "-s", spec], dir), 10);
-        const bytes = new Uint8Array(yield* gitHead(["cat-file", "blob", spec], dir, maxBytes));
-        return {
-          bytes,
-          size,
-          truncated: size > bytes.byteLength,
-          binary: binaryOf(bytes),
-        } satisfies FileRead;
-      });
-
-      const readWorktreeFile = Effect.fnUntraced(function* (
-        worktreePath: string,
-        relative: string,
-        maxBytes: number,
-      ) {
-        if (!isWorktreeRelativePath(relative)) return null;
-        return yield* Effect.try({
-          try: (): FileRead | null => {
-            const root = fs.realpathSync(worktreePath);
-            const file = openContained(root, relative);
-            if (file === null) return null;
-            const handle = file.fd;
-            try {
-              // The descriptor, not the path: what was opened is what is checked and read.
-              const stat = fs.fstatSync(handle);
-              if (!stat.isFile() || !descriptorInside(file, root)) return null;
-              const buffer = Buffer.alloc(Math.min(maxBytes, stat.size));
-              const read = fs.readSync(handle, buffer, 0, buffer.byteLength, 0);
-              const bytes = new Uint8Array(buffer.subarray(0, read));
-              return {
-                bytes,
-                size: stat.size,
-                truncated: stat.size > read,
-                binary: binaryOf(bytes),
-              };
-            } finally {
-              fs.closeSync(handle);
-            }
-          },
-          catch: (error) =>
-            new GitError({
-              args: ["read-worktree-file", relative],
-              cwd: worktreePath,
-              exitCode: null,
-              stderr: error instanceof Error ? error.message : String(error),
-            }),
-        });
-      });
-
-      const grep = Effect.fn("Store.grep")(function* (
-        dir: string,
-        rev: string | null,
-        query: GrepQuery,
-        limit: number,
-      ) {
-        const args = ["grep", "-n", "-z", "-I", "--no-color", `--max-count=${limit + 1}`];
-        if (!query.caseSensitive) args.push("-i");
-        if (query.wholeWord) args.push("-w");
-        args.push(query.regex ? "-E" : "-F", "-e", query.pattern);
-        args.push(...(rev === null ? ["--untracked"] : [rev]));
-        // Bounded as a whole, not per file: git stops at the byte budget or the deadline, and what
-        // it found by then answers, marked truncated. 1: nothing matched.
-        const out = yield* gitCapped(args, dir, GREP_OUTPUT_BYTES, GREP_DEADLINE_MS).pipe(
-          Effect.catchIf(
-            (error) => error.exitCode === 1,
-            () => Effect.succeed({ stdout: "", cut: false }),
-          ),
-        );
-        return parseGrep(out.stdout, rev, limit, out.cut);
-      });
-
-      const listTreeFiles = Effect.fnUntraced(function* (
-        dir: string,
-        ref: string,
-        limit: number,
-        after?: string,
-      ) {
-        const out = yield* git(["ls-tree", "-r", "-z", "--name-only", ref], dir);
-        return capListing(out.split("\0"), limit, after);
-      });
-
-      const listSubtreeBlobs = Effect.fnUntraced(function* (
-        dir: string,
-        rev: string,
-        prefix: string,
-        limit: number,
-      ) {
-        if (!isWorktreeRelativePath(prefix) || limit <= 0) return [];
-        const out = yield* git(
-          ["--literal-pathspecs", "ls-tree", "-r", "-l", "-z", rev, "--", prefix],
-          dir,
-        );
-        return parseSubtreeBlobListing(out, limit);
-      });
-
-      const listTopLevel = Effect.fnUntraced(function* (dir: string, ref: string, limit: number) {
-        // `<mode> <type> <sha>\t<name>`, NUL-separated so unusual names survive.
-        const out = yield* git(["ls-tree", "-z", ref], dir);
-        const entries = out.split("\0").flatMap((line) => {
-          const tab = line.indexOf("\t");
-          if (tab === -1) return [];
-          const name = line.slice(tab + 1);
-          return [line.split(" ")[1] === "tree" ? `${name}/` : name];
-        });
-        return capListing(entries, limit);
-      });
-
-      const headSha = Effect.fnUntraced(function* (dir: string) {
-        const head = yield* git(["rev-parse", "HEAD"], dir);
-        return sha(head);
-      });
-
-      // `_organizations/` cannot collide with a project dir: project stores are ids or names
-      // that went through the API's name check, which rejects a leading underscore.
-      const cloneReference = Effect.fn("Store.cloneReference")(function* (
-        directory: string,
-        source: string,
-        ref: string | null,
-        remoteEnv: GitRemoteEnvironment,
-      ) {
-        const clonePath = path.join(config.root, directory);
-        const referencesRoot = path.dirname(clonePath);
-        const name = path.basename(clonePath);
-        const attempt = Effect.gen(function* () {
-          yield* Effect.sync(() => fs.mkdirSync(referencesRoot, { recursive: true }));
-          const env = yield* gitRemoteEnvironment(remoteEnv, {
-            direction: "clone",
-            remote: source,
-            env: {},
-            cwd: referencesRoot,
-            destinationPath: clonePath,
-            cloneKind: "checkout",
-          });
-          yield* readOnceMoreOverHttp1(
-            (http) =>
-              git(
-                [
-                  ...http,
-                  "clone",
-                  "--depth",
-                  "1",
-                  ...(ref === null ? [] : ["--branch", ref]),
-                  "--",
-                  source,
-                  clonePath,
-                ],
-                referencesRoot,
-                env,
-              ),
-            (error) => error.stderr,
-          );
-          const head = yield* git(["rev-parse", "HEAD"], clonePath);
-          return { path: clonePath, headSha: sha(head) };
-        });
-        return yield* attempt.pipe(
-          Effect.catch((cause) =>
-            Effect.fail(
-              new ReferenceCloneError({ name, source: redactRepositoryUrl(source), cause }),
-            ),
-          ),
-        );
-      }, Effect.scoped);
-
-      const refreshReference = Effect.fn("Store.refreshReference")(function* (
-        clonePath: string,
-        ref: string | null,
-        remoteEnv: GitRemoteEnvironment,
-      ) {
-        // No pin = follow whatever branch the clone is on. FETCH_HEAD + hard
-        // reset handles branches and tags uniformly, force-pushes included —
-        // a reference clone has no local work to protect.
-        // A reference clone is mounted into co-located workspaces, its config included.
-        yield* refuseRemoteCredentials(clonePath);
-        const target = ref ?? (yield* git(["symbolic-ref", "--short", "HEAD"], clonePath));
-        const env = yield* gitRemoteEnvironment(remoteEnv, {
-          direction: "read",
-          remote: "origin",
-          repositoryPath: clonePath,
-          env: {},
-        });
-        yield* readOnceMoreOverHttp1(
-          (http) => git([...http, "fetch", "--depth", "1", "origin", target], clonePath, env),
-          (error) => error.stderr,
-        );
-        yield* git(["reset", "--hard", "FETCH_HEAD"], clonePath);
-        const head = yield* git(["rev-parse", "HEAD"], clonePath);
-        return { path: clonePath, headSha: sha(head) };
-      }, Effect.scoped);
-
-      const removeReference = Effect.fn("Store.removeReference")(function* (clonePath: string) {
-        yield* Effect.sync(() => fs.rmSync(clonePath, { recursive: true, force: true }));
-      });
-
-      const landingCommit = Effect.fn("Store.landingCommit")(function* (
-        storePath: string,
-        input: StoreLandingCommitInput,
-      ) {
-        const landed = yield* writeLandingCommit(storePath, input);
-        if (input.keepFor !== null) {
-          // Mend's own namespace, never `refs/heads`: the agent's branch stays where it was.
-          yield* git(
-            ["update-ref", "-m", "mend: landing", landedRefOf(input.keepFor), landed.head],
-            storePath,
-          );
-        }
-        return landed;
-      });
-
-      const push = Effect.fn("Store.push")(function* (storePath: string, input: PushInput) {
-        yield* refuseRemoteCredentials(storePath);
-        return yield* pushBranch(storePath, input);
-      });
-
-      const probeRemote = Effect.fn("Store.probeRemote")(function* (
-        storePath: string,
-        input: ProbeInput,
-      ) {
-        yield* refuseRemoteCredentials(storePath);
-        return yield* probeRemoteBranch(storePath, input);
-      });
-
-      const bundle = Effect.fn("Store.bundle")(function* (storePath: string, input: BundleInput) {
-        return yield* createChangeBundle(storePath, input);
-      });
-
-      return {
-        landingCommit,
-        push,
-        probeRemote,
-        bundle,
-        cloneReference,
-        refreshReference,
-        removeReference,
-        createRepository,
-        settleCreatedRepository,
-        unsettledRepositories,
-        adopt,
-        createWorktree,
-        forkWorktree,
-        createLocalWorktree,
-        resolveBase,
-        freshenBase,
-        admitHandoff,
-        sweepHandoffQuarantines,
-        renameBranch,
-        resetWorktree,
-        refreshFromOrigin,
-        listBranches,
-        removeWorktree,
-        removeWorktreeForce,
-        removeProjectStore,
-        retainedStoreProblem,
-        projectDiskUsage,
-        checkpoint,
-        diffRange,
-        diffWorktree,
-        worktreeMatchesCommit,
-        changedFiles,
-        diffFileFacts,
-        diffFileFactsBounded,
-        headSha,
-        listWorktreeFiles,
-        readBlob,
-        readWorktreeFile,
-        openRawWorktreeFile,
-        grep,
-        listTreeFiles,
-        listSubtreeBlobs,
-        listTopLevel,
-      };
-    }),
-  );
-}

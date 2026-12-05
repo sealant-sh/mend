@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -86,7 +87,7 @@ import {
   type WorktreePreviews,
 } from "@mend/slack";
 import { makeFakeSlack, SlackApi, SlackApiError, type FakeSlackCall } from "@mend/slack/client";
-import { SecretCipher, Store, StoreConfig, type ChangedFile } from "@mend/store";
+import { SecretCipher, StoreConfig, type ChangedFile, StoreServicesLayer } from "@mend/store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1358,12 +1359,12 @@ describe("the Slack thread reporter", () => {
       fs.writeFileSync(path.join(root, untracked), "untracked-content\n");
       const observed = await Effect.runPromise(
         Effect.gen(function* () {
-          const store = yield* Store;
+          const store = yield* testStore;
           return {
             files: yield* store.changedFiles(root, "HEAD", null),
             patch: yield* store.diffWorktree(root, "HEAD"),
           };
-        }).pipe(Effect.provide(Store.layer), Effect.provide(StoreConfig.layerFor(root))),
+        }).pipe(Effect.provide(StoreServicesLayer), Effect.provide(StoreConfig.layerFor(root))),
       );
       expect(observed.files.map((file) => file.path).toSorted()).toEqual(
         ["naïve.txt", destination, untracked].toSorted(),

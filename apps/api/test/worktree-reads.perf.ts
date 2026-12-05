@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { WorktreeContents, WorktreeRangeDiff } from "@mend/api-contracts";
 import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
-import { Store, StoreConfig } from "@mend/store";
+import { StoreConfig, StoreServicesLayer } from "@mend/store";
 import { Effect, Layer, Schema } from "effect";
 import { expect, it } from "vitest";
 
@@ -108,9 +109,9 @@ const createReadFixture = async () => {
     git(contentsRepo, "commit", "-qm", "contents");
     const store = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* Store;
+        return yield* testStore;
       }).pipe(
-        Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(join(root, "store"))))),
+        Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(join(root, "store"))))),
       ),
     );
     const chain = [checkpoint(0, base), checkpoint(1, top)];

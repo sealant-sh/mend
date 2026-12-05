@@ -1,7 +1,8 @@
+import { storeMock } from "@mend/store/test-store";
 import { SkillsRepo, type SkillBundleInput, type SkillOwner } from "@mend/db";
 import { ProjectId, Sha } from "@mend/domain";
 import { SKILL_MAX_FILE_BYTES, SKILL_MAX_FILES } from "@mend/domain/workbench";
-import { Store, type FileRead, type SubtreeBlobEntry } from "@mend/store";
+import { type FileRead, type SubtreeBlobEntry } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -111,7 +112,7 @@ describe("importAdoptedProjectSkills", () => {
     }> = [];
 
     const layer = Layer.mergeAll(
-      Layer.mock(Store, {
+      storeMock({
         listSubtreeBlobs: () =>
           Effect.succeed(
             [...blobs.entries()].map(([filePath, blob]) => ({ path: filePath, size: blob.size })),
@@ -162,7 +163,7 @@ describe("importAdoptedProjectSkills", () => {
   it("does not call SkillsRepo.sync when the repository has no .agents/skills entries", async () => {
     let calls = 0;
     const layer = Layer.mergeAll(
-      Layer.mock(Store, { listSubtreeBlobs: () => Effect.succeed([]) }),
+      storeMock({ listSubtreeBlobs: () => Effect.succeed([]) }),
       Layer.mock(SkillsRepo, {
         sync: () =>
           Effect.sync(() => {

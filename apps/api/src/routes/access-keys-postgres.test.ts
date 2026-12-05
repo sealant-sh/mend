@@ -79,8 +79,8 @@ import {
   MendKeys,
   makeSourcePolicy,
   SourcePolicy,
-  Store,
   StoreConfig,
+  StoreServicesLayer,
 } from "@mend/store";
 import {
   ConfigProvider,
@@ -244,7 +244,7 @@ const dependencies = Layer.mergeAll(
       repos,
       unused,
       authLayer,
-      Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
+      StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
     ),
   ),
   Layer.provideMerge(Layer.succeed(NetworkConfig, network)),

@@ -17,7 +17,7 @@ import {
   WorkspaceGitHooksLive,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { Store } from "@mend/store";
+import { type StoreServices } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Queue, type Scope } from "effect";
@@ -96,7 +96,7 @@ const joinByAnotherPersonEffect = (
     engine: EngineServices,
     world: World,
     join: JoinByAnother,
-  ) => Effect.Effect<void, unknown, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<void, unknown, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: {
     readonly closeFails?: () => boolean;
     readonly getSessionDefect?: (ptyId: string) => boolean;
@@ -105,7 +105,7 @@ const joinByAnotherPersonEffect = (
       world: World,
       tmp: string,
       project: Project,
-    ) => Effect.Effect<unknown, unknown, Store | WorktreesRepo | Scope.Scope>;
+    ) => Effect.Effect<unknown, unknown, StoreServices | WorktreesRepo | Scope.Scope>;
   } = {},
 ) =>
   Effect.gen(function* () {

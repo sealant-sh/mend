@@ -11,7 +11,7 @@ import {
   validateSkillFilePath,
   validateSkillName,
 } from "@mend/domain/workbench";
-import { type GitError, Store, type SubtreeBlobEntry } from "@mend/store";
+import { type GitError, type SubtreeBlobEntry, StoreReads, type StoreServices } from "@mend/store";
 import { Effect } from "effect";
 
 /** Repository directory scanned for project skills at adoption time. */
@@ -128,10 +128,10 @@ export const importAdoptedProjectSkills = Effect.fnUntraced(function* (input: {
   readonly projectId: ProjectId;
   readonly storePath: string;
   readonly headSha: Sha;
-}): Effect.fn.Return<number, GitError | SkillWriteError, Store | SkillsRepo> {
-  const store = yield* Store;
+}): Effect.fn.Return<number, GitError | SkillWriteError, StoreServices | SkillsRepo> {
+  const storeReads = yield* StoreReads;
   const skillsRepo = yield* SkillsRepo;
-  const entries = yield* store.listSubtreeBlobs(
+  const entries = yield* storeReads.listSubtreeBlobs(
     input.storePath,
     input.headSha,
     ADOPTION_SKILLS_DIR,
@@ -147,7 +147,7 @@ export const importAdoptedProjectSkills = Effect.fnUntraced(function* (input: {
         const readFiles = yield* Effect.forEach(
           candidate.files,
           (file) =>
-            store
+            storeReads
               .readBlob(input.storePath, input.headSha, file.repoPath, SKILL_MAX_FILE_BYTES + 1)
               .pipe(
                 Effect.map((blob) => {

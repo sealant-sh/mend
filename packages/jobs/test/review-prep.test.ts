@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -9,7 +10,7 @@ import {
   SessionProcess,
   type SessionProcessKind,
 } from "@mend/domain/workbench";
-import { GitError, Store, StoreConfig } from "@mend/store";
+import { GitError, StoreConfig, StoreServicesLayer } from "@mend/store";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -249,8 +250,8 @@ describe("diffDigest", () => {
       fs.writeFileSync(path.join(root, file), content);
     const read = () =>
       Effect.runPromise(
-        Effect.flatMap(Store, (store) => store.diffWorktree(root, "HEAD")).pipe(
-          Effect.provide(Store.layer),
+        Effect.flatMap(testStore, (store) => store.diffWorktree(root, "HEAD")).pipe(
+          Effect.provide(StoreServicesLayer),
           Effect.provide(StoreConfig.layerFor(root)),
         ),
       );

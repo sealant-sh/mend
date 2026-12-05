@@ -1,3 +1,5 @@
+import { testStore } from "@mend/store/test-store";
+import { StoreServicesLayer } from "@mend/store";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -5,15 +7,15 @@ import * as path from "node:path";
 
 import { Effect, Layer } from "effect";
 
-import { Store, StoreConfig } from "../../src/store.ts";
+import { StoreConfig } from "../../src/store.ts";
 
 const root = process.argv[2];
 assert.ok(root, "owned worktree path required");
 const store = await Effect.runPromise(
   Effect.gen(function* () {
-    return yield* Store;
+    return yield* testStore;
   }).pipe(
-    Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.join(root, "store"))))),
+    Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(root, "store"))))),
   ),
 );
 const before = await Effect.runPromise(store.readWorktreeFile(root, "dir/file", 1024));

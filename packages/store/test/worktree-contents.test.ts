@@ -1,3 +1,5 @@
+import { testStore, type StoreShape } from "@mend/store/test-store";
+import { StoreServicesLayer } from "@mend/store";
 import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,13 +10,7 @@ import { Worker } from "node:worker_threads";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import {
-  GREP_LINE_LIMIT,
-  isWorktreeRelativePath,
-  parseGrep,
-  Store,
-  StoreConfig,
-} from "../src/index.ts";
+import { GREP_LINE_LIMIT, isWorktreeRelativePath, parseGrep, StoreConfig } from "../src/index.ts";
 
 /**
  * Reading a worktree's files and searching its lines (ADR 0012, phase 3): a commit's tree through
@@ -31,7 +27,7 @@ const git = (cwd: string, ...args: ReadonlyArray<string>) =>
 let tmp = "";
 let repo = "";
 let head = "";
-let store: Store["Service"];
+let store: StoreShape;
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(Effect.orDie(effect));
 
 beforeAll(async () => {
@@ -55,10 +51,10 @@ beforeAll(async () => {
   fs.symlinkSync(path.join(tmp, "outside.txt"), path.join(repo, "escape.txt"));
   store = await Effect.runPromise(
     Effect.gen(function* () {
-      return yield* Store;
+      return yield* testStore;
     }).pipe(
       Effect.provide(
-        Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store")))),
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store")))),
       ),
     ),
   );

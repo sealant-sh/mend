@@ -1,3 +1,5 @@
+import { testStore } from "@mend/store/test-store";
+import { StoreServicesLayer } from "@mend/store";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -13,7 +15,7 @@ import { MendKeys } from "../src/git-auth.ts";
 import { resolveGitRemote } from "../src/git-remote-operation.ts";
 import { preparedRemoteEnvironment } from "../src/remote-operation-env.ts";
 import { makeSourcePolicy } from "../src/source-policy.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 
 const source = "http://140.82.112.3/source.git";
 const target = "http://140.82.114.3/target.git";
@@ -130,9 +132,9 @@ describe("Store checked remote operations", () => {
             userId: "synthetic-owner",
             env: { ...f.env, ...proxy.env },
           });
-          return yield* (yield* Store).refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
+          return yield* (yield* testStore).refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
         }).pipe(
-          Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
+          Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
           Effect.provide(noSignerServices),
         ),
       );
@@ -171,9 +173,9 @@ describe("Store checked remote operations", () => {
             userId: null,
             env: { ...f.env, ...proxy.env },
           });
-          yield* (yield* Store).refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
+          yield* (yield* testStore).refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
         }).pipe(
-          Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
+          Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
           Effect.provide(noSignerServices),
         ),
       );
@@ -205,7 +207,7 @@ describe("Store checked remote operations", () => {
             userId: null,
             env: { ...f.env, ...proxy.env },
           });
-          const store = yield* Store;
+          const store = yield* testStore;
           const refused = yield* store.refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
           expect(refused.stderr).toContain("operator");
           return yield* store.createWorktree(
@@ -215,7 +217,7 @@ describe("Store checked remote operations", () => {
             env,
           );
         }).pipe(
-          Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
+          Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
           Effect.provide(noSignerServices),
         ),
       );

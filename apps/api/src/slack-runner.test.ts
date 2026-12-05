@@ -1,3 +1,4 @@
+import { storeMock } from "@mend/store/test-store";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -100,7 +101,6 @@ import {
   SourcePolicy,
   harnessHomePathOf,
   SecretCipher,
-  Store,
 } from "@mend/store";
 import { Effect, Layer, Logger } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -852,7 +852,7 @@ const world = (options: WorldOptions = {}) => {
           }),
       }),
     ),
-    Layer.mock(Store, {
+    storeMock({
       listTopLevel: (dir) =>
         dir.endsWith(billing.id)
           ? Effect.succeed({ files: ["README.md", "ledger/", "invoices/"], truncated: false })

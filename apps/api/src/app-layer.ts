@@ -356,12 +356,14 @@ import {
   SecretCipherLive,
   type GitOpsRunner,
   GitOpsRunnerLive,
-  Store,
   StoreConfig,
   COLOCATED_STORE_DEPRECATION,
   DeploymentConfigLive,
   sessionRuntimeOfferOf,
   SourcePolicyLive,
+  StoreRemotes,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
@@ -557,7 +559,7 @@ const DatabaseLayer: Layer.Layer<
 // ─── The central store (host-side git) + the session engine over it ────────
 // One instance each: the API handlers and the worker share them (memoized —
 // same layer reference, provided once at the root).
-const StoreLive = Store.layer.pipe(Layer.provide(StoreConfig.layer));
+const StoreLive = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
 // The per-user dotfiles store shares the same root (bare git repos under _dotfiles/).
 const DotfilesStoreLayer: Layer.Layer<DotfilesStore> = DotfilesStoreLive.pipe(
   Layer.provide(StoreConfig.layer),
@@ -704,7 +706,7 @@ const CaptureStoreLayer: Layer.Layer<
   | CaptureRetentionRepo
   | StoreRefsRepo,
   never,
-  Store | StoreConfig | MendDB | PgClient.PgClient
+  StoreServices | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
   GitOpsRunnerLive.pipe(Layer.provide(BlobStoreLayer)),
@@ -980,7 +982,7 @@ const WorkerLive = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const removed = yield* (yield* Store).sweepHandoffQuarantines();
+      const removed = yield* (yield* StoreRemotes).sweepHandoffQuarantines();
       if (removed.length > 0) {
         yield* Effect.logInfo("handoff: stale quarantines removed").pipe(
           Effect.annotateLogs({ count: removed.length }),
@@ -1266,7 +1268,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const landingGit: Layer.Layer<
     LandingGit,
     Layer.Error<typeof captureStore>,
-    SessionEngineServices | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
+    SessionEngineServices | StoreServices | CheckpointsRepo | Layer.Services<typeof captureStore>
   > = captured ? LandingGitCapturedLive.pipe(Layer.provide(captureStore)) : LandingGitColocatedLive;
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).

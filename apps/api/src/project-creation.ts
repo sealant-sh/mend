@@ -16,7 +16,7 @@ import {
   scratchProjectName,
 } from "@mend/domain/workbench";
 import { WorkspaceRuntimesReport } from "@mend/sealant";
-import { DeploymentConfig, Store } from "@mend/store";
+import { DeploymentConfig, StoreRepositories, type StoreServices } from "@mend/store";
 import { Clock, Context, DateTime, Duration, Effect, Layer, Schema } from "effect";
 
 import { signInOf } from "./access.ts";
@@ -52,7 +52,7 @@ type ProjectCreationRequirements =
   | WorkspaceRuntimesReport
   | UserGitAccessRepo
   | UserGitAuthorRepo
-  | Store
+  | StoreServices
   | DeploymentConfig
   | OrganizationMembersRepo
   | ProjectsRepo;
@@ -64,7 +64,7 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
     const projects = yield* ProjectsRepo;
     const authors = yield* UserGitAuthorRepo;
     const access = yield* UserGitAccessRepo;
-    const store = yield* Store;
+    const storeRepositories = yield* StoreRepositories;
     const imageContext = yield* Effect.context<
       OrganizationSettingsRepo | SettingsRepo | DeploymentConfig | WorkspaceRuntimesReport
     >();
@@ -92,7 +92,7 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
         // Keep the ownership handoff to SQL uninterrupted; only confirmed rollback permits cleanup.
         return yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            const repository = yield* store
+            const repository = yield* storeRepositories
               .createRepository(id, {
                 readme: `# ${name}\n`,
                 author,
@@ -132,10 +132,10 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
                 }),
               );
             if (inserted.kind === "created") {
-              yield* store.settleCreatedRepository(repository.storePath);
+              yield* storeRepositories.settleCreatedRepository(repository.storePath);
               return inserted.project;
             }
-            const removed = yield* store.removeProjectStore(repository.storePath);
+            const removed = yield* storeRepositories.removeProjectStore(repository.storePath);
             if (removed.leftover !== null)
               return yield* refuse(
                 "The unused project repository could not be removed. Ask the operator to inspect the store.",
@@ -218,12 +218,12 @@ const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);
  */
 export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettled_repositories")(
   function* (minimumAge: Duration.Duration) {
-    const store = yield* Store;
+    const storeRepositories = yield* StoreRepositories;
     const projects = yield* ProjectsRepo;
     const now = yield* Clock.currentTimeMillis;
     const settled: Array<string> = [];
     const removed: Array<string> = [];
-    for (const repository of yield* store.unsettledRepositories()) {
+    for (const repository of yield* storeRepositories.unsettledRepositories()) {
       const { storePath } = repository;
       const row = yield* projects.storeClaimed(storePath).pipe(
         Effect.map((claimed) => (claimed ? ("registered" as const) : ("absent" as const))),
@@ -237,10 +237,10 @@ export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettle
         ),
       );
       if (row === "registered") {
-        yield* store.settleCreatedRepository(storePath);
+        yield* storeRepositories.settleCreatedRepository(storePath);
         settled.push(storePath);
       } else if (row === "absent" && now - repository.markedAtMs >= Duration.toMillis(minimumAge)) {
-        const { leftover } = yield* store.removeProjectStore(storePath);
+        const { leftover } = yield* storeRepositories.removeProjectStore(storePath);
         if (leftover === null) removed.push(storePath);
         else
           yield* Effect.logWarning(
@@ -253,7 +253,7 @@ export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettle
 );
 
 /** The API process's startup sweep of repositories no project row claimed. */
-export const UnsettledRepositorySweepLive: Layer.Layer<never, never, Store | ProjectsRepo> =
+export const UnsettledRepositorySweepLive: Layer.Layer<never, never, StoreServices | ProjectsRepo> =
   Layer.effectDiscard(
     sweepUnsettledRepositories(UNSETTLED_REPOSITORY_AGE).pipe(
       Effect.tap(({ settled, removed }) =>

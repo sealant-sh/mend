@@ -1,3 +1,4 @@
+import { type StoreShape } from "@mend/store/test-store";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -212,10 +213,13 @@ import {
   FolderStore,
   MendKeys,
   SecretCipher,
-  Store,
   StoreConfig,
   makeSourcePolicy,
   SourcePolicy,
+  StoreRepositories,
+  StoreWorktrees,
+  StoreReads,
+  StoreRemotes,
 } from "@mend/store";
 import {
   Clock,
@@ -566,7 +570,7 @@ export const createTenancyApi = async (
       readonly agentMemoryHomes?: Layer.PartialEffectful<AgentMemoryHomesRepo["Service"]>;
       readonly sessionRepositories?: Layer.PartialEffectful<SessionRepositoriesRepo["Service"]>;
       readonly forwards?: Layer.PartialEffectful<ServiceForwardsRepo["Service"]>;
-      readonly store?: Layer.PartialEffectful<Store["Service"]>;
+      readonly store?: Layer.PartialEffectful<StoreShape>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
       readonly executorServices?: Layer.PartialEffectful<OrganizationExecutorServices["Service"]>;
@@ -1316,12 +1320,15 @@ export const createTenancyApi = async (
       recording(SecretCipher, "cipher", options.implement?.cipher ?? {}, calls),
     ),
     Layer.mergeAll(
+      recording(StoreRepositories, "store", options.implement?.store ?? {}, calls),
+      recording(StoreWorktrees, "store", options.implement?.store ?? {}, calls),
       recording(
-        Store,
+        StoreReads,
         "store",
         { listSubtreeBlobs: () => Effect.succeed([]), ...options.implement?.store },
         calls,
       ),
+      recording(StoreRemotes, "store", options.implement?.store ?? {}, calls),
       recording(Screens, "screens", {}, calls),
       recording(ScreenRtc, "screenRtc", {}, calls),
       recording(ScreensRepo, "screensRepo", options.implement?.screensRepo ?? {}, calls),

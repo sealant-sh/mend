@@ -1,7 +1,7 @@
 import { ProjectContents, WorktreeFile, WorktreeMatch, StoreFailure } from "@mend/api-contracts";
 import type { ProjectId } from "@mend/domain";
 import { WorktreeReads } from "@mend/sessions";
-import { isWorktreeRelativePath, Store } from "@mend/store";
+import { isWorktreeRelativePath, StoreReads, StoreRepositories } from "@mend/store";
 import { Effect } from "effect";
 
 import { ProjectAccess } from "../access.ts";
@@ -64,8 +64,9 @@ export const projectContents = (id: ProjectId, query: ContentsQuery) =>
       return yield* new StoreFailure({
         message: "A search needs 1 to 256 characters and a limit from 1 to 500.",
       });
-    const store = yield* Store;
-    const branches = yield* store
+    const storeRepositories = yield* StoreRepositories;
+    const storeReads = yield* StoreReads;
+    const branches = yield* storeRepositories
       .listBranches(project.storePath)
       .pipe(
         Effect.mapError(
@@ -75,7 +76,7 @@ export const projectContents = (id: ProjectId, query: ContentsQuery) =>
     const branch = branches.find((row) => row.name === project.defaultBranch);
     if (branch === undefined)
       return yield* new StoreFailure({ message: "The default branch is unavailable." });
-    const found = yield* store
+    const found = yield* storeReads
       .grep(
         project.storePath,
         branch.sha,

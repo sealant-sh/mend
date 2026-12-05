@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -7,7 +8,7 @@ import { WorktreeRangeDiff } from "@mend/api-contracts";
 import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
-import { Store, StoreConfig } from "@mend/store";
+import { StoreConfig, StoreServicesLayer } from "@mend/store";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Fiber, Layer, Schema, type Scope } from "effect";
 
@@ -168,8 +169,8 @@ const drive = (
             .pipe(Effect.ensuring(Effect.sync(() => sleeping.delete(token))));
         }),
     };
-    const store = yield* Store.pipe(
-      Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+    const store = yield* testStore.pipe(
+      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
     );
     const chain = [checkpoint(0, base), checkpoint(1, top)];
     const api = yield* Effect.acquireRelease(

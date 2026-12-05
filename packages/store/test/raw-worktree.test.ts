@@ -1,3 +1,5 @@
+import { type StoreShape, testStore } from "@mend/store/test-store";
+import { StoreServicesLayer } from "@mend/store";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -5,10 +7,10 @@ import * as path from "node:path";
 import { Effect, Layer, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { Store, StoreConfig } from "../src/index.ts";
+import { StoreConfig } from "../src/index.ts";
 
 let root: string;
-let store: Store["Service"];
+let store: StoreShape;
 const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 beforeAll(async () => {
@@ -21,7 +23,7 @@ beforeAll(async () => {
   fs.symlinkSync("data.bin", path.join(root, "docs/alias.png"));
   fs.symlinkSync("/etc/passwd", path.join(root, "escape.bin"));
   store = await run(
-    Effect.provide(Store, Store.layer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+    Effect.provide(testStore, StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
   );
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));

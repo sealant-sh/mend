@@ -1,4 +1,4 @@
-import { asSealantUser, type SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, SealantProcesses, type SealantPlatformServices } from "@mend/sealant";
 import { resourceWorkspace } from "./workspace.ts";
 import * as fs from "node:fs/promises";
 import path from "node:path";

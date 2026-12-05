@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./test-store": "./src/test-store.ts",
     "./testing": "./test/testing.ts"
   },
   "scripts": {

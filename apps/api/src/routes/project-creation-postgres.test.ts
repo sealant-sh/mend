@@ -53,9 +53,9 @@ import {
   MendKeys,
   makeSourcePolicy,
   SourcePolicy,
-  Store,
   StoreConfig,
   UNSETTLED_REPOSITORY_MARKER,
+  StoreServicesLayer,
 } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -196,7 +196,7 @@ const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
       Layer.mergeAll(
         repos,
         unused,
-        Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
       ),
     ),
     Layer.provideMerge(databaseLayer(startupParameters)),

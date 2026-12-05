@@ -10,11 +10,12 @@ import {
   type AdmittedHandoff,
   git,
   type GitError,
-  Store,
   worktreePathOf,
   type CaptureManifest,
   type CheckpointSnapshot,
   type GitRemoteEnvironment,
+  StoreWorktrees,
+  type StoreServices,
 } from "@mend/store";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -233,11 +234,11 @@ export class SessionRepository extends Context.Service<
 export const SessionRepositoryLocalLive: Layer.Layer<
   SessionRepository,
   never,
-  Store | ProjectsRepo
+  StoreServices | ProjectsRepo
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {
-    const store = yield* Store;
+    const storeWorktrees = yield* StoreWorktrees;
     const projects = yield* ProjectsRepo;
 
     return {
@@ -257,18 +258,18 @@ export const SessionRepositoryLocalLive: Layer.Layer<
           }
           const project = yield* projects.byId(projectId);
           if (start.kind === "fork") {
-            const created = yield* store.forkWorktree(project.storePath, identity, start.boundary);
+            const created = yield* storeWorktrees.forkWorktree(project.storePath, identity, start.boundary);
             return { ...created, handoff: null };
           }
           if (start.kind === "local") {
-            const { name, branch, baseSha, baseRef } = yield* store.createLocalWorktree(
+            const { name, branch, baseSha, baseRef } = yield* storeWorktrees.createLocalWorktree(
               project.storePath,
               identity.directory,
               project.defaultBranch,
             );
             return { name, branch, baseSha, baseRef, handoff: null };
           }
-          const { name, branch, baseSha, baseRef } = yield* store.createWorktree(
+          const { name, branch, baseSha, baseRef } = yield* storeWorktrees.createWorktree(
             project.storePath,
             identity,
             start.base,
@@ -282,7 +283,7 @@ export const SessionRepositoryLocalLive: Layer.Layer<
           .byId(projectId)
           .pipe(
             Effect.flatMap((project) =>
-              store.renameBranch(worktreePathOf(project.storePath, worktreeName), newBranch),
+              storeWorktrees.renameBranch(worktreePathOf(project.storePath, worktreeName), newBranch),
             ),
           ),
       retainHistory: (input) =>
@@ -304,7 +305,7 @@ export const SessionRepositoryLocalLive: Layer.Layer<
       resetWorktree: (projectId, worktreeName, base, remoteEnv) =>
         projects.byId(projectId).pipe(
           Effect.flatMap((project) =>
-            store.resetWorktree(project.storePath, worktreeName, base, remoteEnv),
+            storeWorktrees.resetWorktree(project.storePath, worktreeName, base, remoteEnv),
           ),
           Effect.map(({ baseSha, baseRef }) => ({ baseSha, baseRef })),
         ),
@@ -312,14 +313,14 @@ export const SessionRepositoryLocalLive: Layer.Layer<
         projects
           .byId(projectId)
           .pipe(
-            Effect.flatMap((project) => store.removeWorktreeForce(project.storePath, worktreeName)),
+            Effect.flatMap((project) => storeWorktrees.removeWorktreeForce(project.storePath, worktreeName)),
           ),
       checkpoint: (input) =>
         projects
           .byId(input.projectId)
           .pipe(
             Effect.flatMap((project) =>
-              store.checkpoint(
+              storeWorktrees.checkpoint(
                 worktreePathOf(project.storePath, input.worktreeName),
                 input.scope,
                 input.index,

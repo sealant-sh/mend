@@ -62,8 +62,13 @@ import {
   worktreeRefusalWords,
   worktreeRemovalRight,
 } from "@mend/domain/workbench";
-import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
-import { BlobStore, Store } from "@mend/store";
+import {
+  CaptureRuntime,
+  ResourceRemoval,
+  ChangeActions,
+  MaintenanceActions,
+} from "@mend/sessions";
+import { BlobStore, StoreRepositories, StoreWorktrees, type StoreServices } from "@mend/store";
 import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -215,7 +220,7 @@ export const RemovalLive: Layer.Layer<
   | MaintenanceActions
   | SessionRepositoriesRepo
   | SetupRunsRepo
-  | Store
+  | StoreServices
   | BlobStore
   | UsersRepo
   | WorktreeChangesRepo
@@ -245,7 +250,8 @@ export const RemovalLive: Layer.Layer<
     const users = yield* UsersRepo;
     const changeActions = yield* ChangeActions;
     const maintenanceActions = yield* MaintenanceActions;
-    const store = yield* Store;
+    const storeRepositories = yield* StoreRepositories;
+    const storeWorktrees = yield* StoreWorktrees;
     const resources = yield* ResourceRemoval;
     const blobs = yield* BlobStore;
     const removeProof = (worktreeId: WorktreeId) =>
@@ -520,7 +526,7 @@ export const RemovalLive: Layer.Layer<
                   ),
                 );
               yield* step;
-              const { leftover } = yield* store.removeWorktreeForce(
+              const { leftover } = yield* storeWorktrees.removeWorktreeForce(
                 project.storePath,
                 current.directory,
               );
@@ -613,7 +619,7 @@ export const RemovalLive: Layer.Layer<
         kept,
         ({ project }) =>
           Effect.all({
-            files: store.projectDiskUsage(project.storePath),
+            files: storeRepositories.projectDiskUsage(project.storePath),
             objects: capture.enabled
               ? worktrees.listForProject(project.id).pipe(
                   Effect.flatMap((trees) =>
@@ -693,7 +699,7 @@ export const RemovalLive: Layer.Layer<
               ? "An earlier deletion stopped partway. The inventory of files and records it deleted is missing, so completeness cannot be proved. Purge again to finish deleting it."
               : "Purge has started. Its files may be incomplete. Purge again to finish.",
         });
-      const problem = yield* store.retainedStoreProblem(
+      const problem = yield* storeRepositories.retainedStoreProblem(
         kept.project.storePath,
         capture.enabled
           ? []
@@ -844,7 +850,7 @@ export const RemovalLive: Layer.Layer<
                 ),
               );
             }
-            const { leftover, outsideRoot } = yield* store.removeProjectStore(
+            const { leftover, outsideRoot } = yield* storeRepositories.removeProjectStore(
               kept.project.storePath,
             );
             if (outsideRoot !== undefined)

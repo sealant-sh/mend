@@ -1,3 +1,5 @@
+import { testStore } from "@mend/store/test-store";
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
@@ -12,7 +14,7 @@ import { MendKeysConfig, MendKeysLive } from "../src/git-auth.ts";
 import { gitCommitOf } from "../src/git.ts";
 import { preparedRemoteEnvironment } from "../src/remote-operation-env.ts";
 import { makeSourcePolicy } from "../src/source-policy.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 
 const withRepository = async <A, E>(
   work: (fixture: {
@@ -21,7 +23,7 @@ const withRepository = async <A, E>(
     readonly repository: string;
     readonly env: Record<string, string>;
     readonly head: string;
-  }) => Effect.Effect<A, E, Store>,
+  }) => Effect.Effect<A, E, StoreServices>,
 ): Promise<A> => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-base-observation-"));
   const origin = path.join(tmp, "origin");
@@ -57,7 +59,7 @@ const withRepository = async <A, E>(
     // Fixture setup may use its owned local path; the production adoption policy is not exercised.
     git(["clone", "--bare", "--template=", origin, repository]);
     git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], repository);
-    const layer = Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))));
+    const layer = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))));
     return await Effect.runPromise(
       work({ tmp, origin, repository, env, head }).pipe(Effect.provide(layer)),
     );
@@ -80,7 +82,7 @@ const refusedSsh = (tmp: string) => {
 it("reports the failed origin fetch instead of claiming an unknown base was fetched", async () => {
   await withRepository(({ tmp, repository, env, head }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const { helper, log } = refusedSsh(tmp);
       execFileSync("git", ["remote", "set-url", "origin", "ssh://git@127.0.0.1/refused.git"], {
         cwd: repository,
@@ -113,7 +115,7 @@ it("reports the failed origin fetch instead of claiming an unknown base was fetc
 it("reports an unknown base after a successful origin fetch and retains its fetched refs", async () => {
   await withRepository(({ origin, repository, env }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       fs.writeFileSync(path.join(origin, "README.md"), "advanced synthetic fixture\n");
       execFileSync("git", ["commit", "-am", "advance"], { cwd: origin, env });
       const current = execFileSync("git", ["rev-parse", "main"], {
@@ -141,7 +143,7 @@ it("reports an unknown base after a successful origin fetch and retains its fetc
 it("keeps git's own error for a base it could not read after a successful fetch, never an unknown base", async () => {
   await withRepository(({ repository, env }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const run = (args: ReadonlyArray<string>, input?: string) =>
         execFileSync("git", [...args], { cwd: repository, env, input, encoding: "utf8" }).trim();
       const tree = run(["mktree"], "");
@@ -174,7 +176,7 @@ it("reads a ref as missing only when git exits 1 and says nothing; a run Node co
 it("keeps git's words for a ref that exits 1 and says why, never an unknown base", async () => {
   await withRepository(({ repository, env }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const run = (args: ReadonlyArray<string>, input?: string) =>
         execFileSync("git", [...args], { cwd: repository, env, input, encoding: "utf8" }).trim();
       run(["tag", "tree-tag", run(["mktree"], "")]);
@@ -190,7 +192,7 @@ it("keeps git's words for a ref that exits 1 and says why, never an unknown base
 it("resolves a base only the fallback fetch brought, by its origin name", async () => {
   await withRepository(({ origin, repository, env }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       execFileSync("git", ["checkout", "-b", "pushed-later"], { cwd: origin, env });
       fs.writeFileSync(path.join(origin, "README.md"), "pushed after adoption\n");
       execFileSync("git", ["commit", "-am", "pushed later"], { cwd: origin, env });
@@ -208,7 +210,7 @@ it("resolves a base only the fallback fetch brought, by its origin name", async 
 it("preserves a credential refusal without transport or credential disclosure", async () => {
   await withRepository(({ tmp, repository, env }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const { helper, log } = refusedSsh(tmp);
       execFileSync(
         "git",
@@ -247,7 +249,7 @@ it("preserves a credential refusal without transport or credential disclosure", 
 it("continues from the known local base after a refused best-effort refresh", async () => {
   await withRepository(({ tmp, repository, env, head }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const { helper, log } = refusedSsh(tmp);
       execFileSync("git", ["remote", "set-url", "origin", "ssh://git@127.0.0.1/refused.git"], {
         cwd: repository,
@@ -268,7 +270,7 @@ it("continues from the known local base after a refused best-effort refresh", as
 it("resolves a ref that appears locally during the failed fallback fetch", async () => {
   await withRepository(({ tmp, repository, env, head }) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       const helper = path.join(tmp, "publish-local-ref");
       const log = path.join(tmp, "ssh-invocations");
       fs.writeFileSync(
@@ -307,7 +309,7 @@ it("preserves the actual source-policy refusal for an unchecked rewritten origin
     if (address === null || typeof address === "string") throw new Error("Recorder not listening.");
     await withRepository(({ tmp, repository, env, head }) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const source = "http://140.82.112.3/public.git";
         execFileSync("git", ["remote", "set-url", "origin", source], { cwd: repository, env });
         execFileSync(

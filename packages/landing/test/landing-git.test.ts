@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -9,13 +10,13 @@ import { Sha } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
 import {
-  Store,
   StoreConfig,
   worktreePathOf,
   makeSourcePolicy,
   preparedRemoteEnvironment,
   MendKeys,
   AgentBridge,
+  StoreServicesLayer,
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -71,9 +72,9 @@ const makeRepos = async (): Promise<Repos> => {
   sh(storePath, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
   await Effect.runPromise(
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       yield* store.createWorktree(storePath, { directory: "wt-1", branch: BRANCH }, null, null);
-    }).pipe(Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))))),
+    }).pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))))),
   );
   return {
     tmp,
@@ -107,12 +108,12 @@ describe("landing a co-located session", () => {
   });
 
   const layer = () => {
-    const store = Store.layer.pipe(Layer.provide(StoreConfig.layerFor(repos.storeRoot)));
+    const store = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(repos.storeRoot)));
     let ordinal = 0;
     // The engine's checkpoint, as far as landing sees it: a store snapshot of the worktree.
     const engine = Layer.unwrap(
       Effect.gen(function* () {
-        const git = yield* Store;
+        const git = yield* testStore;
         return Layer.mergeAll(
           Layer.mock(ChangeActions, {
             withWorktreeGit: (_id, effect) => effect,

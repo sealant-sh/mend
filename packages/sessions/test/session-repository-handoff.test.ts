@@ -1,3 +1,4 @@
+import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -7,8 +8,8 @@ import {
   decodeManifest,
   INDEX_TREE_REF,
   skippedFreshen,
-  Store,
   WORKTREE_TREE_REF,
+  type StoreServices,
 } from "@mend/store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { Effect, Exit, Layer, Result, Scope } from "effect";
@@ -43,7 +44,7 @@ describe("SessionRepositoryCapturedLive with a handoff", () => {
     | StoreRefsRepo
     | WorktreesRepo
     | BlobStore
-    | Store
+    | StoreServices
     | CaptureChannel;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
@@ -80,7 +81,7 @@ describe("SessionRepositoryCapturedLive with a handoff", () => {
     const branch = "mend/fix-login";
     const seen = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const repo = yield* SessionRepository;
         const rows = yield* WorktreesRepo;
         const refs = yield* StoreRefsRepo;
@@ -220,7 +221,7 @@ describe("SessionRepositoryCapturedLive with a handoff", () => {
     const branch = `mend/${worktreeId}`;
     const outcome = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const repo = yield* SessionRepository;
         const admitted = yield* store.admitHandoff(
           world.storePath,

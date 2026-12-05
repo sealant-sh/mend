@@ -55,9 +55,9 @@ import {
   isSessionBranch,
   type StoreBranch,
   type BranchListingOptions,
-  Store,
   StoreConfig,
 } from "./store.ts";
+import { StoreReads } from "./store-reads.ts";
 
 /**
  * Git operations over captures (ADR-0002 "runner.ts"): a bare-repo cache per project at
@@ -377,12 +377,12 @@ const replaceFile = (dir: string, name: string, bytes: string | Uint8Array) => {
 
 // ─── Live ───────────────────────────────────────────────────────────────────
 
-export const GitOpsRunnerLive: Layer.Layer<GitOpsRunner, never, Store | StoreConfig | BlobStore> =
+export const GitOpsRunnerLive: Layer.Layer<GitOpsRunner, never, StoreReads | StoreConfig | BlobStore> =
   Layer.effect(
     GitOpsRunner,
     Effect.gen(function* () {
       const config = yield* StoreConfig;
-      const store = yield* Store;
+      const store = yield* StoreReads;
       const blobs = yield* BlobStore;
       const locks = yield* makeKeyedLocks<string>();
 

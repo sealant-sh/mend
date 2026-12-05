@@ -1,10 +1,11 @@
+import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { ProjectId } from "@mend/domain";
 import { Session } from "@mend/domain/workbench";
 import { startFromBase } from "@mend/sessions";
-import { BlobStore, skippedFreshen, Store, type AdmittedHandoff } from "@mend/store";
+import { BlobStore, skippedFreshen, type AdmittedHandoff } from "@mend/store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -37,7 +38,7 @@ const checkoutIn = (tmp: string) => {
 };
 
 const admitIn = (storePath: string, bytes: Uint8Array) =>
-  Effect.flatMap(Store, (store) =>
+  Effect.flatMap(testStore, (store) =>
     store.admitHandoff(storePath, "main", bytes, {
       freshen: Effect.succeed(skippedFreshen("no credential in this test")),
       fileBytes: 0,
