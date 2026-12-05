@@ -18,7 +18,6 @@ import {
 } from "@mend/sealant";
 import {
   NoLiveAgent,
-  ProtocolHost,
   ProtocolHostNotLiveError,
   Restart,
   WorkspaceHostUserNamespaces,
@@ -29,6 +28,7 @@ import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Clock, Deferred, Duration, Effect, Exit, Fiber, Layer, Logger, Queue } from "effect";
 import { describe, expect } from "vitest";
 
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   flushReport,
@@ -2542,6 +2542,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
       let failNextOpen = false;
       let endedUntilCreate = false;
       let refuseNextTurn = false;
+      const recordingOnce = recordingProtocolHostLayer([], []);
       const heldLaunch = Layer.succeed(WorkspaceHostUserNamespaces, {
         observe: () =>
           Effect.suspend(() => {
@@ -2625,19 +2626,22 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
           captured: memory,
           wrapCaptureChannel,
           hostUserNamespaces: heldLaunch,
-          protocolHostLayer: Layer.effect(
-            ProtocolHost,
-            Effect.map(ProtocolHost, (host) => ({
-              ...host,
-              submitTurn: (sessionId, input, author, correlation) =>
-                Effect.suspend(() => {
-                  if (!refuseNextTurn)
-                    return host.submitTurn(sessionId, input, author, correlation);
-                  refuseNextTurn = false;
-                  return Effect.fail(new ProtocolHostNotLiveError({ processId: "refused" }));
-                }),
-            })),
-          ).pipe(Layer.provide(recordingProtocolHostLayer([], []))),
+          protocolHostLayer: Layer.merge(
+            recordingOnce,
+            Layer.effect(
+              ProtocolTurns,
+              Effect.map(ProtocolTurns, (turns) => ({
+                ...turns,
+                submitTurn: (sessionId, input, author, correlation) =>
+                  Effect.suspend(() => {
+                    if (!refuseNextTurn)
+                      return turns.submitTurn(sessionId, input, author, correlation);
+                    refuseNextTurn = false;
+                    return Effect.fail(new ProtocolHostNotLiveError({ processId: "refused" }));
+                  }),
+              })),
+            ).pipe(Layer.provide(recordingOnce)),
+          ),
           drainPolicy: {
             pollInterval,
             executorMaxSeconds: 1000,

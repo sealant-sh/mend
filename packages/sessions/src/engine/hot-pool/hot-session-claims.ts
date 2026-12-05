@@ -99,6 +99,7 @@ import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { hotFingerprint } from "../../hot-pool.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { mayRunIn } from "../../run-eligibility.ts";
@@ -483,6 +484,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | WorkspaceCaller
     | WorkspaceHostUserNamespaces
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | AccessPolicies
     | SessionGitOpsRepo

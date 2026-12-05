@@ -271,6 +271,7 @@ import {
   ResourceRuntimeLive,
   WorktreeServiceRestartsLive,
   ProtocolHost,
+  ProtocolTurns,
   type AccessPolicies,
   AccessPoliciesFromDatabase,
   LaunchExecutorSocketsFromEnv,
@@ -570,7 +571,9 @@ const BridgeLive: Layer.Layer<AgentBridge> = AgentBridgeLive.pipe(
   Layer.provide(MendKeysConfigLive),
 );
 const ServiceHostLayer = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
-const ProtocolHostLayer = ProtocolHost.layer;
+// The processes this server hosts and what is said into their conversations: two services over
+// one map of hosted processes, which both layers build once in this graph.
+const ProtocolHostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer);
 const McpAppRequestsLayer = McpAppRequestsLive.pipe(Layer.provide(ProtocolHostLayer));
 // The session channel (docs/KUBERNETES.md): one registry shared by the per-session socket host
 // and the optional network listener; the deployment mode decides whether sockets are created.

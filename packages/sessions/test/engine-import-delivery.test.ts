@@ -10,6 +10,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { HARNESS_HOME_MOUNT_PATH } from "../src/harness-state.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
 import {
@@ -209,26 +210,30 @@ describe("an imported conversation at its session's first launch", () => {
 const resumingHost = (
   attached: Array<{ readonly process: SessionProcess; readonly resumePath: string | null }>,
 ) =>
-  Layer.succeed(ProtocolHost, {
-    detachAfter: (_processId, stop) => stop,
-    attach: (input) =>
-      Effect.sync(() => {
-        attached.push({ process: input.process, resumePath: input.resumePath ?? null });
-      }),
-    rehydrate: () => Effect.void,
-    submitTurn: () => Effect.die("not in test"),
-    sendMessage: () => Effect.die("not in test"),
-    steerTurn: () => Effect.die("not in test"),
-    interruptTurn: () => Effect.void,
-    respondRequest: () => Effect.die("not in test"),
-    detach: () => Effect.void,
-    has: () => Effect.succeed(false),
-    requestPriority: () => "normal",
-    quiescence: () => Effect.succeed(null),
-    awaitQuiescent: () => Effect.void,
-    endWork: () => Effect.void,
-    detachForHandOver: () => Effect.void,
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      attach: (input) =>
+        Effect.sync(() => {
+          attached.push({ process: input.process, resumePath: input.resumePath ?? null });
+        }),
+      rehydrate: () => Effect.void,
+      detach: () => Effect.void,
+      has: () => Effect.succeed(false),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: () => Effect.void,
+    }),
+    Layer.succeed(ProtocolTurns, {
+      submitTurn: () => Effect.die("not in test"),
+      sendMessage: () => Effect.die("not in test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.void,
+      respondRequest: () => Effect.die("not in test"),
+    }),
+  );
 
 const isStage = (argv: ReadonlyArray<string>) => (argv[2] ?? "").includes("leftover()");
 const isExchange = (argv: ReadonlyArray<string>) =>

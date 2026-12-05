@@ -51,6 +51,7 @@ import { describe, expect } from "vitest";
 import { CLAUDE_AGENT_HOOKS, claudeSettingsOf } from "../src/claude-settings.ts";
 import type { EngineRefusal } from "../src/engine/refusals.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   claudeLine,
@@ -444,26 +445,30 @@ const resumingHost = (
   attached: Array<{ readonly process: SessionProcess; readonly resumePath: string | null }>,
   checkPlan: (input: AttachProtocolProcessInput) => Effect.Effect<void> = () => Effect.void,
 ) =>
-  Layer.succeed(ProtocolHost, {
-    detachAfter: (_processId, stop) => stop,
-    attach: (input) =>
-      Effect.sync(() => {
-        attached.push({ process: input.process, resumePath: input.resumePath ?? null });
-      }).pipe(Effect.andThen(checkPlan(input))),
-    rehydrate: () => Effect.void,
-    submitTurn: () => Effect.die("not in test"),
-    sendMessage: () => Effect.die("message send not in this test"),
-    steerTurn: () => Effect.die("not in test"),
-    interruptTurn: () => Effect.void,
-    respondRequest: () => Effect.die("not in test"),
-    detach: () => Effect.void,
-    has: () => Effect.succeed(false),
-    requestPriority: () => "normal",
-    quiescence: () => Effect.succeed(null),
-    awaitQuiescent: () => Effect.void,
-    endWork: () => Effect.void,
-    detachForHandOver: () => Effect.void,
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      attach: (input) =>
+        Effect.sync(() => {
+          attached.push({ process: input.process, resumePath: input.resumePath ?? null });
+        }).pipe(Effect.andThen(checkPlan(input))),
+      rehydrate: () => Effect.void,
+      detach: () => Effect.void,
+      has: () => Effect.succeed(false),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: () => Effect.void,
+    }),
+    Layer.succeed(ProtocolTurns, {
+      submitTurn: () => Effect.die("not in test"),
+      sendMessage: () => Effect.die("message send not in this test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.void,
+      respondRequest: () => Effect.die("not in test"),
+    }),
+  );
 
 describe("the conversation home of a shared conversation (docs/adr/0016, Delivery 17)", () => {
   const scenario = (options: {
@@ -1281,33 +1286,37 @@ const steeringHost = (
   }>,
   stops: Array<string>,
 ) =>
-  Layer.succeed(ProtocolHost, {
-    detachAfter: (_processId, stop) => stop,
-    attach: (input) =>
-      Effect.sync(() => {
-        attached.push({
-          process: input.process,
-          hooks: input.hooks,
-          resumePath: input.resumePath ?? null,
-        });
-      }),
-    rehydrate: () => Effect.void,
-    submitTurn: () => Effect.die("not in test"),
-    sendMessage: () => Effect.die("message send not in this test"),
-    steerTurn: () => Effect.die("not in test"),
-    interruptTurn: () => Effect.void,
-    respondRequest: () => Effect.die("not in test"),
-    detach: () => Effect.void,
-    has: () => Effect.succeed(true),
-    requestPriority: () => "normal",
-    quiescence: () => Effect.succeed(null),
-    awaitQuiescent: () => Effect.void,
-    endWork: () => Effect.void,
-    detachForHandOver: (processId) =>
-      Effect.sync(() => {
-        stops.push(processId);
-      }),
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      attach: (input) =>
+        Effect.sync(() => {
+          attached.push({
+            process: input.process,
+            hooks: input.hooks,
+            resumePath: input.resumePath ?? null,
+          });
+        }),
+      rehydrate: () => Effect.void,
+      detach: () => Effect.void,
+      has: () => Effect.succeed(true),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: (processId) =>
+        Effect.sync(() => {
+          stops.push(processId);
+        }),
+    }),
+    Layer.succeed(ProtocolTurns, {
+      submitTurn: () => Effect.die("not in test"),
+      sendMessage: () => Effect.die("message send not in this test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.void,
+      respondRequest: () => Effect.die("not in test"),
+    }),
+  );
 
 describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () => {
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
@@ -2467,30 +2476,34 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           undefined,
           { exec: answerLayout(LAYOUT_READY) },
         ),
-        protocolHostLayer: Layer.succeed(ProtocolHost, {
-          detachAfter: (_processId, stop) => stop,
-          attach: (input) =>
-            Effect.sync(() => {
-              attached.push({ process: input.process, hooks: input.hooks, resumePath: null });
-            }),
-          rehydrate: () => Effect.void,
-          submitTurn: () => Effect.die("not in test"),
-          sendMessage: () => Effect.die("message send not in this test"),
-          steerTurn: () => Effect.die("not in test"),
-          interruptTurn: () => Effect.void,
-          respondRequest: (request, _response, decidedBy) =>
-            Effect.sync(() => {
-              answered.push(decidedBy);
-              return request;
-            }),
-          detach: () => Effect.void,
-          has: () => Effect.succeed(true),
-          requestPriority: () => "normal",
-          quiescence: () => Effect.succeed(null),
-          awaitQuiescent: () => Effect.void,
-          endWork: () => Effect.void,
-          detachForHandOver: () => Effect.void,
-        }),
+        protocolHostLayer: Layer.mergeAll(
+          Layer.succeed(ProtocolHost, {
+            detachAfter: (_processId, stop) => stop,
+            attach: (input) =>
+              Effect.sync(() => {
+                attached.push({ process: input.process, hooks: input.hooks, resumePath: null });
+              }),
+            rehydrate: () => Effect.void,
+            detach: () => Effect.void,
+            has: () => Effect.succeed(true),
+            requestPriority: () => "normal",
+            quiescence: () => Effect.succeed(null),
+            awaitQuiescent: () => Effect.void,
+            endWork: () => Effect.void,
+            detachForHandOver: () => Effect.void,
+          }),
+          Layer.succeed(ProtocolTurns, {
+            submitTurn: () => Effect.die("not in test"),
+            sendMessage: () => Effect.die("message send not in this test"),
+            steerTurn: () => Effect.die("not in test"),
+            interruptTurn: () => Effect.void,
+            respondRequest: (request, _response, decidedBy) =>
+              Effect.sync(() => {
+                answered.push(decidedBy);
+                return request;
+              }),
+          }),
+        ),
         conversationLayer: conversationStubLayer({
           requests: {
             byRequestId: () => Effect.sync(() => asking),
@@ -2649,26 +2662,30 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
         }> = [];
         /** The boot pass restored the process: the host's rehydrate is the signal. */
         const restoredOnce = yield* Deferred.make<void>();
-        const host = Layer.succeed(ProtocolHost, {
-          detachAfter: (_processId, stop) => stop,
-          attach: () => Effect.die("not in test"),
-          rehydrate: (input) =>
-            Effect.sync(() => {
-              restored.push({ process: input.process, hooks: input.hooks });
-            }).pipe(Effect.andThen(Deferred.succeed(restoredOnce, undefined))),
-          submitTurn: () => Effect.die("not in test"),
-          sendMessage: () => Effect.die("message send not in this test"),
-          steerTurn: () => Effect.die("not in test"),
-          interruptTurn: () => Effect.void,
-          respondRequest: () => Effect.die("not in test"),
-          detach: () => Effect.void,
-          has: () => Effect.succeed(true),
-          requestPriority: () => "normal",
-          quiescence: () => Effect.succeed(null),
-          awaitQuiescent: () => Effect.void,
-          endWork: () => Effect.void,
-          detachForHandOver: () => Effect.void,
-        });
+        const host = Layer.mergeAll(
+          Layer.succeed(ProtocolHost, {
+            detachAfter: (_processId, stop) => stop,
+            attach: () => Effect.die("not in test"),
+            rehydrate: (input) =>
+              Effect.sync(() => {
+                restored.push({ process: input.process, hooks: input.hooks });
+              }).pipe(Effect.andThen(Deferred.succeed(restoredOnce, undefined))),
+            detach: () => Effect.void,
+            has: () => Effect.succeed(true),
+            requestPriority: () => "normal",
+            quiescence: () => Effect.succeed(null),
+            awaitQuiescent: () => Effect.void,
+            endWork: () => Effect.void,
+            detachForHandOver: () => Effect.void,
+          }),
+          Layer.succeed(ProtocolTurns, {
+            submitTurn: () => Effect.die("not in test"),
+            sendMessage: () => Effect.die("message send not in this test"),
+            steerTurn: () => Effect.die("not in test"),
+            interruptTurn: () => Effect.void,
+            respondRequest: () => Effect.die("not in test"),
+          }),
+        );
         yield* withEngineEffect(
           (world) =>
             Effect.gen(function* () {

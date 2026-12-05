@@ -109,6 +109,7 @@ import type { ForwardAdapter } from "../../forward.ts";
 import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { RecipeFileError } from "../../recipes.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
@@ -543,6 +544,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | EventPublisher
     | ForwardAdapter
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | SessionSocketHost
     | MessageSettingsRepo

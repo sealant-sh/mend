@@ -243,7 +243,7 @@ describe("any other span", () => {
       "observe change landing state",
     ],
     [
-      "ProtocolHost.sendMessage",
+      "ProtocolTurns.sendMessage",
       "mend.turn.send_message",
       "mend.turn",
       "send conversation message",

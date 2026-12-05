@@ -114,7 +114,9 @@ import {
 } from "../../harness-state.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { chooseMessageDelivery } from "../../message-delivery.ts";
-import { ProtocolHost, type MessageSendError } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { type MessageSendError } from "../../protocol-host/shared.ts";
+import { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ServiceHost } from "../../service-host.ts";
@@ -207,6 +209,7 @@ export class ConversationMessages extends Context.Service<
     | SessionScopeRegistry
     | MessageSettingsRepo
     | ProtocolHost
+    | ProtocolTurns
     | SessionPrincipals
     | SessionGates
     | ExecutorLayouts
@@ -231,6 +234,7 @@ export class ConversationMessages extends Context.Service<
     const conversationTurns = yield* ConversationTurnsRepo;
     const messageSettings = yield* MessageSettingsRepo;
     const protocolHost = yield* ProtocolHost;
+    const protocolTurns = yield* ProtocolTurns;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const { owned } = yield* SessionPrincipals;
@@ -326,7 +330,7 @@ export class ConversationMessages extends Context.Service<
               const refusal = yield* steeringRefusalOf(session, input.sender);
               if (refusal !== null) return yield* refusedTurn(session.id, refusal);
               const selection = yield* forkSelectionFor(session.id, input.selection);
-              return yield* protocolHost.sendMessage(
+              return yield* protocolTurns.sendMessage(
                 selection === undefined ? input : { ...input, selection },
                 choice,
                 yield* conversationStartsFor(session),
@@ -372,7 +376,7 @@ export class ConversationMessages extends Context.Service<
           (process) => process.kind === "agent-protocol" && isLiveProcess(process),
         );
         if (liveProtocol !== undefined && (yield* protocolHost.has(liveProtocol.id))) {
-          yield* protocolHost.submitTurn(sessionId, instruction, author, launchCorrelationId).pipe(
+          yield* protocolTurns.submitTurn(sessionId, instruction, author, launchCorrelationId).pipe(
             Effect.mapError(
               (error) =>
                 new ProtocolProcessError({
@@ -489,6 +493,7 @@ export class ConversationMessages extends Context.Service<
     | SessionScopeRegistry
     | MessageSettingsRepo
     | ProtocolHost
+    | ProtocolTurns
     | SessionPrincipals
     | SessionGates
     | ExecutorLayouts
@@ -513,6 +518,7 @@ export class ConversationMessages extends Context.Service<
     | SessionScopeRegistry
     | MessageSettingsRepo
     | ProtocolHost
+    | ProtocolTurns
     | EventPublisher
     | SealantClient
     | ResourceRuntime

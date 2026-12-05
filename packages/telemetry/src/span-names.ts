@@ -152,10 +152,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.prepare_retained_executor",
     "ready retained executor for process",
   ],
-  "RetainedAgentStarts.start": [
-    "mend.agent.start_in_retained_executor",
-    "start agent in kept executor",
-  ],
+  "RetainedAgentStarts.start": ["mend.agent.start_retained", "start agent in kept executor"],
   "FreshLaunchAdmissions.admit": ["mend.session.admit_launch", "admit fresh launch"],
   "FreshExecutorClaims.claim": ["mend.session.claim_launch_executor", "claim executor for launch"],
   "ClaimedStandbyStarts.startClaimedStandby": [
@@ -170,10 +167,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.set_up_workspace",
     "set up launch workspace",
   ],
-  "FreshAgentStarts.startAgent": [
-    "mend.agent.start_in_new_executor",
-    "start agent in new executor",
-  ],
+  "FreshAgentStarts.startAgent": ["mend.agent.start_fresh", "start agent in new executor"],
   "SessionEngine.launchInRetainedWorkspace": [
     "mend.session.launch_retained",
     "launch in retained workspace",
@@ -230,17 +224,17 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "mend.turn.dispatch": ["mend.turn.dispatch", "dispatch turn"],
   "mend.turn.first_output": ["mend.turn.first_output", "receive first agent output"],
   "mend.turn.input": ["mend.turn.input", "send turn input"],
-  "ProtocolHost.interruptTurn": ["mend.turn.interrupt", "interrupt turn"],
+  "ProtocolTurns.interruptTurn": ["mend.turn.interrupt", "interrupt turn"],
   "SessionEngine.sendTerminalMessage": [
     "mend.turn.queue_terminal_message",
     "queue message for terminal agent",
   ],
   "SessionEngine.respondRequest": ["mend.turn.respond", "answer agent request"],
   "mend.turn.run": ["mend.turn.run", "run turn"],
-  "ProtocolHost.sendMessage": ["mend.turn.send_message", "send conversation message"],
+  "ProtocolTurns.sendMessage": ["mend.turn.send_message", "send conversation message"],
   "ProtocolHost.sendSteer": ["mend.turn.send_steer", "send steer and await turn"],
   "ProtocolHost.steerTurn": ["mend.turn.steer", "steer running turn"],
-  "ProtocolHost.submitTurn": ["mend.turn.submit", "submit turn"],
+  "ProtocolTurns.submitTurn": ["mend.turn.submit", "submit turn"],
   "SessionEngine.deliverTerminalTurns": [
     "mend.turn.type_into_terminal",
     "type queued message into terminal",
@@ -278,7 +272,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.agent.seed_native_history",
     "seed native conversation history",
   ],
-  "ProtocolHost.respondRequest": ["mend.agent.send_response", "send request answer to agent"],
+  "ProtocolTurns.respondRequest": ["mend.agent.send_response", "send request answer to agent"],
   "AntigravityAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
   "ClaudeAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
   "CodexAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],

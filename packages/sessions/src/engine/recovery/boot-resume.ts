@@ -93,6 +93,7 @@ import { portTarget, ForwardAdapter } from "../../forward.ts";
 import { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import { validateServiceBindAddresses, ServiceHost } from "../../service-host.ts";
@@ -696,6 +697,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | SessionSocketHost
     | WorkspaceHostUserNamespaces

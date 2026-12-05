@@ -21,6 +21,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { ProtocolHost } from "../src/protocol-host.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
@@ -52,28 +53,30 @@ describe("SessionEngine turn selection", () => {
           expect(turn.selection).toEqual(selection);
         }),
       {
-        protocolHostLayer: Layer.mock(ProtocolHost, {
-          requestPriority: () => "normal",
-          submitTurn: (id, input, author, _correlation, admitted) =>
-            Effect.succeed(
-              new AgentTurn({
-                id: AgentTurnId.make("turn-selection"),
-                sessionId: id,
-                processId: SessionProcessId.make("process-selection"),
-                ordinal: 0,
-                author,
-                input,
-                selection: admitted ?? null,
-                status: "queued",
-                providerTurnId: null,
-                error: null,
-                usage: null,
-                createdAt: new Date(),
-                startedAt: null,
-                endedAt: null,
-              }),
-            ),
-        }),
+        protocolHostLayer: Layer.mergeAll(
+          Layer.mock(ProtocolHost, { requestPriority: () => "normal" }),
+          Layer.mock(ProtocolTurns, {
+            submitTurn: (id, input, author, _correlation, admitted) =>
+              Effect.succeed(
+                new AgentTurn({
+                  id: AgentTurnId.make("turn-selection"),
+                  sessionId: id,
+                  processId: SessionProcessId.make("process-selection"),
+                  ordinal: 0,
+                  author,
+                  input,
+                  selection: admitted ?? null,
+                  status: "queued",
+                  providerTurnId: null,
+                  error: null,
+                  usage: null,
+                  createdAt: new Date(),
+                  startedAt: null,
+                  endedAt: null,
+                }),
+              ),
+          }),
+        ),
       },
     );
   });
@@ -200,44 +203,48 @@ describe.each(["steer", "message"] as const)("SessionEngine %s admission", (via)
               byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
             },
           }),
-          protocolHostLayer: Layer.succeed(ProtocolHost, {
-            detachAfter: (_processId, stop) => stop,
-            attach: () => Effect.void,
-            rehydrate: () => Effect.void,
-            submitTurn: () => Effect.die("not in test"),
-            sendMessage: (input, choice) =>
-              Effect.sync(() => {
-                if (choice._tag !== "Steer") throw new Error("expected steer");
-                sent.push({
-                  turnId: choice.turnId,
-                  sender: input.sender,
-                  input: input.input,
-                  ...(input.selection === undefined ? {} : { selection: input.selection }),
-                });
-                return messageOutcome(
-                  {
-                    _tag: "Steer",
-                    messageId: SessionMessageId.make(crypto.randomUUID()),
-                    steer: receipt,
-                  },
-                  null,
-                );
-              }),
-            steerTurn: (input) =>
-              Effect.sync(() => {
-                sent.push(input);
-                return receipt;
-              }),
-            interruptTurn: () => Effect.void,
-            respondRequest: () => Effect.die("not in test"),
-            detach: () => Effect.void,
-            has: () => Effect.succeed(true),
-            requestPriority: () => "normal",
-            quiescence: () => Effect.succeed(null),
-            awaitQuiescent: () => Effect.void,
-            endWork: () => Effect.void,
-            detachForHandOver: () => Effect.void,
-          }),
+          protocolHostLayer: Layer.mergeAll(
+            Layer.succeed(ProtocolHost, {
+              detachAfter: (_processId, stop) => stop,
+              attach: () => Effect.void,
+              rehydrate: () => Effect.void,
+              detach: () => Effect.void,
+              has: () => Effect.succeed(true),
+              requestPriority: () => "normal",
+              quiescence: () => Effect.succeed(null),
+              awaitQuiescent: () => Effect.void,
+              endWork: () => Effect.void,
+              detachForHandOver: () => Effect.void,
+            }),
+            Layer.succeed(ProtocolTurns, {
+              submitTurn: () => Effect.die("not in test"),
+              sendMessage: (input, choice) =>
+                Effect.sync(() => {
+                  if (choice._tag !== "Steer") throw new Error("expected steer");
+                  sent.push({
+                    turnId: choice.turnId,
+                    sender: input.sender,
+                    input: input.input,
+                    ...(input.selection === undefined ? {} : { selection: input.selection }),
+                  });
+                  return messageOutcome(
+                    {
+                      _tag: "Steer",
+                      messageId: SessionMessageId.make(crypto.randomUUID()),
+                      steer: receipt,
+                    },
+                    null,
+                  );
+                }),
+              steerTurn: (input) =>
+                Effect.sync(() => {
+                  sent.push(input);
+                  return receipt;
+                }),
+              interruptTurn: () => Effect.void,
+              respondRequest: () => Effect.die("not in test"),
+            }),
+          ),
           harnessLayout: {
             flag: "person",
             state,

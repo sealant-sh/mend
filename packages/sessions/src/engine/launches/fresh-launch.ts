@@ -104,7 +104,9 @@ import {
 } from "../../harness-state.ts";
 import { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { writeOpencodeLaunchSnapshot } from "../../opencode-state.ts";
-import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { protocolPipeOf } from "../../protocol-host/shared.ts";
+import { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -257,6 +259,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ConversationDispatchRepo
     | ProtocolHost
+    | ProtocolTurns
     | SessionsRepo
     | WorktreesRepo
     | RemovalFencesRepo
@@ -288,6 +291,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     const sealant = yield* SealantClient;
     const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
+    const protocolTurns = yield* ProtocolTurns;
     const sessions = yield* SessionsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const removalFences = yield* RemovalFencesRepo;
@@ -550,7 +554,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       if (protocolStart !== null) {
         const openingInput = protocolStart.prompt?.trim() ?? "";
         if (openingInput !== "") {
-          yield* protocolHost
+          yield* protocolTurns
             .submitTurn(sessionId, openingInput, protocolAuthor, correlationId)
             .pipe(
               timeLaunchStep(sessionId, "opening-turn"),
@@ -624,6 +628,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ConversationDispatchRepo
     | ProtocolHost
+    | ProtocolTurns
     | SessionsRepo
     | WorktreesRepo
     | RemovalFencesRepo
@@ -655,6 +660,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
+    | ProtocolTurns
     | HotWorkspacesRepo
     | SessionSocketHost
     | WorktreesRepo

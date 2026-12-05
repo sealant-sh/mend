@@ -2,7 +2,7 @@ import type { SessionId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
 import { Context, Effect, Layer } from "effect";
 
-import type { ProtocolHostHooks } from "../../protocol-host.ts";
+import type { ProtocolHostHooks } from "../../protocol-host/shared.ts";
 import type { SessionSocketApi } from "../../session-socket.ts";
 
 /** The protocol hooks a launch hands its agent (`HandOvers.protocolHooksFor`). */

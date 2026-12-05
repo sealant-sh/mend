@@ -18,6 +18,7 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { LAUNCH_UNDER_WAY_WORDS } from "../src/launch-gate.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import {
   conversationStubLayer,
   makeWorld,
@@ -42,31 +43,35 @@ const liveAgents = (world: World, sessionId: SessionId) =>
 
 /** Whose adapter never comes back after the restart: Mend relaunches the agent by provider id. */
 const unrecoverableHost = (attached: Array<SessionProcess>) =>
-  Layer.succeed(ProtocolHost, {
-    detachAfter: (_processId, stop) => stop,
-    attach: (input) => Effect.sync(() => void attached.push(input.process)),
-    rehydrate: () =>
-      Effect.fail(
-        new SealantPlatformError({
-          code: "adapter_failed",
-          status: null,
-          message: "the adapter did not start",
-          cause: null,
-        }),
-      ),
-    submitTurn: () => Effect.die("not in test"),
-    sendMessage: () => Effect.die("message send not in this test"),
-    steerTurn: () => Effect.die("not in test"),
-    interruptTurn: () => Effect.void,
-    respondRequest: () => Effect.die("not in test"),
-    detach: () => Effect.void,
-    has: () => Effect.succeed(false),
-    requestPriority: () => "normal",
-    quiescence: () => Effect.succeed(null),
-    awaitQuiescent: () => Effect.void,
-    endWork: () => Effect.void,
-    detachForHandOver: () => Effect.void,
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      attach: (input) => Effect.sync(() => void attached.push(input.process)),
+      rehydrate: () =>
+        Effect.fail(
+          new SealantPlatformError({
+            code: "adapter_failed",
+            status: null,
+            message: "the adapter did not start",
+            cause: null,
+          }),
+        ),
+      detach: () => Effect.void,
+      has: () => Effect.succeed(false),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: () => Effect.void,
+    }),
+    Layer.succeed(ProtocolTurns, {
+      submitTurn: () => Effect.die("not in test"),
+      sendMessage: () => Effect.die("message send not in this test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.void,
+      respondRequest: () => Effect.die("not in test"),
+    }),
+  );
 
 /** Holds the first launch past admission, before it replaces anything, until released. */
 const holdFirstLaunch = (held: Deferred.Deferred<void>, release: Deferred.Deferred<void>) => {

@@ -86,7 +86,9 @@ import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.t
 import type { DotfilesCloner } from "../../dotfiles.ts";
 import type { ForwardAdapter } from "../../forward.ts";
 import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { protocolPipeOf } from "../../protocol-host/shared.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -348,6 +350,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     SwitchEndings,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | SessionRunsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo

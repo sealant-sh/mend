@@ -110,6 +110,7 @@ import { type ForwardAdapter } from "../../forward.ts";
 import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { recipeDigestsOf } from "../../recipe-digest.ts";
 import { sameLaunch, type RecipePlan } from "../../recipe-plan.ts";
 import { resolveDeclarations, type RecipeFileError } from "../../recipes.ts";
@@ -724,6 +725,7 @@ export class PreviewPreparations extends Context.Service<
     | ForwardAdapter
     | EventPublisher
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | SessionSocketHost
     | WorkspaceHostUserNamespaces

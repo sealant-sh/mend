@@ -98,6 +98,7 @@ import { type StandbyLayout, type HarnessLayoutConfig } from "../../harness-layo
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { hotFingerprint } from "../../hot-pool.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import {
@@ -591,6 +592,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | WorkspaceCaller
     | WorkspaceHostUserNamespaces
     | ProtocolHost
+    | ProtocolTurns
     | UserDotfilesRepo
     | WorkspaceGitHooks
     | SecretFilesRepo

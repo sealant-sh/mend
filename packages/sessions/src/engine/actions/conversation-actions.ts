@@ -114,12 +114,13 @@ import type { ForwardAdapter } from "../../forward.ts";
 import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import type { PlacedPastedImage, PastedImageError } from "../../pasted-images.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
 import type {
   ProtocolHostNotLiveError,
   MessageSendError,
   TurnSteerError,
-  ProtocolHost,
-} from "../../protocol-host.ts";
+} from "../../protocol-host/shared.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { SteerTurnInput } from "../../protocol-steer.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
@@ -357,6 +358,7 @@ export class ConversationActions extends Context.Service<
     | EventPublisher
     | ForwardAdapter
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | SessionSocketHost
     | MessageSettingsRepo

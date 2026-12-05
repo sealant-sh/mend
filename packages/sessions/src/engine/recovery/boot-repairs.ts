@@ -95,7 +95,9 @@ import { ForwardAdapter } from "../../forward.ts";
 import { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_STATE, hasLiveConversation } from "../../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
-import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { protocolPipeOf } from "../../protocol-host/shared.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import { ServiceHost } from "../../service-host.ts";
@@ -539,6 +541,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceGitHooks
     | WorkspaceHostUserNamespaces
     | SessionSocketHost

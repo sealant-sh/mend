@@ -117,6 +117,7 @@ import {
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { convertNativeSession, type ConvertedNativeSession } from "../../native-convert.ts";
 import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -685,6 +686,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | WorkspaceCaller
     | WorkspaceHostUserNamespaces
     | ProtocolHost
+    | ProtocolTurns
     | SessionSocketHost
     | EventPublisher
     | PreviewUrls

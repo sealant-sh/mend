@@ -93,7 +93,9 @@ import type { ForwardAdapter } from "../../forward.ts";
 import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { HarnessStateIOError, HarnessStateCommandError } from "../../harness-state.ts";
 import { writeOpencodeLaunchSnapshot } from "../../opencode-state.ts";
-import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { protocolPipeOf } from "../../protocol-host/shared.ts";
+import { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -190,6 +192,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SealantClient
     | ConversationDispatchRepo
     | ProtocolHost
+    | ProtocolTurns
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionWords
@@ -210,6 +213,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     const sealant = yield* SealantClient;
     const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
+    const protocolTurns = yield* ProtocolTurns;
     const removalFences = yield* RemovalFencesRepo;
     const importedConversations = yield* ImportedConversationsRepo;
     const { noteLaunchWords, clearStaleStartSummary } = yield* SessionWords;
@@ -384,7 +388,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
         if (protocolStart !== null) {
           const openingInput = protocolStart.prompt?.trim() ?? "";
           if (openingInput !== "") {
-            yield* protocolHost
+            yield* protocolTurns
               .submitTurn(
                 sessionId,
                 openingInput,
@@ -422,6 +426,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SealantClient
     | ConversationDispatchRepo
     | ProtocolHost
+    | ProtocolTurns
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionWords
@@ -440,6 +445,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     never,
     | SealantClient
     | ProtocolHost
+    | ProtocolTurns
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo

@@ -1,6 +1,7 @@
 import type { ProjectId, OrganizationId, SealantWorkspaceId } from "@mend/domain";
 import { Context, Effect, Layer } from "effect";
 
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { HotPoolReconciles } from "../hot-pool/hot-pool-reconciles.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { AccessWindDown } from "../recovery/access-wind-down.ts";
@@ -208,6 +209,7 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").ProjectsRepo
     | import("@mend/db").SessionProcessesRepo
     | import("@mend/db").SessionProcessObservationsRepo
+    | ProtocolTurns
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

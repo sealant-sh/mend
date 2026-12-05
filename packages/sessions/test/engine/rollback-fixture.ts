@@ -51,6 +51,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ProtocolHost } from "../../src/protocol-host.ts";
+import { ProtocolTurns } from "../../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
 import { startPickupChannel } from "../pickup-channel.ts";
 import { makePipe } from "../support/codex-peer.ts";
@@ -117,7 +118,7 @@ const repos = Layer.mergeAll(
   McpAppsRepoLive,
 );
 const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure), Layer.orDie);
-const hostLayer = ProtocolHost.layer.pipe(
+const hostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
   Layer.provide(repos),
   Layer.provide(infrastructure),
   Layer.orDie,
