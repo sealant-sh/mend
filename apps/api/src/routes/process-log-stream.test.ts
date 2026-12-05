@@ -1,9 +1,9 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { SessionProcessId } from "@mend/domain";
 import { type PlatformSession, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WorkspaceCaller } from "@mend/sessions";
 import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { HttpRouter } from "effect/http";

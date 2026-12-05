@@ -248,7 +248,9 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
       // Polls the run until it ends, which can be hours: untraced, and with no timeout. The stream
       // above normally ends with the run; when it broke early, a 30-minute bound here timed out a run
       // still going and restarted supervision through its retry.
-      const settled = yield* sealantRuns.waitRun(runId, { timeout: Duration.infinity }).pipe(untraced);
+      const settled = yield* sealantRuns
+        .waitRun(runId, { timeout: Duration.infinity })
+        .pipe(untraced);
       yield* settleSupervisedRun(session, sessionRun, settled).pipe(
         inOwnTrace("mend.session.settle_run", { attributes }),
       );

@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -7,6 +6,7 @@ import { Project } from "@mend/domain/workbench";
 import { WorktreeReads, WorktreeReadsCapturedLive, WORKTREE_STAMP } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId, sh, worktreeRowFor } from "@mend/sessions/testing";
 import { INDEX_TREE_REF, packIdxKeyOf, sha256Hex, WORKTREE_TREE_REF } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
 import { expect, it } from "vitest";

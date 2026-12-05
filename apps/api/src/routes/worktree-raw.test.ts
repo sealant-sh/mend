@@ -1,4 +1,3 @@
-import { type StoreShape, testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { Agent, get as httpGet } from "node:http";
@@ -17,6 +16,7 @@ import {
   StoreServicesLayer,
   type StoreServices,
 } from "@mend/store";
+import { type StoreShape, testStore } from "@mend/store/test-store";
 import { Duration, Effect, Layer, ManagedRuntime, type Tracer } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -51,7 +51,9 @@ beforeAll(async () => {
   fs.writeFileSync(join(root, "empty.bin"), "");
   fs.symlinkSync("/etc/passwd", join(root, "escape.bin"));
   storeRuntime = ManagedRuntime.make(
-    Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(Layer.provide(StoreConfig.layerFor(root))),
+    Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(
+      Layer.provide(StoreConfig.layerFor(root)),
+    ),
   );
   store = await storeRuntime.runPromise(testStore);
   raw = await storeRuntime.runPromise(RawBlobCache);

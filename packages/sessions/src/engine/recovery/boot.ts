@@ -1,4 +1,3 @@
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -75,6 +74,7 @@ import {
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ServiceForwardId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import { asSealantUser, forkSealantBackground, withSealantRequestPriority } from "@mend/sealant";
 import type {

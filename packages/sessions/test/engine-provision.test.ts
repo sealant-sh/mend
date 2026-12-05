@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -55,6 +54,7 @@ import {
   processStatePathOf,
   StoreServicesLayer,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Layer } from "effect";

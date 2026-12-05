@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -16,6 +15,7 @@ import {
   type WorkspaceRef,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -61,7 +61,8 @@ const createPrincipals = (
   inner: Layer.Layer<SealantPlatformServices>,
   seen: Array<string>,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       createWorkspace: (options, launch, watch) =>
         Effect.flatMap(SealantPrincipal, (principal) => {
@@ -669,7 +670,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       const created: Array<CreateOptions> = [];
       // sealant's own refusals of a create (connected-account-selection.ts): its code, its
       // provider and its words, the first refused account in the order sealant resolves them.
-      const core = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+      const core = sealantPlatformFrom(
+        Effect.map(sealantPlatform, (inner) => ({
           ...inner,
           createWorkspace: (
             options: CreateOptions,

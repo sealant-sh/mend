@@ -1,5 +1,3 @@
-import { SealantCaptures } from "@mend/sealant";
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   UserAgentLoginsRepo,
@@ -41,12 +39,7 @@ import type {
   SessionExecutorsRepo,
   SessionListsRepo,
 } from "@mend/db";
-import {
-  SessionsRepo,
-  HotWorkspacesRepo,
-  SessionChannelTokensRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
 import {
   type HotWorkspace,
@@ -55,6 +48,8 @@ import {
   type SessionExtraMount,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantCaptures } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
 import { type CaptureOwnerMap, asSealantUser } from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, MendKeys, AgentBridge } from "@mend/store";
@@ -447,7 +442,10 @@ const build = Effect.gen(function* () {
         .workspaceStatus(workspaceId)
         .pipe(
           Effect.andThen(
-            sealantWorkspaces.stopWorkspace(workspaceId, discard ? { discardUnsaved: true } : undefined),
+            sealantWorkspaces.stopWorkspace(
+              workspaceId,
+              discard ? { discardUnsaved: true } : undefined,
+            ),
           ),
           Effect.result,
           asSealantUser(entry.ownerUserId),

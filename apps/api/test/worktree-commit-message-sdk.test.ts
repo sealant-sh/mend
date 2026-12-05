@@ -1,4 +1,3 @@
-import { principalSealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as http from "node:http";
 
 import { InferenceCallsRepo } from "@mend/db";
@@ -11,6 +10,7 @@ import {
   SealantEnv,
   SealantIdentityStore,
 } from "@mend/sealant";
+import { principalSealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { type Config, ConfigProvider, Effect, Layer, Option } from "effect";
 import { expect, it } from "vitest";
 

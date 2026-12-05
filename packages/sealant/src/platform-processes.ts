@@ -23,7 +23,6 @@ import {
   personProcessRefusal,
   withProcessUser,
 } from "./person-layout.ts";
-import { facadeRequestPriority } from "./request-priority.ts";
 import {
   type PlatformCall,
   platformFailure,
@@ -41,6 +40,7 @@ import {
   type WorkspaceForwardTarget,
 } from "./platform-readings.ts";
 import type { SealantRunsShape } from "./platform-runs.ts";
+import { facadeRequestPriority } from "./request-priority.ts";
 
 /** Processes in a workspace: PTY and pipe sessions opened, attached, written to and closed, commands run, forwards dialled, and a git diff read there. */
 export interface SealantProcessesShape {
@@ -166,9 +166,10 @@ export class SealantProcesses extends Context.Service<SealantProcesses, SealantP
  * `SealantProcesses` as the principal in context and nothing more (principal.ts). Only the rule's own
  * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
  */
-export class PrincipalSealantProcesses extends Context.Service<PrincipalSealantProcesses, SealantProcessesShape>()(
-  "@mend/sealant/PrincipalSealantProcesses",
-) {}
+export class PrincipalSealantProcesses extends Context.Service<
+  PrincipalSealantProcesses,
+  SealantProcessesShape
+>()("@mend/sealant/PrincipalSealantProcesses") {}
 
 /** The `exec`'d command's process: of the processes its run started, the first that matches. */
 const commandProcessIdOf = (
@@ -195,7 +196,10 @@ const commandProcessIdOf = (
 };
 
 /** `SealantProcesses` as the owner `call` acts for. Building one is a handful of closures. */
-export const makeProcesses = (call: PlatformCall, runs: SealantRunsShape): SealantProcessesShape => {
+export const makeProcesses = (
+  call: PlatformCall,
+  runs: SealantRunsShape,
+): SealantProcessesShape => {
   const { asOwner, details, onFacade, requireProcessUserRoutes, ownerOf, env, sdk, reading } = call;
 
   const waitRun = runs.waitRun;
@@ -264,7 +268,9 @@ export const makeProcesses = (call: PlatformCall, runs: SealantRunsShape): Seala
     });
   // Forwards are composed on the facade alone: one facade and one read per dial, closed with the
   // caller's scope, after every forward opened on it.
-  const forwardTarget = Effect.fn("SealantProcesses.forwardTarget")(function* (workspaceId: string) {
+  const forwardTarget = Effect.fn("SealantProcesses.forwardTarget")(function* (
+    workspaceId: string,
+  ) {
     const sealant = yield* facadeFor(env, yield* ownerOf);
     const workspace = yield* wrap(() => sealant.workspaces.get(workspaceId));
     return {
@@ -479,7 +485,9 @@ export const makeProcesses = (call: PlatformCall, runs: SealantRunsShape): Seala
  * `SealantProcesses` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const processesVia = (current: Effect.Effect<SealantProcessesShape, SealantPlatformError>): SealantProcessesShape => {
+export const processesVia = (
+  current: Effect.Effect<SealantProcessesShape, SealantPlatformError>,
+): SealantProcessesShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantProcessesShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -487,25 +495,21 @@ export const processesVia = (current: Effect.Effect<SealantProcessesShape, Seala
     call: (client: SealantProcessesShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        openSession: (workspaceId, argv, options) =>
-          via((c) => c.openSession(workspaceId, argv, options)),
-        forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
-        forwardTarget: (workspaceId) => via((c) => c.forwardTarget(workspaceId)),
-        sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
-        sessionStatus: (workspaceId, sessionId) =>
-          via((c) => c.sessionStatus(workspaceId, sessionId)),
-        attachSession: (workspaceId, sessionId, options) =>
-          via((c) => c.attachSession(workspaceId, sessionId, options)),
-        sessionOutputStream: (workspaceId, sessionId, options) =>
-          viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
-        writeSession: (workspaceId, sessionId, data) =>
-          via((c) => c.writeSession(workspaceId, sessionId, data)),
-        closeSession: (workspaceId, sessionId) =>
-          via((c) => c.closeSession(workspaceId, sessionId)),
-        execSync: (workspaceId, argv, options) =>
-          via((c) => c.execSync(workspaceId, argv, options)),
-        exec: (workspaceId, argv, options) => via((c) => c.exec(workspaceId, argv, options)),
-        diffCommits: (workspaceId, base, head) =>
-          via((c) => c.diffCommits(workspaceId, base, head)),
+    openSession: (workspaceId, argv, options) =>
+      via((c) => c.openSession(workspaceId, argv, options)),
+    forwardUdp: (workspaceId, port, host) => via((c) => c.forwardUdp(workspaceId, port, host)),
+    forwardTarget: (workspaceId) => via((c) => c.forwardTarget(workspaceId)),
+    sessionOutput: (sessionId, options) => via((c) => c.sessionOutput(sessionId, options)),
+    sessionStatus: (workspaceId, sessionId) => via((c) => c.sessionStatus(workspaceId, sessionId)),
+    attachSession: (workspaceId, sessionId, options) =>
+      via((c) => c.attachSession(workspaceId, sessionId, options)),
+    sessionOutputStream: (workspaceId, sessionId, options) =>
+      viaStream((c) => c.sessionOutputStream(workspaceId, sessionId, options)),
+    writeSession: (workspaceId, sessionId, data) =>
+      via((c) => c.writeSession(workspaceId, sessionId, data)),
+    closeSession: (workspaceId, sessionId) => via((c) => c.closeSession(workspaceId, sessionId)),
+    execSync: (workspaceId, argv, options) => via((c) => c.execSync(workspaceId, argv, options)),
+    exec: (workspaceId, argv, options) => via((c) => c.exec(workspaceId, argv, options)),
+    diffCommits: (workspaceId, base, head) => via((c) => c.diffCommits(workspaceId, base, head)),
   };
 };

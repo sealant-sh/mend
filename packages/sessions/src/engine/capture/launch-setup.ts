@@ -259,7 +259,11 @@ export class CaptureLaunchSetup extends Context.Service<
           ).pipe(Effect.annotateLogs({ sessionId: session.id, projectId: project.id }));
           return null;
         }
-        const probe = yield* sealantProcesses.exec(workspace.id, ["sh", "-c", PLATFORM_PROBE_SCRIPT]);
+        const probe = yield* sealantProcesses.exec(workspace.id, [
+          "sh",
+          "-c",
+          PLATFORM_PROBE_SCRIPT,
+        ]);
         const platform = platformKeyOf(probe.stdout);
         if (platform === null) {
           yield* Effect.logInfo(

@@ -1,10 +1,3 @@
-import { GatewayAuthState } from "../state-auth.ts";
-import { type MendClients, mendClientPieces } from "../mend-clients.ts";
-import { GatewayImageState } from "../state-images.ts";
-import { GatewayThreadState } from "../state-threads.ts";
-import { GatewayChoiceState } from "../state-choices.ts";
-import { GatewayQueueState } from "../state-queues.ts";
-import { type GatewayStateServices } from "../state-layer.ts";
 import { detachTrace, inOwnTrace, logFailureByName } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -20,7 +13,14 @@ import * as Socket from "effect/socket/Socket";
 import { GatewayConfig } from "../config.ts";
 import { gateDeviceCalls } from "../device-gate.ts";
 import { FindParser } from "../find-parser.ts";
+import { type MendClients, mendClientPieces } from "../mend-clients.ts";
 import * as Queueing from "../queue.ts";
+import { GatewayAuthState } from "../state-auth.ts";
+import { GatewayChoiceState } from "../state-choices.ts";
+import { GatewayImageState } from "../state-images.ts";
+import { type GatewayStateServices } from "../state-layer.ts";
+import { GatewayQueueState } from "../state-queues.ts";
+import { GatewayThreadState } from "../state-threads.ts";
 import { type BearerSession } from "../state.ts";
 import type { PersonHub, PersonTokens } from "./api.ts";
 import {
@@ -276,13 +276,15 @@ export const ProjectionsLive: Layer.Layer<
     );
     // Dropped drafts of everyone, before any hub holds its images in memory; a hub then looks
     // after its own person's every hour.
-    yield* stateImage.pruneImages((yield* Clock.currentTimeMillis) - UNSENT_IMAGE_TTL_MS, null).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("t3 gateway could not let go of unsent images", {
-          cause: error.message,
-        }),
-      ),
-    );
+    yield* stateImage
+      .pruneImages((yield* Clock.currentTimeMillis) - UNSENT_IMAGE_TTL_MS, null)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("t3 gateway could not let go of unsent images", {
+            cause: error.message,
+          }),
+        ),
+      );
     yield* Effect.forkScoped(
       restoreQueues.pipe(logFailureByName("t3 gateway could not restore its kept queues")),
     );

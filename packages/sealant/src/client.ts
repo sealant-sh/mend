@@ -30,50 +30,6 @@ import { type BoatAccountsApi, makeBoatAccountsApi } from "./boat-accounts.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantPlatformError } from "./errors.ts";
 import { SealantIdentityStore } from "./identity.ts";
-import { SealantPrincipal } from "./principal.ts";
-import { SealantSdkLayer } from "./sdk.ts";
-import {
-  PrincipalSealantWorkspaces,
-  SealantWorkspaces,
-  type SealantWorkspacesShape,
-  workspacesVia,
-  makeWorkspaces,
-} from "./platform-workspaces.ts";
-import {
-  PrincipalSealantWorkspaceAccess,
-  SealantWorkspaceAccess,
-  type SealantWorkspaceAccessShape,
-  workspaceAccessVia,
-  makeWorkspaceAccess,
-} from "./platform-workspace-access.ts";
-import {
-  PrincipalSealantCaptures,
-  SealantCaptures,
-  type SealantCapturesShape,
-  capturesVia,
-  makeCaptures,
-} from "./platform-captures.ts";
-import {
-  makeRuns,
-  PrincipalSealantRuns,
-  SealantRuns,
-  type SealantRunsShape,
-  runsVia,
-} from "./platform-runs.ts";
-import {
-  PrincipalSealantProcesses,
-  SealantProcesses,
-  type SealantProcessesShape,
-  processesVia,
-  makeProcesses,
-} from "./platform-processes.ts";
-import {
-  PrincipalSealantControlPlane,
-  SealantControlPlane,
-  type SealantControlPlaneShape,
-  controlPlaneVia,
-  makeControlPlane,
-} from "./platform-control-plane.ts";
 import {
   facadeFor,
   makePlatformCall,
@@ -84,14 +40,62 @@ import {
   toPlatformError,
   wrap,
 } from "./platform-call.ts";
-
+import {
+  PrincipalSealantCaptures,
+  SealantCaptures,
+  type SealantCapturesShape,
+  capturesVia,
+  makeCaptures,
+} from "./platform-captures.ts";
+import {
+  PrincipalSealantControlPlane,
+  SealantControlPlane,
+  type SealantControlPlaneShape,
+  controlPlaneVia,
+  makeControlPlane,
+} from "./platform-control-plane.ts";
+import {
+  PrincipalSealantProcesses,
+  SealantProcesses,
+  type SealantProcessesShape,
+  processesVia,
+  makeProcesses,
+} from "./platform-processes.ts";
+import {
+  makeRuns,
+  PrincipalSealantRuns,
+  SealantRuns,
+  type SealantRunsShape,
+  runsVia,
+} from "./platform-runs.ts";
+import {
+  PrincipalSealantWorkspaceAccess,
+  SealantWorkspaceAccess,
+  type SealantWorkspaceAccessShape,
+  workspaceAccessVia,
+  makeWorkspaceAccess,
+} from "./platform-workspace-access.ts";
+import {
+  PrincipalSealantWorkspaces,
+  SealantWorkspaces,
+  type SealantWorkspacesShape,
+  workspacesVia,
+  makeWorkspaces,
+} from "./platform-workspaces.ts";
+import { SealantPrincipal } from "./principal.ts";
+import { SealantSdkLayer } from "./sdk.ts";
 
 /**
  * The whole platform as one Sealant user, as `SealantClients.forUser` hands it out: every verb of
  * the platform services, for that user. Services yield the piece they use (`SealantWorkspaces`,
  * `SealantRuns`, …); only a caller that acts for a named user holds this whole.
  */
-export type SealantClientShape = SealantWorkspacesShape & SealantWorkspaceAccessShape & SealantCapturesShape & SealantRunsShape & SealantProcessesShape & SealantControlPlaneShape;
+export type SealantClientShape = SealantWorkspacesShape &
+  SealantWorkspaceAccessShape &
+  SealantCapturesShape &
+  SealantRunsShape &
+  SealantProcessesShape &
+  SealantControlPlaneShape;
 
 /** Every platform service, under the creator rule: what the composition root provides. */
 export type SealantPlatformServices =
@@ -110,7 +114,6 @@ export type PrincipalSealantPlatformServices =
   | PrincipalSealantRuns
   | PrincipalSealantProcesses
   | PrincipalSealantControlPlane;
-
 
 /**
  * The platform as the Sealant user `ownerOf` names when each call runs. Every call runs on the
@@ -674,25 +677,34 @@ export const SealantClientsLive: Layer.Layer<
  * session fiber. A call made for nobody fails with `NO_PRINCIPAL` before anything is sent.
  */
 /** `PrincipalSealantWorkspaces` for whichever principal is in context (`SealantClients.forPrincipal`). */
-export const PrincipalSealantWorkspacesLive: Layer.Layer<PrincipalSealantWorkspaces, never, SealantClients> =
-  Layer.effect(
-    PrincipalSealantWorkspaces,
-    Effect.map(SealantClients, (clients) => workspacesVia(clients.forPrincipal())),
-  );
+export const PrincipalSealantWorkspacesLive: Layer.Layer<
+  PrincipalSealantWorkspaces,
+  never,
+  SealantClients
+> = Layer.effect(
+  PrincipalSealantWorkspaces,
+  Effect.map(SealantClients, (clients) => workspacesVia(clients.forPrincipal())),
+);
 
 /** `PrincipalSealantWorkspaceAccess` for whichever principal is in context (`SealantClients.forPrincipal`). */
-export const PrincipalSealantWorkspaceAccessLive: Layer.Layer<PrincipalSealantWorkspaceAccess, never, SealantClients> =
-  Layer.effect(
-    PrincipalSealantWorkspaceAccess,
-    Effect.map(SealantClients, (clients) => workspaceAccessVia(clients.forPrincipal())),
-  );
+export const PrincipalSealantWorkspaceAccessLive: Layer.Layer<
+  PrincipalSealantWorkspaceAccess,
+  never,
+  SealantClients
+> = Layer.effect(
+  PrincipalSealantWorkspaceAccess,
+  Effect.map(SealantClients, (clients) => workspaceAccessVia(clients.forPrincipal())),
+);
 
 /** `PrincipalSealantCaptures` for whichever principal is in context (`SealantClients.forPrincipal`). */
-export const PrincipalSealantCapturesLive: Layer.Layer<PrincipalSealantCaptures, never, SealantClients> =
-  Layer.effect(
-    PrincipalSealantCaptures,
-    Effect.map(SealantClients, (clients) => capturesVia(clients.forPrincipal())),
-  );
+export const PrincipalSealantCapturesLive: Layer.Layer<
+  PrincipalSealantCaptures,
+  never,
+  SealantClients
+> = Layer.effect(
+  PrincipalSealantCaptures,
+  Effect.map(SealantClients, (clients) => capturesVia(clients.forPrincipal())),
+);
 
 /** `PrincipalSealantRuns` for whichever principal is in context (`SealantClients.forPrincipal`). */
 export const PrincipalSealantRunsLive: Layer.Layer<PrincipalSealantRuns, never, SealantClients> =
@@ -702,18 +714,24 @@ export const PrincipalSealantRunsLive: Layer.Layer<PrincipalSealantRuns, never, 
   );
 
 /** `PrincipalSealantProcesses` for whichever principal is in context (`SealantClients.forPrincipal`). */
-export const PrincipalSealantProcessesLive: Layer.Layer<PrincipalSealantProcesses, never, SealantClients> =
-  Layer.effect(
-    PrincipalSealantProcesses,
-    Effect.map(SealantClients, (clients) => processesVia(clients.forPrincipal())),
-  );
+export const PrincipalSealantProcessesLive: Layer.Layer<
+  PrincipalSealantProcesses,
+  never,
+  SealantClients
+> = Layer.effect(
+  PrincipalSealantProcesses,
+  Effect.map(SealantClients, (clients) => processesVia(clients.forPrincipal())),
+);
 
 /** `PrincipalSealantControlPlane` for whichever principal is in context (`SealantClients.forPrincipal`). */
-export const PrincipalSealantControlPlaneLive: Layer.Layer<PrincipalSealantControlPlane, never, SealantClients> =
-  Layer.effect(
-    PrincipalSealantControlPlane,
-    Effect.map(SealantClients, (clients) => controlPlaneVia(clients.forPrincipal())),
-  );
+export const PrincipalSealantControlPlaneLive: Layer.Layer<
+  PrincipalSealantControlPlane,
+  never,
+  SealantClients
+> = Layer.effect(
+  PrincipalSealantControlPlane,
+  Effect.map(SealantClients, (clients) => controlPlaneVia(clients.forPrincipal())),
+);
 
 /** Every `PrincipalSealant*` service, over one `SealantClients`. */
 export const PrincipalSealantPlatformLive: Layer.Layer<

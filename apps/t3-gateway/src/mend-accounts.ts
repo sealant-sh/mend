@@ -64,9 +64,12 @@ export interface MendAccountsShape {
 }
 
 /** Pairing a device, checking it, and a person's connected accounts, settings and harness models in Mend. */
-export class MendAccounts extends Context.Service<MendAccounts, MendAccountsShape>()("@mend/t3-gateway/MendAccounts") {}
+export class MendAccounts extends Context.Service<MendAccounts, MendAccountsShape>()(
+  "@mend/t3-gateway/MendAccounts",
+) {}
 
-export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { url, send, read } = yield* MendHttp;
     const claimPairing = Effect.fnUntraced(function* ({
       forwardedFor,
@@ -218,6 +221,10 @@ export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp>
       disconnectAccount,
       listHarnessModels,
     });
-  });
+  },
+);
 
-export const MendAccountsLive: Layer.Layer<MendAccounts, never, MendHttp> = Layer.effect(MendAccounts, makeMendAccounts);
+export const MendAccountsLive: Layer.Layer<MendAccounts, never, MendHttp> = Layer.effect(
+  MendAccounts,
+  makeMendAccounts,
+);

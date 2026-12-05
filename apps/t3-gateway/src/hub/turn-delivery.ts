@@ -47,8 +47,32 @@ export const makeTurnDelivery = (
     PublishAll &
     Refresh &
     QueueKeeping,
-) => { const {
-    adoptedTurns, conversations, evidence, hubScope, images, keepQueue, keeper, locked, mend, publishAll, queueOf, readItemsAfter, refreshConversation, rememberIds, requestRefresh, sentImages, sessionIdOf, sourceOf, timings, unrecorded, authState, threadState, imageState } = h;
+) => {
+  const {
+    adoptedTurns,
+    conversations,
+    evidence,
+    hubScope,
+    images,
+    keepQueue,
+    keeper,
+    locked,
+    mend,
+    publishAll,
+    queueOf,
+    readItemsAfter,
+    refreshConversation,
+    rememberIds,
+    requestRefresh,
+    sentImages,
+    sessionIdOf,
+    sourceOf,
+    timings,
+    unrecorded,
+    authState,
+    threadState,
+    imageState,
+  } = h;
   /** The message is its Mend turn, by the id `POST /turns` answered; it keeps the client's ids. */
   const adopt = (sessionId: string, entry: Queueing.QueueEntry, answer: MendTurn) =>
     Effect.gen(function* () {
@@ -226,7 +250,9 @@ export const makeTurnDelivery = (
           const kept =
             keeper === null
               ? null
-              : yield* imageState.imageBytes(keeper.id, imageId).pipe(Effect.orElseSucceed(() => null));
+              : yield* imageState
+                  .imageBytes(keeper.id, imageId)
+                  .pipe(Effect.orElseSucceed(() => null));
           if (kept === null || keeper === null) {
             return yield* new MendCommandRefused({
               operation: "POST /api/sessions/:id/images",

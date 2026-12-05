@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { WorktreesRepo } from "@mend/db";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { Project, Session, SessionProcess } from "@mend/domain/workbench";
@@ -8,6 +7,7 @@ import {
   SealantPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type CaptureHold,
   STOPPED_LOST_SIGHT,
@@ -96,7 +96,11 @@ const joinByAnotherPersonEffect = (
     engine: EngineServices,
     world: World,
     join: JoinByAnother,
-  ) => Effect.Effect<void, unknown, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<
+    void,
+    unknown,
+    SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope
+  >,
   options: {
     readonly closeFails?: () => boolean;
     readonly getSessionDefect?: (ptyId: string) => boolean;
@@ -174,7 +178,8 @@ const joinByAnotherPersonEffect = (
           ),
       })),
     ).pipe(Layer.provide(WorkspaceGitHooksLive));
-    const workspaceLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+    const workspaceLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (inner) => ({
         ...inner,
         stopWorkspace: (workspace, stopOptions) =>
           inner.stopWorkspace(workspace, stopOptions).pipe(

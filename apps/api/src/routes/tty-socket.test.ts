@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
@@ -16,6 +15,7 @@ import {
   currentSealantRequestPriority,
   type SealantProcessesShape,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WorkspaceCaller, LaunchActions, TerminalActions } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
 import {

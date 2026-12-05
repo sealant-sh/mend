@@ -1,4 +1,3 @@
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -68,6 +67,7 @@ import {
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, type CaptureDrainReason } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
 import { SealantPlatformError } from "@mend/sealant";
 import type {
@@ -220,7 +220,10 @@ export class WorkspaceTermination extends Context.Service<
             workspaceId,
             Effect.gen(function* () {
               const decided = yield* stopOptionsFor(sessionId, workspace, options);
-              return { sent: decided, answer: yield* sealantWorkspaces.stopWorkspace(workspace.id, decided) };
+              return {
+                sent: decided,
+                answer: yield* sealantWorkspaces.stopWorkspace(workspace.id, decided),
+              };
             }),
           ),
         () =>

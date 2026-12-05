@@ -597,4 +597,3 @@ export interface LaunchProgress {
   readonly phase: WorkspacePhase | null;
   readonly runtimeReported: boolean;
 }
-

@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -7,6 +6,7 @@ import { defaultWorkspaceImage, OrganizationId, ProjectId } from "@mend/domain";
 import { Project, type SessionProcess } from "@mend/domain/workbench";
 import type { SessionEngineServices } from "@mend/sessions";
 import { decodeManifest, worktreePathOf } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";

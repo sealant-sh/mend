@@ -34,6 +34,8 @@ import {
 import { Effect } from "effect";
 
 import { type Actor } from "./access.ts";
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
+import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
 import {
   CREDENTIALED_HARNESSES,
   SLACK_TURN_IMAGE_LIMITS,
@@ -48,12 +50,31 @@ import {
   requestGone,
   requestOf,
 } from "./slack-runner-words.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
-import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
 
 /** How the runner reads a thread: its messages and images, the project it is about, the login it needs, and a switch between sessions. */
-export const makeSlackRunnerThreads = (ctx: SlackRunnerContext, prior: ReturnType<typeof makeSlackRunnerTalk>) => {
-  const { links, threads, sessions, slack, access, sealant, reader, storeReads, conversationActions, launchActions, steering, conversationTurns, controls, reports, now, inferenceCeiling, options } = ctx;
+export const makeSlackRunnerThreads = (
+  ctx: SlackRunnerContext,
+  prior: ReturnType<typeof makeSlackRunnerTalk>,
+) => {
+  const {
+    links,
+    threads,
+    sessions,
+    slack,
+    access,
+    sealant,
+    reader,
+    storeReads,
+    conversationActions,
+    launchActions,
+    steering,
+    conversationTurns,
+    controls,
+    reports,
+    now,
+    inferenceCeiling,
+    options,
+  } = ctx;
   const { whisper, react } = prior;
   /**
    * The thread up to the mention, with each author's display name looked up. A name Slack will
@@ -221,11 +242,7 @@ export const makeSlackRunnerThreads = (ctx: SlackRunnerContext, prior: ReturnTyp
   ) =>
     Effect.gen(function* () {
       if (candidates.length === 0) return NO_THREAD_PROJECT;
-      const over = inferenceCeiling.take(
-        install.organizationId,
-        options.inferencesPerHour,
-        now(),
-      );
+      const over = inferenceCeiling.take(install.organizationId, options.inferencesPerHour, now());
       if (over !== null) {
         yield* Effect.logWarning(
           "slack runner: over the organization's thread inferences per hour, skipped",
@@ -455,5 +472,16 @@ export const makeSlackRunnerThreads = (ctx: SlackRunnerContext, prior: ReturnTyp
     yield* reports.request({ _tag: "Session", id: session.id });
   });
 
-  return { readThread, attachImages, credentialProblem, candidatesFor, inferProject, recordIntent, switchRefusal, offerSwitch, switchable, stopSwitched };
+  return {
+    readThread,
+    attachImages,
+    credentialProblem,
+    candidatesFor,
+    inferProject,
+    recordIntent,
+    switchRefusal,
+    offerSwitch,
+    switchable,
+    stopSwitched,
+  };
 };

@@ -1,11 +1,11 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer, Scope, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -132,7 +132,9 @@ describe("Store checked remote operations", () => {
             userId: "synthetic-owner",
             env: { ...f.env, ...proxy.env },
           });
-          return yield* (yield* testStore).refreshFromOrigin(f.repositoryPath, env).pipe(Effect.flip);
+          return yield* (yield* testStore)
+            .refreshFromOrigin(f.repositoryPath, env)
+            .pipe(Effect.flip);
         }).pipe(
           Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(f.home)))),
           Effect.provide(noSignerServices),

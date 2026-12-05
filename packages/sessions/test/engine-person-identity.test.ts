@@ -1331,4 +1331,5 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
 const perOwnerUnless = (
   onePlatformUser: boolean | undefined,
   inner: Layer.Layer<SealantPlatformServices>,
-): Layer.Layer<SealantPlatformServices> => (onePlatformUser === true ? inner : workspacesPerOwner(inner, []));
+): Layer.Layer<SealantPlatformServices> =>
+  onePlatformUser === true ? inner : workspacesPerOwner(inner, []);

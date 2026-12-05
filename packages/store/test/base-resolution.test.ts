@@ -1,11 +1,11 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 
@@ -59,7 +59,9 @@ const withRepository = async <A, E>(
     // Fixture setup may use its owned local path; the production adoption policy is not exercised.
     git(["clone", "--bare", "--template=", origin, repository]);
     git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], repository);
-    const layer = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))));
+    const layer = StoreServicesLayer.pipe(
+      Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
+    );
     return await Effect.runPromise(
       work({ tmp, origin, repository, env, head }).pipe(Effect.provide(layer)),
     );

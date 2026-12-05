@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { PgClient } from "@effect/sql-pg";
 import {
   ChangePassesRepo,
@@ -17,6 +16,7 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { ChangeId } from "@mend/domain";
 import { InferenceProvider, TourComposer } from "@mend/inference";
 import { type PlatformRun, type SealantPlatformServices } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Redacted, Stream } from "effect";

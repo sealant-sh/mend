@@ -1,5 +1,3 @@
-import { mendPiecesOf } from "./support/mend-clients.ts";
-import { mendClient } from "./support/mend-clients.ts";
 import {
   CommandId,
   EnvironmentId,
@@ -19,8 +17,10 @@ import { makePersonHub } from "../src/hub.ts";
 import { MendClientsLive } from "../src/mend-clients.ts";
 import type { MendProject } from "../src/mend-workbench.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
+import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
+import { mendClient } from "./support/mend-clients.ts";
 import { testBearerSession, unreachableMend } from "./support/stubs.ts";
 
 const at = "2026-11-07T12:00:00.000Z";

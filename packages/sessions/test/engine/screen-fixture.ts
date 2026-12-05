@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type HarnessLayoutsMemoryState,
   linuxLoginNameOf,
@@ -11,6 +10,7 @@ import {
   type PersonSessionOptions,
   SealantPlatformError,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { type ProtocolHost, ServiceHost, type SessionEngineServices } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -118,7 +118,8 @@ export const withScreens = <A, E>(
           ...(options.aroundOpen === undefined ? {} : { aroundOpen: options.aroundOpen }),
         },
       ).pipe((base) =>
-        sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
+        sealantPlatformFrom(
+          Effect.map(sealantPlatform, (client) => {
             if (options.distinctWorkspaces !== true) return client;
             let made = 0;
             return {

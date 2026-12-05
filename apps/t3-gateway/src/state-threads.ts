@@ -1,4 +1,3 @@
-
 import { ThreadPullRequestLink } from "@mend/t3-contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -47,10 +46,7 @@ export interface GatewayThreadStateShape {
   /** Durable PR links, including their last observed host state, per person and thread. */
   readonly listPullRequestLinks: (
     mendUserId: string,
-  ) => Effect.Effect<
-    ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>>,
-    GatewayStateError
-  >;
+  ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>>, GatewayStateError>;
   /** Writes links and a command receipt atomically. */
   readonly savePullRequestLinks: (
     mendUserId: string,
@@ -132,367 +128,368 @@ export interface GatewayThreadStateShape {
 }
 
 /** What the gateway keeps of each thread: its Mend session, turn ids, pull request links, removals, lifecycle, archive and visits. */
-export class GatewayThreadState extends Context.Service<GatewayThreadState, GatewayThreadStateShape>()(
-  "@mend/t3-gateway/GatewayThreadState",
-) {}
+export class GatewayThreadState extends Context.Service<
+  GatewayThreadState,
+  GatewayThreadStateShape
+>()("@mend/t3-gateway/GatewayThreadState") {}
 
-export const makeGatewayThreadState: Effect.Effect<GatewayThreadStateShape, never, GatewayDatabase> = Effect.gen(function* () {
-    const { database, run, transaction, decoded, writeLifecycleReceipt } = yield* GatewayDatabase;
-    const LinksJson = Schema.fromJsonString(Schema.Array(ThreadPullRequestLink));
-    const encodeLinks = Schema.encodeSync(LinksJson);
-    const decodeLinks = Schema.decodeUnknownEffect(
-      Schema.Array(
-        Schema.Struct({
-          mend_session_id: Schema.String,
-          links: LinksJson,
-        }),
-      ),
-    );
-    const recordTurnIds = (ids: TurnIds, at: number) =>
-      run("recordTurnIds", () => {
-        database.exec("BEGIN");
-        try {
-          database
-            .prepare(
-              `INSERT OR IGNORE INTO run_ids (run_id, mend_session_id, mend_turn_id, created_at)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(ids.runId, ids.sessionId, ids.turnId, at);
-          database
-            .prepare(
-              `INSERT OR IGNORE INTO message_ids (message_id, mend_session_id, mend_ref, created_at)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(ids.messageId, ids.sessionId, ids.turnId, at);
-          database.exec("COMMIT");
-        } catch (error) {
-          database.exec("ROLLBACK");
-          throw error;
-        }
-      });
-    const listTurnIds = () =>
-      run("listTurnIds", () =>
+export const makeGatewayThreadState: Effect.Effect<
+  GatewayThreadStateShape,
+  never,
+  GatewayDatabase
+> = Effect.gen(function* () {
+  const { database, run, transaction, decoded, writeLifecycleReceipt } = yield* GatewayDatabase;
+  const LinksJson = Schema.fromJsonString(Schema.Array(ThreadPullRequestLink));
+  const encodeLinks = Schema.encodeSync(LinksJson);
+  const decodeLinks = Schema.decodeUnknownEffect(
+    Schema.Array(
+      Schema.Struct({
+        mend_session_id: Schema.String,
+        links: LinksJson,
+      }),
+    ),
+  );
+  const recordTurnIds = (ids: TurnIds, at: number) =>
+    run("recordTurnIds", () => {
+      database.exec("BEGIN");
+      try {
         database
           .prepare(
-            `SELECT r.mend_session_id AS session_id, r.mend_turn_id AS turn_id, r.run_id AS run_id,
+            `INSERT OR IGNORE INTO run_ids (run_id, mend_session_id, mend_turn_id, created_at)
+               VALUES (?, ?, ?, ?)`,
+          )
+          .run(ids.runId, ids.sessionId, ids.turnId, at);
+        database
+          .prepare(
+            `INSERT OR IGNORE INTO message_ids (message_id, mend_session_id, mend_ref, created_at)
+               VALUES (?, ?, ?, ?)`,
+          )
+          .run(ids.messageId, ids.sessionId, ids.turnId, at);
+        database.exec("COMMIT");
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    });
+  const listTurnIds = () =>
+    run("listTurnIds", () =>
+      database
+        .prepare(
+          `SELECT r.mend_session_id AS session_id, r.mend_turn_id AS turn_id, r.run_id AS run_id,
                     m.message_id AS message_id
                FROM run_ids r
                JOIN message_ids m ON m.mend_session_id = r.mend_session_id AND m.mend_ref = r.mend_turn_id`,
-          )
-          .all(),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeTurnIdsRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listTurnIds", cause })),
-          ),
+        )
+        .all(),
+    ).pipe(
+      Effect.flatMap((rows) =>
+        decodeTurnIdsRows(rows).pipe(
+          Effect.mapError((cause) => new GatewayStateError({ operation: "listTurnIds", cause })),
         ),
-        Effect.map((rows) =>
-          rows.map(
-            (row): TurnIds => ({
-              sessionId: row.session_id,
-              turnId: row.turn_id,
-              runId: row.run_id,
-              messageId: row.message_id,
-            }),
-          ),
+      ),
+      Effect.map((rows) =>
+        rows.map(
+          (row): TurnIds => ({
+            sessionId: row.session_id,
+            turnId: row.turn_id,
+            runId: row.run_id,
+            messageId: row.message_id,
+          }),
         ),
-      );
-    const recordThread = (mendUserId: string, thread: LaunchedThread, at: number) =>
-      run("recordThread", () => {
-        database
-          .prepare(
-            `INSERT OR IGNORE INTO thread_ids
+      ),
+    );
+  const recordThread = (mendUserId: string, thread: LaunchedThread, at: number) =>
+    run("recordThread", () => {
+      database
+        .prepare(
+          `INSERT OR IGNORE INTO thread_ids
                (mend_user_id, thread_id, mend_session_id, command_id, launch_options, created_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            mendUserId,
-            thread.threadId,
-            thread.sessionId,
-            thread.commandId,
-            encodeLaunchOptions(thread.options),
-            at,
-          );
-      });
-    const listThreads = (mendUserId: string) =>
-      run("listThreads", () =>
-        database
-          .prepare(
-            `SELECT thread_id, mend_session_id, command_id, launch_options FROM thread_ids
+        )
+        .run(
+          mendUserId,
+          thread.threadId,
+          thread.sessionId,
+          thread.commandId,
+          encodeLaunchOptions(thread.options),
+          at,
+        );
+    });
+  const listThreads = (mendUserId: string) =>
+    run("listThreads", () =>
+      database
+        .prepare(
+          `SELECT thread_id, mend_session_id, command_id, launch_options FROM thread_ids
               WHERE mend_user_id = ? ORDER BY created_at`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeThreadRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listThreads", cause })),
-          ),
+        )
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap((rows) =>
+        decodeThreadRows(rows).pipe(
+          Effect.mapError((cause) => new GatewayStateError({ operation: "listThreads", cause })),
         ),
-        Effect.map((rows) =>
-          rows.map(
-            (row): LaunchedThread => ({
-              threadId: row.thread_id,
-              sessionId: row.mend_session_id,
-              commandId: row.command_id,
-              options: row.launch_options,
-            }),
-          ),
+      ),
+      Effect.map((rows) =>
+        rows.map(
+          (row): LaunchedThread => ({
+            threadId: row.thread_id,
+            sessionId: row.mend_session_id,
+            commandId: row.command_id,
+            options: row.launch_options,
+          }),
         ),
-      );
-    const listPullRequestLinks = (mendUserId: string) =>
-      run("listPullRequestLinks", () =>
+      ),
+    );
+  const listPullRequestLinks = (mendUserId: string) =>
+    run("listPullRequestLinks", () =>
+      database
+        .prepare("SELECT mend_session_id, links FROM thread_pull_requests WHERE mend_user_id = ?")
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap(decoded("listPullRequestLinks", decodeLinks)),
+      Effect.map(
+        (rows): ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>> =>
+          new Map(rows.map((row) => [row.mend_session_id, row.links])),
+      ),
+    );
+  const savePullRequestLinks = (
+    mendUserId: string,
+    sessionId: string,
+    links: ReadonlyArray<ThreadPullRequestLink>,
+    receipt?: LifecycleReceipt,
+  ) =>
+    transaction("savePullRequestLinks", () => {
+      if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
+      database
+        .prepare(
+          "INSERT OR REPLACE INTO thread_pull_requests (mend_user_id, mend_session_id, links) VALUES (?, ?, ?)",
+        )
+        .run(mendUserId, sessionId, encodeLinks(links));
+    });
+  const forgetThread = (mendUserId: string, sessionId: string) =>
+    transaction("forgetThread", () => {
+      database.prepare("DELETE FROM meta WHERE key = ?").run(planningKey(mendUserId, sessionId));
+      database.prepare("DELETE FROM meta WHERE key = ?").run(contextKey(mendUserId, sessionId));
+      for (const table of [
+        "thread_ids",
+        "lifecycle_receipts",
+        "steer_messages",
+        "sent_steers",
+        "thread_pull_requests",
+      ]) {
         database
-          .prepare("SELECT mend_session_id, links FROM thread_pull_requests WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listPullRequestLinks", decodeLinks)),
-        Effect.map(
-          (rows): ReadonlyMap<string, ReadonlyArray<ThreadPullRequestLink>> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.links])),
-        ),
-      );
-    const savePullRequestLinks = (
-      mendUserId: string,
-      sessionId: string,
-      links: ReadonlyArray<ThreadPullRequestLink>,
-      receipt?: LifecycleReceipt,
-    ) =>
-      transaction("savePullRequestLinks", () => {
-        if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO thread_pull_requests (mend_user_id, mend_session_id, links) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, encodeLinks(links));
-      });
-    const forgetThread = (mendUserId: string, sessionId: string) =>
-      transaction("forgetThread", () => {
-        database.prepare("DELETE FROM meta WHERE key = ?").run(planningKey(mendUserId, sessionId));
-        database.prepare("DELETE FROM meta WHERE key = ?").run(contextKey(mendUserId, sessionId));
-        for (const table of [
-          "thread_ids",
-          "lifecycle_receipts",
-          "steer_messages",
-          "sent_steers",
-          "thread_pull_requests",
-        ]) {
-          database
-            .prepare(`DELETE FROM ${table} WHERE mend_user_id = ? AND mend_session_id = ?`)
-            .run(mendUserId, sessionId);
-        }
-      });
-    const keepRemoval = (mendUserId: string, sessionId: string, at: number) =>
-      run("keepRemoval", () => {
-        database
-          .prepare(
-            `INSERT OR IGNORE INTO pending_removals (mend_user_id, mend_session_id, deleted_at)
-             VALUES (?, ?, ?)`,
-          )
-          .run(mendUserId, sessionId, at);
-      });
-    const listRemovals = (mendUserId: string) =>
-      run("listRemovals", () =>
-        database
-          .prepare("SELECT mend_session_id FROM pending_removals WHERE mend_user_id = ?")
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap((rows) =>
-          decodeRemovalRows(rows).pipe(
-            Effect.mapError((cause) => new GatewayStateError({ operation: "listRemovals", cause })),
-          ),
-        ),
-        Effect.map((rows) => rows.map((row) => row.mend_session_id)),
-      );
-    const dropRemoval = (mendUserId: string, sessionId: string) =>
-      run("dropRemoval", () => {
-        database
-          .prepare("DELETE FROM pending_removals WHERE mend_user_id = ? AND mend_session_id = ?")
+          .prepare(`DELETE FROM ${table} WHERE mend_user_id = ? AND mend_session_id = ?`)
           .run(mendUserId, sessionId);
-      });
-    const setArchived = (mendUserId: string, sessionId: string, at: string | null) =>
-      run("setArchived", () => {
-        if (at === null) {
-          database
-            .prepare("DELETE FROM archived_threads WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO archived_threads (mend_user_id, mend_session_id, archived_at) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, at);
-      });
-    const listArchived = (mendUserId: string) =>
-      run("listArchived", () =>
-        database
-          .prepare(
-            "SELECT mend_session_id, archived_at FROM archived_threads WHERE mend_user_id = ?",
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listArchived", decodeArchivedRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.archived_at] as const)),
+      }
+    });
+  const keepRemoval = (mendUserId: string, sessionId: string, at: number) =>
+    run("keepRemoval", () => {
+      database
+        .prepare(
+          `INSERT OR IGNORE INTO pending_removals (mend_user_id, mend_session_id, deleted_at)
+             VALUES (?, ?, ?)`,
+        )
+        .run(mendUserId, sessionId, at);
+    });
+  const listRemovals = (mendUserId: string) =>
+    run("listRemovals", () =>
+      database
+        .prepare("SELECT mend_session_id FROM pending_removals WHERE mend_user_id = ?")
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap((rows) =>
+        decodeRemovalRows(rows).pipe(
+          Effect.mapError((cause) => new GatewayStateError({ operation: "listRemovals", cause })),
         ),
-      );
-    const setLifecycle = (
-      mendUserId: string,
-      sessionId: string,
-      lifecycle: ThreadLifecycle | null,
-      receipt?: LifecycleReceipt,
-    ) =>
-      transaction("setLifecycle", () => {
-        if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
-        if (lifecycle === null) {
-          database
-            .prepare("DELETE FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
+      ),
+      Effect.map((rows) => rows.map((row) => row.mend_session_id)),
+    );
+  const dropRemoval = (mendUserId: string, sessionId: string) =>
+    run("dropRemoval", () => {
+      database
+        .prepare("DELETE FROM pending_removals WHERE mend_user_id = ? AND mend_session_id = ?")
+        .run(mendUserId, sessionId);
+    });
+  const setArchived = (mendUserId: string, sessionId: string, at: string | null) =>
+    run("setArchived", () => {
+      if (at === null) {
         database
-          .prepare(
-            `INSERT OR REPLACE INTO thread_lifecycles
+          .prepare("DELETE FROM archived_threads WHERE mend_user_id = ? AND mend_session_id = ?")
+          .run(mendUserId, sessionId);
+        return;
+      }
+      database
+        .prepare(
+          "INSERT OR REPLACE INTO archived_threads (mend_user_id, mend_session_id, archived_at) VALUES (?, ?, ?)",
+        )
+        .run(mendUserId, sessionId, at);
+    });
+  const listArchived = (mendUserId: string) =>
+    run("listArchived", () =>
+      database
+        .prepare("SELECT mend_session_id, archived_at FROM archived_threads WHERE mend_user_id = ?")
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap(decoded("listArchived", decodeArchivedRows)),
+      Effect.map(
+        (rows): ReadonlyMap<string, string> =>
+          new Map(rows.map((row) => [row.mend_session_id, row.archived_at] as const)),
+      ),
+    );
+  const setLifecycle = (
+    mendUserId: string,
+    sessionId: string,
+    lifecycle: ThreadLifecycle | null,
+    receipt?: LifecycleReceipt,
+  ) =>
+    transaction("setLifecycle", () => {
+      if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
+      if (lifecycle === null) {
+        database
+          .prepare("DELETE FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
+          .run(mendUserId, sessionId);
+        return;
+      }
+      database
+        .prepare(
+          `INSERT OR REPLACE INTO thread_lifecycles
               (mend_user_id, mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until,
                 snoozed_at, pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at,
                 last_snooze_wake_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            mendUserId,
-            sessionId,
-            lifecycle.settledOverride,
-            lifecycle.settledAt,
-            lifecycle.unsettledAt,
-            lifecycle.snoozedUntil,
-            lifecycle.snoozedAt,
-            lifecycle.pinnedAt,
-            lifecycle.pinOrderKey,
-            lifecycle.activeOrderKey,
-            lifecycle.autoSettleDisabledAt,
-            lifecycle.lastSnoozeWakeAt,
-          );
-      });
-    const keepLifecycleReceipt = (mendUserId: string, receipt: LifecycleReceipt) =>
-      run("keepLifecycleReceipt", () => writeLifecycleReceipt(mendUserId, receipt));
-    const lifecycleReceipt = (mendUserId: string, commandId: string) =>
-      run("lifecycleReceipt", () =>
-        database
-          .prepare(
-            `SELECT command_id, mend_session_id, sequence, refusal
+        )
+        .run(
+          mendUserId,
+          sessionId,
+          lifecycle.settledOverride,
+          lifecycle.settledAt,
+          lifecycle.unsettledAt,
+          lifecycle.snoozedUntil,
+          lifecycle.snoozedAt,
+          lifecycle.pinnedAt,
+          lifecycle.pinOrderKey,
+          lifecycle.activeOrderKey,
+          lifecycle.autoSettleDisabledAt,
+          lifecycle.lastSnoozeWakeAt,
+        );
+    });
+  const keepLifecycleReceipt = (mendUserId: string, receipt: LifecycleReceipt) =>
+    run("keepLifecycleReceipt", () => writeLifecycleReceipt(mendUserId, receipt));
+  const lifecycleReceipt = (mendUserId: string, commandId: string) =>
+    run("lifecycleReceipt", () =>
+      database
+        .prepare(
+          `SELECT command_id, mend_session_id, sequence, refusal
               FROM lifecycle_receipts WHERE mend_user_id = ? AND command_id = ?`,
-          )
-          .get(mendUserId, commandId),
-      ).pipe(
-        Effect.flatMap((row) =>
-          row === undefined
-            ? Effect.succeedNone
-            : decodeLifecycleReceiptRow(row).pipe(
-                Effect.mapError(
-                  (cause) => new GatewayStateError({ operation: "lifecycleReceipt", cause }),
-                ),
-                Effect.map(
-                  (receipt): Option.Option<LifecycleReceipt> =>
-                    Option.some({
-                      commandId: receipt.command_id,
-                      sessionId: receipt.mend_session_id,
-                      answer:
-                        receipt.refusal === null
-                          ? { _tag: "Applied", sequence: receipt.sequence }
-                          : { _tag: "Refused", reason: receipt.refusal },
-                    }),
-                ),
+        )
+        .get(mendUserId, commandId),
+    ).pipe(
+      Effect.flatMap((row) =>
+        row === undefined
+          ? Effect.succeedNone
+          : decodeLifecycleReceiptRow(row).pipe(
+              Effect.mapError(
+                (cause) => new GatewayStateError({ operation: "lifecycleReceipt", cause }),
               ),
-        ),
-      );
-    const listLifecycles = (mendUserId: string) =>
-      run("listLifecycles", () =>
-        database
-          .prepare(
-            `SELECT mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until, snoozed_at,
-                pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at, last_snooze_wake_at
-              FROM thread_lifecycles WHERE mend_user_id = ?`,
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listLifecycles", decodeLifecycleRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, ThreadLifecycle> =>
-            new Map(
-              rows.map(
-                (row) =>
-                  [
-                    row.mend_session_id,
-                    {
-                      settledOverride: row.settled_override,
-                      settledAt: row.settled_at,
-                      unsettledAt: row.unsettled_at,
-                      snoozedUntil: row.snoozed_until,
-                      snoozedAt: row.snoozed_at,
-                      pinnedAt: row.pinned_at,
-                      pinOrderKey: row.pin_order_key,
-                      activeOrderKey: row.active_order_key,
-                      autoSettleDisabledAt: row.auto_settle_disabled_at,
-                      lastSnoozeWakeAt: row.last_snooze_wake_at,
-                    },
-                  ] as const,
+              Effect.map(
+                (receipt): Option.Option<LifecycleReceipt> =>
+                  Option.some({
+                    commandId: receipt.command_id,
+                    sessionId: receipt.mend_session_id,
+                    answer:
+                      receipt.refusal === null
+                        ? { _tag: "Applied", sequence: receipt.sequence }
+                        : { _tag: "Refused", reason: receipt.refusal },
+                  }),
               ),
             ),
-        ),
-      );
-    const setVisited = (mendUserId: string, sessionId: string, at: string | null) =>
-      run("setVisited", () => {
-        if (at === null) {
-          database
-            .prepare("DELETE FROM thread_visits WHERE mend_user_id = ? AND mend_session_id = ?")
-            .run(mendUserId, sessionId);
-          return;
-        }
+      ),
+    );
+  const listLifecycles = (mendUserId: string) =>
+    run("listLifecycles", () =>
+      database
+        .prepare(
+          `SELECT mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until, snoozed_at,
+                pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at, last_snooze_wake_at
+              FROM thread_lifecycles WHERE mend_user_id = ?`,
+        )
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap(decoded("listLifecycles", decodeLifecycleRows)),
+      Effect.map(
+        (rows): ReadonlyMap<string, ThreadLifecycle> =>
+          new Map(
+            rows.map(
+              (row) =>
+                [
+                  row.mend_session_id,
+                  {
+                    settledOverride: row.settled_override,
+                    settledAt: row.settled_at,
+                    unsettledAt: row.unsettled_at,
+                    snoozedUntil: row.snoozed_until,
+                    snoozedAt: row.snoozed_at,
+                    pinnedAt: row.pinned_at,
+                    pinOrderKey: row.pin_order_key,
+                    activeOrderKey: row.active_order_key,
+                    autoSettleDisabledAt: row.auto_settle_disabled_at,
+                    lastSnoozeWakeAt: row.last_snooze_wake_at,
+                  },
+                ] as const,
+            ),
+          ),
+      ),
+    );
+  const setVisited = (mendUserId: string, sessionId: string, at: string | null) =>
+    run("setVisited", () => {
+      if (at === null) {
         database
-          .prepare(
-            "INSERT OR REPLACE INTO thread_visits (mend_user_id, mend_session_id, last_visited_at) VALUES (?, ?, ?)",
-          )
-          .run(mendUserId, sessionId, at);
-      });
-    const listVisited = (mendUserId: string) =>
-      run("listVisited", () =>
-        database
-          .prepare(
-            "SELECT mend_session_id, last_visited_at FROM thread_visits WHERE mend_user_id = ?",
-          )
-          .all(mendUserId),
-      ).pipe(
-        Effect.flatMap(decoded("listVisited", decodeVisitedRows)),
-        Effect.map(
-          (rows): ReadonlyMap<string, string> =>
-            new Map(rows.map((row) => [row.mend_session_id, row.last_visited_at] as const)),
-        ),
-      );
-
-    return GatewayThreadState.of({
-      recordTurnIds,
-      listTurnIds,
-      recordThread,
-      listThreads,
-      listPullRequestLinks,
-      savePullRequestLinks,
-      forgetThread,
-      keepRemoval,
-      listRemovals,
-      dropRemoval,
-      setArchived,
-      listArchived,
-      setLifecycle,
-      keepLifecycleReceipt,
-      lifecycleReceipt,
-      listLifecycles,
-      setVisited,
-      listVisited,
+          .prepare("DELETE FROM thread_visits WHERE mend_user_id = ? AND mend_session_id = ?")
+          .run(mendUserId, sessionId);
+        return;
+      }
+      database
+        .prepare(
+          "INSERT OR REPLACE INTO thread_visits (mend_user_id, mend_session_id, last_visited_at) VALUES (?, ?, ?)",
+        )
+        .run(mendUserId, sessionId, at);
     });
-  });
+  const listVisited = (mendUserId: string) =>
+    run("listVisited", () =>
+      database
+        .prepare(
+          "SELECT mend_session_id, last_visited_at FROM thread_visits WHERE mend_user_id = ?",
+        )
+        .all(mendUserId),
+    ).pipe(
+      Effect.flatMap(decoded("listVisited", decodeVisitedRows)),
+      Effect.map(
+        (rows): ReadonlyMap<string, string> =>
+          new Map(rows.map((row) => [row.mend_session_id, row.last_visited_at] as const)),
+      ),
+    );
 
-export const GatewayThreadStateLive: Layer.Layer<GatewayThreadState, never, GatewayDatabase> = Layer.effect(
-  GatewayThreadState,
-  makeGatewayThreadState,
-);
+  return GatewayThreadState.of({
+    recordTurnIds,
+    listTurnIds,
+    recordThread,
+    listThreads,
+    listPullRequestLinks,
+    savePullRequestLinks,
+    forgetThread,
+    keepRemoval,
+    listRemovals,
+    dropRemoval,
+    setArchived,
+    listArchived,
+    setLifecycle,
+    keepLifecycleReceipt,
+    lifecycleReceipt,
+    listLifecycles,
+    setVisited,
+    listVisited,
+  });
+});
+
+export const GatewayThreadStateLive: Layer.Layer<GatewayThreadState, never, GatewayDatabase> =
+  Layer.effect(GatewayThreadState, makeGatewayThreadState);

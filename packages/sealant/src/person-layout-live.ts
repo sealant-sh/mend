@@ -21,9 +21,6 @@ import type {
 import { Clock, Duration, Effect, Layer, Option } from "effect";
 
 import { SealantClients, type SealantPlatformServices } from "./client.ts";
-import { SealantRuns } from "./platform-runs.ts";
-import { SealantWorkspaceAccess } from "./platform-workspace-access.ts";
-import { SealantWorkspaces } from "./platform-workspaces.ts";
 import { SealantPlatformError } from "./errors.ts";
 import {
   type HeldHome,
@@ -36,6 +33,9 @@ import {
   type PlacedLogins,
   UNKNOWN_IMAGE_REPORT,
 } from "./person-layout.ts";
+import { SealantRuns } from "./platform-runs.ts";
+import { SealantWorkspaceAccess } from "./platform-workspace-access.ts";
+import { SealantWorkspaces } from "./platform-workspaces.ts";
 
 /**
  * How long a write or release of a home's logins may take: Mend holds that person's lock across

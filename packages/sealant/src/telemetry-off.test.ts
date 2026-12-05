@@ -12,10 +12,10 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
-import { PrincipalSealantProcesses } from "./platform-processes.ts";
-import { PrincipalSealantWorkspaces } from "./platform-workspaces.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
+import { PrincipalSealantWorkspaces } from "./platform-workspaces.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 

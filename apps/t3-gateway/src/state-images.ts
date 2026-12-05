@@ -1,4 +1,3 @@
-
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -77,7 +76,8 @@ export class GatewayImageState extends Context.Service<GatewayImageState, Gatewa
   "@mend/t3-gateway/GatewayImageState",
 ) {}
 
-export const makeGatewayImageState: Effect.Effect<GatewayImageStateShape, never, GatewayDatabase> = Effect.gen(function* () {
+export const makeGatewayImageState: Effect.Effect<GatewayImageStateShape, never, GatewayDatabase> =
+  Effect.gen(function* () {
     const { database, run, transaction, decoded } = yield* GatewayDatabase;
     const IMAGE_COLUMNS =
       "image_id, thread_id, message_id, position, name, mime_type, size_bytes, placed_session_id, placed_process_id, mend_path";
@@ -251,7 +251,5 @@ export const makeGatewayImageState: Effect.Effect<GatewayImageStateShape, never,
     });
   });
 
-export const GatewayImageStateLive: Layer.Layer<GatewayImageState, never, GatewayDatabase> = Layer.effect(
-  GatewayImageState,
-  makeGatewayImageState,
-);
+export const GatewayImageStateLive: Layer.Layer<GatewayImageState, never, GatewayDatabase> =
+  Layer.effect(GatewayImageState, makeGatewayImageState);

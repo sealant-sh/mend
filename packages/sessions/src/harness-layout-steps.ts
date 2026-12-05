@@ -8,12 +8,7 @@ import { randomBytes } from "node:crypto";
  * nothing recorded, nothing here reads the store, execs or calls sealant.
  */
 import type { HarnessLayoutsRepo, LinuxIdentitiesRepo, OrganizationMembersRepo } from "@mend/db";
-import {
-  imageHasScreen,
-  type OrganizationId,
-  type WorkspaceImage,
-  WorktreeId,
-} from "@mend/domain";
+import { imageHasScreen, type OrganizationId, type WorkspaceImage, WorktreeId } from "@mend/domain";
 import {
   DEFAULT_HARNESS_LAYOUT,
   type HarnessLayout,

@@ -467,7 +467,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.landing.compare_remote_branch",
     "compare remote branch with change",
   ],
-  "StoreRemotes.probeRemote": ["mend.landing.compare_remote_branch", "compare remote branch with change"],
+  "StoreRemotes.probeRemote": [
+    "mend.landing.compare_remote_branch",
+    "compare remote branch with change",
+  ],
   "AutomaticLanding.consider": ["mend.landing.decide_turns", "decide automatic turn landings"],
   "OwnerLanding.land": ["mend.landing.land_by_owner", "land change as owner"],
   "Landing.land": ["mend.landing.land_change", "land change"],
@@ -553,12 +556,18 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // page
   "SessionPages.publish": ["mend.page.publish", "publish session page"],
   // store
-  "StoreWorktrees.createLocalWorktree": ["mend.store.add_local_worktree", "add local-mode worktree"],
+  "StoreWorktrees.createLocalWorktree": [
+    "mend.store.add_local_worktree",
+    "add local-mode worktree",
+  ],
   "StoreWorktrees.createWorktree": ["mend.store.add_worktree", "add git worktree"],
   "StoreRepositories.adopt": ["mend.store.adopt_repository", "clone repository into store"],
   "GitOpsRunner.blame": ["mend.store.blame_file", "blame file at ref"],
   "StoreRemotes.cloneReference": ["mend.store.clone_reference", "clone reference repository"],
-  "StoreRepositories.createRepository": ["mend.store.create_repository", "create new project repository"],
+  "StoreRepositories.createRepository": [
+    "mend.store.create_repository",
+    "create new project repository",
+  ],
   "StoreRepositories.freshenBase": ["mend.store.fetch_base", "fetch base from origin"],
   "StoreRepositories.refreshFromOrigin": ["mend.store.fetch_origin", "fetch all origin branches"],
   "StoreRemotes.refreshReference": ["mend.store.refresh_reference", "refresh reference repository"],
@@ -635,9 +644,15 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "bind launcher for remote ssh",
   ],
   "BoatKeyFullChecks.run": ["mend.sealant.check_boat_key", "run full boat key check"],
-  "SealantControlPlane.connectionCheck": ["mend.sealant.check_connection", "check sealant connection"],
+  "SealantControlPlane.connectionCheck": [
+    "mend.sealant.check_connection",
+    "check sealant connection",
+  ],
   "SealantClients.connect": ["mend.sealant.connect_account", "connect agent login account"],
-  "SealantWorkspaces.createWorkspace": ["mend.sealant.create_workspace", "create sealant workspace"],
+  "SealantWorkspaces.createWorkspace": [
+    "mend.sealant.create_workspace",
+    "create sealant workspace",
+  ],
   "SealantWorkspaces.findWorkspaceByKey": [
     "mend.sealant.find_workspace",
     "find workspace by launch key",
@@ -662,7 +677,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.sealant.read_session_status",
     "read sealant session status",
   ],
-  "SealantProcesses.attachSession": ["mend.sealant.attach_session", "attach sealant session socket"],
+  "SealantProcesses.attachSession": [
+    "mend.sealant.attach_session",
+    "attach sealant session socket",
+  ],
   "SealantProcesses.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
   "SealantProcesses.writeSession": ["mend.sealant.write_session", "send input to sealant session"],
   "SealantProcesses.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
@@ -671,12 +689,18 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "read sealant session output",
   ],
   "SealantWorkspaces.workspaceStatus": ["mend.sealant.read_workspace", "read sealant workspace"],
-  "SealantWorkspaces.restartWorkspace": ["mend.sealant.restart_workspace", "restart sealant workspace"],
+  "SealantWorkspaces.restartWorkspace": [
+    "mend.sealant.restart_workspace",
+    "restart sealant workspace",
+  ],
   "SealantWorkspaceAccess.putCredentials": [
     "mend.sealant.put_workspace_credentials",
     "write logins into a home",
   ],
-  "SealantWorkspaceAccess.applyDotfiles": ["mend.sealant.apply_dotfiles", "apply dotfiles as person"],
+  "SealantWorkspaceAccess.applyDotfiles": [
+    "mend.sealant.apply_dotfiles",
+    "apply dotfiles as person",
+  ],
   "SealantRuns.runHarness": ["mend.sealant.run_harness", "run harness to completion"],
   "PersonLayoutPlatform.sshAsRoot": ["mend.sealant.set_ssh_root", "set remote ssh to root"],
   "SealantWorkspaces.expireWorkspace": [

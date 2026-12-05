@@ -13,8 +13,25 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { MendDeviceRefused,} from "./mend-errors.ts";
+import { MendDeviceRefused } from "./mend-errors.ts";
 export { MendDeviceRefused, MendNotFound, MendUnavailable } from "./mend-errors.ts";
+import {
+  type MendCommand,
+  MendPageUnavailable,
+  type MendProofMedia,
+  MendProofMediaUnavailable,
+  type MendRead,
+  PAGE_DEADLINE,
+  PAGE_VIEW_PATH,
+  RAW_HEADERS_DEADLINE,
+  answered,
+  decodeChangeDiff,
+  decodeChangeLandings,
+  decodeChangeStats,
+  decodeLanding,
+  decodeLandingReport,
+  MendHttp,
+} from "./mend-client.ts";
 import {
   MendPullRequestMergeAccess,
   type MendPullRequestMergeInput,
@@ -34,23 +51,6 @@ import {
   MendLandingReport,
   MendPageFrame,
 } from "./mend-workbench.ts";
-import {
-  type MendCommand,
-  MendPageUnavailable,
-  type MendProofMedia,
-  MendProofMediaUnavailable,
-  type MendRead,
-  PAGE_DEADLINE,
-  PAGE_VIEW_PATH,
-  RAW_HEADERS_DEADLINE,
-  answered,
-  decodeChangeDiff,
-  decodeChangeLandings,
-  decodeChangeStats,
-  decodeLanding,
-  decodeLandingReport,
-  MendHttp,
-} from "./mend-client.ts";
 
 const withinPageDeadline = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.timeoutOrElse(effect, {
@@ -112,10 +112,7 @@ export interface MendChangesShape {
    * `GET /api/changes/:id/landings`, without a fetch of origin. The change's landing record,
    * what Mend observed about it, and whether the caller owns it.
    */
-  readonly changeLandings: (
-    deviceToken: string,
-    changeId: string,
-  ) => MendRead<MendChangeLandings>;
+  readonly changeLandings: (deviceToken: string, changeId: string) => MendRead<MendChangeLandings>;
   /**
    * `POST /api/sessions/:id/land`. Mend commits what the agent left uncommitted under its own
    * ref, pushes the change to its branch on origin, and opens or updates its pull request when
@@ -150,9 +147,12 @@ export interface MendChangesShape {
 }
 
 /** A change in Mend: its stats, diff, tour, passes, landings, pull requests and merges, and the proof media and pages beside it. */
-export class MendChanges extends Context.Service<MendChanges, MendChangesShape>()("@mend/t3-gateway/MendChanges") {}
+export class MendChanges extends Context.Service<MendChanges, MendChangesShape>()(
+  "@mend/t3-gateway/MendChanges",
+) {}
 
-export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { http, url, read, command, mendUrl } = yield* MendHttp;
     const pageResponse = (request: HttpClientRequest.HttpClientRequest) =>
       HttpClient.withScope(http)
@@ -162,11 +162,7 @@ export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> =
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
           Effect.mapError(() => new MendPageUnavailable({ status: null })),
         );
-    const openProofMedia: MendChangesShape["openProofMedia"] = (
-      deviceToken,
-      artifactId,
-      input,
-    ) =>
+    const openProofMedia: MendChangesShape["openProofMedia"] = (deviceToken, artifactId, input) =>
       Effect.gen(function* () {
         const request = HttpClientRequest.make(input.method)(
           url(`/api/proof-artifacts/${encodeURIComponent(artifactId)}/media`),
@@ -361,21 +357,31 @@ export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> =
         ),
         "POST /api/landings/:id/refresh",
       );
-    const pullRequestMergeAccess: MendChangesShape["pullRequestMergeAccess"] = (token, projectId, repository, number) =>
-        read(
-          "GET /api/projects/:id/pull-requests/:number/merge-access",
-          `/api/projects/${encodeURIComponent(projectId)}/pull-requests/${number}/merge-access?${new URLSearchParams({ repository })}`,
-          token,
-          Schema.decodeUnknownEffect(MendPullRequestMergeAccess),
-        );
-    const mergePullRequest: MendChangesShape["mergePullRequest"] = (token, projectId, number, input) =>
-        command(
-          "POST /api/projects/:id/pull-requests/:number/merge",
-          `/api/projects/${encodeURIComponent(projectId)}/pull-requests/${number}/merge`,
-          token,
-          input,
-          null,
-        ).pipe(Effect.asVoid);
+    const pullRequestMergeAccess: MendChangesShape["pullRequestMergeAccess"] = (
+      token,
+      projectId,
+      repository,
+      number,
+    ) =>
+      read(
+        "GET /api/projects/:id/pull-requests/:number/merge-access",
+        `/api/projects/${encodeURIComponent(projectId)}/pull-requests/${number}/merge-access?${new URLSearchParams({ repository })}`,
+        token,
+        Schema.decodeUnknownEffect(MendPullRequestMergeAccess),
+      );
+    const mergePullRequest: MendChangesShape["mergePullRequest"] = (
+      token,
+      projectId,
+      number,
+      input,
+    ) =>
+      command(
+        "POST /api/projects/:id/pull-requests/:number/merge",
+        `/api/projects/${encodeURIComponent(projectId)}/pull-requests/${number}/merge`,
+        token,
+        input,
+        null,
+      ).pipe(Effect.asVoid);
 
     return MendChanges.of({
       openProofMedia,
@@ -395,6 +401,10 @@ export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> =
       mergePullRequest,
       refreshLanding,
     });
-  });
+  },
+);
 
-export const MendChangesLive: Layer.Layer<MendChanges, never, MendHttp> = Layer.effect(MendChanges, makeMendChanges);
+export const MendChangesLive: Layer.Layer<MendChanges, never, MendHttp> = Layer.effect(
+  MendChanges,
+  makeMendChanges,
+);

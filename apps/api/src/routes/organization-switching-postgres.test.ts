@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { PgClient } from "@effect/sql-pg";
 import {
   accountOrganizationsGroup,
@@ -32,6 +31,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";

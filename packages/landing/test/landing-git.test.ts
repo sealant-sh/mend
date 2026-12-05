@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -18,6 +17,7 @@ import {
   AgentBridge,
   StoreServicesLayer,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -74,7 +74,9 @@ const makeRepos = async (): Promise<Repos> => {
     Effect.gen(function* () {
       const store = yield* testStore;
       yield* store.createWorktree(storePath, { directory: "wt-1", branch: BRANCH }, null, null);
-    }).pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))))),
+    }).pipe(
+      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
+    ),
   );
   return {
     tmp,

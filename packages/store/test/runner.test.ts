@@ -1,9 +1,9 @@
-import { StoreServicesLayer } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
 import { Effect, Layer, Ref, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

@@ -13,8 +13,8 @@ import type {
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
-import type { WorkspaceRef } from "./platform-readings.ts";
 import { SealantPlatformError } from "./errors.ts";
+import type { WorkspaceRef } from "./platform-readings.ts";
 
 /**
  * The user a process starts as (docs/adr/0016, decision 1): what Mend allocated for a person. The

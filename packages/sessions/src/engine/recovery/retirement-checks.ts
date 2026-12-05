@@ -1,5 +1,3 @@
-import { SealantProcesses } from "@mend/sealant";
-import { SealantRuns } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -64,6 +62,8 @@ import {
   WorkspaceRetirementStop,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantProcesses } from "@mend/sealant";
+import { SealantRuns } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,

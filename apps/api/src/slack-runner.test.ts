@@ -1,4 +1,3 @@
-import { storeMock } from "@mend/store/test-store";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -102,6 +101,7 @@ import {
   harnessHomePathOf,
   SecretCipher,
 } from "@mend/store";
+import { storeMock } from "@mend/store/test-store";
 import { Effect, Layer, Logger } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

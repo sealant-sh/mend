@@ -7,8 +7,8 @@ import { AuthSessionId, type AuthEnvironmentScope } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { openGatewayState } from "./support/gateway-state.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
+import { openGatewayState } from "./support/gateway-state.ts";
 import { testBearerSession } from "./support/stubs.ts";
 
 /**

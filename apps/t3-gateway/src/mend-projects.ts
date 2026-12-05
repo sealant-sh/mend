@@ -8,13 +8,6 @@ import type * as Scope from "effect/Scope";
 import { MendDeviceRefused, MendUnavailable } from "./mend-errors.ts";
 export { MendDeviceRefused, MendNotFound, MendUnavailable } from "./mend-errors.ts";
 import {
-  MendProject,
-  MendWorktreeContents,
-  MendFileListing,
-  MendSkill,
-  MendProjectDetail,
-} from "./mend-workbench.ts";
-import {
   MendBranch,
   type MendCommand,
   type MendContentsQuestion,
@@ -32,6 +25,13 @@ import {
   decodeSkills,
   MendHttp,
 } from "./mend-client.ts";
+import {
+  MendProject,
+  MendWorktreeContents,
+  MendFileListing,
+  MendSkill,
+  MendProjectDetail,
+} from "./mend-workbench.ts";
 
 /** A person's projects in Mend: adopted, created, renamed, read, refreshed and removed, with their files, skills and default-branch contents. */
 export interface MendProjectsShape {
@@ -119,9 +119,12 @@ export interface MendProjectsShape {
 }
 
 /** A person's projects in Mend: adopted, created, renamed, read, refreshed and removed, with their files, skills and default-branch contents. */
-export class MendProjects extends Context.Service<MendProjects, MendProjectsShape>()("@mend/t3-gateway/MendProjects") {}
+export class MendProjects extends Context.Service<MendProjects, MendProjectsShape>()(
+  "@mend/t3-gateway/MendProjects",
+) {}
 
-export const makeMendProjects: Effect.Effect<MendProjectsShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendProjects: Effect.Effect<MendProjectsShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { read, command, removal, openRawAt, contentsAt } = yield* MendHttp;
     const adoptProject = (token: string, name: string, source: string) =>
       answered(
@@ -260,6 +263,10 @@ export const makeMendProjects: Effect.Effect<MendProjectsShape, never, MendHttp>
       projectContents,
       openProjectRawFile,
     });
-  });
+  },
+);
 
-export const MendProjectsLive: Layer.Layer<MendProjects, never, MendHttp> = Layer.effect(MendProjects, makeMendProjects);
+export const MendProjectsLive: Layer.Layer<MendProjects, never, MendHttp> = Layer.effect(
+  MendProjects,
+  makeMendProjects,
+);

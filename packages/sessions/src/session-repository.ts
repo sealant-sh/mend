@@ -258,7 +258,11 @@ export const SessionRepositoryLocalLive: Layer.Layer<
           }
           const project = yield* projects.byId(projectId);
           if (start.kind === "fork") {
-            const created = yield* storeWorktrees.forkWorktree(project.storePath, identity, start.boundary);
+            const created = yield* storeWorktrees.forkWorktree(
+              project.storePath,
+              identity,
+              start.boundary,
+            );
             return { ...created, handoff: null };
           }
           if (start.kind === "local") {
@@ -283,7 +287,10 @@ export const SessionRepositoryLocalLive: Layer.Layer<
           .byId(projectId)
           .pipe(
             Effect.flatMap((project) =>
-              storeWorktrees.renameBranch(worktreePathOf(project.storePath, worktreeName), newBranch),
+              storeWorktrees.renameBranch(
+                worktreePathOf(project.storePath, worktreeName),
+                newBranch,
+              ),
             ),
           ),
       retainHistory: (input) =>
@@ -313,7 +320,9 @@ export const SessionRepositoryLocalLive: Layer.Layer<
         projects
           .byId(projectId)
           .pipe(
-            Effect.flatMap((project) => storeWorktrees.removeWorktreeForce(project.storePath, worktreeName)),
+            Effect.flatMap((project) =>
+              storeWorktrees.removeWorktreeForce(project.storePath, worktreeName),
+            ),
           ),
       checkpoint: (input) =>
         projects

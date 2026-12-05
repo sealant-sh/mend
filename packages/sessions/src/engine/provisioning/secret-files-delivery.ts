@@ -112,7 +112,12 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly make: Effect.Effect<
     SecretFilesDeliveryShape,
     never,
-    SealantPlatformServices | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
+    | SealantPlatformServices
+    | SecretFilesRepo
+    | DopplerRepo
+    | SecretCipher
+    | SessionWords
+    | ExecutorPickups
   > = Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
     const secretFiles = yield* SecretFilesRepo;
@@ -225,7 +230,9 @@ export class SecretFilesDelivery extends Context.Service<
       const person = as === undefined ? session.ownerUserId : as.person.accountId;
       if (person === null) return;
       const run = (argv: ReadonlyArray<string>) =>
-        as === undefined ? sealantProcesses.exec(workspace.id, argv) : execAsPerson(workspace, as, argv);
+        as === undefined
+          ? sealantProcesses.exec(workspace.id, argv)
+          : execAsPerson(workspace, as, argv);
       const sealed = yield* secretFiles.sealedForLaunch(person);
       // What an earlier delivery wrote into this home (`~/.mend/secret-files`, sealed with the
       // machine key and bound to this workspace, each file with its digest): a file the person
@@ -391,7 +398,12 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SecretFilesDelivery,
     never,
-    SealantPlatformServices | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
+    | SealantPlatformServices
+    | SecretFilesRepo
+    | DopplerRepo
+    | SecretCipher
+    | SessionWords
+    | ExecutorPickups
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SecretFilesDelivery,

@@ -1,4 +1,3 @@
-import { type GatewayStateServices, GatewayStateLive } from "./state-layer.ts";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -25,6 +24,7 @@ import { GatewayRoutesLive } from "./http.ts";
 import { ProjectionsLive } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
 import { type MendClients, MendClientsLive } from "./mend-clients.ts";
+import { type GatewayStateServices, GatewayStateLive } from "./state-layer.ts";
 import type { GatewayStateError } from "./state.ts";
 import { WebSocketTickets, WebSocketTicketsLive } from "./tickets.ts";
 

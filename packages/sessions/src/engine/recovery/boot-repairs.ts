@@ -1,4 +1,3 @@
-import { SealantProcesses } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -74,6 +73,7 @@ import {
 import type { SessionNotFoundError } from "@mend/db";
 import { type SessionProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantProcesses } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type { SealantPlatformError } from "@mend/sealant";
 import type {
@@ -218,7 +218,11 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           // position in the output the attachment replays (SLNT-1469).
           Effect.as(
             Option.some(
-              protocolPipeOf(sealantProcesses, protocolProcess.sealantWorkspaceId, sealantSessionId),
+              protocolPipeOf(
+                sealantProcesses,
+                protocolProcess.sealantWorkspaceId,
+                sealantSessionId,
+              ),
             ),
           ),
           Effect.tapError((error) =>

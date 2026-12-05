@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -11,6 +10,7 @@ import {
   WORKTREE_TREE_REF,
   type StoreServices,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { Effect, Exit, Layer, Result, Scope } from "effect";
 import type * as Context from "effect/Context";

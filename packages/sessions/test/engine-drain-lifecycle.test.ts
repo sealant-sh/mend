@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import type { SessionCaptureDrainsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -17,6 +16,7 @@ import {
   SealantPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   NoLiveAgent,
   ProtocolHostNotLiveError,
@@ -152,8 +152,12 @@ const signalledWorld = () =>
           yield* driveRegistration(next.wait);
         }
       });
-    const signalling = (layer: Layer.Layer<SealantPlatformServices>): Layer.Layer<SealantPlatformServices> =>
-      sealantPlatformFrom(Effect.map(sealantPlatform,
+    const signalling = (
+      layer: Layer.Layer<SealantPlatformServices>,
+    ): Layer.Layer<SealantPlatformServices> =>
+      sealantPlatformFrom(
+        Effect.map(
+          sealantPlatform,
           (client): SealantClientShape => ({
             ...client,
             stopWorkspace: (workspace, options) =>
@@ -1182,7 +1186,9 @@ const slowCloses = (
   /** Once released, the close is refused the way a platform that does not answer refuses it. */
   refused: () => boolean = () => false,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform,
+  sealantPlatformFrom(
+    Effect.map(
+      sealantPlatform,
       (client): SealantClientShape => ({
         ...client,
         closeSession: (workspaceId, sessionId) =>
@@ -1209,7 +1215,9 @@ const heldPtyLookups = (
   inner: Layer.Layer<SealantPlatformServices>,
   step: Effect.Effect<void>,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform,
+  sealantPlatformFrom(
+    Effect.map(
+      sealantPlatform,
       (client): SealantClientShape => ({
         ...client,
         closeSession: (workspaceId, sessionId) =>

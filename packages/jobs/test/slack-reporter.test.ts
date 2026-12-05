@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -88,6 +87,7 @@ import {
 } from "@mend/slack";
 import { makeFakeSlack, SlackApi, SlackApiError, type FakeSlackCall } from "@mend/slack/client";
 import { SecretCipher, StoreConfig, type ChangedFile, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";

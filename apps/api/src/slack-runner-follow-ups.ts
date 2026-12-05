@@ -16,6 +16,10 @@ import {
 } from "@mend/slack";
 import { Effect } from "effect";
 
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
+import type { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
+import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
+import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
 import {
   SLACK_TURN_IMAGE_LIMITS,
   type SlackMention,
@@ -31,15 +35,35 @@ import {
   requestOf,
   wordsOf,
 } from "./slack-runner-words.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
-import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
-import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
-import type { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
 
 /** What the runner does with a reply in a thread that has a session: a message, a land, or a switch. */
-export const makeSlackRunnerFollowUps = (ctx: SlackRunnerContext, prior: ReturnType<typeof makeSlackRunnerTalk> & ReturnType<typeof makeSlackRunnerThreads> & ReturnType<typeof makeSlackRunnerStarts>) => {
-  const { links, threads, sessions, worktrees, access, conversationActions, steering, conversationRequests, ownerLanding } = ctx;
-  const { whisper, refuse, sayWhatWasLeftOut, attachImages, candidatesFor, recordIntent, startFor, resumeOrStartAnew } = prior;
+export const makeSlackRunnerFollowUps = (
+  ctx: SlackRunnerContext,
+  prior: ReturnType<typeof makeSlackRunnerTalk> &
+    ReturnType<typeof makeSlackRunnerThreads> &
+    ReturnType<typeof makeSlackRunnerStarts>,
+) => {
+  const {
+    links,
+    threads,
+    sessions,
+    worktrees,
+    access,
+    conversationActions,
+    steering,
+    conversationRequests,
+    ownerLanding,
+  } = ctx;
+  const {
+    whisper,
+    refuse,
+    sayWhatWasLeftOut,
+    attachImages,
+    candidatesFor,
+    recordIntent,
+    startFor,
+    resumeOrStartAnew,
+  } = prior;
   /**
    * A mention in a thread that has a session (docs/adr/0006-slack.md, "Follow-ups in a thread"):
    * a turn for the thread's latest session, through the same steering check as the web app, so
@@ -117,10 +141,7 @@ export const makeSlackRunnerFollowUps = (ctx: SlackRunnerContext, prior: ReturnT
         (request) => request.kind === "user-input",
       );
       if (question !== undefined) {
-        const answer = answersFromMention(
-          question.questions,
-          wordsOf(install.botUserId, mention),
-        );
+        const answer = answersFromMention(question.questions, wordsOf(install.botUserId, mention));
         if (answer.kind === "refused") {
           return yield* refuse(token, mention, notAnswered(answer.reason), false);
         }

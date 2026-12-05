@@ -1,4 +1,3 @@
-import { MendChanges } from "../src/mend-changes.ts";
 import { createServer, get } from "node:http";
 
 import {
@@ -15,6 +14,7 @@ import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@mend/t3-contr
 import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Redacted } from "effect";
 
 import { GatewayConfig } from "../src/config.ts";
+import { MendChanges } from "../src/mend-changes.ts";
 import { MendClientFetchLive } from "../src/server.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";

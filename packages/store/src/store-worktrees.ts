@@ -8,11 +8,11 @@ import { Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
 import { noSignerGitEnv } from "./git-auth.ts";
-import { git, gitCommitOf, GitError,} from "./git.ts";
+import { git, gitCommitOf, GitError } from "./git.ts";
 import { createLocalWorktree as createLocalWorktreeIn } from "./local-worktree.ts";
 import { refuseRemoteCredentials } from "./remote-credentials.ts";
 import { gitRemoteEnvironment, type GitRemoteEnvironment } from "./remote-operation-env.ts";
-import { resolveWorktreeBranchTarget } from "./worktree-branch-target.ts";
+import { makeStoreGit } from "./store-git.ts";
 import {
   type CheckpointSnapshot,
   type SessionWorktree,
@@ -22,14 +22,11 @@ import {
   shareTree,
   worktreePathOf,
 } from "./store.ts";
-import { makeStoreGit } from "./store-git.ts";
+import { resolveWorktreeBranchTarget } from "./worktree-branch-target.ts";
 
 const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, source) =>
   Effect.gen(function* () {
-    yield* git(
-      ["merge-base", "--is-ancestor", source.reviewBase.sha, source.gitHead],
-      storePath,
-    );
+    yield* git(["merge-base", "--is-ancestor", source.reviewBase.sha, source.gitHead], storePath);
     yield* git(["cat-file", "-e", `${source.checkpointSha}^{tree}`], storePath);
     const target = worktreePathOf(storePath, identity.directory);
     const retainedRef = `refs/mend/forks/${identity.directory}`;
@@ -55,9 +52,7 @@ const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, 
     yield* git(["read-tree", "--reset", "-u", source.checkpointSha], target);
     yield* git(["reset", "--mixed", source.gitHead], target);
     yield* git(["update-ref", retainedRef, source.checkpointSha], storePath);
-    yield* Effect.sync(() =>
-      shareTree(path.join(storePath, "worktrees", identity.directory)),
-    );
+    yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", identity.directory)));
     return {
       path: target,
       name: identity.directory,
@@ -114,10 +109,7 @@ export interface StoreWorktreesShape {
    * Rename the branch a worktree is on in place (`git branch -m`) — the display-identity
    * half of a rename; the directory never moves (workspace bind mounts point there).
    */
-  readonly renameBranch: (
-    worktreePath: string,
-    newBranch: string,
-  ) => Effect.Effect<void, GitError>;
+  readonly renameBranch: (worktreePath: string, newBranch: string) => Effect.Effect<void, GitError>;
   /**
    * Freshen an existing worktree to `base` (default branch when null) without recreating it:
    * hard-reset the session branch, then clean untracked files. Ignore rules — including the
@@ -161,7 +153,9 @@ export interface StoreWorktreesShape {
 }
 
 /** A project's worktrees: made, forked, reset, renamed and removed, and checkpointed. */
-export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktreesShape>()("@mend/store/StoreWorktrees") {
+export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktreesShape>()(
+  "@mend/store/StoreWorktrees",
+) {
   static readonly make: Effect.Effect<StoreWorktreesShape, never, never> = Effect.sync(() => {
     const { ensureExcludes, ensureSharedGroup, headSha, freshenBase } = makeStoreGit();
 
@@ -249,27 +243,13 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
         const worktreePath = path.join(path.dirname(storePath), "worktrees", identity.directory);
         yield* git(
           target.create
-            ? [
-                "worktree",
-                "add",
-                "--no-track",
-                "-b",
-                target.branch,
-                "--",
-                worktreePath,
-                target.sha,
-              ]
+            ? ["worktree", "add", "--no-track", "-b", target.branch, "--", worktreePath, target.sha]
             : ["worktree", "add", "--", worktreePath, target.branch],
           storePath,
         );
         if (target.upstream !== null)
-          yield* git(
-            ["branch", `--set-upstream-to=${target.upstream}`, target.branch],
-            storePath,
-          );
-        yield* Effect.sync(() =>
-          shareTree(path.join(storePath, "worktrees", identity.directory)),
-        );
+          yield* git(["branch", `--set-upstream-to=${target.upstream}`, target.branch], storePath);
+        yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", identity.directory)));
         return {
           path: worktreePath,
           name: identity.directory,
@@ -302,7 +282,6 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       yield* Effect.sync(() => shareTree(path.join(storePath, "worktrees", directory)));
       return { path: worktreePath, name: directory, branch, baseSha: sha(baseSha), baseRef };
     });
-
 
     const createLocalWorktree = Effect.fnUntraced(function* (
       storePath: string,

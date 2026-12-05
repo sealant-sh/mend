@@ -1,12 +1,12 @@
 import * as Layer from "effect/Layer";
 
 import type { GatewayConfig } from "./config.ts";
-import { GatewayDatabaseLive, type GatewayStateError } from "./state.ts";
 import { type GatewayAuthState, GatewayAuthStateLive } from "./state-auth.ts";
 import { type GatewayChoiceState, GatewayChoiceStateLive } from "./state-choices.ts";
 import { type GatewayImageState, GatewayImageStateLive } from "./state-images.ts";
 import { type GatewayQueueState, GatewayQueueStateLive } from "./state-queues.ts";
 import { type GatewayThreadState, GatewayThreadStateLive } from "./state-threads.ts";
+import { GatewayDatabaseLive, type GatewayStateError } from "./state.ts";
 
 /** Every state service: what the gateway keeps in its state file. */
 export type GatewayStateServices =

@@ -828,13 +828,24 @@ interface S3MultipartContext {
   readonly client: S3Client;
   readonly publicClient: S3Client;
   readonly bucket: string;
-  readonly call: <A>(operation: string, key: string, thunk: () => Promise<A>) => Effect.Effect<A, BlobStoreError>;
+  readonly call: <A>(
+    operation: string,
+    key: string,
+    thunk: () => Promise<A>,
+  ) => Effect.Effect<A, BlobStoreError>;
   readonly head: (key: string) => Effect.Effect<BlobHead | null, BlobStoreError>;
   readonly probeRefusesOverwrite: Effect.Effect<boolean>;
 }
 
 /** The multipart verbs of the S3 store: create, presign a part, complete once, abort and list. */
-const makeS3Multipart = ({ client, publicClient, bucket, call, head, probeRefusesOverwrite }: S3MultipartContext) => {
+const makeS3Multipart = ({
+  client,
+  publicClient,
+  bucket,
+  call,
+  head,
+  probeRefusesOverwrite,
+}: S3MultipartContext) => {
   // Key → the lock its multipart completes take, and how many wait on it (`completeOnce`).
   const completing = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
 

@@ -34,8 +34,28 @@ export const makeShellViews = (
     RefreshLoop &
     ThreadMarks,
 ) =>
-  Effect.gen(function* () { const {
-      cells, archivedChanges, asPerson, currentArchivedShell, currentShell, ensureLoaded, hubScope, images, keeper, locked, mend, pullRequestLink, readQuietWork, sequencer, sessionIdOf, shellChanges, shellLog, sourceOf, imageState } = h;
+  Effect.gen(function* () {
+    const {
+      cells,
+      archivedChanges,
+      asPerson,
+      currentArchivedShell,
+      currentShell,
+      ensureLoaded,
+      hubScope,
+      images,
+      keeper,
+      locked,
+      mend,
+      pullRequestLink,
+      readQuietWork,
+      sequencer,
+      sessionIdOf,
+      shellChanges,
+      shellLog,
+      sourceOf,
+      imageState,
+    } = h;
     const refreshPullRequests = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       if (

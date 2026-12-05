@@ -1,17 +1,19 @@
-
 import { Sha } from "@mend/domain";
 import { HexSha, type WorktreeHandoff } from "@mend/domain/workbench";
 import { captureKeys, git, sha256Hex, resolveWorktreeBranchTarget } from "@mend/store";
 import { Effect } from "effect";
 
-import { SessionRepository, WorktreeNameTakenError } from "./session-repository.ts";
-import { gitFailure } from "./session-repository-captured-words.ts";
+import type { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
 import type { makeCapturedPacks } from "./session-repository-captured-packs.ts";
-import type { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
+import { gitFailure } from "./session-repository-captured-words.ts";
+import { SessionRepository, WorktreeNameTakenError } from "./session-repository.ts";
 
 /** A captured worktree made from a project's store: its branch, its base pack and its first capture. */
-export const makeCapturedCreates = (ctx: CapturedRepositoryContext, prior: ReturnType<typeof makeCapturedPacks> & ReturnType<typeof makeCapturedCheckpoints>) => {
+export const makeCapturedCreates = (
+  ctx: CapturedRepositoryContext,
+  prior: ReturnType<typeof makeCapturedPacks> & ReturnType<typeof makeCapturedCheckpoints>,
+) => {
   const { storeWorktrees, projects, worktrees, refs } = ctx;
   const { prepared, putPack } = prior;
   const createWorktree: SessionRepository["Service"]["createWorktree"] = (

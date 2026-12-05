@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { HotWorkspace, Project, Session, SessionProcess } from "@mend/domain/workbench";
 import {
@@ -7,6 +6,7 @@ import {
   type WorkspaceRef,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   SessionSocketHost,
   type SessionSocketApi,
@@ -112,7 +112,8 @@ const distinctWorkspaces = (
   /** What the executor's daemon does at boot, before the platform answers its create. */
   boot: (options: CreateOptions, launchId: string) => Effect.Effect<void, SealantPlatformError>,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => {
       const workspaces = new Set<string>();
       return {
         ...client,

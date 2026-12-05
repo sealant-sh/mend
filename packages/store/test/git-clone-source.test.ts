@@ -1,5 +1,3 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { RepositoryCloneUrl } from "@mend/domain/workbench";
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer, Scope, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 

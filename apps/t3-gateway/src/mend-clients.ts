@@ -1,9 +1,9 @@
-import type * as HttpClient from "effect/http/HttpClient";
 import * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 
-import type { MendMcpApps } from "./mcp-app-client.ts";
 import type { GatewayConfig } from "./config.ts";
+import type { MendMcpApps } from "./mcp-app-client.ts";
 import { MendAccounts, MendAccountsLive, type MendAccountsShape } from "./mend-accounts.ts";
 import { MendChanges, MendChangesLive, type MendChangesShape } from "./mend-changes.ts";
 import { MendHttpLive } from "./mend-client.ts";
@@ -36,16 +36,19 @@ export type MendClientShape = MendAccountsShape &
   MendMcpApps;
 
 /** Every Mend client over one `HttpClient` to the configured Mend. */
-export const MendClientsLive: Layer.Layer<MendClients, never, GatewayConfig | HttpClient.HttpClient> =
-  Layer.mergeAll(
-    MendAccountsLive,
-    MendProjectsLive,
-    MendSessionsLive,
-    MendTurnsLive,
-    MendWorktreesLive,
-    MendChangesLive,
-    MendMcpAppsClientLive,
-  ).pipe(Layer.provide(MendHttpLive));
+export const MendClientsLive: Layer.Layer<
+  MendClients,
+  never,
+  GatewayConfig | HttpClient.HttpClient
+> = Layer.mergeAll(
+  MendAccountsLive,
+  MendProjectsLive,
+  MendSessionsLive,
+  MendTurnsLive,
+  MendWorktreesLive,
+  MendChangesLive,
+  MendMcpAppsClientLive,
+).pipe(Layer.provide(MendHttpLive));
 
 /** Every Mend client, each by its name: what the device gate wraps (`gateDeviceCalls`). */
 export interface MendClientPieces {

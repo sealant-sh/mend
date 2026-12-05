@@ -1,4 +1,3 @@
-import { type StoreShape } from "@mend/store/test-store";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -221,6 +220,7 @@ import {
   StoreReads,
   StoreRemotes,
 } from "@mend/store";
+import { type StoreShape } from "@mend/store/test-store";
 import {
   Clock,
   Context,

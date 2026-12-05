@@ -383,7 +383,10 @@ export const TtyRoutes = HttpRouter.use((router) =>
               // hand over, with its status before any upgrade, and a WebSocket cannot read it. One
               // read of the session tells them apart; anything else is a gateway failure.
               Effect.catch((error) =>
-                attachRefusal(error, sealantProcesses.sessionStatus(sealantWorkspaceId, sealantSessionId)),
+                attachRefusal(
+                  error,
+                  sealantProcesses.sessionStatus(sealantWorkspaceId, sealantSessionId),
+                ),
               ),
               // As the session's owner, after the caller was authorized above. A joined session's
               // PTY runs in another person's executor: the client asks about it as that executor's

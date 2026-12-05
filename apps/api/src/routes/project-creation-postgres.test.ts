@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -40,6 +39,7 @@ import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/dom
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReadsNone,
   ResourceStatusReads,

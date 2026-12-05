@@ -15,9 +15,9 @@ import {
 import { Effect, Exit } from "effect";
 
 import { GatewayEnvironment } from "../src/environment.ts";
-import { gatewayState } from "./support/gateway-state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
+import { gatewayState } from "./support/gateway-state.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import {
   commandId,

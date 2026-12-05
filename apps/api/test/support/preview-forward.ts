@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as net from "node:net";
 import {
   ReadableStream,
@@ -13,6 +12,7 @@ import {
   toPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { ForwardAdapter, type ForwardDialRecord } from "@mend/sessions";
 import { adapterLayer, dialLog, refusal } from "@mend/sessions/testing";
 import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sealant/sdk";

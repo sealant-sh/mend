@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,7 @@ import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
 import { StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -57,7 +57,9 @@ beforeAll(async () => {
     Effect.gen(function* () {
       return yield* testStore;
     }).pipe(
-      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(join(tmp, "store"))))),
+      Effect.provide(
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(join(tmp, "store")))),
+      ),
     ),
   );
   const checkpoint = new Checkpoint({

@@ -1,4 +1,3 @@
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -74,6 +73,7 @@ import {
 import { SessionId } from "@mend/domain";
 import { isAgentProcessKind } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {
@@ -430,21 +430,23 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
             });
             yield* serviceForwards.markClosed(previous.id);
 
-            const status = yield* sealantWorkspaces.workspaceStatus(previous.sealantWorkspaceId).pipe(
-              Effect.retry({
-                times: 4,
-                schedule: Schedule.exponential("500 millis"),
-              }),
-              onFailureOrDefect((cause) =>
-                serviceForwards
-                  .markFailed(forward.id, failureWords(cause))
-                  .pipe(
-                    Effect.andThen(
-                      services.compareAndSetCurrentForward(service.id, forward.id, null),
+            const status = yield* sealantWorkspaces
+              .workspaceStatus(previous.sealantWorkspaceId)
+              .pipe(
+                Effect.retry({
+                  times: 4,
+                  schedule: Schedule.exponential("500 millis"),
+                }),
+                onFailureOrDefect((cause) =>
+                  serviceForwards
+                    .markFailed(forward.id, failureWords(cause))
+                    .pipe(
+                      Effect.andThen(
+                        services.compareAndSetCurrentForward(service.id, forward.id, null),
+                      ),
                     ),
-                  ),
-              ),
-            );
+                ),
+              );
             if (!workspaceIsLive(status)) {
               yield* serviceForwards.markFailed(forward.id, `workspace observed ${status}`);
               yield* services.compareAndSetCurrentForward(service.id, forward.id, null);

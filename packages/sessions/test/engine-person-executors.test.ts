@@ -154,7 +154,11 @@ describe("pre-release executors and the migration of their shared home (docs/adr
     engine: EngineServices,
     world: World,
     ids: { readonly session: Session; readonly order: ReadonlyArray<string> },
-  ) => Effect.Effect<void, unknown, StoreServices | WorktreesRepo | Scope.Scope | SessionEngineServices>;
+  ) => Effect.Effect<
+    void,
+    unknown,
+    StoreServices | WorktreesRepo | Scope.Scope | SessionEngineServices
+  >;
   interface RetiringOptions {
     readonly busy?: () => boolean;
     readonly saved?: () => boolean;

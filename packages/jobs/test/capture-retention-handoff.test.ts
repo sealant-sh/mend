@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -14,6 +13,7 @@ import {
 } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId } from "@mend/sessions/testing";
 import { BlobStore, decodeManifest, skippedFreshen, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { Effect, Exit, Layer, Scope } from "effect";
 import type * as Context from "effect/Context";

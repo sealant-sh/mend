@@ -1,10 +1,3 @@
-import {
-  MendClientsLive,
-  mendClientPieces,
-  type MendClientShape,
-} from "../../src/mend-clients.ts";
-import { mendClient } from "./mend-clients.ts";
-import { gatewayStateLayerOf } from "./gateway-state.ts";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -27,9 +20,12 @@ import { gateDeviceCalls } from "../../src/device-gate.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../../src/environment.ts";
 import { GatewayCorsLive } from "../../src/http.ts";
 import { Projections, type PersonHub } from "../../src/hub.ts";
+import { MendClientsLive, mendClientPieces, type MendClientShape } from "../../src/mend-clients.ts";
 import { makeGatewayRpcHandlers } from "../../src/rpc.ts";
 import { type GatewayStateError, type StoredImage } from "../../src/state.ts";
+import { gatewayStateLayerOf } from "./gateway-state.ts";
 import { openGatewayState } from "./gateway-state.ts";
+import { mendClient } from "./mend-clients.ts";
 import { emptyHub, testBearerSession } from "./stubs.ts";
 
 export const ROOT = "/var/lib/mend/store/project-1/worktrees/wt-session-1";

@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -67,6 +66,7 @@ import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReadsNone,
   WorktreeReads,

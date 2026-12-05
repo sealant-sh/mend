@@ -515,7 +515,9 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
               )
             : input.abandon(workspace, message)
           ).pipe(Effect.andThen(Effect.fail(new DotfilesResolveError({ message }))), report);
-        const answer = yield* sealantWorkspaceAccess.revokeAccess(workspace.id, carried).pipe(Effect.result);
+        const answer = yield* sealantWorkspaceAccess
+          .revokeAccess(workspace.id, carried)
+          .pipe(Effect.result);
         if (Result.isFailure(answer)) {
           return yield* refuseRevocation(
             `The organization's revocations could not be given to this workspace, so it was not used: ${answer.failure.message}`,

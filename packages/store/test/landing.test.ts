@@ -1,11 +1,11 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 

@@ -1,17 +1,13 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { WorktreeId } from "@mend/domain";
 import { type SealantPlatformServices } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import type {
-  CreateOptions,
-  InteractiveSessionStatus,
-  WorkspaceCaptureStatus,
-} from "@sealant/sdk";
+import type { CreateOptions, InteractiveSessionStatus, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Effect, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
@@ -47,8 +43,11 @@ const makeHarvestClock = () =>
     const ptyHandles = yield* Queue.make<string>();
     const looked = new Set<string>();
     const { looks, captureStatus } = yield* statusLooks;
-    const platform = (inner: Layer.Layer<SealantPlatformServices>): Layer.Layer<SealantPlatformServices> =>
-      sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+    const platform = (
+      inner: Layer.Layer<SealantPlatformServices>,
+    ): Layer.Layer<SealantPlatformServices> =>
+      sealantPlatformFrom(
+        Effect.map(sealantPlatform, (client) => ({
           ...client,
           // The watcher's first read of a PTY, by id: what its later polls follow.
           sessionStatus: (workspaceId, sessionId) =>

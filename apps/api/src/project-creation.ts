@@ -73,13 +73,13 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
 
     const currentCreator: Effect.Effect<Creator, ProjectCreationRefused, CurrentUser> = Effect.gen(
       function* () {
-      const caller = yield* CurrentUser;
-      const membership = yield* organizations.activeMembership(signInOf(caller));
-      if (membership === null)
-        return yield* refuse(
-          "This account belongs to no organization, so it cannot create projects.",
-        );
-      return { user: caller.user, organizationId: membership.organization.id };
+        const caller = yield* CurrentUser;
+        const membership = yield* organizations.activeMembership(signInOf(caller));
+        if (membership === null)
+          return yield* refuse(
+            "This account belongs to no organization, so it cannot create projects.",
+          );
+        return { user: caller.user, organizationId: membership.organization.id };
       },
     );
 
@@ -202,11 +202,8 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
     });
   });
 
-export const ProjectCreationLive: Layer.Layer<
-  ProjectCreation,
-  never,
-  ProjectCreationRequirements
-> = Layer.effect(ProjectCreation, make);
+export const ProjectCreationLive: Layer.Layer<ProjectCreation, never, ProjectCreationRequirements> =
+  Layer.effect(ProjectCreation, make);
 
 /** Outlasts any creation still in flight: one repository and one insert take seconds. */
 const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);

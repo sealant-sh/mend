@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 
 import {
@@ -27,6 +26,7 @@ import {
   SealantPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import type { RunCommand, TimelineEntry } from "@sealant/sdk";
 import { Effect, Layer, Stream } from "effect";

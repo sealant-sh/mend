@@ -1,10 +1,10 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { SessionProcessId } from "@mend/domain";
 import { AgentTurn, Session, SessionProcess } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   HARNESS_STATE,
   harvestHarnessStateScript,
@@ -143,7 +143,8 @@ const conversationWorld = (
           }),
     },
   );
-  const sealantLayer = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  const sealantLayer = sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       sessionStatus: (workspaceId, id) =>
         client.sessionStatus(workspaceId, id).pipe(

@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { PreviewControlsRepo, PreviewsRepo } from "@mend/db";
 import { PreviewId, PreviewLabel, SessionProcessId } from "@mend/domain";
 import {
@@ -15,6 +14,7 @@ import {
   type ServiceStopCause,
 } from "@mend/domain/workbench";
 import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   PreviewStartDeclined,
   type PreviewStartRefused,
@@ -68,7 +68,8 @@ const servicePlatform = () => {
     creates: 0,
     failCreate: false,
   };
-  const layer = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  const layer = sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       createWorkspace: (options, launch) =>
         Effect.gen(function* () {

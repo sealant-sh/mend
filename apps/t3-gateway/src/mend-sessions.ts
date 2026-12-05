@@ -19,18 +19,6 @@ import * as Stream from "effect/Stream";
 import { MendDeviceRefused, MendUnavailable } from "./mend-errors.ts";
 export { MendDeviceRefused, MendNotFound, MendUnavailable } from "./mend-errors.ts";
 import {
-  MendActiveSession,
-  MendConversationWait,
-  MendEventPointer,
-  MendItem,
-  MendRemovalReport,
-  MendRequest,
-  MendSession,
-  MendSessionDetail,
-  MendTurn,
-  MendWorkspaceRetirement,
-} from "./mend-workbench.ts";
-import {
   DELETE,
   EVENTS_IDLE,
   type MendCommand,
@@ -48,14 +36,23 @@ import {
   decodeWorkspaceRetirement,
   MendHttp,
 } from "./mend-client.ts";
+import {
+  MendActiveSession,
+  MendConversationWait,
+  MendEventPointer,
+  MendItem,
+  MendRemovalReport,
+  MendRequest,
+  MendSession,
+  MendSessionDetail,
+  MendTurn,
+  MendWorkspaceRetirement,
+} from "./mend-workbench.ts";
 
 /** Sessions in Mend: created, labelled, stopped and removed, their conversation read and followed, and their history forked, rolled back or merged back. */
 export interface MendSessionsShape {
   /** `GET /api/sessions/:id/turns`: the session's protocol turns, oldest first. */
-  readonly nativeHistory: (
-    deviceToken: string,
-    sessionId: string,
-  ) => MendRead<SessionHistoryView>;
+  readonly nativeHistory: (deviceToken: string, sessionId: string) => MendRead<SessionHistoryView>;
   readonly mergeBack: (
     deviceToken: string,
     sessionId: string,
@@ -86,10 +83,7 @@ export interface MendSessionsShape {
       readonly clientSource?: string;
     },
   ) => MendCommand<ForkOperation>;
-  readonly listTurns: (
-    deviceToken: string,
-    sessionId: string,
-  ) => MendRead<ReadonlyArray<MendTurn>>;
+  readonly listTurns: (deviceToken: string, sessionId: string) => MendRead<ReadonlyArray<MendTurn>>;
   /**
    * `GET /api/sessions/:id/items?after=&limit=`: the items whose change-feed cursor is past
    * `after`, in cursor order, at most `limit` of them.
@@ -111,9 +105,7 @@ export interface MendSessionsShape {
    * `GET /api/sessions`: the person's live sessions, each with the people live in its executor
    * (docs/adr/0016, decision 13).
    */
-  readonly listActiveSessions: (
-    deviceToken: string,
-  ) => MendRead<ReadonlyArray<MendActiveSession>>;
+  readonly listActiveSessions: (deviceToken: string) => MendRead<ReadonlyArray<MendActiveSession>>;
   /** End provider background work through Mend's ownership check. */
   readonly endBackgroundWork: (
     deviceToken: string,
@@ -176,9 +168,12 @@ export interface MendSessionsShape {
 }
 
 /** Sessions in Mend: created, labelled, stopped and removed, their conversation read and followed, and their history forked, rolled back or merged back. */
-export class MendSessions extends Context.Service<MendSessions, MendSessionsShape>()("@mend/t3-gateway/MendSessions") {}
+export class MendSessions extends Context.Service<MendSessions, MendSessionsShape>()(
+  "@mend/t3-gateway/MendSessions",
+) {}
 
-export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { url, send, read, command } = yield* MendHttp;
     /**
      * One of Mend's event streams over the shared client (`@mend/api-contracts/sse`), through
@@ -202,9 +197,7 @@ export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp>
         connect: (request) =>
           send(
             operation,
-            HttpClientRequest.get(request.url).pipe(
-              HttpClientRequest.setHeaders(request.headers),
-            ),
+            HttpClientRequest.get(request.url).pipe(HttpClientRequest.setHeaders(request.headers)),
           ).pipe(
             Effect.map(
               (response): SseOpened => ({
@@ -246,11 +239,7 @@ export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp>
         ),
         "POST /api/sessions/:id/merge-backs",
       );
-    const rollbackSession: MendSessionsShape["rollbackSession"] = (
-      deviceToken,
-      sessionId,
-      input,
-    ) =>
+    const rollbackSession: MendSessionsShape["rollbackSession"] = (deviceToken, sessionId, input) =>
       answered(
         command(
           "POST /api/sessions/:id/rollbacks",
@@ -412,6 +401,10 @@ export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp>
       events,
       conversation,
     });
-  });
+  },
+);
 
-export const MendSessionsLive: Layer.Layer<MendSessions, never, MendHttp> = Layer.effect(MendSessions, makeMendSessions);
+export const MendSessionsLive: Layer.Layer<MendSessions, never, MendHttp> = Layer.effect(
+  MendSessions,
+  makeMendSessions,
+);

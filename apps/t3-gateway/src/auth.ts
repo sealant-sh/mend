@@ -1,5 +1,3 @@
-import { GatewayAuthState } from "./state-auth.ts";
-import { type GatewayStateServices } from "./state-layer.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import {
@@ -36,8 +34,10 @@ import * as Schema from "effect/Schema";
 
 import { GatewayEnvironment } from "./environment.ts";
 import { Projections } from "./hub.ts";
-import { type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
 import { MendAccounts } from "./mend-accounts.ts";
+import { type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
+import { GatewayAuthState } from "./state-auth.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
 import { type BearerSession, type GatewayStateError } from "./state.ts";
 
 /**

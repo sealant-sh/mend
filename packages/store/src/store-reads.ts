@@ -156,9 +156,10 @@ export interface StoreReadsShape {
 }
 
 /** What a worktree or a range of commits holds: diffs, changed files, file facts, trees, blobs and grep. */
-export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("@mend/store/StoreReads") {
+export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()(
+  "@mend/store/StoreReads",
+) {
   static readonly make: Effect.Effect<StoreReadsShape, never, never> = Effect.sync(() => {
-    
     /**
      * Rendering an untracked file costs one `git diff --no-index` spawn, so
      * an unreviewable explosion (a dependency store dumped into the worktree
@@ -225,8 +226,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("
     });
 
     const changedFiles = Effect.fnUntraced(function* (dir: string, a: string, b: string | null) {
-      const args =
-        b === null ? ["diff", "--numstat", "-z", a] : ["diff", "--numstat", "-z", a, b];
+      const args = b === null ? ["diff", "--numstat", "-z", a] : ["diff", "--numstat", "-z", a, b];
       const out = yield* git(args, dir);
       const tracked = parseNumstat(out).map(({ path: file, additions, deletions }) => ({
         path: file,
@@ -239,12 +239,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("
       const rendered = untracked.slice(0, UNTRACKED_RENDER_LIMIT);
       const elided = untracked.length - rendered.length;
       const additions = yield* Effect.forEach(rendered, (file) =>
-        git(
-          ["diff", "--no-index", "--numstat", "--", "/dev/null", file],
-          dir,
-          undefined,
-          [1],
-        ).pipe(
+        git(["diff", "--no-index", "--numstat", "--", "/dev/null", file], dir, undefined, [1]).pipe(
           Effect.map((line) => {
             const [added = "0"] = line.split("\t");
             return {

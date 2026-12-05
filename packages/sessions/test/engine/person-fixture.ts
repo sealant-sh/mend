@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { linuxLoginNameOf } from "@mend/db";
 import {
   PersonLayoutPlatform,
@@ -9,6 +8,7 @@ import {
   type SealantPrincipalValue,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { MendKeys } from "@mend/store";
 import { Deferred, Effect, Layer, Stream } from "effect";
 
@@ -166,7 +166,8 @@ export const workspacesPerOwner = (
     readonly getSessionDefect?: (ptyId: string) => boolean;
   } = {},
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (client): SealantClientShape => {
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client): SealantClientShape => {
       const owners = new Map<string, string>();
       const runOwners = new Map<string, string>();
       const ptyOwners = new Map<string, string>();

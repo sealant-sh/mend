@@ -426,7 +426,5 @@ const logDial = (record: ForwardDialRecord) =>
     : Effect.logInfo("forward.dial")
   ).pipe(Effect.annotateLogs({ dial: JSON.stringify(record) }));
 
-export const ForwardAdapterLive: Layer.Layer<ForwardAdapter, never, SealantPlatformServices> = Layer.effect(
-  ForwardAdapter,
-  makeForwardAdapter,
-);
+export const ForwardAdapterLive: Layer.Layer<ForwardAdapter, never, SealantPlatformServices> =
+  Layer.effect(ForwardAdapter, makeForwardAdapter);

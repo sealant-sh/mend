@@ -12,17 +12,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import type { WorkspaceForward } from "@sealant/sdk";
-import {
-  Cause,
-  Clock,
-  Duration,
-  Effect,
-  type Fiber,
-  Layer,
-  Schedule,
-  Schema,
-  Scope,
-} from "effect";
+import { Cause, Clock, Duration, Effect, type Fiber, Layer, Schedule, Schema, Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { forwardSockets, relayForwardSocket } from "./forward-node.ts";

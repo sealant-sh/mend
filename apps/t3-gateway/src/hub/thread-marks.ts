@@ -35,8 +35,24 @@ export const makeThreadMarks = (
     RefreshLoop &
     QueueKeeping &
     Preparations,
-) => { const {
-    cells, archived, changeKept, ensureLoaded, keeper, lifecycles, locked, publishAll, pullRequestLinks, queueOf, sessionIdOf, sourceOf, stopPreparing, visited, threadState } = h;
+) => {
+  const {
+    cells,
+    archived,
+    changeKept,
+    ensureLoaded,
+    keeper,
+    lifecycles,
+    locked,
+    publishAll,
+    pullRequestLinks,
+    queueOf,
+    sessionIdOf,
+    sourceOf,
+    stopPreparing,
+    visited,
+    threadState,
+  } = h;
   const setArchived: ThreadCommands["setArchived"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;
@@ -169,14 +185,16 @@ export const makeThreadMarks = (
             answer,
           });
           const refuse = (reason: string) =>
-            threadState.keepLifecycleReceipt(keeper.id, receiptOf({ _tag: "Refused", reason })).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("t3 gateway could not keep a refused settle or snooze", {
-                  cause: error.message,
-                }),
-              ),
-              Effect.andThen(refused(reason)),
-            );
+            threadState
+              .keepLifecycleReceipt(keeper.id, receiptOf({ _tag: "Refused", reason }))
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("t3 gateway could not keep a refused settle or snooze", {
+                    cause: error.message,
+                  }),
+                ),
+                Effect.andThen(refused(reason)),
+              );
           const source = sourceOf(sessionId);
           if (source === null) {
             return yield* refuse(`Thread ${command.threadId} is not in this environment.`);

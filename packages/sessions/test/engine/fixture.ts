@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -277,6 +276,7 @@ import {
   StoreServicesLayer,
   type StoreServices,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import type {
   CreateOptions,
   InteractiveSession,
@@ -4296,7 +4296,8 @@ const exposing = (
 ): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
   expose === undefined
     ? layer
-    : sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
+    : sealantPlatformFrom(
+        Effect.map(sealantPlatform, (client) => {
           expose(client);
           return client;
         }),
@@ -4982,7 +4983,8 @@ const stampedAnswers = (
   world: World,
 ): Layer.Layer<SealantPlatformServices> => {
   let observation = 0;
-  return sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  return sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       captureFlush: (target, kind) =>
         client.captureFlush(target, kind).pipe(

@@ -1,6 +1,3 @@
-import { GatewayImageState } from "./state-images.ts";
-import { type MendClients, mendClientPieces } from "./mend-clients.ts";
-import { type GatewayStateServices } from "./state-layer.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { IncomingMessage } from "node:http";
 import { posix } from "node:path";
@@ -31,7 +28,10 @@ import { Projections } from "./hub.ts";
 import { MEND_IMAGE_MAX_BYTES } from "./images.ts";
 import { mcpAppDocument, type McpAppAsset } from "./mcp-app-assets.ts";
 import { type MendRawFile, type MendRawFileRequest } from "./mend-client.ts";
+import { type MendClients, mendClientPieces } from "./mend-clients.ts";
 import { parseProofMediaPath, PROOF_MEDIA_PATH_PREFIX } from "./proof-media.ts";
+import { GatewayImageState } from "./state-images.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
 import { type BearerSession } from "./state.ts";
 
 export const ASSET_ROUTE_PREFIX = "/api/assets";

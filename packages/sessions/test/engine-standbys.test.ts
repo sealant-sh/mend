@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -30,6 +29,7 @@ import {
   type WorkspaceRef,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type CaptureCompletionSeal,
   HARNESS_HOME_MOUNT_PATH,
@@ -103,8 +103,11 @@ const makePoolClock = (pool: ReturnType<typeof memoryHotPool>) =>
     ).pipe(Layer.provide(standby.poolLayer));
     /** The platform answered a stop: a drain's termination wait starts here. */
     const stops = yield* Queue.make<void>();
-    const wrapSealant = (layer: Layer.Layer<SealantPlatformServices>): Layer.Layer<SealantPlatformServices> =>
-      sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+    const wrapSealant = (
+      layer: Layer.Layer<SealantPlatformServices>,
+    ): Layer.Layer<SealantPlatformServices> =>
+      sealantPlatformFrom(
+        Effect.map(sealantPlatform, (inner) => ({
           ...inner,
           stopWorkspace: (workspace, options) =>
             signal(stops)(inner.stopWorkspace(workspace, options)),
@@ -2623,7 +2626,8 @@ const distinctWorkspaces = (
   layer: Layer.Layer<SealantPlatformServices>,
   ended: (id: string) => boolean = () => false,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => {
       const workspaces = new Set<string>();
       const stopped = new Set<string>();
       return {
@@ -2955,7 +2959,8 @@ describe("per-person standbys (docs/adr/0016)", () => {
         });
         // The owner has no Claude: sealant refuses every create naming it (the standby's shell ladder
         // steps past it) and leaves it out of the claim's write into their home.
-        const sealantLayer = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+        const sealantLayer = sealantPlatformFrom(
+          Effect.map(sealantPlatform, (inner) => ({
             ...inner,
             createWorkspace: (
               options: CreateOptions,

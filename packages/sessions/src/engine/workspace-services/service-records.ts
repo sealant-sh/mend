@@ -99,11 +99,7 @@ import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
-import {
-  ServiceBindError,
-  validateServiceBindAddresses,
-  ServiceHost,
-} from "../../service-host.ts";
+import { ServiceBindError, validateServiceBindAddresses, ServiceHost } from "../../service-host.ts";
 import {
   type LaunchSpec,
   TCP_READY,

@@ -15,7 +15,10 @@ import {
 import { Clock, Duration, Effect } from "effect";
 
 import { bulkSectionOfCache, readDependencyCache } from "./dependency-cache.ts";
-import { SessionRepository } from "./session-repository.ts";
+import type { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
+import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
+import type { makeCapturedCreates } from "./session-repository-captured-creates.ts";
+import type { makeCapturedPacks } from "./session-repository-captured-packs.ts";
 import {
   CAPTURE_ZERO_LOOK,
   CAPTURE_ZERO_WAIT,
@@ -24,13 +27,15 @@ import {
   gitFailure,
   initialWorkspaceTree,
 } from "./session-repository-captured-words.ts";
-import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
-import type { makeCapturedPacks } from "./session-repository-captured-packs.ts";
-import type { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
-import type { makeCapturedCreates } from "./session-repository-captured-creates.ts";
+import { SessionRepository } from "./session-repository.ts";
 
 /** A worktree attached to a capture chain: capture 0 claimed, a directory backfilled, and a standby's worktree prepared. */
-export const makeCapturedAttaches = (ctx: CapturedRepositoryContext, prior: ReturnType<typeof makeCapturedPacks> & ReturnType<typeof makeCapturedCheckpoints> & ReturnType<typeof makeCapturedCreates>) => {
+export const makeCapturedAttaches = (
+  ctx: CapturedRepositoryContext,
+  prior: ReturnType<typeof makeCapturedPacks> &
+    ReturnType<typeof makeCapturedCheckpoints> &
+    ReturnType<typeof makeCapturedCreates>,
+) => {
   const { storeWorktrees, projects, worktrees, history, blobs, captureChains, refs, channel } = ctx;
   const { blobFailure, uploadBasePack } = prior;
   /**
@@ -39,10 +44,7 @@ export const makeCapturedAttaches = (ctx: CapturedRepositoryContext, prior: Retu
    * the claim waits for that caller's capture 0, for up to one Mend claim's lease, and answers
    * `registered` once it is there. A claim taken after it registered is given back at once.
    */
-  const claimCaptureZero = Effect.fnUntraced(function* (
-    storePath: string,
-    worktreeId: WorktreeId,
-  ) {
+  const claimCaptureZero = Effect.fnUntraced(function* (storePath: string, worktreeId: WorktreeId) {
     const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(CAPTURE_ZERO_WAIT);
     while (true) {
       const claim = yield* captureChains
@@ -190,14 +192,12 @@ export const makeCapturedAttaches = (ctx: CapturedRepositoryContext, prior: Retu
               gitFailure(project.storePath, "attach", `capture 0: ${error.reason}`),
             ),
           );
-        yield* refs
-          .set(projectId, checkpointRef(worktreeId, 0), source.baseCheckpoint, null)
-          .pipe(
-            Effect.ignore({
-              log: "Warn",
-              message: "session repository captured: the capture 0 checkpoint ref was not set",
-            }),
-          );
+        yield* refs.set(projectId, checkpointRef(worktreeId, 0), source.baseCheckpoint, null).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session repository captured: the capture 0 checkpoint ref was not set",
+          }),
+        );
         if (legacy !== null) {
           yield* refs.set(projectId, `refs/heads/${worktree.branch}`, source.head, null).pipe(
             Effect.ignore({
@@ -238,7 +238,8 @@ export const makeCapturedAttaches = (ctx: CapturedRepositoryContext, prior: Retu
   ) =>
     Effect.gen(function* () {
       const project = yield* projects.byId(projectId);
-      const base = baseSha ?? (yield* storeWorktrees.resolveBase(project.storePath, null, null)).baseSha;
+      const base =
+        baseSha ?? (yield* storeWorktrees.resolveBase(project.storePath, null, null)).baseSha;
       const basePack = yield* uploadBasePack(projectId, project.storePath, base);
       const baseTree = yield* git(["rev-parse", "--verify", `${base}^{tree}`], project.storePath);
       // As capture 0 names it (e2e8 F4).

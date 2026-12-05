@@ -55,8 +55,38 @@ export const makeQueueCommands = (
     NextChoices &
     AuthorizedSends &
     ThreadViews,
-) => { const {
-    cells, archived, asPerson, awaitSteer, changeKept, claimSteer, contextTranscriptOf, conversations, ensureLoaded, locked, mend, nativeHistories, planningOf, publishAll, queueOf, readForRun, replaySteer, requestRefresh, selectionRefusal, sendTurn, sentSteers, sessionIdOf, sourceOf, steerableBy, stopPreparing, stoppedTurns, threadSnapshot, viewOf, authState } = h;
+) => {
+  const {
+    cells,
+    archived,
+    asPerson,
+    awaitSteer,
+    changeKept,
+    claimSteer,
+    contextTranscriptOf,
+    conversations,
+    ensureLoaded,
+    locked,
+    mend,
+    nativeHistories,
+    planningOf,
+    publishAll,
+    queueOf,
+    readForRun,
+    replaySteer,
+    requestRefresh,
+    selectionRefusal,
+    sendTurn,
+    sentSteers,
+    sessionIdOf,
+    sourceOf,
+    steerableBy,
+    stopPreparing,
+    stoppedTurns,
+    threadSnapshot,
+    viewOf,
+    authState,
+  } = h;
   const promote: ThreadCommands["promote"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;

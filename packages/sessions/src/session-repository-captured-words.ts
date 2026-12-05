@@ -11,7 +11,6 @@ import {
 } from "@mend/store";
 import { Duration } from "effect";
 
-
 /**
  * The capture-store adapter of the session authority (ADR-0002 "SessionRepositoryCapturedLive"):
  * the same port as `session-repository.ts`, served without a directory. Identities resolve to

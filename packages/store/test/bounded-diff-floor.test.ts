@@ -1,10 +1,10 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Fiber, Layer, type Scope } from "effect";
 

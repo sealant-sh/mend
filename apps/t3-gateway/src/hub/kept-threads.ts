@@ -9,7 +9,8 @@ import type { HubBase } from "./context.ts";
  * has shown yet.
  */
 export const makeKeptThreads = (h: HubBase) =>
-  Effect.gen(function* () { const { launcher, threadState } = h;
+  Effect.gen(function* () {
+    const { launcher, threadState } = h;
     /** Session id → how many reads of it from Mend were applied: fresh evidence for a retry. */
     const evidence = new Map<string, number>();
     const sawSession = (sessionId: string) =>

@@ -18,7 +18,6 @@ import { Effect, Fiber, Stream } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { withSealantRequestPriority } from "./request-priority.ts";
 import { type PlatformCall, toPlatformError, wrap, imageBuildFailure } from "./platform-call.ts";
 import {
   type WorkspaceStopOptions,
@@ -41,7 +40,7 @@ import {
   type CreatedWorkspace,
   type LaunchProgress,
 } from "./platform-readings.ts";
-
+import { withSealantRequestPriority } from "./request-priority.ts";
 
 /** A workspace's life on the platform: its create (keyed, fenced, found again), its status and launch, restart, stop and TTL, its binds, and what sealant reports of its runtime. */
 export interface SealantWorkspacesShape {
@@ -159,9 +158,10 @@ export class SealantWorkspaces extends Context.Service<SealantWorkspaces, Sealan
  * `SealantWorkspaces` as the principal in context and nothing more (principal.ts). Only the rule's own
  * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
  */
-export class PrincipalSealantWorkspaces extends Context.Service<PrincipalSealantWorkspaces, SealantWorkspacesShape>()(
-  "@mend/sealant/PrincipalSealantWorkspaces",
-) {}
+export class PrincipalSealantWorkspaces extends Context.Service<
+  PrincipalSealantWorkspaces,
+  SealantWorkspacesShape
+>()("@mend/sealant/PrincipalSealantWorkspaces") {}
 
 /** `SealantWorkspaces` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
@@ -321,7 +321,9 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
  * `SealantWorkspaces` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const workspacesVia = (current: Effect.Effect<SealantWorkspacesShape, SealantPlatformError>): SealantWorkspacesShape => {
+export const workspacesVia = (
+  current: Effect.Effect<SealantWorkspacesShape, SealantPlatformError>,
+): SealantWorkspacesShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantWorkspacesShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -329,24 +331,24 @@ export const workspacesVia = (current: Effect.Effect<SealantWorkspacesShape, Sea
     call: (client: SealantWorkspacesShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        createWorkspace: (options, launch, watch) =>
-          via((c) => c.createWorkspace(options, launch, watch)),
-        findWorkspaceByKey: (key) => via((c) => c.findWorkspaceByKey(key)),
-        fenceWorkspaceCreate: (key) => via((c) => c.fenceWorkspaceCreate(key)),
-        workspaceStatus: (workspaceId) => via((c) => c.workspaceStatus(workspaceId)),
-        restartWorkspace: (workspaceId) => via((c) => c.restartWorkspace(workspaceId)),
-        workspaceProcessUser: (workspaceId) => via((c) => c.workspaceProcessUser(workspaceId)),
-        sshAsRoot: (workspaceId) => via((c) => c.sshAsRoot(workspaceId)),
-        launchProgress: (workspaceId) => via((c) => c.launchProgress(workspaceId)),
-        stopWorkspace: (workspaceId, options) => via((c) => c.stopWorkspace(workspaceId, options)),
-        runtimeResourceId: (workspaceId, launchId) =>
-          via((c) => c.runtimeResourceId(workspaceId, launchId)),
-        launchedRuntime: (workspaceId) => via((c) => c.launchedRuntime(workspaceId)),
-        executorScope: (workspaceId) => via((c) => c.executorScope(workspaceId)),
-        runtimeDeadline: (workspaceId) => via((c) => c.runtimeDeadline(workspaceId)),
-        bootedImage: (workspaceId) => via((c) => c.bootedImage(workspaceId)),
-        expireWorkspace: (workspaceId, ttlSeconds) =>
-          via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
-        bindWorkspace: (workspaceId, options) => via((c) => c.bindWorkspace(workspaceId, options)),
+    createWorkspace: (options, launch, watch) =>
+      via((c) => c.createWorkspace(options, launch, watch)),
+    findWorkspaceByKey: (key) => via((c) => c.findWorkspaceByKey(key)),
+    fenceWorkspaceCreate: (key) => via((c) => c.fenceWorkspaceCreate(key)),
+    workspaceStatus: (workspaceId) => via((c) => c.workspaceStatus(workspaceId)),
+    restartWorkspace: (workspaceId) => via((c) => c.restartWorkspace(workspaceId)),
+    workspaceProcessUser: (workspaceId) => via((c) => c.workspaceProcessUser(workspaceId)),
+    sshAsRoot: (workspaceId) => via((c) => c.sshAsRoot(workspaceId)),
+    launchProgress: (workspaceId) => via((c) => c.launchProgress(workspaceId)),
+    stopWorkspace: (workspaceId, options) => via((c) => c.stopWorkspace(workspaceId, options)),
+    runtimeResourceId: (workspaceId, launchId) =>
+      via((c) => c.runtimeResourceId(workspaceId, launchId)),
+    launchedRuntime: (workspaceId) => via((c) => c.launchedRuntime(workspaceId)),
+    executorScope: (workspaceId) => via((c) => c.executorScope(workspaceId)),
+    runtimeDeadline: (workspaceId) => via((c) => c.runtimeDeadline(workspaceId)),
+    bootedImage: (workspaceId) => via((c) => c.bootedImage(workspaceId)),
+    expireWorkspace: (workspaceId, ttlSeconds) =>
+      via((c) => c.expireWorkspace(workspaceId, ttlSeconds)),
+    bindWorkspace: (workspaceId, options) => via((c) => c.bindWorkspace(workspaceId, options)),
   };
 };

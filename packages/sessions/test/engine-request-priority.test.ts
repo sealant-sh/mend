@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   AgentTurnId,
   ClientMessageId,
@@ -14,6 +13,7 @@ import {
   SealantPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
@@ -147,7 +147,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
       let spent = false;
       const closed: string[] = [];
       const base = sealantLaunchLayer([]);
-      const platform = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+      const platform = sealantPlatformFrom(
+        Effect.map(sealantPlatform, (client) => ({
           ...client,
           workspaceStatus: (id) =>
             Effect.suspend(() => (spent ? reserve : Effect.void)).pipe(

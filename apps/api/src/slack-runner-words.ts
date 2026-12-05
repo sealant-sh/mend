@@ -83,7 +83,8 @@ export interface SlackMention {
 }
 
 /** Where Mend answers a mention: its thread, or the thread the mention starts. */
-export const replyThreadOf = (mention: SlackMention): string => mention.threadTs ?? mention.messageTs;
+export const replyThreadOf = (mention: SlackMention): string =>
+  mention.threadTs ?? mention.messageTs;
 
 /** The mention's words with Mend's own mention taken out, as plain text: an answer. */
 export const wordsOf = (botUserId: string, mention: SlackMention): string =>
@@ -555,7 +556,6 @@ export const pickable = (list: ReadonlyArray<Project>) =>
 
 /** The harnesses Mend checks a connected account for; others run without one. */
 export const CREDENTIALED_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);
-
 
 export interface SlackRunnerOptions {
   /** Envelopes one install may deliver per minute, per worker process; 0 turns it off. */

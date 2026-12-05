@@ -1,11 +1,11 @@
-import { testStore, type StoreShape } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore, type StoreShape } from "@mend/store/test-store";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +25,9 @@ const withStore = async (
       Effect.gen(function* () {
         yield* run(yield* testStore, root);
       }).pipe(
-        Effect.provide(StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })))),
+        Effect.provide(
+          StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root }))),
+        ),
       ),
     );
   } finally {

@@ -1,7 +1,7 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { InferenceCallsRepo } from "@mend/db";
 import { InferenceError, InferenceProvider, sealantProviderLayer } from "@mend/inference";
 import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { InferenceResponse } from "@sealant/sdk";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";

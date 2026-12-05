@@ -397,9 +397,14 @@ export const runStarterLayer = Layer.effect(
           harness,
           name: `mend-${issue.id.slice(0, 8)}`,
         });
-        const sdkRun = yield* sealantRuns.startHarness(workspace.id, harness, initialPrompt(issue), {
-          idempotencyKey: run.id,
-        });
+        const sdkRun = yield* sealantRuns.startHarness(
+          workspace.id,
+          harness,
+          initialPrompt(issue),
+          {
+            idempotencyKey: run.id,
+          },
+        );
         yield* runs.setSealantIds(
           run.id,
           SealantRunId.make(sdkRun.id),

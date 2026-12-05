@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as net from "node:net";
 import { Readable } from "node:stream";
 import { WritableStream } from "node:stream/web";
@@ -15,6 +14,7 @@ import {
   type WorkspaceForwardTarget,
   toPlatformError,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { BoundedWorkspaceForward } from "@sealant/sdk";
 import { Effect, Layer, Redacted } from "effect";
 

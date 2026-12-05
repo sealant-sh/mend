@@ -1,5 +1,3 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -11,6 +9,8 @@ import {
   RepositoryCloneUrl,
   type RepositoryCloneUrl as RepositoryCloneUrlValue,
 } from "@mend/domain/workbench";
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Result } from "effect";
 

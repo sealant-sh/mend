@@ -37,8 +37,39 @@ export const makeQueueSettle = (
     TurnDelivery &
     Steers &
     Preparations,
-) => { const {
-    cells, archived, carryOutSteer, hubScope, keepQueue, keepQueues, launchAgain, launchOptionsOf, launched, locked, opening, publishAll, publishShell, publishThreads, queues, requestRefresh, retain, sendTurn, setups, sourceOf, startPreparation, startSteerWorker, steerReadBarriers, steerWorkers, stepSteer, timings, tokenOfSender, tokens, viewOf, authState } = h;
+) => {
+  const {
+    cells,
+    archived,
+    carryOutSteer,
+    hubScope,
+    keepQueue,
+    keepQueues,
+    launchAgain,
+    launchOptionsOf,
+    launched,
+    locked,
+    opening,
+    publishAll,
+    publishShell,
+    publishThreads,
+    queues,
+    requestRefresh,
+    retain,
+    sendTurn,
+    setups,
+    sourceOf,
+    startPreparation,
+    startSteerWorker,
+    steerReadBarriers,
+    steerWorkers,
+    stepSteer,
+    timings,
+    tokenOfSender,
+    tokens,
+    viewOf,
+    authState,
+  } = h;
   /** Session id → when its queue is next looked at without a read (a retry, a deadline). */
   const wakes = new Map<string, number>();
   /**

@@ -1,6 +1,11 @@
 import * as crypto from "node:crypto";
 
-import { DeleteObjectCommand, PutObjectCommand, type S3Client, S3ServiceException } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  PutObjectCommand,
+  type S3Client,
+  S3ServiceException,
+} from "@aws-sdk/client-s3";
 import { Effect } from "effect";
 
 /** The HTTP status an S3 call failed with, when it was an S3 answer. */
@@ -115,4 +120,3 @@ export const makeWriteOnceProbes = (client: S3Client, bucket: string) => {
 
   return { probeRefusesOverwrite, probeBindsBytes };
 };
-

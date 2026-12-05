@@ -7,9 +7,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 
 import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
-import { PrincipalSealantProcesses } from "./platform-processes.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 
@@ -150,7 +150,9 @@ describe("a protocol pipe attached over one socket", () => {
   it.live("reopens a cut socket from the next sequence, delivering each record once", () =>
     Effect.gen(function* () {
       const sealantProcesses = yield* PrincipalSealantProcesses;
-      const attached = yield* sealantProcesses.attachSession("ws-1", "ses-2").pipe(asSealantUser("joao"));
+      const attached = yield* sealantProcesses
+        .attachSession("ws-1", "ses-2")
+        .pipe(asSealantUser("joao"));
       const first = connections[0]?.socket;
       if (first === undefined) throw new Error("no connection");
       record(first, 0, "a");

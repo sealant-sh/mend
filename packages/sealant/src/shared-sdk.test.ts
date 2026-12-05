@@ -6,10 +6,10 @@ import { Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
 import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
-import { PrincipalSealantProcesses } from "./platform-processes.ts";
-import { PrincipalSealantRuns } from "./platform-runs.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
+import { PrincipalSealantRuns } from "./platform-runs.ts";
 import { asSealantUser } from "./principal.ts";
 import { withSealantRequestPriority } from "./request-priority.ts";
 import { SealantSdkLayer } from "./sdk.ts";
@@ -230,7 +230,9 @@ describe("one shared SDK layer for every person", () => {
   it.effect("keeps a run that did not complete from reading as an answer", () =>
     Effect.gen(function* () {
       const sealantProcesses = yield* PrincipalSealantProcesses;
-      const refused = yield* Effect.flip(sealantProcesses.execSync("ws-1", []).pipe(asSealantUser("maria")));
+      const refused = yield* Effect.flip(
+        sealantProcesses.execSync("ws-1", []).pipe(asSealantUser("maria")),
+      );
       expect(refused.code).toBe("invalid_argv");
       expect(seen).toEqual([]);
     }).pipe(Effect.provide(platform())),

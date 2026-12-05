@@ -578,7 +578,9 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         ticket,
       );
       const result = yield* (
-        as === undefined ? sealantProcesses.exec(workspace.id, argv) : execAsPerson(workspace, as, argv)
+        as === undefined
+          ? sealantProcesses.exec(workspace.id, argv)
+          : execAsPerson(workspace, as, argv)
       ).pipe(
         Effect.ensuring(Effect.sync(() => pickups.discard(ticket))),
         Effect.mapError((error) => new WorkspaceFileError({ path: "", message: error.message })),

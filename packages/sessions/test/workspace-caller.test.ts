@@ -1,4 +1,3 @@
-import { principalSealantPlatformMock, sealantPlatform } from "@mend/sealant/test-client";
 import { SessionRunsRepo, SessionExecutorsRepo } from "@mend/db";
 import {
   OrganizationId,
@@ -16,6 +15,7 @@ import {
   SealantPrincipal,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { principalSealantPlatformMock, sealantPlatform } from "@mend/sealant/test-client";
 import { claudeCode } from "@sealant/sdk";
 import { Effect, Layer, ManagedRuntime, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
@@ -175,7 +175,9 @@ const world = (
   return { asked, creatorReads, members, runAs };
 };
 
-const lookup = Effect.flatMap(sealantPlatform, (client) => client.workspaceStatus(HOLDER_WORKSPACE));
+const lookup = Effect.flatMap(sealantPlatform, (client) =>
+  client.workspaceStatus(HOLDER_WORKSPACE),
+);
 const exec = Effect.flatMap(sealantPlatform, (client) => client.exec(workspace.id, ["ls"]));
 const codeOf = <A>(result: Result.Result<A, SealantPlatformError>) =>
   Result.isFailure(result) ? result.failure.code : "answered";
@@ -273,7 +275,9 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
 
   it("asks as the principal about a workspace whose creator Mend has not recorded, and believes that a while", async () => {
     const { asked, creatorReads, runAs } = world();
-    const unknown = Effect.flatMap(sealantPlatform, (client) => client.workspaceStatus("ws-unknown"));
+    const unknown = Effect.flatMap(sealantPlatform, (client) =>
+      client.workspaceStatus("ws-unknown"),
+    );
     await runAs("bob", unknown);
     await runAs("bob", unknown);
     await runAs("bob", lookup);

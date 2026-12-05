@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { invitationsGroup, organizationGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import {
@@ -38,6 +37,7 @@ import {
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { Invitation, Organization, OrganizationMember, Project } from "@mend/domain/workbench";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";

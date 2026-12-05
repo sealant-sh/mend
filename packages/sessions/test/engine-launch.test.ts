@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -24,6 +23,7 @@ import {
   LAUNCH_PREPARING,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type PrepareInput,
   ProtocolHost,
@@ -839,7 +839,8 @@ describe("SessionEngine", () => {
         // (`testDrainPolicy`), driven here one look at a time.
         const createPhaseInterval = Duration.millis(10);
         const imageBuildAfter = Duration.millis(40);
-        const watchedCreates = sealantPlatformFrom(Effect.gen(function* () {
+        const watchedCreates = sealantPlatformFrom(
+          Effect.gen(function* () {
             const client = yield* sealantPlatform;
             return {
               ...client,
@@ -924,7 +925,8 @@ describe("SessionEngine", () => {
         const { world, tmp, untilChanged } = yield* signalledFixture("mend-launch-test-");
         /** The watch's pace (`testDrainPolicy`): each look is one adjust. */
         const createPhaseInterval = Duration.millis(10);
-        const watchedCreates = sealantPlatformFrom(Effect.gen(function* () {
+        const watchedCreates = sealantPlatformFrom(
+          Effect.gen(function* () {
             const client = yield* sealantPlatform;
             return {
               ...client,
@@ -1082,7 +1084,8 @@ describe("SessionEngine", () => {
       }),
     );
     // The daemon cannot be reached: the close is refused, and the agent may still run.
-    const refusingCloses = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+    const refusingCloses = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (client) => ({
         ...client,
         closeSession: () =>
           Effect.fail(

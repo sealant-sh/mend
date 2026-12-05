@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +8,7 @@ import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
 import { StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -74,7 +74,9 @@ beforeAll(async () => {
   const store = await Effect.runPromise(
     Effect.gen(function* () {
       return yield* testStore;
-    }).pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))))),
+    }).pipe(
+      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
+    ),
   );
   const worktree = await run(
     store.createWorktree(bare, { directory: "wt", branch: "mend/wt" }, null, null),
@@ -316,7 +318,9 @@ describe("a slice past git's rename limit (601-R2-2)", () => {
         const store = await Effect.runPromise(
           Effect.gen(function* () {
             return yield* testStore;
-          }).pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+          }).pipe(
+            Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+          ),
         );
         const chain = [
           checkpoint(0, base, WORKTREE, "moved-0"),

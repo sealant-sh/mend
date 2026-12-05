@@ -183,7 +183,11 @@ export const makeHandoffStart = Effect.gen(function* () {
         );
       }
       const remoteEnv = yield* remoteEnvFor(project, userId);
-      return yield* storeRepositories.freshenBase(project.storePath, project.defaultBranch, remoteEnv);
+      return yield* storeRepositories.freshenBase(
+        project.storePath,
+        project.defaultBranch,
+        remoteEnv,
+      );
     });
 
   const admit = Effect.fnUntraced(function* (project: Project, userId: string, bytes: Uint8Array) {

@@ -49,7 +49,10 @@ import {
 } from "./mend-workbench.ts";
 
 /** The decoded answer of a command that has one. */
-export const answered = <A>(effect: MendCommand<A | undefined>, operation: string): MendCommand<A> =>
+export const answered = <A>(
+  effect: MendCommand<A | undefined>,
+  operation: string,
+): MendCommand<A> =>
   Effect.flatMap(effect, (value) =>
     value === undefined
       ? Effect.fail(new MendUnavailable({ operation, status: null, cause: null }))
@@ -317,7 +320,6 @@ export type MendContentsQuestion =
       readonly limit: number;
     };
 
-
 export const decodeProjects = Schema.decodeUnknownEffect(Schema.Array(MendProject));
 export const decodeProjectDetail = Schema.decodeUnknownEffect(MendProjectDetail);
 export const decodeTurns = Schema.decodeUnknownEffect(Schema.Array(MendTurn));
@@ -326,7 +328,9 @@ export const decodeItems = Schema.decodeUnknownEffect(Schema.Array(MendItem));
 export const decodeSessionDetail = Schema.decodeUnknownEffect(MendSessionDetail);
 export const decodeChangeDiff = Schema.decodeUnknownEffect(MendChangeDiff);
 export const decodeActiveSessions = Schema.decodeUnknownEffect(Schema.Array(MendActiveSession));
-export const decodeConversationWait = Schema.decodeUnknownEffect(Schema.NullOr(MendConversationWait));
+export const decodeConversationWait = Schema.decodeUnknownEffect(
+  Schema.NullOr(MendConversationWait),
+);
 export const decodeWorkspaceRetirement = Schema.decodeUnknownEffect(
   Schema.NullOr(MendWorkspaceRetirement),
 );
@@ -334,7 +338,9 @@ export const decodeTurnSteer = Schema.decodeUnknownEffect(MendTurnSteer);
 export const decodeTurn = Schema.decodeUnknownEffect(MendTurn);
 export const decodeWorktreeListing = Schema.decodeUnknownEffect(MendWorktreeListing);
 export const decodeLocalWorktree = Schema.decodeUnknownEffect(MendLocalWorktree);
-export const decodeLocalWorktreeOrNull = Schema.decodeUnknownEffect(Schema.NullOr(MendLocalWorktree));
+export const decodeLocalWorktreeOrNull = Schema.decodeUnknownEffect(
+  Schema.NullOr(MendLocalWorktree),
+);
 export const decodeWorktreeCheckout = Schema.decodeUnknownEffect(MendWorktreeCheckout);
 export const decodeSession = Schema.decodeUnknownEffect(MendSession);
 export const decodeRequest = Schema.decodeUnknownEffect(MendRequest);
@@ -445,293 +451,294 @@ export class MendHttp extends Context.Service<MendHttp, MendHttpShape>()(
   "@mend/t3-gateway/MendHttp",
 ) {}
 
-export const makeMendHttp: Effect.Effect<MendHttpShape, never, GatewayConfig | HttpClient.HttpClient> =
-  Effect.gen(function* () {
-    const config = yield* GatewayConfig;
-    const http = yield* HttpClient.HttpClient;
-    const url = (path: string) => new URL(path, config.mendUrl);
-    const send = (operation: string, request: HttpClientRequest.HttpClientRequest) =>
-      http.execute(request).pipe(
-        Effect.mapError((cause) => new MendUnavailable({ operation, status: null, cause })),
-        // A Mend that takes the connection and never answers is Mend not answering.
-        Effect.timeoutOrElse({
-          duration: MEND_RESPONSE_DEADLINE,
-          orElse: () =>
-            Effect.fail(
-              new MendUnavailable({
-                operation,
-                status: null,
-                cause: `no response within ${MEND_RESPONSE_DEADLINE}`,
-              }),
-            ),
-        }),
-      );
-    /** A JSON read as the person: 401 is a refused device, 404 is nothing there. */
-    const read = <A>(
-      operation: string,
-      path: string,
-      deviceToken: string,
-      decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>,
-    ): MendRead<A> =>
-      Effect.gen(function* () {
-        const response = yield* send(
-          operation,
-          HttpClientRequest.get(url(path)).pipe(
-            HttpClientRequest.acceptJson,
-            HttpClientRequest.bearerToken(deviceToken),
-          ),
-        );
-        if (response.status === 401) return yield* new MendDeviceRefused({ operation });
-        if (response.status === 404) return yield* new MendNotFound({ operation });
-        if (response.status !== 200) {
-          return yield* new MendUnavailable({ operation, status: response.status, cause: null });
-        }
-        const body = yield* readJson(operation, response);
-        return yield* decode(body).pipe(
-          Effect.mapError(
-            (cause) => new MendUnavailable({ operation, status: response.status, cause }),
-          ),
-        );
-      });
-    /**
-     * A JSON command as the person. 401 is a refused device and 404 is nothing there; any other
-     * 4xx is Mend's typed refusal, read from its body.
-     */
-    const command = <A>(
-      operation: string,
-      path: string,
-      deviceToken: string,
-      body: unknown,
-      decode: ((value: unknown) => Effect.Effect<A, Schema.SchemaError>) | null,
-      method: "POST" | "PUT" = "POST",
-    ): MendCommand<A | undefined> =>
-      Effect.gen(function* () {
-        const request =
-          body === DELETE
-            ? HttpClientRequest.delete(url(path))
-            : (method === "PUT"
-                ? HttpClientRequest.put(url(path))
-                : HttpClientRequest.post(url(path))
-              ).pipe(HttpClientRequest.bodyJsonUnsafe(body));
-        const response = yield* send(
-          operation,
-          request.pipe(HttpClientRequest.acceptJson, HttpClientRequest.bearerToken(deviceToken)),
-        );
-        if (response.status === 401) return yield* new MendDeviceRefused({ operation });
-        if (response.status === 404) return yield* new MendNotFound({ operation });
-        if (response.status >= 400 && response.status < 500) {
-          const refusal = decodeErrorBody(
-            yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
-          );
-          return yield* new MendCommandRefused({
-            operation,
-            status: response.status,
-            tag: refusal._tag === "Some" ? (refusal.value._tag ?? null) : null,
-            detail: refusal._tag === "Some" ? (refusal.value.message ?? null) : null,
-          });
-        }
-        if (response.status < 200 || response.status >= 300) {
-          return yield* new MendUnavailable({ operation, status: response.status, cause: null });
-        }
-        if (decode === null) return undefined;
-        const value = yield* readJson(operation, response);
-        return yield* decode(value).pipe(
-          Effect.mapError(
-            (cause) => new MendUnavailable({ operation, status: response.status, cause }),
-          ),
-        );
-      });
-    const removal = (operation: string, path: string, deviceToken: string) =>
-      Effect.gen(function* () {
-        const response = yield* send(
-          operation,
-          HttpClientRequest.delete(url(path)).pipe(
-            HttpClientRequest.acceptJson,
-            HttpClientRequest.bearerToken(deviceToken),
-          ),
-        );
-        if (response.status === 401) return yield* new MendDeviceRefused({ operation });
-        if (response.status === 200) {
-          yield* decodeRemovalReport(yield* readJson(operation, response)).pipe(
-            Effect.mapError(
-              (cause) => new MendUnavailable({ operation, status: response.status, cause }),
-            ),
-          );
-          return { _tag: "Removed" } as const;
-        }
-        if (response.status === 404) return { _tag: "NotFound" } as const;
-        if (response.status < 400 || response.status >= 500) {
-          return yield* new MendUnavailable({ operation, status: response.status, cause: null });
-        }
-        const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => null));
-        const refusal = Option.getOrNull(decodeRemovalRefusal(body));
-        if (refusal?._tag === "RemovalRefused" && response.status === 409) {
-          return {
-            _tag: "Refused",
-            blockers: refusal.blockers,
-            forceWouldLift: refusal.forceWouldLift,
-          } as const;
-        }
-        if (refusal?._tag === "RemovalForbidden" && response.status === 403) {
-          return { _tag: "NotChangeOwner", owner: refusal.owner } as const;
-        }
-        const words = decodeErrorBody(body);
-        return {
-          _tag: "Unreadable",
-          status: response.status,
-          tag: words._tag === "Some" ? (words.value._tag ?? null) : null,
-        } as const;
-      });
-    const openRawAt = (
-      deviceToken: Redacted.Redacted,
-      collection: "projects" | "worktrees",
-      id: string,
-      input: MendRawFileRequest,
-    ): Effect.Effect<MendRawFile, MendRawFileUnavailable | MendDeviceRefused, Scope.Scope> =>
-      Effect.gen(function* () {
-        const query = new URLSearchParams({
-          path: Redacted.value(input.path),
-          within: Redacted.value(input.within),
-        });
-        if (input.captureId !== undefined && input.captureId !== null)
-          query.set("capture", input.captureId);
-        const request = HttpClientRequest.make(input.method)(
-          url(`/api/${collection}/${encodeURIComponent(id)}/raw?${query}`),
-        ).pipe(
-          HttpClientRequest.bearerToken(deviceToken),
-          HttpClientRequest.setHeaders(input.range === undefined ? {} : { range: input.range }),
-        );
-        const response = yield* HttpClient.withScope(http)
-          .execute(request)
-          .pipe(
-            Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-            Effect.mapError(() => new MendRawFileUnavailable({ status: null })),
-            Effect.timeoutOrElse({
-              duration: RAW_HEADERS_DEADLINE,
-              orElse: () => Effect.fail(new MendRawFileUnavailable({ status: null })),
+export const makeMendHttp: Effect.Effect<
+  MendHttpShape,
+  never,
+  GatewayConfig | HttpClient.HttpClient
+> = Effect.gen(function* () {
+  const config = yield* GatewayConfig;
+  const http = yield* HttpClient.HttpClient;
+  const url = (path: string) => new URL(path, config.mendUrl);
+  const send = (operation: string, request: HttpClientRequest.HttpClientRequest) =>
+    http.execute(request).pipe(
+      Effect.mapError((cause) => new MendUnavailable({ operation, status: null, cause })),
+      // A Mend that takes the connection and never answers is Mend not answering.
+      Effect.timeoutOrElse({
+        duration: MEND_RESPONSE_DEADLINE,
+        orElse: () =>
+          Effect.fail(
+            new MendUnavailable({
+              operation,
+              status: null,
+              cause: `no response within ${MEND_RESPONSE_DEADLINE}`,
             }),
-          );
-        const status = response.status;
-        if (status === 401) return yield* new MendDeviceRefused({ operation: "worktree raw" });
-        if (status !== 200 && status !== 206 && status !== 416)
-          return yield* new MendRawFileUnavailable({ status });
-        const canonicalPath = yield* Effect.try({
-          try: () => decodeURIComponent(response.headers["x-mend-file-path"] ?? ""),
-          catch: () => new MendRawFileUnavailable({ status }),
-        });
-        const lengthText = response.headers["content-length"] ?? "";
-        const length = Number(lengthText);
-        const revision = response.headers["x-mend-file-revision"] ?? "";
-        const identity = response.headers["x-mend-file-identity"] ?? "";
-        const contentRange = response.headers["content-range"];
-        const captureId = response.headers["x-mend-capture-id"] ?? null;
-        if (
-          (captureId !== null && !/^[a-f0-9]{64}$/.test(captureId)) ||
-          (input.captureId !== undefined && captureId !== input.captureId) ||
-          !/^\d+$/.test(lengthText) ||
-          !Number.isSafeInteger(length) ||
-          length < 0 ||
-          !/^[a-f0-9]{64}$/.test(revision) ||
-          !/^[a-f0-9]{64}$/.test(identity) ||
-          canonicalPath === "" ||
-          (status === 206 && !/^bytes \d+-\d+\/\d+$/.test(contentRange ?? "")) ||
-          (status === 416 && !/^bytes \*\/\d+$/.test(contentRange ?? ""))
-        )
-          return yield* new MendRawFileUnavailable({ status });
-        return {
-          status,
-          canonicalPath: Redacted.make(canonicalPath),
-          captureId,
-          revision,
-          identity,
-          length,
-          contentRange,
-          body: response.stream.pipe(
-            Stream.mapError(() => new MendRawFileUnavailable({ status })),
           ),
-        };
-      });
-    const contentsAt = (
-      deviceToken: string,
-      collection: "projects" | "worktrees",
-      id: string,
-      question:
-        | { readonly path: string; readonly at: string | null }
-        | {
-            readonly query: string;
-            readonly caseSensitive: boolean;
-            readonly wholeWord: boolean;
-            readonly regex: boolean;
-            readonly limit: number;
-          },
-    ): MendCommand<MendWorktreeContents> => {
-      const operation = `GET /api/${collection}/:id/contents`;
-      const query = new URLSearchParams();
-      if ("path" in question) {
-        query.set("path", question.path);
-        if (question.at !== null) query.set("at", question.at);
-      } else {
-        query.set("query", question.query);
-        query.set("caseSensitive", String(question.caseSensitive));
-        query.set("wholeWord", String(question.wholeWord));
-        query.set("regex", String(question.regex));
-        query.set("limit", String(question.limit));
+      }),
+    );
+  /** A JSON read as the person: 401 is a refused device, 404 is nothing there. */
+  const read = <A>(
+    operation: string,
+    path: string,
+    deviceToken: string,
+    decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>,
+  ): MendRead<A> =>
+    Effect.gen(function* () {
+      const response = yield* send(
+        operation,
+        HttpClientRequest.get(url(path)).pipe(
+          HttpClientRequest.acceptJson,
+          HttpClientRequest.bearerToken(deviceToken),
+        ),
+      );
+      if (response.status === 401) return yield* new MendDeviceRefused({ operation });
+      if (response.status === 404) return yield* new MendNotFound({ operation });
+      if (response.status !== 200) {
+        return yield* new MendUnavailable({ operation, status: response.status, cause: null });
       }
-      return Effect.gen(function* () {
-        const response = yield* send(
-          operation,
-          HttpClientRequest.get(
-            url(`/api/${collection}/${encodeURIComponent(id)}/contents?${query.toString()}`),
-          ).pipe(HttpClientRequest.acceptJson, HttpClientRequest.bearerToken(deviceToken)),
+      const body = yield* readJson(operation, response);
+      return yield* decode(body).pipe(
+        Effect.mapError(
+          (cause) => new MendUnavailable({ operation, status: response.status, cause }),
+        ),
+      );
+    });
+  /**
+   * A JSON command as the person. 401 is a refused device and 404 is nothing there; any other
+   * 4xx is Mend's typed refusal, read from its body.
+   */
+  const command = <A>(
+    operation: string,
+    path: string,
+    deviceToken: string,
+    body: unknown,
+    decode: ((value: unknown) => Effect.Effect<A, Schema.SchemaError>) | null,
+    method: "POST" | "PUT" = "POST",
+  ): MendCommand<A | undefined> =>
+    Effect.gen(function* () {
+      const request =
+        body === DELETE
+          ? HttpClientRequest.delete(url(path))
+          : (method === "PUT"
+              ? HttpClientRequest.put(url(path))
+              : HttpClientRequest.post(url(path))
+            ).pipe(HttpClientRequest.bodyJsonUnsafe(body));
+      const response = yield* send(
+        operation,
+        request.pipe(HttpClientRequest.acceptJson, HttpClientRequest.bearerToken(deviceToken)),
+      );
+      if (response.status === 401) return yield* new MendDeviceRefused({ operation });
+      if (response.status === 404) return yield* new MendNotFound({ operation });
+      if (response.status >= 400 && response.status < 500) {
+        const refusal = decodeErrorBody(
+          yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
         );
-        if (response.status === 401) return yield* new MendDeviceRefused({ operation });
-        if (response.status === 404) {
-          const missing = decodeNotFoundBody(
-            yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
-          );
-          const noFile =
-            "path" in question &&
-            missing._tag === "Some" &&
-            missing.value._tag === "NotFound" &&
-            missing.value.id === question.path;
-          if (noFile) return { file: null, search: null };
-          return yield* new MendNotFound({ operation });
-        }
-        if (response.status >= 400 && response.status < 500) {
-          const refusal = decodeErrorBody(
-            yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
-          );
-          return yield* new MendCommandRefused({
-            operation,
-            status: response.status,
-            tag: refusal._tag === "Some" ? (refusal.value._tag ?? null) : null,
-            detail: refusal._tag === "Some" ? (refusal.value.message ?? null) : null,
-          });
-        }
-        if (response.status !== 200) {
-          return yield* new MendUnavailable({ operation, status: response.status, cause: null });
-        }
-        const body = yield* readJson(operation, response);
-        return yield* decodeWorktreeContents(body).pipe(
+        return yield* new MendCommandRefused({
+          operation,
+          status: response.status,
+          tag: refusal._tag === "Some" ? (refusal.value._tag ?? null) : null,
+          detail: refusal._tag === "Some" ? (refusal.value.message ?? null) : null,
+        });
+      }
+      if (response.status < 200 || response.status >= 300) {
+        return yield* new MendUnavailable({ operation, status: response.status, cause: null });
+      }
+      if (decode === null) return undefined;
+      const value = yield* readJson(operation, response);
+      return yield* decode(value).pipe(
+        Effect.mapError(
+          (cause) => new MendUnavailable({ operation, status: response.status, cause }),
+        ),
+      );
+    });
+  const removal = (operation: string, path: string, deviceToken: string) =>
+    Effect.gen(function* () {
+      const response = yield* send(
+        operation,
+        HttpClientRequest.delete(url(path)).pipe(
+          HttpClientRequest.acceptJson,
+          HttpClientRequest.bearerToken(deviceToken),
+        ),
+      );
+      if (response.status === 401) return yield* new MendDeviceRefused({ operation });
+      if (response.status === 200) {
+        yield* decodeRemovalReport(yield* readJson(operation, response)).pipe(
           Effect.mapError(
             (cause) => new MendUnavailable({ operation, status: response.status, cause }),
           ),
         );
-      });
-    };
-
-    return MendHttp.of({
-      mendUrl: config.mendUrl,
-      http,
-      url,
-      send,
-      read,
-      command,
-      removal,
-      openRawAt,
-      contentsAt,
+        return { _tag: "Removed" } as const;
+      }
+      if (response.status === 404) return { _tag: "NotFound" } as const;
+      if (response.status < 400 || response.status >= 500) {
+        return yield* new MendUnavailable({ operation, status: response.status, cause: null });
+      }
+      const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => null));
+      const refusal = Option.getOrNull(decodeRemovalRefusal(body));
+      if (refusal?._tag === "RemovalRefused" && response.status === 409) {
+        return {
+          _tag: "Refused",
+          blockers: refusal.blockers,
+          forceWouldLift: refusal.forceWouldLift,
+        } as const;
+      }
+      if (refusal?._tag === "RemovalForbidden" && response.status === 403) {
+        return { _tag: "NotChangeOwner", owner: refusal.owner } as const;
+      }
+      const words = decodeErrorBody(body);
+      return {
+        _tag: "Unreadable",
+        status: response.status,
+        tag: words._tag === "Some" ? (words.value._tag ?? null) : null,
+      } as const;
     });
+  const openRawAt = (
+    deviceToken: Redacted.Redacted,
+    collection: "projects" | "worktrees",
+    id: string,
+    input: MendRawFileRequest,
+  ): Effect.Effect<MendRawFile, MendRawFileUnavailable | MendDeviceRefused, Scope.Scope> =>
+    Effect.gen(function* () {
+      const query = new URLSearchParams({
+        path: Redacted.value(input.path),
+        within: Redacted.value(input.within),
+      });
+      if (input.captureId !== undefined && input.captureId !== null)
+        query.set("capture", input.captureId);
+      const request = HttpClientRequest.make(input.method)(
+        url(`/api/${collection}/${encodeURIComponent(id)}/raw?${query}`),
+      ).pipe(
+        HttpClientRequest.bearerToken(deviceToken),
+        HttpClientRequest.setHeaders(input.range === undefined ? {} : { range: input.range }),
+      );
+      const response = yield* HttpClient.withScope(http)
+        .execute(request)
+        .pipe(
+          Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+          Effect.mapError(() => new MendRawFileUnavailable({ status: null })),
+          Effect.timeoutOrElse({
+            duration: RAW_HEADERS_DEADLINE,
+            orElse: () => Effect.fail(new MendRawFileUnavailable({ status: null })),
+          }),
+        );
+      const status = response.status;
+      if (status === 401) return yield* new MendDeviceRefused({ operation: "worktree raw" });
+      if (status !== 200 && status !== 206 && status !== 416)
+        return yield* new MendRawFileUnavailable({ status });
+      const canonicalPath = yield* Effect.try({
+        try: () => decodeURIComponent(response.headers["x-mend-file-path"] ?? ""),
+        catch: () => new MendRawFileUnavailable({ status }),
+      });
+      const lengthText = response.headers["content-length"] ?? "";
+      const length = Number(lengthText);
+      const revision = response.headers["x-mend-file-revision"] ?? "";
+      const identity = response.headers["x-mend-file-identity"] ?? "";
+      const contentRange = response.headers["content-range"];
+      const captureId = response.headers["x-mend-capture-id"] ?? null;
+      if (
+        (captureId !== null && !/^[a-f0-9]{64}$/.test(captureId)) ||
+        (input.captureId !== undefined && captureId !== input.captureId) ||
+        !/^\d+$/.test(lengthText) ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        !/^[a-f0-9]{64}$/.test(revision) ||
+        !/^[a-f0-9]{64}$/.test(identity) ||
+        canonicalPath === "" ||
+        (status === 206 && !/^bytes \d+-\d+\/\d+$/.test(contentRange ?? "")) ||
+        (status === 416 && !/^bytes \*\/\d+$/.test(contentRange ?? ""))
+      )
+        return yield* new MendRawFileUnavailable({ status });
+      return {
+        status,
+        canonicalPath: Redacted.make(canonicalPath),
+        captureId,
+        revision,
+        identity,
+        length,
+        contentRange,
+        body: response.stream.pipe(Stream.mapError(() => new MendRawFileUnavailable({ status }))),
+      };
+    });
+  const contentsAt = (
+    deviceToken: string,
+    collection: "projects" | "worktrees",
+    id: string,
+    question:
+      | { readonly path: string; readonly at: string | null }
+      | {
+          readonly query: string;
+          readonly caseSensitive: boolean;
+          readonly wholeWord: boolean;
+          readonly regex: boolean;
+          readonly limit: number;
+        },
+  ): MendCommand<MendWorktreeContents> => {
+    const operation = `GET /api/${collection}/:id/contents`;
+    const query = new URLSearchParams();
+    if ("path" in question) {
+      query.set("path", question.path);
+      if (question.at !== null) query.set("at", question.at);
+    } else {
+      query.set("query", question.query);
+      query.set("caseSensitive", String(question.caseSensitive));
+      query.set("wholeWord", String(question.wholeWord));
+      query.set("regex", String(question.regex));
+      query.set("limit", String(question.limit));
+    }
+    return Effect.gen(function* () {
+      const response = yield* send(
+        operation,
+        HttpClientRequest.get(
+          url(`/api/${collection}/${encodeURIComponent(id)}/contents?${query.toString()}`),
+        ).pipe(HttpClientRequest.acceptJson, HttpClientRequest.bearerToken(deviceToken)),
+      );
+      if (response.status === 401) return yield* new MendDeviceRefused({ operation });
+      if (response.status === 404) {
+        const missing = decodeNotFoundBody(
+          yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
+        );
+        const noFile =
+          "path" in question &&
+          missing._tag === "Some" &&
+          missing.value._tag === "NotFound" &&
+          missing.value.id === question.path;
+        if (noFile) return { file: null, search: null };
+        return yield* new MendNotFound({ operation });
+      }
+      if (response.status >= 400 && response.status < 500) {
+        const refusal = decodeErrorBody(
+          yield* response.json.pipe(Effect.orElseSucceed((): unknown => null)),
+        );
+        return yield* new MendCommandRefused({
+          operation,
+          status: response.status,
+          tag: refusal._tag === "Some" ? (refusal.value._tag ?? null) : null,
+          detail: refusal._tag === "Some" ? (refusal.value.message ?? null) : null,
+        });
+      }
+      if (response.status !== 200) {
+        return yield* new MendUnavailable({ operation, status: response.status, cause: null });
+      }
+      const body = yield* readJson(operation, response);
+      return yield* decodeWorktreeContents(body).pipe(
+        Effect.mapError(
+          (cause) => new MendUnavailable({ operation, status: response.status, cause }),
+        ),
+      );
+    });
+  };
+
+  return MendHttp.of({
+    mendUrl: config.mendUrl,
+    http,
+    url,
+    send,
+    read,
+    command,
+    removal,
+    openRawAt,
+    contentsAt,
   });
+});
 
 /** Speaks to the configured Mend through whatever `HttpClient` it is given. */
 export const MendHttpLive: Layer.Layer<MendHttp, never, GatewayConfig | HttpClient.HttpClient> =

@@ -13,7 +13,6 @@ import { SealantPlatformError } from "./errors.ts";
 import { type PlatformCall, toPlatformError, connectionStatusOf } from "./platform-call.ts";
 import { type WorkspacePackageResolution } from "./platform-readings.ts";
 
-
 /** The control plane itself, for the caller: the connection check, a package resolved for an image, and inference on the caller's own login. */
 export interface SealantControlPlaneShape {
   /**
@@ -36,17 +35,19 @@ export interface SealantControlPlaneShape {
  * The control plane itself, for the caller: the connection check, a package resolved for an image, and inference on the caller's own login. Every call about a workspace is made as the person who created it, for whoever may work in
  * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
  */
-export class SealantControlPlane extends Context.Service<SealantControlPlane, SealantControlPlaneShape>()(
-  "@mend/sealant/SealantControlPlane",
-) {}
+export class SealantControlPlane extends Context.Service<
+  SealantControlPlane,
+  SealantControlPlaneShape
+>()("@mend/sealant/SealantControlPlane") {}
 
 /**
  * `SealantControlPlane` as the principal in context and nothing more (principal.ts). Only the rule's own
  * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
  */
-export class PrincipalSealantControlPlane extends Context.Service<PrincipalSealantControlPlane, SealantControlPlaneShape>()(
-  "@mend/sealant/PrincipalSealantControlPlane",
-) {}
+export class PrincipalSealantControlPlane extends Context.Service<
+  PrincipalSealantControlPlane,
+  SealantControlPlaneShape
+>()("@mend/sealant/PrincipalSealantControlPlane") {}
 
 /**
  * The facade's `true` means the chosen default, which sealant resolves the name `default` to; the
@@ -169,7 +170,9 @@ export const makeControlPlane = (call: PlatformCall): SealantControlPlaneShape =
  * `SealantControlPlane` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const controlPlaneVia = (current: Effect.Effect<SealantControlPlaneShape, SealantPlatformError>): SealantControlPlaneShape => {
+export const controlPlaneVia = (
+  current: Effect.Effect<SealantControlPlaneShape, SealantPlatformError>,
+): SealantControlPlaneShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantControlPlaneShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -177,26 +180,26 @@ export const controlPlaneVia = (current: Effect.Effect<SealantControlPlaneShape,
     call: (client: SealantControlPlaneShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
-        // Never fails: a missing principal is reported as the observation.
-        connectionCheck: () =>
-          Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            return yield* current.pipe(
-              Effect.flatMap((c) => c.connectionCheck()),
-              Effect.catch((error) =>
-                Effect.succeed(
-                  new SealantConnection({
-                    status: connectionStatusOf(error.cause ?? error),
-                    baseUrl: "",
-                    detail: error.message,
-                    checkedAt: new Date(now),
-                  }),
-                ),
-              ),
-            );
-          }),
-        resolveWorkspacePackage: (packageName, os) =>
-          via((c) => c.resolveWorkspacePackage(packageName, os)),
+    inferenceRespond: (options) => via((c) => c.inferenceRespond(options)),
+    // Never fails: a missing principal is reported as the observation.
+    connectionCheck: () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        return yield* current.pipe(
+          Effect.flatMap((c) => c.connectionCheck()),
+          Effect.catch((error) =>
+            Effect.succeed(
+              new SealantConnection({
+                status: connectionStatusOf(error.cause ?? error),
+                baseUrl: "",
+                detail: error.message,
+                checkedAt: new Date(now),
+              }),
+            ),
+          ),
+        );
+      }),
+    resolveWorkspacePackage: (packageName, os) =>
+      via((c) => c.resolveWorkspacePackage(packageName, os)),
   };
 };

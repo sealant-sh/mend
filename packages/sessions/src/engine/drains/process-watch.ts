@@ -1,5 +1,3 @@
-import { SealantProcesses } from "@mend/sealant";
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -75,6 +73,8 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantProcesses } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
 import { SealantPlatformError, forkSealantBackground } from "@mend/sealant";
 import type {
@@ -484,7 +484,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       startAs: (session, workspace) =>
         startAsPerson(session, workspace, Effect.succeed(session.ownerUserId), "shell"),
       open: (workspace, argv, options) => sealantProcesses.openSession(workspace.id, argv, options),
-      output: (workspaceId, sessionId) => sealantProcesses.sessionOutputStream(workspaceId, sessionId),
+      output: (workspaceId, sessionId) =>
+        sealantProcesses.sessionOutputStream(workspaceId, sessionId),
       exec: (row, argv) =>
         Effect.gen(function* () {
           const [person] =

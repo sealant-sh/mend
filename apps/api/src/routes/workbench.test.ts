@@ -1,4 +1,11 @@
-import { storeMock } from "@mend/store/test-store";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as nodePath from "node:path";
+
+import { projectsGroup, ProjectDetail } from "@mend/api-contracts";
+import { Auth } from "@mend/auth";
 import {
   SkillInvalidError,
   type SkillBundleInput,
@@ -29,38 +36,6 @@ import {
   SessionExecutorsRepo,
 } from "@mend/db";
 import {
-  AMBIENT_REMOVED_GUIDANCE,
-  REPOSITORY_CLONE_URL_GUIDANCE,
-  Organization,
-  Project,
-  REPOSITORY_URL_CREDENTIAL_GUIDANCE,
-  Session,
-  Worktree,
-  type SessionStatus,
-} from "@mend/domain/workbench";
-import {
-  refuseRemoteCredentials,
-  AgentBridge,
-  DeploymentConfig,
-  type FileListing,
-  GitError,
-  MendKeys,
-  SourcePolicy,
-  makeSourcePolicy,
-  StoreConfig,
-  StoreServicesLayer,
-  type StoreServices,
-} from "@mend/store";
-import { sealantPlatformMock } from "@mend/sealant/test-client";
-import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as http from "node:http";
-import * as os from "node:os";
-import * as nodePath from "node:path";
-
-import { projectsGroup, ProjectDetail } from "@mend/api-contracts";
-import { Auth } from "@mend/auth";
-import {
   defaultWorkspaceImage,
   newOrganizationSettings,
   OrganizationId,
@@ -70,12 +45,23 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
+import {
+  AMBIENT_REMOVED_GUIDANCE,
+  REPOSITORY_CLONE_URL_GUIDANCE,
+  Organization,
+  Project,
+  REPOSITORY_URL_CREDENTIAL_GUIDANCE,
+  Session,
+  Worktree,
+  type SessionStatus,
+} from "@mend/domain/workbench";
 import { JobEnqueueError, JobRunner } from "@mend/jobs";
 import {
   workspaceRuntimesReportOf,
   WorkspaceRuntimesReport,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReadsNone,
   ResourceStatusReads,
@@ -89,6 +75,20 @@ import {
   ServiceActions,
   MaintenanceActions,
 } from "@mend/sessions";
+import {
+  refuseRemoteCredentials,
+  AgentBridge,
+  DeploymentConfig,
+  type FileListing,
+  GitError,
+  MendKeys,
+  SourcePolicy,
+  makeSourcePolicy,
+  StoreConfig,
+  StoreServicesLayer,
+  type StoreServices,
+} from "@mend/store";
+import { storeMock } from "@mend/store/test-store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";

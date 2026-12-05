@@ -31,8 +31,30 @@ import type { ThreadSources } from "./thread-sources.ts";
  */
 export const makePublishAll = (
   h: HubBase & KeptQueues & KeptChoices & HubState & ThreadSources & Publishing,
-) => { const {
-    cells, hooks, conversations, extendSequences, hubScope, keepQueues, keeper, lifecycles, locked, nextModes, publishShell, publishThreads, queues, readItemsAfter, retain, shownSteersOf, sourceOf, steerWorkers, threadSources, threadState, choiceState } = h;
+) => {
+  const {
+    cells,
+    hooks,
+    conversations,
+    extendSequences,
+    hubScope,
+    keepQueues,
+    keeper,
+    lifecycles,
+    locked,
+    nextModes,
+    publishShell,
+    publishThreads,
+    queues,
+    readItemsAfter,
+    retain,
+    shownSteersOf,
+    sourceOf,
+    steerWorkers,
+    threadSources,
+    threadState,
+    choiceState,
+  } = h;
   /**
    * Keeps each settle and snooze as it stands now: one a later turn or message ended is let go of
    * in the state file too, so it never comes back when that message leaves the queue's history.
@@ -53,19 +75,21 @@ export const makePublishAll = (
           })),
         });
         if (sameLifecycle(kept, now)) return Effect.void;
-        return threadState.setLifecycle(keeper.id, sessionId, isLifecycleEmpty(now) ? null : now).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (isLifecycleEmpty(now)) lifecycles.delete(sessionId);
-              else lifecycles.set(sessionId, now);
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("t3 gateway could not let go of a settle or a snooze", {
-              cause: error.message,
-            }),
-          ),
-        );
+        return threadState
+          .setLifecycle(keeper.id, sessionId, isLifecycleEmpty(now) ? null : now)
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (isLifecycleEmpty(now)) lifecycles.delete(sessionId);
+                else lifecycles.set(sessionId, now);
+              }),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("t3 gateway could not let go of a settle or a snooze", {
+                cause: error.message,
+              }),
+            ),
+          );
       },
       { discard: true },
     );

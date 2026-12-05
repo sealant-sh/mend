@@ -1,6 +1,6 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SealantWorkspaceId, SessionProcessId } from "@mend/domain";
 import { SessionProcess } from "@mend/domain/workbench";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Cause, Effect, Exit, Layer } from "effect";
@@ -18,7 +18,8 @@ import { now, sealantLaunchLayer, setup, withPreparedEngineEffect } from "./engi
 const recordingSealant = (created: Array<CreateOptions>, stopped: Array<string>) => {
   const opened: Array<string> = [];
   const closed: Array<string> = [];
-  const layer = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  const layer = sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       openSession: (workspaceId, argv, options) =>
         client

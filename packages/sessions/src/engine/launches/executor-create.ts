@@ -244,7 +244,9 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
             Effect.annotateLogs({ sessionId, key, error: error.message }),
             Effect.as(null),
           );
-        const found = yield* sealantWorkspaces.findWorkspaceByKey(key).pipe(Effect.catch(lookupFailed));
+        const found = yield* sealantWorkspaces
+          .findWorkspaceByKey(key)
+          .pipe(Effect.catch(lookupFailed));
         if (found === null) return "unknown" as const;
         if (found.kind === "unsupported") return "unsupported" as const;
         if (found.kind === "unknown") {

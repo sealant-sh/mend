@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11,6 +10,7 @@ import {
   type SessionProcessKind,
 } from "@mend/domain/workbench";
 import { GitError, StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 

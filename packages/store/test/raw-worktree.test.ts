@@ -1,9 +1,9 @@
-import { type StoreShape, testStore } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { type StoreShape, testStore } from "@mend/store/test-store";
 import { Effect, Layer, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

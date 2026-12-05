@@ -14,7 +14,6 @@ import {
   type WaitRunOptions,
 } from "./platform-readings.ts";
 
-
 /** Runs and their records: a harness run started and waited on, a run read, and its record streamed, read whole or audited. */
 export interface SealantRunsShape {
   /** The run as sealant reports it now. Runs outlive workspaces. */
@@ -224,7 +223,9 @@ export const makeRuns = (call: PlatformCall): SealantRunsShape => {
  * `SealantRuns` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const runsVia = (current: Effect.Effect<SealantRunsShape, SealantPlatformError>): SealantRunsShape => {
+export const runsVia = (
+  current: Effect.Effect<SealantRunsShape, SealantPlatformError>,
+): SealantRunsShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantRunsShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -232,18 +233,18 @@ export const runsVia = (current: Effect.Effect<SealantRunsShape, SealantPlatform
     call: (client: SealantRunsShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        readRun: (runId) => via((c) => c.readRun(runId)),
-        runHarness: (workspaceId, harness, prompt, options) =>
-          via((c) => c.runHarness(workspaceId, harness, prompt, options)),
-        startHarness: (workspaceId, harness, prompt, options) =>
-          via((c) => c.startHarness(workspaceId, harness, prompt, options)),
-        waitRun: (runId, options) => via((c) => c.waitRun(runId, options)),
-        recordStream: (runId, options) => viaStream((c) => c.recordStream(runId, options)),
-        recordTimeline: (runId, options) => viaStream((c) => c.recordTimeline(runId, options)),
-        recordCommands: (runId) => via((c) => c.recordCommands(runId)),
-        recordAudit: (runId) => via((c) => c.recordAudit(runId)),
-        recordScrollback: (runId, processId, stream) =>
-          via((c) => c.recordScrollback(runId, processId, stream)),
-        runChanges: (runId) => via((c) => c.runChanges(runId)),
+    readRun: (runId) => via((c) => c.readRun(runId)),
+    runHarness: (workspaceId, harness, prompt, options) =>
+      via((c) => c.runHarness(workspaceId, harness, prompt, options)),
+    startHarness: (workspaceId, harness, prompt, options) =>
+      via((c) => c.startHarness(workspaceId, harness, prompt, options)),
+    waitRun: (runId, options) => via((c) => c.waitRun(runId, options)),
+    recordStream: (runId, options) => viaStream((c) => c.recordStream(runId, options)),
+    recordTimeline: (runId, options) => viaStream((c) => c.recordTimeline(runId, options)),
+    recordCommands: (runId) => via((c) => c.recordCommands(runId)),
+    recordAudit: (runId) => via((c) => c.recordAudit(runId)),
+    recordScrollback: (runId, processId, stream) =>
+      via((c) => c.recordScrollback(runId, processId, stream)),
+    runChanges: (runId) => via((c) => c.runChanges(runId)),
   };
 };

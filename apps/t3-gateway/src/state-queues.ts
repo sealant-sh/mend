@@ -1,4 +1,3 @@
-
 import { InteractionMode } from "@mend/domain/workbench";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -14,7 +13,6 @@ import {
   type PlanningAdmission,
 } from "./planning.ts";
 import type { EntryState, StoredEntry, StoredQueue } from "./queue.ts";
-import type { SentSteer, SteerRecord } from "./steering.ts";
 import {
   type BearerSession,
   GatewayStateError,
@@ -39,16 +37,14 @@ import {
   toBearerSession,
   GatewayDatabase,
 } from "./state.ts";
+import type { SentSteer, SteerRecord } from "./steering.ts";
 
 /** Each person's queued messages, sent steers, message contexts and thread planning, and the sequence numbers the hub stamps. */
 export interface GatewayQueueStateShape {
   /** Original composer inputs, scoped to the person who dispatched them. */
   readonly listMessageContexts: (
     actorId: string,
-  ) => Effect.Effect<
-    ReadonlyMap<string, ReadonlyArray<MessageContextReceipt>>,
-    GatewayStateError
-  >;
+  ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<MessageContextReceipt>>, GatewayStateError>;
   /** Decoded actor/session planning metadata. Invalid JSON refuses dependent commands. */
   readonly listThreadPlanning: (
     actorId: string,
@@ -118,7 +114,8 @@ export class GatewayQueueState extends Context.Service<GatewayQueueState, Gatewa
   "@mend/t3-gateway/GatewayQueueState",
 ) {}
 
-export const makeGatewayQueueState: Effect.Effect<GatewayQueueStateShape, never, GatewayDatabase> = Effect.gen(function* () {
+export const makeGatewayQueueState: Effect.Effect<GatewayQueueStateShape, never, GatewayDatabase> =
+  Effect.gen(function* () {
     const { database, run, transaction, decoded, writeLifecycleReceipt } = yield* GatewayDatabase;
     const decodeContexts = Schema.decodeUnknownSync(
       Schema.fromJsonString(Schema.Array(MessageContextReceipt)),
@@ -486,7 +483,5 @@ export const makeGatewayQueueState: Effect.Effect<GatewayQueueStateShape, never,
     });
   });
 
-export const GatewayQueueStateLive: Layer.Layer<GatewayQueueState, never, GatewayDatabase> = Layer.effect(
-  GatewayQueueState,
-  makeGatewayQueueState,
-);
+export const GatewayQueueStateLive: Layer.Layer<GatewayQueueState, never, GatewayDatabase> =
+  Layer.effect(GatewayQueueState, makeGatewayQueueState);

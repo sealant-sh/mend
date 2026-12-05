@@ -1,20 +1,70 @@
 import { Effect, Layer } from "effect";
 
-import { StoreRepositories, type StoreRepositoriesShape } from "./store-repositories.ts";
-import { StoreWorktrees, type StoreWorktreesShape } from "./store-worktrees.ts";
 import { StoreReads, type StoreReadsShape } from "./store-reads.ts";
 import { StoreRemotes, type StoreRemotesShape } from "./store-remotes.ts";
+import { StoreRepositories, type StoreRepositoriesShape } from "./store-repositories.ts";
 import type { StoreServices } from "./store-services.ts";
+import { StoreWorktrees, type StoreWorktreesShape } from "./store-worktrees.ts";
 
 /** Every store verb as one object: what a test that writes its store whole implements. */
-export type StoreShape = StoreRepositoriesShape & StoreWorktreesShape & StoreReadsShape & StoreRemotesShape;
+export type StoreShape = StoreRepositoriesShape &
+  StoreWorktreesShape &
+  StoreReadsShape &
+  StoreRemotesShape;
 
 /** The verbs each store service carries: what splits one test store into its services. */
 const VERBS = {
-  Repositories: ["createRepository", "settleCreatedRepository", "unsettledRepositories", "adopt", "refreshFromOrigin", "listBranches", "retainedStoreProblem", "projectDiskUsage", "removeProjectStore", "freshenBase"],
-  Worktrees: ["createWorktree", "forkWorktree", "createLocalWorktree", "resolveBase", "renameBranch", "resetWorktree", "removeWorktree", "removeWorktreeForce", "checkpoint", "headSha"],
-  Reads: ["diffRange", "diffWorktree", "worktreeMatchesCommit", "changedFiles", "diffFileFacts", "diffFileFactsBounded", "listWorktreeFiles", "readBlob", "openRawWorktreeFile", "readWorktreeFile", "grep", "listTreeFiles", "listSubtreeBlobs", "listTopLevel"],
-  Remotes: ["cloneReference", "refreshReference", "removeReference", "landingCommit", "push", "probeRemote", "bundle", "admitHandoff", "sweepHandoffQuarantines"],
+  Repositories: [
+    "createRepository",
+    "settleCreatedRepository",
+    "unsettledRepositories",
+    "adopt",
+    "refreshFromOrigin",
+    "listBranches",
+    "retainedStoreProblem",
+    "projectDiskUsage",
+    "removeProjectStore",
+    "freshenBase",
+  ],
+  Worktrees: [
+    "createWorktree",
+    "forkWorktree",
+    "createLocalWorktree",
+    "resolveBase",
+    "renameBranch",
+    "resetWorktree",
+    "removeWorktree",
+    "removeWorktreeForce",
+    "checkpoint",
+    "headSha",
+  ],
+  Reads: [
+    "diffRange",
+    "diffWorktree",
+    "worktreeMatchesCommit",
+    "changedFiles",
+    "diffFileFacts",
+    "diffFileFactsBounded",
+    "listWorktreeFiles",
+    "readBlob",
+    "openRawWorktreeFile",
+    "readWorktreeFile",
+    "grep",
+    "listTreeFiles",
+    "listSubtreeBlobs",
+    "listTopLevel",
+  ],
+  Remotes: [
+    "cloneReference",
+    "refreshReference",
+    "removeReference",
+    "landingCommit",
+    "push",
+    "probeRemote",
+    "bundle",
+    "admitHandoff",
+    "sweepHandoffQuarantines",
+  ],
 } as const;
 
 const only = (verbs: ReadonlyArray<string>, partial: Partial<StoreShape>) =>

@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +5,7 @@ import * as path from "node:path";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   NoLiveAgent,
   ProtocolHost,
@@ -259,7 +259,8 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
           const releaseLaunch = yield* Deferred.make<void>();
           let probing = true;
           /** The recovery's first look at the surviving pipe waits until released. */
-          const heldProbe = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+          const heldProbe = sealantPlatformFrom(
+            Effect.map(sealantPlatform, (inner) => ({
               ...inner,
               sessionStatus: (workspaceId, id) =>
                 Effect.suspend(() => {

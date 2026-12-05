@@ -195,9 +195,13 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
       as: PersonExec,
       argv: ReadonlyArray<string>,
     ): Effect.Effect<WorkspaceExecReading, SealantPlatformError> =>
-      sealantProcesses.exec(workspace.id, [...personExecPrefix(as.sessionId, as.tokenFile), ...argv], {
-        user: as.user,
-      });
+      sealantProcesses.exec(
+        workspace.id,
+        [...personExecPrefix(as.sessionId, as.tokenFile), ...argv],
+        {
+          user: as.user,
+        },
+      );
 
     /**
      * A ticket for `files`, bound to the purpose, the session and its worktree, its owner, and
@@ -533,7 +537,11 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
   static readonly layerNoDeps: Layer.Layer<
     ExecutorPickups,
     never,
-    SealantPlatformServices | ExecutorIdentity | SessionChannelTokensRepo | UserGitAuthorRepo | SessionsRepo
+    | SealantPlatformServices
+    | ExecutorIdentity
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorPickups,

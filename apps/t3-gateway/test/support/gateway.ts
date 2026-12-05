@@ -1,5 +1,3 @@
-import { mendClient, mendClientFrom } from "./mend-clients.ts";
-import { type MendClients } from "../../src/mend-clients.ts";
 import { serveObserved } from "@mend/network/http-observation";
 import { EnvironmentHttpApi } from "@mend/t3-contracts";
 import type * as Duration from "effect/Duration";
@@ -17,6 +15,7 @@ import { GatewayConfig } from "../../src/config.ts";
 import { GatewayEnvironmentLive } from "../../src/environment.ts";
 import { FindParser, FindParserLive } from "../../src/find-parser.ts";
 import { type MendCommand } from "../../src/mend-client.ts";
+import { type MendClients } from "../../src/mend-clients.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
 import type { QueueTimings } from "../../src/queue.ts";
 import {
@@ -27,6 +26,7 @@ import {
 } from "../../src/server.ts";
 import { GatewayStateLive } from "../../src/state-layer.ts";
 import { WebSocketTicketsLive } from "../../src/tickets.ts";
+import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
 export interface LaunchObserver {
@@ -53,7 +53,8 @@ type ClientObservers = {
 // These observers wrap the live client without replacing its requests or decoded responses.
 const gatewayWithClientObservers = (observers: ClientObservers) => {
   const { launchObserver, eventConsumed, deviceCheckObserver } = observers;
-  const client = mendClientFrom(Effect.map(mendClient, (live) => ({
+  const client = mendClientFrom(
+    Effect.map(mendClient, (live) => ({
       ...live,
       launchProtocol: (...args: Parameters<typeof live.launchProtocol>) =>
         launchObserver === undefined

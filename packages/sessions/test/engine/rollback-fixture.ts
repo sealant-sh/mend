@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -32,6 +31,7 @@ import {
 } from "@mend/domain";
 import { Session, SessionProcess, TurnBoundaryId } from "@mend/domain/workbench";
 import { type OpenedSession, PersonLayoutPlatform, SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   startFromBase,
   SessionCreateActions,
@@ -504,7 +504,8 @@ export const rollbackCases = (
               nativeRoot: Schema.String,
             }),
           );
-          const platform = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+          const platform = sealantPlatformFrom(
+            Effect.map(sealantPlatform, (inner) => ({
               ...inner,
               workspaceStatus: (id) =>
                 id === "prior-workspace"

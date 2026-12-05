@@ -42,7 +42,12 @@ import { ProjectAccess } from "./access.ts";
 import { OwnerLanding } from "./owner-landing.ts";
 import { SessionStart } from "./session-start.ts";
 import { SessionSteering } from "./session-steering.ts";
-
+import { makeSlackRunnerChannels } from "./slack-runner-channels.ts";
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
+import { makeSlackRunnerFollowUps } from "./slack-runner-follow-ups.ts";
+import { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
+import { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
+import { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
 import {
   SLACK_EVENTS_PER_MINUTE,
   SLACK_INFERENCES_PER_HOUR,
@@ -58,12 +63,6 @@ import {
   pickNotLinked,
   requestGone,
 } from "./slack-runner-words.ts";
-import { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
-import { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
-import { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
-import { makeSlackRunnerFollowUps } from "./slack-runner-follow-ups.ts";
-import { makeSlackRunnerChannels } from "./slack-runner-channels.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
 
 // ─── The service ────────────────────────────────────────────────────────────
 
@@ -119,7 +118,6 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const inferenceCeiling = makeWindowLimiter(60 * 60_000);
     const work = yield* FiberSet.make<void>();
 
-
     const ctx: SlackRunnerContext = {
       resourceStatus,
       installs,
@@ -159,7 +157,19 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const step2 = makeSlackRunnerStarts(ctx, { ...step0, ...step1 });
     const step3 = makeSlackRunnerFollowUps(ctx, { ...step0, ...step1, ...step2 });
     const step4 = makeSlackRunnerChannels(ctx, { ...step0, ...step1, ...step2, ...step3 });
-    const { botTokenOf, whisper, reportingFailure, offerSwitch, switchable, startFor, followUp, landFromThread, channelSettings, changeChannelDefault, listSessions } = { ...step0, ...step1, ...step2, ...step3, ...step4 };
+    const {
+      botTokenOf,
+      whisper,
+      reportingFailure,
+      offerSwitch,
+      switchable,
+      startFor,
+      followUp,
+      landFromThread,
+      channelSettings,
+      changeChannelDefault,
+      listSessions,
+    } = { ...step0, ...step1, ...step2, ...step3, ...step4 };
 
     /**
      * A mention, read from the top: an outsider is refused, `help` is answered for anyone, an

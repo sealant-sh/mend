@@ -1,4 +1,3 @@
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -77,6 +76,7 @@ import {
   isAgentProcessKind,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,

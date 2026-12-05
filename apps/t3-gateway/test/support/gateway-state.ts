@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 
-import { GatewayDatabase, type GatewayStateError, openGatewayDatabase } from "../../src/state.ts";
 import {
   GatewayAuthState,
   type GatewayAuthStateShape,
@@ -29,6 +28,7 @@ import {
   type GatewayThreadStateShape,
   makeGatewayThreadState,
 } from "../../src/state-threads.ts";
+import { GatewayDatabase, type GatewayStateError, openGatewayDatabase } from "../../src/state.ts";
 
 /** Every state verb as one object: what a test that reads and writes the state file calls. */
 export type GatewayStateShape = GatewayAuthStateShape &

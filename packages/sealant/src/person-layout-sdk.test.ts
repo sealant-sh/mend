@@ -1,10 +1,3 @@
-/**
- * The person layout's platform calls through the REAL SDK (no fake `SealantClients`): the request
- * builders the SDK runs before any call are the ones that refused Mend's image question on the box
- * (0.36.0-next.645), so these tests hand them exactly the options Mend passes, and answer the
- * calls that reach the wire from a stand-in control plane on loopback.
- */
-import { principalSealantPlatform, sealantPlatformFrom } from "./test-client.ts";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -20,6 +13,13 @@ import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout
 import { type CaptureOwnerMap, PersonLayoutPlatform } from "./person-layout.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
+/**
+ * The person layout's platform calls through the REAL SDK (no fake `SealantClients`): the request
+ * builders the SDK runs before any call are the ones that refused Mend's image question on the box
+ * (0.36.0-next.645), so these tests hand them exactly the options Mend passes, and answer the
+ * calls that reach the wire from a stand-in control plane on loopback.
+ */
+import { principalSealantPlatform, sealantPlatformFrom } from "./test-client.ts";
 
 interface Received {
   readonly method: string;

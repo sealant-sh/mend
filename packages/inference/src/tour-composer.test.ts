@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -14,6 +13,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { Change, ChangeTour, Project, Session } from "@mend/domain/workbench";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import * as FastCheck from "fast-check";

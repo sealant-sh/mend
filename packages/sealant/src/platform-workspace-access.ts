@@ -18,7 +18,6 @@ import { SealantPlatformError } from "./errors.ts";
 import { type PlatformCall, platformFailure, wrap } from "./platform-call.ts";
 import { type DotfilesApplyReading } from "./platform-readings.ts";
 
-
 /** What a workspace holds for the people in it: their logins and homes, their dotfiles, its network policy and the access sealant brokers. */
 export interface SealantWorkspaceAccessShape {
   /** A person's logins written into a home of the workspace (`POST …/credentials`, ADR 0016). */
@@ -63,17 +62,19 @@ export interface SealantWorkspaceAccessShape {
  * What a workspace holds for the people in it: their logins and homes, their dotfiles, its network policy and the access sealant brokers. Every call about a workspace is made as the person who created it, for whoever may work in
  * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
  */
-export class SealantWorkspaceAccess extends Context.Service<SealantWorkspaceAccess, SealantWorkspaceAccessShape>()(
-  "@mend/sealant/SealantWorkspaceAccess",
-) {}
+export class SealantWorkspaceAccess extends Context.Service<
+  SealantWorkspaceAccess,
+  SealantWorkspaceAccessShape
+>()("@mend/sealant/SealantWorkspaceAccess") {}
 
 /**
  * `SealantWorkspaceAccess` as the principal in context and nothing more (principal.ts). Only the rule's own
  * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
  */
-export class PrincipalSealantWorkspaceAccess extends Context.Service<PrincipalSealantWorkspaceAccess, SealantWorkspaceAccessShape>()(
-  "@mend/sealant/PrincipalSealantWorkspaceAccess",
-) {}
+export class PrincipalSealantWorkspaceAccess extends Context.Service<
+  PrincipalSealantWorkspaceAccess,
+  SealantWorkspaceAccessShape
+>()("@mend/sealant/PrincipalSealantWorkspaceAccess") {}
 
 /** `SealantWorkspaceAccess` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaceAccess = (call: PlatformCall): SealantWorkspaceAccessShape => {
@@ -177,7 +178,9 @@ export const makeWorkspaceAccess = (call: PlatformCall): SealantWorkspaceAccessS
  * `SealantWorkspaceAccess` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const workspaceAccessVia = (current: Effect.Effect<SealantWorkspaceAccessShape, SealantPlatformError>): SealantWorkspaceAccessShape => {
+export const workspaceAccessVia = (
+  current: Effect.Effect<SealantWorkspaceAccessShape, SealantPlatformError>,
+): SealantWorkspaceAccessShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantWorkspaceAccessShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -185,14 +188,12 @@ export const workspaceAccessVia = (current: Effect.Effect<SealantWorkspaceAccess
     call: (client: SealantWorkspaceAccessShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        putCredentials: (workspaceId, options) =>
-          via((c) => c.putCredentials(workspaceId, options)),
-        releaseCredentials: (workspaceId, home) =>
-          via((c) => c.releaseCredentials(workspaceId, home)),
-        listCredentials: (workspaceId) => via((c) => c.listCredentials(workspaceId)),
-        applyDotfiles: (workspaceId, options) => via((c) => c.applyDotfiles(workspaceId, options)),
-        applyNetworkPolicy: (workspaceId, options) =>
-          via((c) => c.applyNetworkPolicy(workspaceId, options)),
-        revokeAccess: (workspaceId, options) => via((c) => c.revokeAccess(workspaceId, options)),
+    putCredentials: (workspaceId, options) => via((c) => c.putCredentials(workspaceId, options)),
+    releaseCredentials: (workspaceId, home) => via((c) => c.releaseCredentials(workspaceId, home)),
+    listCredentials: (workspaceId) => via((c) => c.listCredentials(workspaceId)),
+    applyDotfiles: (workspaceId, options) => via((c) => c.applyDotfiles(workspaceId, options)),
+    applyNetworkPolicy: (workspaceId, options) =>
+      via((c) => c.applyNetworkPolicy(workspaceId, options)),
+    revokeAccess: (workspaceId, options) => via((c) => c.revokeAccess(workspaceId, options)),
   };
 };

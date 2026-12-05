@@ -1,7 +1,7 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { describe, expect, it } from "@effect/vitest";
 import { InferenceCallsRepo } from "@mend/db";
 import { SealantPlatformError, type SealantControlPlaneShape } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { InferenceResponse } from "@sealant/sdk";
 import { Cause, ConfigProvider, Effect, Exit, Layer } from "effect";
 import * as FastCheck from "fast-check";

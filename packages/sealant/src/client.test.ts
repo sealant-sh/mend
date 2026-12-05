@@ -3,6 +3,7 @@ import { RunNotFoundError, WorkspaceUnauthorizedError } from "@sealant/sdk/effec
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { SealantPlatformError } from "./errors.ts";
 import { imageBuildFailure, platformErrorCode, toPlatformError } from "./platform-call.ts";
 import {
   bootedImageOf,
@@ -22,7 +23,6 @@ import {
   workspaceStopAnswerOf,
   workspaceStopStateOf,
 } from "./platform-readings.ts";
-import { SealantPlatformError } from "./errors.ts";
 
 /**
  * The engine branches on the platform's STABLE codes (`workspace-docker-unsupported`,

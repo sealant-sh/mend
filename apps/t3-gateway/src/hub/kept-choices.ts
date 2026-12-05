@@ -12,7 +12,8 @@ import type { KeptQueues } from "./kept-queues.ts";
  * request or last saw, and each project's actions.
  */
 export const makeKeptChoices = (h: HubBase & KeptQueues) =>
-  Effect.gen(function* () { const { keepQueue, keeper, queues, sentSteers, threadState, imageState, choiceState } = h;
+  Effect.gen(function* () {
+    const { keepQueue, keeper, queues, sentSteers, threadState, imageState, choiceState } = h;
     /**
      * The person's images (`images.ts`), without their bytes: by id, and by the message that
      * carries them. Bytes are read from the state file only to place an image in Mend or to serve

@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { CaptureChainsRepo } from "@mend/db";
 import {
   ProjectId,
@@ -16,6 +15,7 @@ import {
   type WorkspaceStopOptions,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import type { CaptureCompletionSeal } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -1490,7 +1490,8 @@ const principalRequired = (
   inner: Layer.Layer<SealantPlatformServices>,
   seen: Array<string>,
 ): Layer.Layer<SealantPlatformServices> =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       workspaceStatus: (id) =>
         Effect.flatMap(SealantPrincipal, (principal) => {

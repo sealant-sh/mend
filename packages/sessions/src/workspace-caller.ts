@@ -468,13 +468,11 @@ export const controlPlaneByWorkspaceCreator = (
   client: SealantControlPlaneShape,
   caller: WorkspaceCaller["Service"],
 ): SealantControlPlaneShape => {
-
   return {
     // The asker's own login (ADR 0008): never borrowed.
     inferenceRespond: (options) => client.inferenceRespond(options),
     connectionCheck: () => client.connectionCheck(),
     resolveWorkspacePackage: (packageName, os) => client.resolveWorkspacePackage(packageName, os),
-
   };
 };
 
@@ -514,7 +512,10 @@ export const SealantWorkspaceAccessByWorkspaceCreator: Layer.Layer<
 > = Layer.effect(
   SealantWorkspaceAccess,
   Effect.gen(function* () {
-    return workspaceAccessByWorkspaceCreator(yield* PrincipalSealantWorkspaceAccess, yield* WorkspaceCaller);
+    return workspaceAccessByWorkspaceCreator(
+      yield* PrincipalSealantWorkspaceAccess,
+      yield* WorkspaceCaller,
+    );
   }),
 );
 
@@ -558,7 +559,10 @@ export const SealantControlPlaneByWorkspaceCreator: Layer.Layer<
 > = Layer.effect(
   SealantControlPlane,
   Effect.gen(function* () {
-    return controlPlaneByWorkspaceCreator(yield* PrincipalSealantControlPlane, yield* WorkspaceCaller);
+    return controlPlaneByWorkspaceCreator(
+      yield* PrincipalSealantControlPlane,
+      yield* WorkspaceCaller,
+    );
   }),
 );
 

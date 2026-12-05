@@ -31,6 +31,9 @@ import {
 import { updateRefusalOf } from "@mend/slack/client";
 import { Effect, Option } from "effect";
 
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
+import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
+import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
 import {
   type SlackMention,
   type SwitchedSession,
@@ -54,14 +57,40 @@ import {
   startingAnew,
   unknownProject,
 } from "./slack-runner-words.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
-import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
-import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
 
 /** How the runner starts a session for a thread, or resumes the one it had. */
-export const makeSlackRunnerStarts = (ctx: SlackRunnerContext, prior: ReturnType<typeof makeSlackRunnerTalk> & ReturnType<typeof makeSlackRunnerThreads>) => {
-  const { resourceStatus, defaults, threads, sessions, audit, slack, start, engineConversationActions, processes, reports, now } = ctx;
-  const { whisper, say, react, refuse, refuseStart, sayWhatWasLeftOut, readThread, attachImages, credentialProblem, candidatesFor, inferProject, recordIntent, stopSwitched } = prior;
+export const makeSlackRunnerStarts = (
+  ctx: SlackRunnerContext,
+  prior: ReturnType<typeof makeSlackRunnerTalk> & ReturnType<typeof makeSlackRunnerThreads>,
+) => {
+  const {
+    resourceStatus,
+    defaults,
+    threads,
+    sessions,
+    audit,
+    slack,
+    start,
+    engineConversationActions,
+    processes,
+    reports,
+    now,
+  } = ctx;
+  const {
+    whisper,
+    say,
+    react,
+    refuse,
+    refuseStart,
+    sayWhatWasLeftOut,
+    readThread,
+    attachImages,
+    credentialProblem,
+    candidatesFor,
+    inferProject,
+    recordIntent,
+    stopSwitched,
+  } = prior;
   /** Start a session for a linked person, or say why not. */
   const startFor = Effect.fn("SlackRunner.startFor")(function* (
     install: SealedSlackInstall,
@@ -161,8 +190,7 @@ export const makeSlackRunnerStarts = (ctx: SlackRunnerContext, prior: ReturnType
         ? chooseProject({
             ...choiceInput,
             inferred: {
-              projectId:
-                inference.projectId === null ? null : ProjectId.make(inference.projectId),
+              projectId: inference.projectId === null ? null : ProjectId.make(inference.projectId),
               likeliest: inference.likeliest.map((id) => ProjectId.make(id)),
             },
           })

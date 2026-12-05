@@ -2,23 +2,116 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { MendAccounts } from "../../src/mend-accounts.ts";
+import { MendChanges } from "../../src/mend-changes.ts";
+import type { MendClientPieces, MendClients, MendClientShape } from "../../src/mend-clients.ts";
+import { MendMcpAppsClient } from "../../src/mend-mcp-apps.ts";
 import { MendProjects } from "../../src/mend-projects.ts";
 import { MendSessions } from "../../src/mend-sessions.ts";
 import { MendTurns } from "../../src/mend-turns.ts";
 import { MendWorktrees } from "../../src/mend-worktrees.ts";
-import { MendChanges } from "../../src/mend-changes.ts";
-import { MendMcpAppsClient } from "../../src/mend-mcp-apps.ts";
-import type { MendClientPieces, MendClients, MendClientShape } from "../../src/mend-clients.ts";
 
 /** The verbs each Mend client carries: what splits one test Mend into its clients. */
 const VERBS = {
-  Accounts: ["claimPairing", "checkDevice", "connectedAccounts", "settleSettings", "disconnectAccount", "listHarnessModels"],
-  Projects: ["adoptProject", "renameProject", "lookupRepository", "createProject", "ensureScratchProject", "listProjects", "projectDetail", "projectBranches", "refreshProject", "removeProject", "projectFiles", "listSkills", "projectSkills", "projectContents", "openProjectRawFile"],
-  Sessions: ["nativeHistory", "mergeBack", "rollbackSession", "forkSession", "listTurns", "listItems", "listRequests", "sessionDetail", "listActiveSessions", "endBackgroundWork", "conversationWait", "workspaceRetirement", "createSession", "labelSession", "stopSession", "removeSession", "events", "conversation"],
-  Turns: ["pasteImage", "openShell", "stopShell", "ttyTicket", "submitTurn", "launchProtocol", "steerTurn", "interruptTurn", "respondRequest"],
-  Worktrees: ["listWorktrees", "worktreeBranches", "changeWorktreeBranch", "pullWorktree", "commitWorktree", "worktreeGitStatus", "removeWorktree", "worktreeCheckpoints", "worktreeDiff", "openRawFile", "worktreeContents", "writeWorktreeFile", "createWorktree", "joinWorktree", "findLocalWorktree", "startLocalWorktree"],
-  Changes: ["openProofMedia", "pageFrame", "openPage", "changeStats", "changeDiff", "changeTour", "changePasses", "composeChangeTour", "pullRequestIdentity", "pullRequestList", "pullRequestDetail", "changeLandings", "land", "pullRequestMergeAccess", "mergePullRequest", "refreshLanding"],
-  McpApps: ["listMcpApps", "mcpAppSnapshot", "mcpAppToolInfo", "mcpAppCallTool", "mcpAppReadResource", "mcpAppUpdateContext"],
+  Accounts: [
+    "claimPairing",
+    "checkDevice",
+    "connectedAccounts",
+    "settleSettings",
+    "disconnectAccount",
+    "listHarnessModels",
+  ],
+  Projects: [
+    "adoptProject",
+    "renameProject",
+    "lookupRepository",
+    "createProject",
+    "ensureScratchProject",
+    "listProjects",
+    "projectDetail",
+    "projectBranches",
+    "refreshProject",
+    "removeProject",
+    "projectFiles",
+    "listSkills",
+    "projectSkills",
+    "projectContents",
+    "openProjectRawFile",
+  ],
+  Sessions: [
+    "nativeHistory",
+    "mergeBack",
+    "rollbackSession",
+    "forkSession",
+    "listTurns",
+    "listItems",
+    "listRequests",
+    "sessionDetail",
+    "listActiveSessions",
+    "endBackgroundWork",
+    "conversationWait",
+    "workspaceRetirement",
+    "createSession",
+    "labelSession",
+    "stopSession",
+    "removeSession",
+    "events",
+    "conversation",
+  ],
+  Turns: [
+    "pasteImage",
+    "openShell",
+    "stopShell",
+    "ttyTicket",
+    "submitTurn",
+    "launchProtocol",
+    "steerTurn",
+    "interruptTurn",
+    "respondRequest",
+  ],
+  Worktrees: [
+    "listWorktrees",
+    "worktreeBranches",
+    "changeWorktreeBranch",
+    "pullWorktree",
+    "commitWorktree",
+    "worktreeGitStatus",
+    "removeWorktree",
+    "worktreeCheckpoints",
+    "worktreeDiff",
+    "openRawFile",
+    "worktreeContents",
+    "writeWorktreeFile",
+    "createWorktree",
+    "joinWorktree",
+    "findLocalWorktree",
+    "startLocalWorktree",
+  ],
+  Changes: [
+    "openProofMedia",
+    "pageFrame",
+    "openPage",
+    "changeStats",
+    "changeDiff",
+    "changeTour",
+    "changePasses",
+    "composeChangeTour",
+    "pullRequestIdentity",
+    "pullRequestList",
+    "pullRequestDetail",
+    "changeLandings",
+    "land",
+    "pullRequestMergeAccess",
+    "mergePullRequest",
+    "refreshLanding",
+  ],
+  McpApps: [
+    "listMcpApps",
+    "mcpAppSnapshot",
+    "mcpAppToolInfo",
+    "mcpAppCallTool",
+    "mcpAppReadResource",
+    "mcpAppUpdateContext",
+  ],
 } as const;
 
 const only = (verbs: ReadonlyArray<string>, partial: Partial<MendClientShape>) =>
@@ -49,17 +142,19 @@ export const mendClientMock = (partial: Partial<MendClientShape>): Layer.Layer<M
   );
 
 /** The Mend clients in context, read back as one object. */
-export const mendClient: Effect.Effect<MendClientShape, never, MendClients> = Effect.gen(function* () {
-  return {
-    ...(yield* MendAccounts),
-    ...(yield* MendProjects),
-    ...(yield* MendSessions),
-    ...(yield* MendTurns),
-    ...(yield* MendWorktrees),
-    ...(yield* MendChanges),
-    ...(yield* MendMcpAppsClient),
-  };
-});
+export const mendClient: Effect.Effect<MendClientShape, never, MendClients> = Effect.gen(
+  function* () {
+    return {
+      ...(yield* MendAccounts),
+      ...(yield* MendProjects),
+      ...(yield* MendSessions),
+      ...(yield* MendTurns),
+      ...(yield* MendWorktrees),
+      ...(yield* MendChanges),
+      ...(yield* MendMcpAppsClient),
+    };
+  },
+);
 
 /** Every Mend client from one effect that builds a test Mend (often over `mendClient`). */
 export const mendClientFrom = <E, R>(

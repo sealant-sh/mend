@@ -24,7 +24,8 @@ import type { HubState } from "./hub-state.ts";
 /**
  * The person's settings: model and person preferences, keybindings, and their changes.
  */
-export const makeSettingsApi = (h: HubBase & HubState) => { const { settingsChanges, choiceState } = h;
+export const makeSettingsApi = (h: HubBase & HubState) => {
+  const { settingsChanges, choiceState } = h;
   const settingsLock = Semaphore.makeUnsafe(1);
   const settings = (session: BearerSession) =>
     Effect.all([

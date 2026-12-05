@@ -199,11 +199,18 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     const reattachConversation = Effect.fnUntraced(function* (conversation: SessionProcess) {
       if (conversation.sealantSessionId === null) return;
       // The session must still answer; its replay's end comes from the attachment (SLNT-1469).
-      yield* sealantProcesses.sessionStatus(conversation.sealantWorkspaceId, conversation.sealantSessionId);
+      yield* sealantProcesses.sessionStatus(
+        conversation.sealantWorkspaceId,
+        conversation.sealantSessionId,
+      );
       yield* protocolHost.rehydrate(
         yield* rehydrateInputOf(
           conversation,
-          protocolPipeOf(sealantProcesses, conversation.sealantWorkspaceId, conversation.sealantSessionId),
+          protocolPipeOf(
+            sealantProcesses,
+            conversation.sealantWorkspaceId,
+            conversation.sealantSessionId,
+          ),
         ),
       );
     });

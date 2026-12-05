@@ -44,11 +44,7 @@ import {
   piMcpJsonWith,
   type UnsealedMcpServer,
 } from "../../mend-mcp/personal.ts";
-import {
-  signInEntryOf,
-  type ServerSignIns,
-  claudeSignInsFileOf,
-} from "../../mend-mcp/sign-ins.ts";
+import { signInEntryOf, type ServerSignIns, claudeSignInsFileOf } from "../../mend-mcp/sign-ins.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
 import {
   PI_PROFILE_HOME_DIR,

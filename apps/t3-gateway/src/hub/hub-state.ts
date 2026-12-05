@@ -39,7 +39,8 @@ import {
  * the refreshes waiting to run.
  */
 export const makeHubState = (h: HubBase & KeptThreads & KeptQueues) =>
-  Effect.gen(function* () { const { cells, input, hubScope, mend, queues, sessionIdOf, tokens, queueState } = h;
+  Effect.gen(function* () {
+    const { cells, input, hubScope, mend, queues, sessionIdOf, tokens, queueState } = h;
     const projects = new Map<string, ProjectEntry>();
     /** Admitted launches awaiting Mend's create response. Only the sidebar projects these. */
     const provisionalThreads = new Map<string, OrchestrationV2ThreadShell>();

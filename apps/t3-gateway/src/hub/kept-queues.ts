@@ -26,7 +26,8 @@ import { QUEUES_NOT_READ, refused } from "./refusals.ts";
  * choices and message contexts it recorded, and how a changed queue is written back (`keepQueue`).
  */
 export const makeKeptQueues = (h: HubBase & KeptThreads) =>
-  Effect.gen(function* () { const { cells, keeper, launched, threadState, queueState } = h;
+  Effect.gen(function* () {
+    const { cells, keeper, launched, threadState, queueState } = h;
     const queues = new Map<string, Queueing.ThreadQueue>();
     /** Claim (its client steer id) → the worker carrying it, and what its callers wait for. */
     const steerWorkers = new Map<

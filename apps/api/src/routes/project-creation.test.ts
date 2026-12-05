@@ -1,4 +1,3 @@
-import { testStore } from "@mend/store/test-store";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -9,6 +8,7 @@ import { ProjectPublicationUnconfirmed, ProjectsRepo } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { GitAuthor, Project, ResolvedGitAuthor } from "@mend/domain/workbench";
 import { StoreConfig, UNSETTLED_REPOSITORY_MARKER, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Duration, Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -325,7 +325,9 @@ describe("repositories no project row claimed", () => {
       if (unconfirmedId === undefined) throw new Error("the unconfirmed repository is gone");
       const unconfirmed = path.join(f.root, unconfirmedId, "repo.git");
       expect(marked(unconfirmed)).toBe(true);
-      const store = StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root: f.root })));
+      const store = StoreServicesLayer.pipe(
+        Layer.provide(Layer.succeed(StoreConfig, { root: f.root })),
+      );
       const createdOnly = (id: string) =>
         Effect.runPromise(
           Effect.gen(function* () {

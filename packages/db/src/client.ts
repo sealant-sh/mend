@@ -58,7 +58,4 @@ export const make: Effect.Effect<MendDatabase, never, PgClient.PgClient> =
 
 export class MendDB extends Context.Service<MendDB, MendDatabase>()("@mend/db/MendDB") {}
 
-export const MendDBLive: Layer.Layer<MendDB, never, PgClient.PgClient> = Layer.effect(
-  MendDB,
-  make,
-);
+export const MendDBLive: Layer.Layer<MendDB, never, PgClient.PgClient> = Layer.effect(MendDB, make);

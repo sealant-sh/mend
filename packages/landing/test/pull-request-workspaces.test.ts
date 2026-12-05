@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -26,6 +25,7 @@ import {
   SealantPlatformError,
   type WorkspaceExecReading,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformMock } from "@mend/sealant/test-client";
 import { BlobStore, StoreConfig } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber, Layer, Result } from "effect";

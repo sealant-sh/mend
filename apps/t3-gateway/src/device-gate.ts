@@ -217,31 +217,37 @@ export const gateDeviceCalls = (
 
   return new GatedMendClient({
     checkDevice: (token) =>
-      mend
-        .accounts.checkDevice(token)
+      mend.accounts
+        .checkDevice(token)
         .pipe(Effect.tap((verdict) => (verdict === "refused" ? onRefused(token) : Effect.void))),
     connectedAccounts: (token) => guard(token, mend.accounts.connectedAccounts(token)),
     settleSettings: (token) => guard(token, mend.accounts.settleSettings(token)),
     disconnectAccount: (token, id) => guard(token, mend.accounts.disconnectAccount(token, id)),
     listHarnessModels: (token) => guard(token, mend.accounts.listHarnessModels(token)),
-    adoptProject: (token, name, source) => guard(token, mend.projects.adoptProject(token, name, source)),
+    adoptProject: (token, name, source) =>
+      guard(token, mend.projects.adoptProject(token, name, source)),
     renameProject: (token, id, name) => guard(token, mend.projects.renameProject(token, id, name)),
-    lookupRepository: (token, repository) => guard(token, mend.projects.lookupRepository(token, repository)),
+    lookupRepository: (token, repository) =>
+      guard(token, mend.projects.lookupRepository(token, repository)),
     createProject: (token, name) => guard(token, mend.projects.createProject(token, name)),
     ensureScratchProject: (token) => guard(token, mend.projects.ensureScratchProject(token)),
     listProjects: (token) => guard(token, mend.projects.listProjects(token)),
-    projectDetail: (token, projectId) => guard(token, mend.projects.projectDetail(token, projectId)),
+    projectDetail: (token, projectId) =>
+      guard(token, mend.projects.projectDetail(token, projectId)),
     listMcpApps: (token, sessionId) => guard(token, mend.mcpApps.listMcpApps(token, sessionId)),
     mcpAppSnapshot: (token, target) => guard(token, mend.mcpApps.mcpAppSnapshot(token, target)),
-    mcpAppToolInfo: (token, target, name) => guard(token, mend.mcpApps.mcpAppToolInfo(token, target, name)),
+    mcpAppToolInfo: (token, target, name) =>
+      guard(token, mend.mcpApps.mcpAppToolInfo(token, target, name)),
     mcpAppCallTool: (token, target, input) =>
       guard(token, mend.mcpApps.mcpAppCallTool(token, target, input)),
     mcpAppReadResource: (token, target, uri) =>
       guard(token, mend.mcpApps.mcpAppReadResource(token, target, uri)),
     mcpAppUpdateContext: (token, target, input) =>
       guard(token, mend.mcpApps.mcpAppUpdateContext(token, target, input)),
-    nativeHistory: (token, sessionId) => guard(token, mend.sessions.nativeHistory(token, sessionId)),
-    mergeBack: (token, sessionId, input) => guard(token, mend.sessions.mergeBack(token, sessionId, input)),
+    nativeHistory: (token, sessionId) =>
+      guard(token, mend.sessions.nativeHistory(token, sessionId)),
+    mergeBack: (token, sessionId, input) =>
+      guard(token, mend.sessions.mergeBack(token, sessionId, input)),
     rollbackSession: (token, sessionId, input) =>
       guard(token, mend.sessions.rollbackSession(token, sessionId, input)),
     forkSession: (token, sessionId, input) =>
@@ -250,29 +256,38 @@ export const gateDeviceCalls = (
     listItems: (token, sessionId, after, limit) =>
       guard(token, mend.sessions.listItems(token, sessionId, after, limit)),
     listRequests: (token, sessionId) => guard(token, mend.sessions.listRequests(token, sessionId)),
-    sessionDetail: (token, sessionId) => guard(token, mend.sessions.sessionDetail(token, sessionId)),
+    sessionDetail: (token, sessionId) =>
+      guard(token, mend.sessions.sessionDetail(token, sessionId)),
     listActiveSessions: (token) => guard(token, mend.sessions.listActiveSessions(token)),
     endBackgroundWork: (token, sessionId, work) =>
       guard(token, mend.sessions.endBackgroundWork(token, sessionId, work)),
-    conversationWait: (token, sessionId) => guard(token, mend.sessions.conversationWait(token, sessionId)),
+    conversationWait: (token, sessionId) =>
+      guard(token, mend.sessions.conversationWait(token, sessionId)),
     workspaceRetirement: (token, sessionId) =>
       guard(token, mend.sessions.workspaceRetirement(token, sessionId)),
     changeDiff: (token, changeId) => guard(token, mend.changes.changeDiff(token, changeId)),
-    projectBranches: (token, projectId) => guard(token, mend.projects.projectBranches(token, projectId)),
-    refreshProject: (token, projectId) => guard(token, mend.projects.refreshProject(token, projectId)),
-    listWorktrees: (token, projectId) => guard(token, mend.worktrees.listWorktrees(token, projectId)),
+    projectBranches: (token, projectId) =>
+      guard(token, mend.projects.projectBranches(token, projectId)),
+    refreshProject: (token, projectId) =>
+      guard(token, mend.projects.refreshProject(token, projectId)),
+    listWorktrees: (token, projectId) =>
+      guard(token, mend.worktrees.listWorktrees(token, projectId)),
     worktreeBranches: (token, id) => guard(token, mend.worktrees.worktreeBranches(token, id)),
     changeWorktreeBranch: (token, id, action) =>
       guard(token, mend.worktrees.changeWorktreeBranch(token, id, action)),
-    commitWorktree: (token, id, input) => guard(token, mend.worktrees.commitWorktree(token, id, input)),
+    commitWorktree: (token, id, input) =>
+      guard(token, mend.worktrees.commitWorktree(token, id, input)),
     pullWorktree: (token, id) => guard(token, mend.worktrees.pullWorktree(token, id)),
     worktreeGitStatus: (token, id) => guard(token, mend.worktrees.worktreeGitStatus(token, id)),
-    removeWorktree: (token, worktreeId) => guard(token, mend.worktrees.removeWorktree(token, worktreeId)),
-    removeProject: (token, projectId) => guard(token, mend.projects.removeProject(token, projectId)),
+    removeWorktree: (token, worktreeId) =>
+      guard(token, mend.worktrees.removeWorktree(token, worktreeId)),
+    removeProject: (token, projectId) =>
+      guard(token, mend.projects.removeProject(token, projectId)),
     changeStats: (token, changeId) => guard(token, mend.changes.changeStats(token, changeId)),
     changeTour: (token, changeId) => guard(token, mend.changes.changeTour(token, changeId)),
     changePasses: (token, changeId) => guard(token, mend.changes.changePasses(token, changeId)),
-    composeChangeTour: (token, changeId) => guard(token, mend.changes.composeChangeTour(token, changeId)),
+    composeChangeTour: (token, changeId) =>
+      guard(token, mend.changes.composeChangeTour(token, changeId)),
     pullRequestIdentity: (token) => guard(token, mend.changes.pullRequestIdentity(token)),
     pullRequestList: (token, projectId, input) =>
       guard(token, mend.changes.pullRequestList(token, projectId, input)),
@@ -284,7 +299,8 @@ export const gateDeviceCalls = (
       guard(token, mend.changes.pullRequestMergeAccess(token, projectId, repository, number)),
     mergePullRequest: (token, projectId, number, input) =>
       guard(token, mend.changes.mergePullRequest(token, projectId, number, input)),
-    refreshLanding: (token, landingId) => guard(token, mend.changes.refreshLanding(token, landingId)),
+    refreshLanding: (token, landingId) =>
+      guard(token, mend.changes.refreshLanding(token, landingId)),
     worktreeCheckpoints: (token, worktreeId) =>
       guard(token, mend.worktrees.worktreeCheckpoints(token, worktreeId)),
     worktreeDiff: (token, worktreeId, range) =>
@@ -297,7 +313,8 @@ export const gateDeviceCalls = (
       guard(Redacted.value(token), mend.worktrees.openRawFile(token, worktreeId, input)),
     openProofMedia: (token, artifactId, input) =>
       guard(Redacted.value(token), mend.changes.openProofMedia(token, artifactId, input)),
-    pageFrame: (token, pageId) => guard(Redacted.value(token), mend.changes.pageFrame(token, pageId)),
+    pageFrame: (token, pageId) =>
+      guard(Redacted.value(token), mend.changes.pageFrame(token, pageId)),
     openPage: (token, pageId) => guard(Redacted.value(token), mend.changes.openPage(token, pageId)),
     projectFiles: (token, projectId, sessionId, after) =>
       guard(token, mend.projects.projectFiles(token, projectId, sessionId, after)),
@@ -306,7 +323,8 @@ export const gateDeviceCalls = (
     openProjectRawFile: (token, id, request) =>
       guard(Redacted.value(token), mend.projects.openProjectRawFile(token, id, request)),
     listSkills: (token) => guard(token, mend.projects.listSkills(token)),
-    projectSkills: (token, projectId) => guard(token, mend.projects.projectSkills(token, projectId)),
+    projectSkills: (token, projectId) =>
+      guard(token, mend.projects.projectSkills(token, projectId)),
     submitTurn: (token, sessionId, input, selection, receipt) =>
       guard(token, mend.turns.submitTurn(token, sessionId, input, selection, receipt)),
     createSession: (token, projectId, input) =>
@@ -315,14 +333,17 @@ export const gateDeviceCalls = (
       guard(token, mend.worktrees.createWorktree(token, projectId, input)),
     joinWorktree: (token, worktreeId, input) =>
       guard(token, mend.worktrees.joinWorktree(token, worktreeId, input)),
-    findLocalWorktree: (token, projectId) => guard(token, mend.worktrees.findLocalWorktree(token, projectId)),
+    findLocalWorktree: (token, projectId) =>
+      guard(token, mend.worktrees.findLocalWorktree(token, projectId)),
     startLocalWorktree: (token, projectId) =>
       guard(token, mend.worktrees.startLocalWorktree(token, projectId)),
     labelSession: (token, sessionId, label) =>
       guard(token, mend.sessions.labelSession(token, sessionId, label)),
     stopSession: (token, sessionId) => guard(token, mend.sessions.stopSession(token, sessionId)),
-    removeSession: (token, sessionId) => guard(token, mend.sessions.removeSession(token, sessionId)),
-    pasteImage: (token, sessionId, bytes) => guard(token, mend.turns.pasteImage(token, sessionId, bytes)),
+    removeSession: (token, sessionId) =>
+      guard(token, mend.sessions.removeSession(token, sessionId)),
+    pasteImage: (token, sessionId, bytes) =>
+      guard(token, mend.turns.pasteImage(token, sessionId, bytes)),
     openShell: (token, sessionId) => guard(token, mend.turns.openShell(token, sessionId)),
     stopShell: (token, processId) => guard(token, mend.turns.stopShell(token, processId)),
     ttyTicket: (token, processId) => guard(token, mend.turns.ttyTicket(token, processId)),
@@ -333,16 +354,16 @@ export const gateDeviceCalls = (
     respondRequest: (token, requestId, response) =>
       guard(token, mend.turns.respondRequest(token, requestId, response)),
     events: (token) =>
-      mend
-        .sessions.events(token)
+      mend.sessions
+        .events(token)
         .pipe(
           Stream.tapError((error) =>
             error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,
           ),
         ),
     conversation: (token, sessionId) =>
-      mend
-        .sessions.conversation(token, sessionId)
+      mend.sessions
+        .conversation(token, sessionId)
         .pipe(
           Stream.tapError((error) =>
             error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,

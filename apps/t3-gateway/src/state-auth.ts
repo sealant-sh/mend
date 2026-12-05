@@ -1,4 +1,3 @@
-
 import { AuthSessionId, EnvironmentId } from "@mend/t3-contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -42,7 +41,8 @@ export class GatewayAuthState extends Context.Service<GatewayAuthState, GatewayA
   "@mend/t3-gateway/GatewayAuthState",
 ) {}
 
-export const makeGatewayAuthState: Effect.Effect<GatewayAuthStateShape, never, GatewayDatabase> = Effect.gen(function* () {
+export const makeGatewayAuthState: Effect.Effect<GatewayAuthStateShape, never, GatewayDatabase> =
+  Effect.gen(function* () {
     const { environmentId, database, run } = yield* GatewayDatabase;
     const findOne = (operation: string, query: string, key: string) =>
       run(operation, () => database.prepare(query).get(key)).pipe(
@@ -113,7 +113,5 @@ export const makeGatewayAuthState: Effect.Effect<GatewayAuthStateShape, never, G
     });
   });
 
-export const GatewayAuthStateLive: Layer.Layer<GatewayAuthState, never, GatewayDatabase> = Layer.effect(
-  GatewayAuthState,
-  makeGatewayAuthState,
-);
+export const GatewayAuthStateLive: Layer.Layer<GatewayAuthState, never, GatewayDatabase> =
+  Layer.effect(GatewayAuthState, makeGatewayAuthState);

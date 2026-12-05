@@ -3975,11 +3975,13 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         // Read as the session's owner, and the PTY's output as its workspace's creator: a joined
         // session's processes run in another person's executor (`WorkspaceCaller`).
-        const page = yield* sealantProcesses.sessionOutput(row.sealantSessionId, { from, limit }).pipe(
-          workspaces.observe(row.sealantWorkspaceId),
-          asSealantUser(session.ownerUserId),
-          Effect.mapError((error) => new StoreFailure({ message: error.message })),
-        );
+        const page = yield* sealantProcesses
+          .sessionOutput(row.sealantSessionId, { from, limit })
+          .pipe(
+            workspaces.observe(row.sealantWorkspaceId),
+            asSealantUser(session.ownerUserId),
+            Effect.mapError((error) => new StoreFailure({ message: error.message })),
+          );
         return new ProcessLogPage({
           processId: row.id,
           sealantSessionId: row.sealantSessionId,

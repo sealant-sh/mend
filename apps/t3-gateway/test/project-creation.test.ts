@@ -1,6 +1,3 @@
-import { mendPiecesOf } from "./support/mend-clients.ts";
-import { mendClient } from "./support/mend-clients.ts";
-import { type MendClientShape, MendClientsLive } from "../src/mend-clients.ts";
 import {
   CommandId,
   EnvironmentId,
@@ -21,12 +18,15 @@ import { gateDeviceCalls } from "../src/device-gate.ts";
 import { makeGatewayEnvironment } from "../src/environment.ts";
 import { makePersonHub, ThreadCommandRefused, type PersonHub } from "../src/hub.ts";
 import { MendNotFound, MendUnavailable } from "../src/mend-client.ts";
+import { type MendClientShape, MendClientsLive } from "../src/mend-clients.ts";
 import type { MendProject, MendSession } from "../src/mend-workbench.ts";
 import { personProjectPaths } from "../src/project-paths.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { TestClock } from "./support/effect-vitest.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
+import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
+import { mendClient } from "./support/mend-clients.ts";
 import { testBearerSession, unreachableMend } from "./support/stubs.ts";
 
 const person = testBearerSession.mendUser;

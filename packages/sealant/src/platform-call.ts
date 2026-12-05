@@ -9,8 +9,8 @@ import * as Context from "effect/Context";
 import { boatFailureOf } from "./boat-accounts.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantPlatformError } from "./errors.ts";
-import { facadeRequestPriority, type SealantRequestPriority } from "./request-priority.ts";
 import type { PlatformWorkspaceDetails } from "./platform-readings.ts";
+import { facadeRequestPriority, type SealantRequestPriority } from "./request-priority.ts";
 
 export type SealantEnvShape = Context.Service.Shape<typeof SealantEnv>;
 

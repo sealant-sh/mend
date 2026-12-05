@@ -1,4 +1,3 @@
-import { mendPiecesOf } from "./support/mend-clients.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +41,7 @@ import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { keyedMessageFields } from "./support/keyed-message.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import { unreachableMend } from "./support/stubs.ts";
 

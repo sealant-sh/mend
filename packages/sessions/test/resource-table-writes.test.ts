@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -8,6 +7,7 @@ import { SessionListsRepo, SessionCaptureDrainsRepo, WorktreesRepo } from "@mend
 import { ProjectId, SealantWorkspaceId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { Session, Worktree } from "@mend/domain/workbench";
 import { SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect } from "vitest";

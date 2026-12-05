@@ -1,5 +1,3 @@
-import { mendPiecesOf } from "./mend-clients.ts";
-import type { MendClientShape } from "../../src/mend-clients.ts";
 import { AuthSessionId } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -13,6 +11,7 @@ import {
   MendProofMediaUnavailable,
   MendPageUnavailable,
 } from "../../src/mend-client.ts";
+import type { MendClientShape } from "../../src/mend-clients.ts";
 import { NO_MODEL_PREFERENCES, settingsWith } from "../../src/model-preferences.ts";
 import { RemovalKept } from "../../src/removal.ts";
 import { EMPTY_SHELL_SNAPSHOT } from "../../src/shell.ts";
@@ -21,6 +20,7 @@ import { makeTerminals, noWebSocket } from "../../src/terminals.ts";
 import { makeThreadFinder } from "../../src/thread-find.ts";
 import { inlineFindParser } from "./find-parser.ts";
 import { PERSON } from "./gateway.ts";
+import { mendPiecesOf } from "./mend-clients.ts";
 
 /** Stand-ins for handler tests that never reach Mend. */
 

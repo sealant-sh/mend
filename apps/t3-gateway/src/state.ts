@@ -182,7 +182,6 @@ export class GatewayStateError extends Schema.TaggedError<GatewayStateError>()(
   }
 }
 
-
 // ─── Schema ──────────────────────────────────────────────────────────────────
 
 /**
@@ -771,7 +770,10 @@ export const ModeRow = Schema.Struct({
   permission_mode: Schema.Literals(["bypass", "ask"]),
 });
 export const decodeModeRows = Schema.decodeUnknownEffect(Schema.Array(ModeRow));
-export const ArchivedRow = Schema.Struct({ mend_session_id: Schema.String, archived_at: Schema.String });
+export const ArchivedRow = Schema.Struct({
+  mend_session_id: Schema.String,
+  archived_at: Schema.String,
+});
 export const decodeArchivedRows = Schema.decodeUnknownEffect(Schema.Array(ArchivedRow));
 export const VisitedRow = Schema.Struct({
   mend_session_id: Schema.String,
@@ -1014,7 +1016,14 @@ export const openGatewayDatabase = (
         );
     };
 
-    return GatewayDatabase.of({ database, environmentId, run, transaction, decoded, writeLifecycleReceipt });
+    return GatewayDatabase.of({
+      database,
+      environmentId,
+      run,
+      transaction,
+      decoded,
+      writeLifecycleReceipt,
+    });
   });
 
 /** The state file at the configured path. */

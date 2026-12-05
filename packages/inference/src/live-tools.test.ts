@@ -1,7 +1,7 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { ChangesRepo, RunsRepo } from "@mend/db";
 import { Change, ChangeId, IssueId, Run, RunId, SealantRunId } from "@mend/domain";
 import { type PlatformRun, type PlatformRunChanges, runChangesOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { Effect, Layer, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 

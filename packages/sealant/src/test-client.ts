@@ -9,7 +9,10 @@ import { PrincipalSealantCaptures, SealantCaptures } from "./platform-captures.t
 import { PrincipalSealantControlPlane, SealantControlPlane } from "./platform-control-plane.ts";
 import { PrincipalSealantProcesses, SealantProcesses } from "./platform-processes.ts";
 import { PrincipalSealantRuns, SealantRuns } from "./platform-runs.ts";
-import { PrincipalSealantWorkspaceAccess, SealantWorkspaceAccess } from "./platform-workspace-access.ts";
+import {
+  PrincipalSealantWorkspaceAccess,
+  SealantWorkspaceAccess,
+} from "./platform-workspace-access.ts";
 import { PrincipalSealantWorkspaces, SealantWorkspaces } from "./platform-workspaces.ts";
 
 const notInTest = () => Effect.die(new Error("not in test"));
@@ -71,11 +74,59 @@ export const deadSealantClient: SealantClientShape = {
 
 /** The verbs each platform service carries: what splits one test platform into its services. */
 const VERBS = {
-  Workspaces: ["createWorkspace", "findWorkspaceByKey", "fenceWorkspaceCreate", "workspaceStatus", "restartWorkspace", "workspaceProcessUser", "sshAsRoot", "launchProgress", "stopWorkspace", "runtimeResourceId", "launchedRuntime", "executorScope", "runtimeDeadline", "bootedImage", "expireWorkspace", "bindWorkspace"],
-  WorkspaceAccess: ["putCredentials", "releaseCredentials", "listCredentials", "applyDotfiles", "applyNetworkPolicy", "revokeAccess"],
+  Workspaces: [
+    "createWorkspace",
+    "findWorkspaceByKey",
+    "fenceWorkspaceCreate",
+    "workspaceStatus",
+    "restartWorkspace",
+    "workspaceProcessUser",
+    "sshAsRoot",
+    "launchProgress",
+    "stopWorkspace",
+    "runtimeResourceId",
+    "launchedRuntime",
+    "executorScope",
+    "runtimeDeadline",
+    "bootedImage",
+    "expireWorkspace",
+    "bindWorkspace",
+  ],
+  WorkspaceAccess: [
+    "putCredentials",
+    "releaseCredentials",
+    "listCredentials",
+    "applyDotfiles",
+    "applyNetworkPolicy",
+    "revokeAccess",
+  ],
   Captures: ["captureDrain", "captureFlush", "captureStatus", "captureReplan"],
-  Runs: ["readRun", "runHarness", "startHarness", "waitRun", "recordStream", "recordTimeline", "recordCommands", "recordAudit", "recordScrollback", "runChanges"],
-  Processes: ["openSession", "forwardUdp", "forwardTarget", "sessionOutput", "sessionStatus", "attachSession", "sessionOutputStream", "writeSession", "closeSession", "execSync", "exec", "diffCommits"],
+  Runs: [
+    "readRun",
+    "runHarness",
+    "startHarness",
+    "waitRun",
+    "recordStream",
+    "recordTimeline",
+    "recordCommands",
+    "recordAudit",
+    "recordScrollback",
+    "runChanges",
+  ],
+  Processes: [
+    "openSession",
+    "forwardUdp",
+    "forwardTarget",
+    "sessionOutput",
+    "sessionStatus",
+    "attachSession",
+    "sessionOutputStream",
+    "writeSession",
+    "closeSession",
+    "execSync",
+    "exec",
+    "diffCommits",
+  ],
   ControlPlane: ["inferenceRespond", "connectionCheck", "resolveWorkspacePackage"],
 } as const;
 
@@ -86,7 +137,9 @@ const only = (verbs: ReadonlyArray<string>, partial: Partial<SealantClientShape>
  * Every platform service from one test platform: what a test that writes its platform as one
  * object (`SealantClientShape`) provides. Each service gets the same object's verbs.
  */
-export const sealantPlatformLayer = (platform: SealantClientShape): Layer.Layer<SealantPlatformServices> =>
+export const sealantPlatformLayer = (
+  platform: SealantClientShape,
+): Layer.Layer<SealantPlatformServices> =>
   Layer.mergeAll(
     Layer.succeed(SealantWorkspaces, platform),
     Layer.succeed(SealantWorkspaceAccess, platform),

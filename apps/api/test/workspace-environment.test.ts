@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { SettingsFailure } from "@mend/api-contracts";
 import { SettingsRepo } from "@mend/db";
 import {
@@ -9,6 +8,7 @@ import {
 } from "@mend/domain";
 import type { FamilyWorkspaceImage, WorkspaceImage } from "@mend/domain";
 import { SealantPlatformError, type WorkspacePackageResolution } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 

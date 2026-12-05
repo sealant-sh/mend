@@ -1,5 +1,3 @@
-import { GatewayAuthState } from "./state-auth.ts";
-import { type GatewayStateServices } from "./state-layer.ts";
 import { dirname, join } from "node:path";
 
 import {
@@ -13,7 +11,8 @@ import * as Layer from "effect/Layer";
 
 import { GatewayConfig } from "./config.ts";
 import type { GatewayPaths } from "./server-config.ts";
-
+import { GatewayAuthState } from "./state-auth.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 /**

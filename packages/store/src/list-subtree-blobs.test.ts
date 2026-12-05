@@ -1,10 +1,10 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -70,7 +70,9 @@ describe("Store.listSubtreeBlobs", () => {
         const store = yield* testStore;
         return yield* store.listSubtreeBlobs(bare, head, ".agents/skills", 100);
       }).pipe(
-        Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare))))),
+        Effect.provide(
+          StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare)))),
+        ),
       ),
     );
 

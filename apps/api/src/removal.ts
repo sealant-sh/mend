@@ -62,12 +62,7 @@ import {
   worktreeRefusalWords,
   worktreeRemovalRight,
 } from "@mend/domain/workbench";
-import {
-  CaptureRuntime,
-  ResourceRemoval,
-  ChangeActions,
-  MaintenanceActions,
-} from "@mend/sessions";
+import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
 import { BlobStore, StoreRepositories, StoreWorktrees, type StoreServices } from "@mend/store";
 import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -220,33 +215,33 @@ interface Member {
 const removeProofIn =
   (changes: WorktreeChangesRepo["Service"], blobs: BlobStore["Service"]) =>
   (worktreeId: WorktreeId) =>
-  Effect.gen(function* () {
-    const change = yield* changes.byWorktree(worktreeId);
-    if (change === null) return;
-    for (const blob of yield* blobs.list(proofBlobPrefix(change.id)))
-      yield* blobs.remove(blob.key);
-  }).pipe(
-    Effect.tapError((error) =>
-      Effect.logWarning("proof artifacts: blob cleanup failed; retry removal").pipe(
-        Effect.annotateLogs({ worktreeId, operation: error.operation }),
+    Effect.gen(function* () {
+      const change = yield* changes.byWorktree(worktreeId);
+      if (change === null) return;
+      for (const blob of yield* blobs.list(proofBlobPrefix(change.id)))
+        yield* blobs.remove(blob.key);
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("proof artifacts: blob cleanup failed; retry removal").pipe(
+          Effect.annotateLogs({ worktreeId, operation: error.operation }),
+        ),
       ),
-    ),
-  );
+    );
 
 /** Keeps mark `id` fresh for as long as `work` runs, checking or deleting. */
 const renewingIn =
   (fences: RemovalFencesRepo["Service"]) =>
   <A, E>(row: FencedRow, id: RemovalFenceId, work: Effect.Effect<A, E>) =>
-  Effect.gen(function* () {
-    const renew = Effect.gen(function* () {
-      while (true) {
-        yield* Effect.sleep(REMOVAL_FENCE_RENEW_EVERY);
-        if (!(yield* fences.renew(row, id))) return;
-      }
+    Effect.gen(function* () {
+      const renew = Effect.gen(function* () {
+        while (true) {
+          yield* Effect.sleep(REMOVAL_FENCE_RENEW_EVERY);
+          if (!(yield* fences.renew(row, id))) return;
+        }
+      });
+      const renewal = yield* Effect.forkChild(Effect.interruptible(renew));
+      return yield* work.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
     });
-    const renewal = yield* Effect.forkChild(Effect.interruptible(renew));
-    return yield* work.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
-  });
 
 export const RemovalLive: Layer.Layer<
   Removal,

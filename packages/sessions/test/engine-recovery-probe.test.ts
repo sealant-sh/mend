@@ -1,10 +1,10 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import { SealantPlatformError, type SealantPlatformServices } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { ProtocolHost, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -100,7 +100,8 @@ const probedPlatform = (
   answers: Array<SealantPlatformError | "answer">,
   probes: { count: number },
 ) =>
-  sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (inner) => ({
       ...inner,
       sessionStatus: (workspaceId: string, id: string) =>
         Effect.suspend(() => {
@@ -205,7 +206,8 @@ describe("boot recovery of a protocol agent", () => {
   it("starts no second agent when the one whose rehydrate failed could not be closed", async () => {
     const { world, tmp, platform, survivor } = await restartedWorld();
     const closes = { count: 0 };
-    const refusingClose = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
+    const refusingClose = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (inner) => ({
         ...inner,
         closeSession: (workspaceId: string, id: string) =>
           id === survivor.sealantSessionId

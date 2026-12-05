@@ -522,7 +522,9 @@ export class SessionProvisioning extends Context.Service<
           if (launch === null || launch.workspaceId !== workspaceId) continue;
           if ((yield* layoutSteps.layoutOfLaunch(launch.launchId)) !== "person") continue;
           const workspace = yield* owned(creator.id)(
-            sealantWorkspaces.workspaceStatus(workspaceId).pipe(Effect.as<WorkspaceRef>({ id: workspaceId })),
+            sealantWorkspaces
+              .workspaceStatus(workspaceId)
+              .pipe(Effect.as<WorkspaceRef>({ id: workspaceId })),
           ).pipe(Effect.option);
           if (Option.isNone(workspace)) continue;
           const handle = workspace.value;

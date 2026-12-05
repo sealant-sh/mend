@@ -1,5 +1,8 @@
 import { createServer } from "node:http";
+import { extname } from "node:path";
+
 import { NodeHttpServer, NodeCrypto } from "@effect/platform-node";
+import type { PgClient } from "@effect/sql-pg";
 import {
   sessionCookiePolicy,
   Auth,
@@ -148,6 +151,7 @@ import {
   EventBusLive,
   type SessionNotFoundError,
 } from "@mend/db";
+import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
 import {
   ComposeTourJob,
   CompileBriefJob,
@@ -171,48 +175,6 @@ import {
   ThreadProjectReaderLive,
   TourComposer,
 } from "@mend/inference";
-import {
-  previewFrameAncestors,
-  trustedProxyCidrs,
-  NetworkConfig,
-  NetworkConfigLive,
-} from "@mend/network";
-import { serveObserved } from "@mend/network/http-observation";
-import {
-  HttpServerResponse,
-  FetchHttpClient,
-  HttpRouter,
-  type HttpServerError,
-} from "effect/http";
-import { AdoptionsLive } from "./adoptions.ts";
-import { Budgets, BudgetsLive } from "./budgets.ts";
-import { ConnectionRegistryLive } from "./connections.ts";
-import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
-import { apiMiddleware } from "./http-middleware.ts";
-import { MemberRemovalLive } from "./member-removal.ts";
-import {
-  PreviewSetupConfig,
-  PreviewSetupConfigLive,
-  type PreviewConfigRefused,
-} from "./preview-config.ts";
-import { PreviewIdentityLive } from "./preview-identity.ts";
-import { servePreviews } from "./preview-serving.ts";
-import { ProjectCreationLive, UnsettledRepositorySweepLive } from "./project-creation.ts";
-import { QueuedSessionsLive } from "./queued-sessions.ts";
-import { boundedWebRequest } from "./request-budgets.ts";
-import { MendApiLive } from "./routes/api-live.ts";
-import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
-import { EventsRoutes } from "./routes/events.ts";
-import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
-import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
-import { WebSocketRoutes } from "./routes/websocket.ts";
-import { ScreenRtcLive } from "./screen-rtc.ts";
-import { ScreenWatchLive } from "./screen-watch.ts";
-import { SessionStartsLive } from "./session-starts.ts";
-import { extname } from "node:path";
-
-import type { PgClient } from "@effect/sql-pg";
-import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
 import {
   CaptureRetentionLive,
   CaptureRetentionScheduleLive,
@@ -250,6 +212,13 @@ import {
   PullRequestWorkspaces,
   PullRequestWorkspacesLive,
 } from "@mend/landing";
+import {
+  previewFrameAncestors,
+  trustedProxyCidrs,
+  NetworkConfig,
+  NetworkConfigLive,
+} from "@mend/network";
+import { serveObserved } from "@mend/network/http-observation";
 import {
   asSealantUser,
   PersonLayoutPlatformLive,
@@ -367,40 +336,66 @@ import {
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
+import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccessLive } from "./access.ts";
+import { AdoptionsLive } from "./adoptions.ts";
 import { AutomaticLandingLive } from "./automatic-landing.ts";
+import { Budgets, BudgetsLive } from "./budgets.ts";
+import { ConnectionRegistryLive } from "./connections.ts";
 import { ConversationImportLive } from "./conversation-import.ts";
+import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
 import { ExposureConfigLive, type ExposureRefused } from "./exposure.ts";
 import { GithubIdentityLive } from "./github-identity.ts";
 import { HandoffStartLive } from "./handoff-start.ts";
+import { apiMiddleware } from "./http-middleware.ts";
 import { TourRequestsLive } from "./landing-tours.ts";
 import { MachineBoatReportLive } from "./machine-boat.ts";
+import { MemberRemovalLive } from "./member-removal.ts";
 import { OwnerLandingLive } from "./owner-landing.ts";
 import { PageViewTokensLive } from "./page-view-tokens.ts";
+import {
+  PreviewSetupConfig,
+  PreviewSetupConfigLive,
+  type PreviewConfigRefused,
+} from "./preview-config.ts";
 import type { PreviewListenFailed } from "./preview-gateway.ts";
+import { PreviewIdentityLive } from "./preview-identity.ts";
 import { PreviewPreparationLive } from "./preview-preparation.ts";
 import { SlackPreviewReadsLive } from "./preview-reads.ts";
+import { servePreviews } from "./preview-serving.ts";
 import { PreviewUrlsLive } from "./preview-urls.ts";
+import { ProjectCreationLive, UnsettledRepositorySweepLive } from "./project-creation.ts";
 import { ProjectPreviewsLive } from "./project-previews.ts";
 import { ProjectPullRequestsLive } from "./project-pull-requests.ts";
 import { PullRequestAdoptionLive } from "./pull-request-adoption.ts";
+import { QueuedSessionsLive } from "./queued-sessions.ts";
 import { RegistrationPolicyLive } from "./registration-policy.ts";
 import { RemoteCredentialCheckLive } from "./remote-credential-check.ts";
 import { RemovalLive, RemovedProjectsLive } from "./removal.ts";
+import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
+import { MendApiLive } from "./routes/api-live.ts";
+import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
+import { EventsRoutes } from "./routes/events.ts";
 import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
+import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
+import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
 import { TerminalProjectsLive, UrlBearersLive } from "./routes/upgrade-tickets.ts";
+import { WebSocketRoutes } from "./routes/websocket.ts";
 import { ScreenRecorderLive } from "./screen-recorder.ts";
+import { ScreenRtcLive } from "./screen-rtc.ts";
 import { ScreenVideoSourceLive } from "./screen-video-source.ts";
+import { ScreenWatchLive } from "./screen-watch.ts";
 import { DopplerApiLive } from "./services/doppler.ts";
 import { GithubApiLive } from "./services/github-api.ts";
 import { HostEnvironmentLive } from "./services/host-environment.ts";
 import { serverImageArchitecture } from "./services/workspace-environment.ts";
 import { nameSession } from "./session-naming.ts";
 import { SessionStartLive } from "./session-start.ts";
+import { SessionStartsLive } from "./session-starts.ts";
 import { SessionSteeringLive } from "./session-steering.ts";
 import { SlackReportEventsLive } from "./slack-report-events.ts";
 import { SlackRunnerLive } from "./slack-runner.ts";

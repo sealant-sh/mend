@@ -8,14 +8,6 @@ import * as Schema from "effect/Schema";
 
 export { MendDeviceRefused, MendNotFound, MendUnavailable } from "./mend-errors.ts";
 import {
-  MendPastedImage,
-  MendShell,
-  MendRequest,
-  MendSession,
-  MendTurn,
-  MendTurnSteer,
-} from "./mend-workbench.ts";
-import {
   type MendCommand,
   type MendLaunchOptions,
   type MendRequestResponse,
@@ -29,6 +21,14 @@ import {
   decodeUpgradeTicket,
   MendHttp,
 } from "./mend-client.ts";
+import {
+  MendPastedImage,
+  MendShell,
+  MendRequest,
+  MendSession,
+  MendTurn,
+  MendTurnSteer,
+} from "./mend-workbench.ts";
 
 /** What a person says into a session in Mend: turns, steers, interrupts, answers, pasted images and shells. */
 export interface MendTurnsShape {
@@ -93,9 +93,12 @@ export interface MendTurnsShape {
 }
 
 /** What a person says into a session in Mend: turns, steers, interrupts, answers, pasted images and shells. */
-export class MendTurns extends Context.Service<MendTurns, MendTurnsShape>()("@mend/t3-gateway/MendTurns") {}
+export class MendTurns extends Context.Service<MendTurns, MendTurnsShape>()(
+  "@mend/t3-gateway/MendTurns",
+) {}
 
-export const makeMendTurns: Effect.Effect<MendTurnsShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendTurns: Effect.Effect<MendTurnsShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { command } = yield* MendHttp;
     const pasteImage = (deviceToken: string, sessionId: string, bytes: Uint8Array) =>
       answered(
@@ -233,6 +236,10 @@ export const makeMendTurns: Effect.Effect<MendTurnsShape, never, MendHttp> = Eff
       interruptTurn,
       respondRequest,
     });
-  });
+  },
+);
 
-export const MendTurnsLive: Layer.Layer<MendTurns, never, MendHttp> = Layer.effect(MendTurns, makeMendTurns);
+export const MendTurnsLive: Layer.Layer<MendTurns, never, MendHttp> = Layer.effect(
+  MendTurns,
+  makeMendTurns,
+);

@@ -1,3 +1,9 @@
+import { appendFileSync } from "node:fs";
+import * as http from "node:http";
+import { parseArgs } from "node:util";
+
+import { SealantWorkspaceId } from "@mend/domain";
+import { ForwardSessionOwner, openWorkspaceForward, toPlatformError } from "@mend/sealant";
 /**
  * Cold-dial measurement for the forward adapter (ADR 0017, delivery 5). Runs the adapter itself
  * against a sealant and one workspace, and writes one JSON line per dial or request.
@@ -17,12 +23,6 @@
  * `forward-dial-summary.ts` reads the files back.
  */
 import { sealantPlatformMock } from "@mend/sealant/test-client";
-import { appendFileSync } from "node:fs";
-import * as http from "node:http";
-import { parseArgs } from "node:util";
-
-import { SealantWorkspaceId } from "@mend/domain";
-import { ForwardSessionOwner, openWorkspaceForward, toPlatformError } from "@mend/sealant";
 import { Sealant } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 

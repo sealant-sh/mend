@@ -1,4 +1,3 @@
-
 import {
   CaptureRetentionRepo,
   CaptureChainsRepo,
@@ -18,14 +17,13 @@ import {
   hydrateRollbackRecovery,
   retainRollbackFileEvidence,
 } from "./rollback-files.ts";
-import { SessionRepository } from "./session-repository.ts";
-
-import { gitFailure } from "./session-repository-captured-words.ts";
-import { makeCapturedPacks } from "./session-repository-captured-packs.ts";
-import { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
-import { makeCapturedCreates } from "./session-repository-captured-creates.ts";
 import { makeCapturedAttaches } from "./session-repository-captured-attaches.ts";
+import { makeCapturedCheckpoints } from "./session-repository-captured-checkpoints.ts";
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
+import { makeCapturedCreates } from "./session-repository-captured-creates.ts";
+import { makeCapturedPacks } from "./session-repository-captured-packs.ts";
+import { gitFailure } from "./session-repository-captured-words.ts";
+import { SessionRepository } from "./session-repository.ts";
 
 export const SessionRepositoryCapturedLive: Layer.Layer<
   SessionRepository,
@@ -70,7 +68,14 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
     const step1 = makeCapturedCheckpoints(ctx, { ...step0 });
     const step2 = makeCapturedCreates(ctx, { ...step0, ...step1 });
     const step3 = makeCapturedAttaches(ctx, { ...step0, ...step1, ...step2 });
-    const { checkpoint, retainHistory, packCheckpoint, createWorktree, attachWorktree, prepareStandby } = { ...step0, ...step1, ...step2, ...step3 };
+    const {
+      checkpoint,
+      retainHistory,
+      packCheckpoint,
+      createWorktree,
+      attachWorktree,
+      prepareStandby,
+    } = { ...step0, ...step1, ...step2, ...step3 };
 
     const renameBranch: SessionRepository["Service"]["renameBranch"] = (
       projectId,

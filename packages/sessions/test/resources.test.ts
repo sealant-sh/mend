@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { PgClient } from "@effect/sql-pg";
 import {
   MendDBLive,
@@ -54,6 +53,7 @@ import {
   type ScopeInstance,
   type ScopeInstanceSpec,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";

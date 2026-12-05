@@ -18,8 +18,6 @@ import { describe, expect, it } from "vitest";
 
 import { ConnectedAccount } from "./accounts.ts";
 import { SealantClients } from "./client.ts";
-import { toPlatformError } from "./platform-call.ts";
-import { type PlatformRun } from "./platform-readings.ts";
 import { SealantPlatformError } from "./errors.ts";
 import {
   CONTROL_PLANE_UNREADABLE,
@@ -36,6 +34,8 @@ import {
   UNKNOWN_IMAGE_REPORT,
   withProcessUser,
 } from "./person-layout.ts";
+import { toPlatformError } from "./platform-call.ts";
+import { type PlatformRun } from "./platform-readings.ts";
 import { deadSealantClient, sealantPlatformLayer } from "./test-client.ts";
 
 const user = {

@@ -1,5 +1,3 @@
-import { type GatewayStateShape, hubStateOf } from "./support/gateway-state.ts";
-import { mendPiecesOf } from "./support/mend-clients.ts";
 import { SessionId, CheckpointId } from "@mend/domain";
 import { ProofArtifactId } from "@mend/domain";
 import { TurnBoundaryId } from "@mend/domain/workbench";
@@ -11,6 +9,8 @@ import { gateDeviceCalls, type DeviceCalls } from "../src/device-gate.ts";
 import { makePersonHub } from "../src/hub.ts";
 import { MendDeviceRefused } from "../src/mend-client.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
+import { type GatewayStateShape, hubStateOf } from "./support/gateway-state.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { unreachableMend } from "./support/stubs.ts";
 
 /**

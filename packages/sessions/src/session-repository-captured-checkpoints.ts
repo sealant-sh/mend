@@ -6,20 +6,24 @@ import { Sha, WorktreeId } from "@mend/domain";
 import { git, packIdxKeyOf, sha256Hex } from "@mend/store";
 import { Effect } from "effect";
 
-import { SessionRepository } from "./session-repository.ts";
-import { derivedPackPrefix } from "./worktree-reads.ts";
+import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
+import type { makeCapturedPacks } from "./session-repository-captured-packs.ts";
 import {
   CHECKPOINT_WAIT,
   checkpointRef,
   gitFailure,
   observedHead,
 } from "./session-repository-captured-words.ts";
-import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
-import type { makeCapturedPacks } from "./session-repository-captured-packs.ts";
+import { SessionRepository } from "./session-repository.ts";
+import { derivedPackPrefix } from "./worktree-reads.ts";
 
 /** A captured worktree's checkpoints: taken from its newest capture, packed, and kept as history. */
-export const makeCapturedCheckpoints = (ctx: CapturedRepositoryContext, prior: ReturnType<typeof makeCapturedPacks>) => {
-  const { projects, worktrees, blobs, captureRetention, captureChains, refs, runner, channel } = ctx;
+export const makeCapturedCheckpoints = (
+  ctx: CapturedRepositoryContext,
+  prior: ReturnType<typeof makeCapturedPacks>,
+) => {
+  const { projects, worktrees, blobs, captureRetention, captureChains, refs, runner, channel } =
+    ctx;
   const { prepared, blobFailure, putPack, headManifest } = prior;
   const checkpoint: SessionRepository["Service"]["checkpoint"] = (input) =>
     Effect.gen(function* () {
@@ -84,11 +88,7 @@ export const makeCapturedCheckpoints = (ctx: CapturedRepositoryContext, prior: R
           .set(input.projectId, ref, sha, existing?.version ?? null)
           .pipe(
             Effect.mapError(() =>
-              gitFailure(
-                project.storePath,
-                "checkpoint",
-                `${ref} moved underneath the checkpoint`,
-              ),
+              gitFailure(project.storePath, "checkpoint", `${ref} moved underneath the checkpoint`),
             ),
           );
         yield* Effect.logInfo(
@@ -170,11 +170,7 @@ export const makeCapturedCheckpoints = (ctx: CapturedRepositoryContext, prior: R
       )).trim();
       if (objectFormat !== "sha1" && objectFormat !== "sha256")
         return yield* gitFailure("", "retain-history", "Unsupported Git object format.");
-      const staging = path.join(
-        ready.cache.path,
-        "objects",
-        `history-pack-${crypto.randomUUID()}`,
-      );
+      const staging = path.join(ready.cache.path, "objects", `history-pack-${crypto.randomUUID()}`);
       fs.mkdirSync(staging, { recursive: true });
       const retained = yield* Effect.gen(function* () {
         const name = yield* git(
@@ -196,12 +192,7 @@ export const makeCapturedCheckpoints = (ctx: CapturedRepositoryContext, prior: R
         Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
       );
       yield* refs
-        .set(
-          input.projectId,
-          `refs/mend/history/${input.id}/checkpoint`,
-          input.checkpointSha,
-          null,
-        )
+        .set(input.projectId, `refs/mend/history/${input.id}/checkpoint`, input.checkpointSha, null)
         .pipe(Effect.orDie);
       yield* refs
         .set(input.projectId, `refs/mend/history/${input.id}/head`, input.gitHead, null)
@@ -228,11 +219,7 @@ export const makeCapturedCheckpoints = (ctx: CapturedRepositoryContext, prior: R
         ["rev-list", "--objects", input.sha, ...(haveHere ? ["--not", input.have] : [])],
         ready.cache.path,
       );
-      const staging = path.join(
-        ready.cache.path,
-        "objects",
-        `restore-pack-${crypto.randomUUID()}`,
-      );
+      const staging = path.join(ready.cache.path, "objects", `restore-pack-${crypto.randomUUID()}`);
       fs.mkdirSync(staging, { recursive: true });
       return yield* Effect.gen(function* () {
         const name = yield* git(

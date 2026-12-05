@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ReadableStream,
   TransformStream,
@@ -14,6 +13,7 @@ import type {
   SealantPlatformServices,
 } from "@mend/sealant";
 import { currentSealantRequestPriority, openBoundedForward, toPlatformError } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sealant/sdk";
 import { ForwardDialError, ForwardResetError } from "@sealant/sdk";
 import { Effect, Layer, Logger, References } from "effect";

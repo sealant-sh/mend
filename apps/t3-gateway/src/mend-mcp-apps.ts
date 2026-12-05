@@ -15,5 +15,7 @@ export const makeMendMcpAppsClient: Effect.Effect<MendMcpApps, never, MendHttp> 
   (mend) => MendMcpAppsClient.of(makeMcpAppsClient(mend.http, mend.mendUrl)),
 );
 
-export const MendMcpAppsClientLive: Layer.Layer<MendMcpAppsClient, never, MendHttp> =
-  Layer.effect(MendMcpAppsClient, makeMendMcpAppsClient);
+export const MendMcpAppsClientLive: Layer.Layer<MendMcpAppsClient, never, MendHttp> = Layer.effect(
+  MendMcpAppsClient,
+  makeMendMcpAppsClient,
+);

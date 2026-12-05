@@ -29,8 +29,26 @@ export const makeThreadHistory = (
     PublishAll &
     ConversationReads &
     RefreshLoop,
-) => { const {
-    cells, conversations, ensureLoaded, launched, locked, mend, nativeHistories, projects, publishAll, readNativeHistory, rememberThread, requestRefresh, sessionIdOf, sessionOfThread, sourceOf, turnIds, threadState } = h;
+) => {
+  const {
+    cells,
+    conversations,
+    ensureLoaded,
+    launched,
+    locked,
+    mend,
+    nativeHistories,
+    projects,
+    publishAll,
+    readNativeHistory,
+    rememberThread,
+    requestRefresh,
+    sessionIdOf,
+    sessionOfThread,
+    sourceOf,
+    turnIds,
+    threadState,
+  } = h;
   const rollback: ThreadCommands["rollback"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;

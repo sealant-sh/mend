@@ -34,8 +34,32 @@ export const makeThreadLifecycle = (
     RefreshLoop &
     QueueKeeping &
     Preparations,
-) => { const {
-    cells, conversations, ensureLoaded, hubScope, launcher, locked, mend, projectOfThread, projects, publishAll, queueOf, queues, refreshProject, removing, requestRefresh, sentSteers, sessionIdOf, sourceOf, steerReadBarriers, stopPreparing, stoppedTurns, unkeptSent, threadState } = h;
+) => {
+  const {
+    cells,
+    conversations,
+    ensureLoaded,
+    hubScope,
+    launcher,
+    locked,
+    mend,
+    projectOfThread,
+    projects,
+    publishAll,
+    queueOf,
+    queues,
+    refreshProject,
+    removing,
+    requestRefresh,
+    sentSteers,
+    sessionIdOf,
+    sourceOf,
+    steerReadBarriers,
+    stopPreparing,
+    stoppedTurns,
+    unkeptSent,
+    threadState,
+  } = h;
   const confirmBranch: ThreadCommands["confirmBranch"] = (command) =>
     Effect.gen(function* () {
       yield* ensureLoaded;

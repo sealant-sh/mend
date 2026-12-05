@@ -1,4 +1,3 @@
-import { testStore, type StoreShape } from "@mend/store/test-store";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +18,7 @@ import { SealantPlatformError } from "@mend/sealant";
 import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
 import { type EngineServices } from "@mend/sessions/testing";
 import { skippedFreshen, StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore, type StoreShape } from "@mend/store/test-store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";

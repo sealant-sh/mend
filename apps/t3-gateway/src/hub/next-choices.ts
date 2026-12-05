@@ -40,8 +40,28 @@ export const makeNextChoices = (
     PublishAll &
     RefreshLoop &
     QueueKeeping,
-) => { const {
-    cells, ensureLoaded, images, keeper, locked, mend, nextEfforts, nextModels, nextModes, nextSpeeds, planning, publishAll, requirePlanning, sessionIdOf, sourceOf, steerableBy, threadState, queueState, choiceState } = h;
+) => {
+  const {
+    cells,
+    ensureLoaded,
+    images,
+    keeper,
+    locked,
+    mend,
+    nextEfforts,
+    nextModels,
+    nextModes,
+    nextSpeeds,
+    planning,
+    publishAll,
+    requirePlanning,
+    sessionIdOf,
+    sourceOf,
+    steerableBy,
+    threadState,
+    queueState,
+    choiceState,
+  } = h;
   const selectionRefusal = (
     imageIds: ReadonlyArray<string>,
     inThread: (image: StoredImage) => boolean,

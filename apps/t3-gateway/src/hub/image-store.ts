@@ -25,7 +25,8 @@ import { refused, TOO_MANY_IMAGE_BYTES } from "./refusals.ts";
  * The person's images: kept with their bytes, served, deleted, and bound to the message that
  * carries them.
  */
-export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState & NextChoices) => { const { images, keeper, locked, selectionRefusal, sessionIdOf, imageState } = h;
+export const makeImageStore = (h: HubBase & KeptThreads & KeptChoices & HubState & NextChoices) => {
+  const { images, keeper, locked, selectionRefusal, sessionIdOf, imageState } = h;
   const imageOf = (imageId: string): MessageImage | null => {
     const image = images.get(imageId);
     return image === undefined ? null : messageImageOf(image);

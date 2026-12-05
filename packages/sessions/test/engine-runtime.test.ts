@@ -1,4 +1,3 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -22,6 +21,7 @@ import {
   toPlatformError,
   type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { DotfilesCloner, WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
 import { type CreateOptions, SealantError } from "@sealant/sdk";
@@ -577,7 +577,8 @@ describe("the server's session runtime choice", () => {
             }),
           ),
         );
-        const sealantLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(Effect.gen(function* () {
+        const sealantLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(
+          Effect.gen(function* () {
             const inner = yield* sealantPlatform;
             const live = yield* SealantClients;
             return {

@@ -1,5 +1,3 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFile } from "node:child_process";
 import {
   chmodSync,
@@ -15,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -28,18 +28,24 @@ describe("retained project files", () => {
     writeFileSync(join(repo, "HEAD"), "kept");
     const run = <A, E>(work: Effect.Effect<A, E, StoreServices>) =>
       Effect.runPromise(
-        work.pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+        work.pipe(
+          Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+        ),
       );
     try {
       // The store root loses traversal permission: its project directory is still there.
       chmodSync(root, 0o600);
-      const refused = await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo)));
+      const refused = await run(
+        Effect.flatMap(testStore, (store) => store.removeProjectStore(repo)),
+      );
       chmodSync(root, 0o700);
       expect({ refused, kept: existsSync(join(repo, "HEAD")) }).toEqual({
         refused: { leftover: join(root, "p1") },
         kept: true,
       });
-      expect(await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo)))).toEqual({
+      expect(
+        await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo))),
+      ).toEqual({
         leftover: null,
       });
     } finally {
@@ -55,10 +61,14 @@ describe("retained project files", () => {
     mkdirSync(repo, { recursive: true });
     const run = <A, E>(work: Effect.Effect<A, E, StoreServices>) =>
       Effect.runPromise(
-        work.pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+        work.pipe(
+          Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+        ),
       );
     try {
-      expect(await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo)))).toEqual({
+      expect(
+        await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo))),
+      ).toEqual({
         leftover: join(elsewhere, "p1"),
         outsideRoot: root,
       });
@@ -83,7 +93,9 @@ describe("retained project files", () => {
       writeFileSync(file, "kept bytes");
       const run = <A, E>(work: Effect.Effect<A, E, StoreServices>) =>
         Effect.runPromise(
-          work.pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+          work.pipe(
+            Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+          ),
         );
       expect(
         await run(Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["fix"]))),
@@ -93,13 +105,17 @@ describe("retained project files", () => {
       ).toBeGreaterThan(0);
       expect(readFileSync(file, "utf8")).toBe("kept bytes");
       expect(
-        await run(Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["missing"]))),
+        await run(
+          Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["missing"])),
+        ),
       ).toContain("missing");
       const link = join(root, "alias");
       symlinkSync(join(root, "p1"), link);
       expect(
         await run(
-          Effect.flatMap(testStore, (store) => store.retainedStoreProblem(join(link, "repo.git"), [])),
+          Effect.flatMap(testStore, (store) =>
+            store.retainedStoreProblem(join(link, "repo.git"), []),
+          ),
         ),
       ).toContain("symbolic link");
       expect(existsSync(file)).toBe(true);
@@ -121,7 +137,9 @@ describe("retained project files", () => {
       writeFileSync(join(root, "p1", "worktrees", "fix", "notes.txt"), "kept bytes");
       const run = <A, E>(work: Effect.Effect<A, E, StoreServices>) =>
         Effect.runPromise(
-          work.pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+          work.pipe(
+            Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+          ),
         );
       expect(
         await run(Effect.flatMap(testStore, (store) => store.retainedStoreProblem(repo, ["fix"]))),
@@ -129,7 +147,9 @@ describe("retained project files", () => {
       expect(
         await run(Effect.flatMap(testStore, (store) => store.projectDiskUsage(repo))),
       ).toBeGreaterThan(0);
-      expect(await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo)))).toEqual({
+      expect(
+        await run(Effect.flatMap(testStore, (store) => store.removeProjectStore(repo))),
+      ).toEqual({
         leftover: null,
       });
       expect(existsSync(join(real, "p1"))).toBe(false);

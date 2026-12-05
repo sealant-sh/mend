@@ -1,4 +1,3 @@
-import { templatePath } from "./url-template.ts";
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import type { OtlpTracer } from "effect/observability";
@@ -10,6 +9,7 @@ import { telemetrySettings } from "./settings.ts";
 import { summarizeSql } from "./sql-summary.ts";
 import { resetStrayCalls } from "./stray-calls.ts";
 import { detachTrace } from "./trace-shape.ts";
+import { templatePath } from "./url-template.ts";
 
 type Span = OtlpTracer.TraceData["resourceSpans"][number]["scopeSpans"][number]["spans"][number];
 
@@ -458,7 +458,9 @@ describe("the spans that reach Sentry", () => {
       call?.attributes.find((attribute) => attribute.key === key)?.value;
     expect(value("sentry.op")).toEqual({ stringValue: "mend.sealant" });
     expect(value("sentry.description")).toEqual({ stringValue: "read sealant workspace" });
-    expect(value("code.function.name")).toEqual({ stringValue: "SealantWorkspaces.workspaceStatus" });
+    expect(value("code.function.name")).toEqual({
+      stringValue: "SealantWorkspaces.workspaceStatus",
+    });
   });
 
   it("start a sealant call made outside every Mend span at its request, and say who made it", async () => {

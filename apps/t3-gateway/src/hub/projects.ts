@@ -38,8 +38,26 @@ import { refused, asCommandRefusal, unanswered } from "./refusals.ts";
  */
 export const makeProjectCommands = (
   h: HubBase & KeptThreads & KeptChoices & HubState & PublishAll & Refresh & RefreshLoop,
-) => { const {
-    adoptedTurns, conversations, ensureLoaded, keeper, loadLock, locked, mend, projectReadOrder, projectScripts, projects, publishAll, refreshProject, removed, removing, requestRefresh, tokens, choiceState } = h;
+) => {
+  const {
+    adoptedTurns,
+    conversations,
+    ensureLoaded,
+    keeper,
+    loadLock,
+    locked,
+    mend,
+    projectReadOrder,
+    projectScripts,
+    projects,
+    publishAll,
+    refreshProject,
+    removed,
+    removing,
+    requestRefresh,
+    tokens,
+    choiceState,
+  } = h;
   const createProject = Effect.fn("PersonHub.createProject")(function* (
     session: BearerSession,
     request: ProjectCreationRequest,

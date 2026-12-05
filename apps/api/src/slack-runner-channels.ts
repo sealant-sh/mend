@@ -10,6 +10,11 @@ import {
 } from "@mend/slack";
 import { Effect } from "effect";
 
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
+import type { makeSlackRunnerFollowUps } from "./slack-runner-follow-ups.ts";
+import type { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
+import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
+import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
 import {
   type SlackMention,
   memberOf,
@@ -19,14 +24,15 @@ import {
   settingsElsewhere,
   slackStateOf,
 } from "./slack-runner-words.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
-import type { makeSlackRunnerTalk } from "./slack-runner-talk.ts";
-import type { makeSlackRunnerThreads } from "./slack-runner-threads.ts";
-import type { makeSlackRunnerStarts } from "./slack-runner-starts.ts";
-import type { makeSlackRunnerFollowUps } from "./slack-runner-follow-ups.ts";
 
 /** A channel's settings and the sessions a person asks the runner to list. */
-export const makeSlackRunnerChannels = (ctx: SlackRunnerContext, prior: ReturnType<typeof makeSlackRunnerTalk> & ReturnType<typeof makeSlackRunnerThreads> & ReturnType<typeof makeSlackRunnerStarts> & ReturnType<typeof makeSlackRunnerFollowUps>) => {
+export const makeSlackRunnerChannels = (
+  ctx: SlackRunnerContext,
+  prior: ReturnType<typeof makeSlackRunnerTalk> &
+    ReturnType<typeof makeSlackRunnerThreads> &
+    ReturnType<typeof makeSlackRunnerStarts> &
+    ReturnType<typeof makeSlackRunnerFollowUps>,
+) => {
   const { links, defaults, threads, audit, access } = ctx;
   const { whisper, candidatesFor } = prior;
   /** Who set a channel default, as the settings reply names them. */

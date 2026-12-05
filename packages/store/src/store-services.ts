@@ -1,10 +1,10 @@
 import { Layer } from "effect";
 
-import type { StoreConfig } from "./store.ts";
 import { StoreReads } from "./store-reads.ts";
 import { StoreRemotes } from "./store-remotes.ts";
 import { StoreRepositories } from "./store-repositories.ts";
 import { StoreWorktrees } from "./store-worktrees.ts";
+import type { StoreConfig } from "./store.ts";
 
 /** Every store service: what a process that keeps project repositories provides. */
 export type StoreServices = StoreRepositories | StoreWorktrees | StoreReads | StoreRemotes;

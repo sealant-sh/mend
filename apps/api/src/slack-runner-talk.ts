@@ -8,6 +8,7 @@ import {
 } from "@mend/slack";
 import { Cause, Effect } from "effect";
 
+import type { SlackRunnerContext } from "./slack-runner-context.ts";
 import {
   type SlackMention,
   type StartRefusal,
@@ -17,7 +18,6 @@ import {
   refusalWords,
   replyThreadOf,
 } from "./slack-runner-words.ts";
-import type { SlackRunnerContext } from "./slack-runner-context.ts";
 
 /** What the runner says in a thread: whispers, replies, reactions and refusals. */
 export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
@@ -144,5 +144,14 @@ export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
     return message === null ? Effect.void : whisper(token, mention, message);
   };
 
-  return { botTokenOf, whisper, say, react, refuse, refuseStart, reportingFailure, sayWhatWasLeftOut };
+  return {
+    botTokenOf,
+    whisper,
+    say,
+    react,
+    refuse,
+    refuseStart,
+    reportingFailure,
+    sayWhatWasLeftOut,
+  };
 };

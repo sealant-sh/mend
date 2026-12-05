@@ -1,4 +1,3 @@
-import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
@@ -33,6 +32,7 @@ import {
   ConversationProtocolStateRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ForwardAdapter,
   Screens,

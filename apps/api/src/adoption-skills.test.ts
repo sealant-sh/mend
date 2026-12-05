@@ -1,8 +1,8 @@
-import { storeMock } from "@mend/store/test-store";
 import { SkillsRepo, type SkillBundleInput, type SkillOwner } from "@mend/db";
 import { ProjectId, Sha } from "@mend/domain";
 import { SKILL_MAX_FILE_BYTES, SKILL_MAX_FILES } from "@mend/domain/workbench";
 import { type FileRead, type SubtreeBlobEntry } from "@mend/store";
+import { storeMock } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 

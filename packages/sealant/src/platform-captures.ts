@@ -20,7 +20,6 @@ import {
   captureDrainOf,
 } from "./platform-readings.ts";
 
-
 /** A capture-sourced workspace's captures: what the executor holds, flushed, replanned, and what sealant observed of its drain. */
 export interface SealantCapturesShape {
   /** What sealant last observed of the executor's drain (`captureDrainOf`), stopping nothing. */
@@ -77,9 +76,10 @@ export class SealantCaptures extends Context.Service<SealantCaptures, SealantCap
  * `SealantCaptures` as the principal in context and nothing more (principal.ts). Only the rule's own
  * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
  */
-export class PrincipalSealantCaptures extends Context.Service<PrincipalSealantCaptures, SealantCapturesShape>()(
-  "@mend/sealant/PrincipalSealantCaptures",
-) {}
+export class PrincipalSealantCaptures extends Context.Service<
+  PrincipalSealantCaptures,
+  SealantCapturesShape
+>()("@mend/sealant/PrincipalSealantCaptures") {}
 
 /** `SealantCaptures` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeCaptures = (call: PlatformCall): SealantCapturesShape => {
@@ -147,7 +147,9 @@ export const makeCaptures = (call: PlatformCall): SealantCapturesShape => {
  * `SealantCaptures` through `current`, read at each call: for whichever principal is in context
  * (`SealantClients.forPrincipal`), failing with `NO_PRINCIPAL` before anything is sent.
  */
-export const capturesVia = (current: Effect.Effect<SealantCapturesShape, SealantPlatformError>): SealantCapturesShape => {
+export const capturesVia = (
+  current: Effect.Effect<SealantCapturesShape, SealantPlatformError>,
+): SealantCapturesShape => {
   const via = <A, E = SealantPlatformError, R = never>(
     call: (client: SealantCapturesShape) => Effect.Effect<A, E | SealantPlatformError, R>,
   ): Effect.Effect<A, E | SealantPlatformError, R> => Effect.flatMap(current, call);
@@ -155,9 +157,9 @@ export const capturesVia = (current: Effect.Effect<SealantCapturesShape, Sealant
     call: (client: SealantCapturesShape) => Stream.Stream<A, SealantPlatformError>,
   ): Stream.Stream<A, SealantPlatformError> => Stream.unwrap(Effect.map(current, call));
   return {
-        captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
-        captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),
-        captureStatus: (workspaceId) => via((c) => c.captureStatus(workspaceId)),
-        captureReplan: (workspaceId, options) => via((c) => c.captureReplan(workspaceId, options)),
+    captureDrain: (workspaceId) => via((c) => c.captureDrain(workspaceId)),
+    captureFlush: (workspaceId, kind) => via((c) => c.captureFlush(workspaceId, kind)),
+    captureStatus: (workspaceId) => via((c) => c.captureStatus(workspaceId)),
+    captureReplan: (workspaceId, options) => via((c) => c.captureReplan(workspaceId, options)),
   };
 };

@@ -102,169 +102,178 @@ export interface StoreRemotesShape {
     defaultBranch: string,
     bundle: Uint8Array,
     options: AdmitHandoffOptions,
-  ) => Effect.Effect<
-    AdmittedHandoff,
-    HandoffRefusedError | HandoffFileOverBudgetError | GitError
-  >;
+  ) => Effect.Effect<AdmittedHandoff, HandoffRefusedError | HandoffFileOverBudgetError | GitError>;
   readonly sweepHandoffQuarantines: () => Effect.Effect<ReadonlyArray<string>>;
 }
 
 /** What the store exchanges with remotes: reference clones, pushes, probes, bundles, landing commits and handed-off bundles. */
-export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShape>()("@mend/store/StoreRemotes") {
-  static readonly make: Effect.Effect<StoreRemotesShape, never, StoreConfig> = Effect.gen(function* () {
-    const config = yield* StoreConfig;
+export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShape>()(
+  "@mend/store/StoreRemotes",
+) {
+  static readonly make: Effect.Effect<StoreRemotesShape, never, StoreConfig> = Effect.gen(
+    function* () {
+      const config = yield* StoreConfig;
 
-    const quarantineRoot = path.join(config.root, "tmp");
+      const quarantineRoot = path.join(config.root, "tmp");
 
-    // `_organizations/` cannot collide with a project dir: project stores are ids or names
-    // that went through the API's name check, which rejects a leading underscore.
-    const cloneReference = Effect.fn("StoreRemotes.cloneReference")(function* (
-      directory: string,
-      source: string,
-      ref: string | null,
-      remoteEnv: GitRemoteEnvironment,
-    ) {
-      const clonePath = path.join(config.root, directory);
-      const referencesRoot = path.dirname(clonePath);
-      const name = path.basename(clonePath);
-      const attempt = Effect.gen(function* () {
-        yield* Effect.sync(() => fs.mkdirSync(referencesRoot, { recursive: true }));
+      // `_organizations/` cannot collide with a project dir: project stores are ids or names
+      // that went through the API's name check, which rejects a leading underscore.
+      const cloneReference = Effect.fn("StoreRemotes.cloneReference")(function* (
+        directory: string,
+        source: string,
+        ref: string | null,
+        remoteEnv: GitRemoteEnvironment,
+      ) {
+        const clonePath = path.join(config.root, directory);
+        const referencesRoot = path.dirname(clonePath);
+        const name = path.basename(clonePath);
+        const attempt = Effect.gen(function* () {
+          yield* Effect.sync(() => fs.mkdirSync(referencesRoot, { recursive: true }));
+          const env = yield* gitRemoteEnvironment(remoteEnv, {
+            direction: "clone",
+            remote: source,
+            env: {},
+            cwd: referencesRoot,
+            destinationPath: clonePath,
+            cloneKind: "checkout",
+          });
+          yield* readOnceMoreOverHttp1(
+            (http) =>
+              git(
+                [
+                  ...http,
+                  "clone",
+                  "--depth",
+                  "1",
+                  ...(ref === null ? [] : ["--branch", ref]),
+                  "--",
+                  source,
+                  clonePath,
+                ],
+                referencesRoot,
+                env,
+              ),
+            (error) => error.stderr,
+          );
+          const head = yield* git(["rev-parse", "HEAD"], clonePath);
+          return { path: clonePath, headSha: sha(head) };
+        });
+        return yield* attempt.pipe(
+          Effect.catch((cause) =>
+            Effect.fail(
+              new ReferenceCloneError({ name, source: redactRepositoryUrl(source), cause }),
+            ),
+          ),
+        );
+      }, Effect.scoped);
+
+      const refreshReference = Effect.fn("StoreRemotes.refreshReference")(function* (
+        clonePath: string,
+        ref: string | null,
+        remoteEnv: GitRemoteEnvironment,
+      ) {
+        // No pin = follow whatever branch the clone is on. FETCH_HEAD + hard
+        // reset handles branches and tags uniformly, force-pushes included —
+        // a reference clone has no local work to protect.
+        // A reference clone is mounted into co-located workspaces, its config included.
+        yield* refuseRemoteCredentials(clonePath);
+        const target = ref ?? (yield* git(["symbolic-ref", "--short", "HEAD"], clonePath));
         const env = yield* gitRemoteEnvironment(remoteEnv, {
-          direction: "clone",
-          remote: source,
+          direction: "read",
+          remote: "origin",
+          repositoryPath: clonePath,
           env: {},
-          cwd: referencesRoot,
-          destinationPath: clonePath,
-          cloneKind: "checkout",
         });
         yield* readOnceMoreOverHttp1(
-          (http) =>
-            git(
-              [
-                ...http,
-                "clone",
-                "--depth",
-                "1",
-                ...(ref === null ? [] : ["--branch", ref]),
-                "--",
-                source,
-                clonePath,
-              ],
-              referencesRoot,
-              env,
-            ),
+          (http) => git([...http, "fetch", "--depth", "1", "origin", target], clonePath, env),
           (error) => error.stderr,
         );
+        yield* git(["reset", "--hard", "FETCH_HEAD"], clonePath);
         const head = yield* git(["rev-parse", "HEAD"], clonePath);
         return { path: clonePath, headSha: sha(head) };
+      }, Effect.scoped);
+
+      const removeReference = Effect.fn("StoreRemotes.removeReference")(function* (
+        clonePath: string,
+      ) {
+        yield* Effect.sync(() => fs.rmSync(clonePath, { recursive: true, force: true }));
       });
-      return yield* attempt.pipe(
-        Effect.catch((cause) =>
-          Effect.fail(
-            new ReferenceCloneError({ name, source: redactRepositoryUrl(source), cause }),
-          ),
-        ),
-      );
-    }, Effect.scoped);
 
-    const refreshReference = Effect.fn("StoreRemotes.refreshReference")(function* (
-      clonePath: string,
-      ref: string | null,
-      remoteEnv: GitRemoteEnvironment,
-    ) {
-      // No pin = follow whatever branch the clone is on. FETCH_HEAD + hard
-      // reset handles branches and tags uniformly, force-pushes included —
-      // a reference clone has no local work to protect.
-      // A reference clone is mounted into co-located workspaces, its config included.
-      yield* refuseRemoteCredentials(clonePath);
-      const target = ref ?? (yield* git(["symbolic-ref", "--short", "HEAD"], clonePath));
-      const env = yield* gitRemoteEnvironment(remoteEnv, {
-        direction: "read",
-        remote: "origin",
-        repositoryPath: clonePath,
-        env: {},
+      const landingCommit = Effect.fn("StoreRemotes.landingCommit")(function* (
+        storePath: string,
+        input: StoreLandingCommitInput,
+      ) {
+        const landed = yield* writeLandingCommit(storePath, input);
+        if (input.keepFor !== null) {
+          // Mend's own namespace, never `refs/heads`: the agent's branch stays where it was.
+          yield* git(
+            ["update-ref", "-m", "mend: landing", landedRefOf(input.keepFor), landed.head],
+            storePath,
+          );
+        }
+        return landed;
       });
-      yield* readOnceMoreOverHttp1(
-        (http) => git([...http, "fetch", "--depth", "1", "origin", target], clonePath, env),
-        (error) => error.stderr,
-      );
-      yield* git(["reset", "--hard", "FETCH_HEAD"], clonePath);
-      const head = yield* git(["rev-parse", "HEAD"], clonePath);
-      return { path: clonePath, headSha: sha(head) };
-    }, Effect.scoped);
 
-    const removeReference = Effect.fn("StoreRemotes.removeReference")(function* (clonePath: string) {
-      yield* Effect.sync(() => fs.rmSync(clonePath, { recursive: true, force: true }));
-    });
+      const push = Effect.fn("StoreRemotes.push")(function* (storePath: string, input: PushInput) {
+        yield* refuseRemoteCredentials(storePath);
+        return yield* pushBranch(storePath, input);
+      });
 
-    const landingCommit = Effect.fn("StoreRemotes.landingCommit")(function* (
-      storePath: string,
-      input: StoreLandingCommitInput,
-    ) {
-      const landed = yield* writeLandingCommit(storePath, input);
-      if (input.keepFor !== null) {
-        // Mend's own namespace, never `refs/heads`: the agent's branch stays where it was.
-        yield* git(
-          ["update-ref", "-m", "mend: landing", landedRefOf(input.keepFor), landed.head],
-          storePath,
-        );
-      }
-      return landed;
-    });
+      const probeRemote = Effect.fn("StoreRemotes.probeRemote")(function* (
+        storePath: string,
+        input: ProbeInput,
+      ) {
+        yield* refuseRemoteCredentials(storePath);
+        return yield* probeRemoteBranch(storePath, input);
+      });
 
-    const push = Effect.fn("StoreRemotes.push")(function* (storePath: string, input: PushInput) {
-      yield* refuseRemoteCredentials(storePath);
-      return yield* pushBranch(storePath, input);
-    });
+      const bundle = Effect.fn("StoreRemotes.bundle")(function* (
+        storePath: string,
+        input: BundleInput,
+      ) {
+        return yield* createChangeBundle(storePath, input);
+      });
 
-    const probeRemote = Effect.fn("StoreRemotes.probeRemote")(function* (
-      storePath: string,
-      input: ProbeInput,
-    ) {
-      yield* refuseRemoteCredentials(storePath);
-      return yield* probeRemoteBranch(storePath, input);
-    });
-
-    const bundle = Effect.fn("StoreRemotes.bundle")(function* (storePath: string, input: BundleInput) {
-      return yield* createChangeBundle(storePath, input);
-    });
-
-    const admitHandoff: StoreRemotesShape["admitHandoff"] = (
-      storePath,
-      defaultBranch,
-      upload,
-      options,
-    ) =>
-      admitHandoffIn({
+      const admitHandoff: StoreRemotesShape["admitHandoff"] = (
         storePath,
         defaultBranch,
-        bundle: upload,
-        quarantineRoot,
-        fileBytes: options.fileBytes,
-        defaultTip: knownBaseSha(storePath, defaultBranch).pipe(
-          Effect.map((tip): string | null => tip),
-          Effect.catch(() => Effect.succeed<string | null>(null)),
-        ),
-        freshenDefault: options.freshen,
+        upload,
+        options,
+      ) =>
+        admitHandoffIn({
+          storePath,
+          defaultBranch,
+          bundle: upload,
+          quarantineRoot,
+          fileBytes: options.fileBytes,
+          defaultTip: knownBaseSha(storePath, defaultBranch).pipe(
+            Effect.map((tip): string | null => tip),
+            Effect.catch(() => Effect.succeed<string | null>(null)),
+          ),
+          freshenDefault: options.freshen,
+        });
+
+      const sweepHandoffQuarantines: StoreRemotesShape["sweepHandoffQuarantines"] = () =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) => sweepQuarantinesUnder(quarantineRoot, now)),
+        );
+
+      return StoreRemotes.of({
+        cloneReference,
+        refreshReference,
+        removeReference,
+        landingCommit,
+        push,
+        probeRemote,
+        bundle,
+        admitHandoff,
+        sweepHandoffQuarantines,
       });
+    },
+  );
 
-    const sweepHandoffQuarantines: StoreRemotesShape["sweepHandoffQuarantines"] = () =>
-      Clock.currentTimeMillis.pipe(
-        Effect.flatMap((now) => sweepQuarantinesUnder(quarantineRoot, now)),
-      );
-
-    return StoreRemotes.of({
-      cloneReference,
-      refreshReference,
-      removeReference,
-      landingCommit,
-      push,
-      probeRemote,
-      bundle,
-      admitHandoff,
-      sweepHandoffQuarantines,
-    });
-  });
-
-  static readonly layer: Layer.Layer<StoreRemotes, never, StoreConfig> = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<StoreRemotes, never, StoreConfig> = Layer.effect(
+    this,
+    this.make,
+  );
 }

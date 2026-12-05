@@ -1,6 +1,6 @@
-import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { isWakeShell, SessionProcess } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   SessionCreateActions,
   LaunchActions,
@@ -94,7 +94,8 @@ describe("SessionEngine", () => {
         const createAsked = yield* Deferred.make<void>();
         const createAnswered = yield* Deferred.make<void>();
         const { world, tmp, untilChanged } = yield* signalledFixture("mend-wake-test-");
-        const sealant = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
+        const sealant = sealantPlatformFrom(
+          Effect.map(sealantPlatform, (client) => ({
             ...client,
             createWorkspace: (options, launch) =>
               Deferred.succeed(createAsked, undefined).pipe(

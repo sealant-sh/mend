@@ -327,12 +327,26 @@ interface SlackPostsContext {
   readonly fresh: (at: Date | null) => boolean;
   readonly previewReadFailures: Map<string, number>;
   readonly queued: Map<SessionId, Queued>;
-  readonly lookAgainIn: (sessionId: SessionId, delayMs: number, recount: boolean) => Effect.Effect<void>;
+  readonly lookAgainIn: (
+    sessionId: SessionId,
+    delayMs: number,
+    recount: boolean,
+  ) => Effect.Effect<void>;
 }
 
 /** The status message of a session's thread: its counts, previews, edits, reaction and claim. */
 const makeSlackStatusPosts = (ctx: SlackPostsContext) => {
-  const { threads, slack, reads, resourceStatus, previewReads, changes, now, previewReadFailures, lookAgainIn } = ctx;
+  const {
+    threads,
+    slack,
+    reads,
+    resourceStatus,
+    previewReads,
+    changes,
+    now,
+    previewReadFailures,
+    lookAgainIn,
+  } = ctx;
   /** Files, additions and deletions of the change against its base; null when unreadable. */
   const countsOf = (session: Session, change: Change) =>
     reads.changedFiles(session.projectId, session.worktreeId, change.baseSha).pipe(
@@ -566,7 +580,16 @@ const makeSlackStatusPosts = (ctx: SlackPostsContext) => {
     );
   });
 
-  return { countsOf, previewsOf, sendEdit, moveReaction, claim, editWait, moveStatus, reportStatus };
+  return {
+    countsOf,
+    previewsOf,
+    sendEdit,
+    moveReaction,
+    claim,
+    editWait,
+    moveStatus,
+    reportStatus,
+  };
 };
 
 /** The replies a session's thread carries: turns, requests, reviews, diffs and a reply preview. */
@@ -574,7 +597,21 @@ const makeSlackReplyPosts = (
   ctx: SlackPostsContext,
   status: ReturnType<typeof makeSlackStatusPosts>,
 ) => {
-  const { threads, slack, reads, proofDeliveries, conversationItems, executor, passes, tours, comments, now, fresh, queued, lookAgainIn } = ctx;
+  const {
+    threads,
+    slack,
+    reads,
+    proofDeliveries,
+    conversationItems,
+    executor,
+    passes,
+    tours,
+    comments,
+    now,
+    fresh,
+    queued,
+    lookAgainIn,
+  } = ctx;
   const { sendEdit, claim } = status;
   /** Post a reply once, whichever worker gets there first. */
   const postOnce = (
@@ -630,11 +667,7 @@ const makeSlackReplyPosts = (
         change.baseSha,
       );
       if (files.value.length === 0) return [];
-      const diff = yield* reads.diffWorktree(
-        session.projectId,
-        session.worktreeId,
-        change.baseSha,
-      );
+      const diff = yield* reads.diffWorktree(session.projectId, session.worktreeId, change.baseSha);
       const byPath = splitDiff(diff.value);
       return diffMessages(
         files.value.map((file) => ({ ...file, diff: byPath.get(file.path) ?? null })),
@@ -664,8 +697,7 @@ const makeSlackReplyPosts = (
     previews: WorktreePreviews,
   ) =>
     Effect.gen(function* () {
-      const tour =
-        showSummary && review.tourAt !== null ? yield* tours.byChange(change.id) : null;
+      const tour = showSummary && review.tourAt !== null ? yield* tours.byChange(change.id) : null;
       const summary =
         tour !== null &&
         review.tourAt !== null &&
@@ -795,8 +827,7 @@ const makeSlackReplyPosts = (
     // The worker's durable release follows the closing reply, including turns without captures.
     if (shown.agentMessages && !thread.external) {
       for (const turn of look.turns) {
-        if (turn.status === "queued" || turn.status === "running" || !fresh(turn.endedAt))
-          continue;
+        if (turn.status === "queued" || turn.status === "running" || !fresh(turn.endedAt)) continue;
         if (turn.status === "completed" && look.change !== null && turn.landing === null) {
           yield* lookAgainIn(session.id, 1_000, true);
           continue;
@@ -873,10 +904,7 @@ const makeSlackReplyPosts = (
       (reply.edit.editedAt ?? 0) + STATUS_PREVIEW_EVERY_MS - now(),
     );
     if (wait > 0) return yield* lookAgainIn(sessionId, wait, false);
-    const edit = editedReceipt(
-      { key, base: statusKey(reply.base), previews, counts: null },
-      now(),
-    );
+    const edit = editedReceipt({ key, base: statusKey(reply.base), previews, counts: null }, now());
     const claimed = { ...receipt, reply: { ...reply, edit } };
     if (!(yield* claim(thread, thread.reportedState, claimed))) return;
     const failure = yield* sendEdit(token, thread, reply.ts, message);

@@ -1,5 +1,3 @@
-import { testStore, type StoreShape } from "@mend/store/test-store";
-import { StoreServicesLayer } from "@mend/store";
 import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -7,6 +5,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore, type StoreShape } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

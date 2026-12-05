@@ -8,10 +8,10 @@ import type { FindParser } from "../find-parser.ts";
 import type { MendActiveSession } from "../mend-workbench.ts";
 import * as Queueing from "../queue.ts";
 import type { GatewayAuthStateShape } from "../state-auth.ts";
-import type { GatewayThreadStateShape } from "../state-threads.ts";
-import type { GatewayQueueStateShape } from "../state-queues.ts";
-import type { GatewayImageStateShape } from "../state-images.ts";
 import type { GatewayChoiceStateShape } from "../state-choices.ts";
+import type { GatewayImageStateShape } from "../state-images.ts";
+import type { GatewayQueueStateShape } from "../state-queues.ts";
+import type { GatewayThreadStateShape } from "../state-threads.ts";
 import type { PersonTokens } from "./api.ts";
 import { noSteersRead, type Printed } from "./model.ts";
 

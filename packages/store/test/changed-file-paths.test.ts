@@ -1,10 +1,10 @@
-import { testStore } from "@mend/store/test-store";
-import { StoreServicesLayer, type StoreServices } from "@mend/store";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect } from "effect";
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -82,7 +82,9 @@ describe("changedFiles path identity through real Git", () => {
             commit(git);
             write(root, name, "after\n");
             expect(
-              await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null))),
+              await run(
+                Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null)),
+              ),
             ).toEqual([{ path: name, additions: 1, deletions: 1 }]);
           }),
         ),
@@ -141,7 +143,9 @@ describe("changedFiles path identity through real Git", () => {
       );
       expect(
         sorted(
-          await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD~1", "HEAD"))),
+          await run(
+            Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD~1", "HEAD")),
+          ),
         ),
       ).toEqual(
         sorted([
@@ -163,7 +167,9 @@ describe("changedFiles path identity through real Git", () => {
       write(root, "binary-界.dat", new Uint8Array([0, 3, 4]));
       fs.chmodSync(path.join(root, "mode b/file.sh"), 0o755);
       expect(
-        sorted(await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null)))),
+        sorted(
+          await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null))),
+        ),
       ).toEqual(
         sorted([
           { path: "naïve.txt", additions: 0, deletions: 1 },

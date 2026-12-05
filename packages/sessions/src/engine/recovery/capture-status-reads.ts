@@ -1,4 +1,3 @@
-import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -70,6 +69,7 @@ import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
 import type { CaptureReading } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
+import { SealantWorkspaces } from "@mend/sealant";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {

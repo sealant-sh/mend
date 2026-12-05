@@ -40,11 +40,7 @@ import type { ConversationSteps } from "../../conversation-steps.ts";
 import { makeHarnessLayoutSteps, HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { HarnessLayoutSteps } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
-import {
-  SHARED_PLACE,
-  conversationPlaceOf,
-  type ConversationPlace,
-} from "../../person-readers.ts";
+import { SHARED_PLACE, conversationPlaceOf, type ConversationPlace } from "../../person-readers.ts";
 import { RETIRING_REFUSAL, retirementRefusalOf } from "../../pre-release.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { rollbackRefused } from "../executors.ts";

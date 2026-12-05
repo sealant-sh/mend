@@ -4,19 +4,12 @@ import * as path from "node:path";
 
 import { CaptureRetentionRepo, CaptureChainsRepo, StoreRefsRepo, type CaptureRow } from "@mend/db";
 import { type ProjectId, Sha, WorktreeId } from "@mend/domain";
-import {
-  BlobStore,
-  decodeManifest,
-  git,
-  GitOpsRunner,
-  packIdxKeyOf,
-  sha256Hex,
-} from "@mend/store";
+import { BlobStore, decodeManifest, git, GitOpsRunner, packIdxKeyOf, sha256Hex } from "@mend/store";
 import { Effect } from "effect";
 
-import { derivedPackPrefix, ensureCaptureCache } from "./worktree-reads.ts";
-import { gitFailure } from "./session-repository-captured-words.ts";
 import type { CapturedRepositoryContext } from "./session-repository-captured-context.ts";
+import { gitFailure } from "./session-repository-captured-words.ts";
+import { derivedPackPrefix, ensureCaptureCache } from "./worktree-reads.ts";
 
 /** A bucket call that failed, as the git failure the repository reports. */
 const blobFailure = (cwd: string, what: string) => (error: { readonly _tag: string }) =>

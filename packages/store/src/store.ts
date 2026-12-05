@@ -8,7 +8,7 @@ import { Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import type { GitProgress } from "./git-progress.ts";
-import { type CappedBytes, git, GitError,} from "./git.ts";
+import { type CappedBytes, git, GitError } from "./git.ts";
 import { type LandingCommitInput } from "./landing.ts";
 import { mendHome } from "./paths.ts";
 import {
@@ -1020,7 +1020,11 @@ export const untrackedIn = (worktreePath: string) =>
     Effect.map((out) => out.split("\0").filter((name) => name !== "")),
   );
 
-export const capListing = (paths: ReadonlyArray<string>, limit: number, after?: string): FileListing => {
+export const capListing = (
+  paths: ReadonlyArray<string>,
+  limit: number,
+  after?: string,
+): FileListing => {
   const sorted = paths
     .filter((entry) => entry !== "" && (after === undefined || entry > after))
     .toSorted();

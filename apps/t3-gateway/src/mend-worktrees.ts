@@ -17,15 +17,6 @@ import type * as Scope from "effect/Scope";
 import { MendDeviceRefused, MendUnavailable } from "./mend-errors.ts";
 export { MendDeviceRefused, MendNotFound, MendUnavailable } from "./mend-errors.ts";
 import {
-  MendCheckpoint,
-  MendRangeDiff,
-  MendWorktreeContents,
-  MendSession,
-  type MendWorktree,
-  MendLocalWorktree,
-  MendWorktreeCheckout,
-} from "./mend-workbench.ts";
-import {
   type MendCommand,
   type MendNewWorktree,
   type MendRawFile,
@@ -43,6 +34,15 @@ import {
   decodeWorktreeListing,
   MendHttp,
 } from "./mend-client.ts";
+import {
+  MendCheckpoint,
+  MendRangeDiff,
+  MendWorktreeContents,
+  MendSession,
+  type MendWorktree,
+  MendLocalWorktree,
+  MendWorktreeCheckout,
+} from "./mend-workbench.ts";
 
 /** Worktrees in Mend: listed, made, joined, branched, pulled, committed and removed, with their checkpoints, diffs and files. */
 export interface MendWorktreesShape {
@@ -156,9 +156,12 @@ export interface MendWorktreesShape {
 }
 
 /** Worktrees in Mend: listed, made, joined, branched, pulled, committed and removed, with their checkpoints, diffs and files. */
-export class MendWorktrees extends Context.Service<MendWorktrees, MendWorktreesShape>()("@mend/t3-gateway/MendWorktrees") {}
+export class MendWorktrees extends Context.Service<MendWorktrees, MendWorktreesShape>()(
+  "@mend/t3-gateway/MendWorktrees",
+) {}
 
-export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHttp> = Effect.gen(function* () {
+export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHttp> = Effect.gen(
+  function* () {
     const { read, command, removal, openRawAt, contentsAt } = yield* MendHttp;
     const listWorktrees = (deviceToken: string, projectId: string) =>
       read(
@@ -167,10 +170,7 @@ export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHtt
         deviceToken,
         decodeWorktreeListing,
       ).pipe(Effect.map((listing) => listing.worktrees));
-    const worktreeBranches: MendWorktreesShape["worktreeBranches"] = (
-      deviceToken,
-      worktreeId,
-    ) =>
+    const worktreeBranches: MendWorktreesShape["worktreeBranches"] = (deviceToken, worktreeId) =>
       read(
         "GET /api/worktrees/:id/branches",
         `/api/worktrees/${encodeURIComponent(worktreeId)}/branches`,
@@ -332,6 +332,10 @@ export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHtt
       findLocalWorktree,
       startLocalWorktree,
     });
-  });
+  },
+);
 
-export const MendWorktreesLive: Layer.Layer<MendWorktrees, never, MendHttp> = Layer.effect(MendWorktrees, makeMendWorktrees);
+export const MendWorktreesLive: Layer.Layer<MendWorktrees, never, MendHttp> = Layer.effect(
+  MendWorktrees,
+  makeMendWorktrees,
+);
