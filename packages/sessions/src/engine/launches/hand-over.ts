@@ -795,7 +795,8 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     });
 
     // The launches reach this through the link (`LaunchHooksLink`), bound once it exists.
-    yield* (yield* LaunchHooksLink).bindProtocolHooks(protocolHooksFor);
+    const hooksLink = yield* LaunchHooksLink;
+    yield* hooksLink.bindProtocolHooks(protocolHooksFor);
     return HandOvers.of({ rehydrateInputOf, protocolHooksFor, launchConversation });
   });
   static readonly layerNoDeps: Layer.Layer<

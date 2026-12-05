@@ -644,7 +644,8 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     };
 
     // The launches reach this through the link (`LaunchHooksLink`), bound once it exists.
-    yield* (yield* LaunchHooksLink).bindSocketApi(socketApiFor);
+    const hooksLink = yield* LaunchHooksLink;
+    yield* hooksLink.bindSocketApi(socketApiFor);
     return SocketApis.of({ socketApiFor });
   });
   static readonly layerNoDeps: Layer.Layer<
