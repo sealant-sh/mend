@@ -2092,7 +2092,7 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/api/src/adoption-skills.ts`, `apps/api/src/routes/workbench.ts`,
-  `packages/store/src/store.ts`
+  `packages/store/src/store.ts`, `packages/store/src/store-reads.ts`
 
 ### search.new-web-search
 
