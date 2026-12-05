@@ -63,10 +63,10 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ConversationCarries } from "../provisioning/conversation-carry.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { DotfilesBootstraps } from "../provisioning/dotfiles-bootstraps.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
 import { NativeHistories } from "../provisioning/native-histories.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
-import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
@@ -187,7 +187,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
     } = yield* ConversationStarts;
     const { prepareNativeFork } = yield* NativeHistories;
     const { personalMcpFor } = yield* PersonalMcpDelivery;
-    const { awaitBootstrap, watchBootstrap } = yield* PersonDotfiles;
+    const { awaitBootstrap, watchBootstrap } = yield* DotfilesBootstraps;
     const { displayOfLaunch } = yield* LaunchSteps;
     const { startAsPerson } = yield* PersonDeliveries;
 

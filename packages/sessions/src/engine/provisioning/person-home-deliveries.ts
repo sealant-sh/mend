@@ -69,6 +69,7 @@ import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { AgentMemoryDelivery } from "./agent-memory-delivery.ts";
 import { ConversationCarries } from "./conversation-carry.ts";
+import { DotfilesBootstraps } from "./dotfiles-bootstraps.ts";
 import type { PersonDelivered } from "./person-delivery.ts";
 import { PersonDotfiles } from "./person-dotfiles.ts";
 import { type PersonDelivery, personKeyOf } from "./person-in-executor.ts";
@@ -149,6 +150,7 @@ export class PersonHomeDeliveries extends Context.Service<
     never,
     | WorkspaceFiles
     | PersonDotfiles
+    | DotfilesBootstraps
     | ConversationCarries
     | AgentMemoryDelivery
     | SkillsDelivery
@@ -161,7 +163,8 @@ export class PersonHomeDeliveries extends Context.Service<
     | PreReleaseMigration
   > = Effect.gen(function* () {
     const { applyDefaultShellProfile } = yield* WorkspaceFiles;
-    const { applyPersonDotfiles, personBootstraps, personDeliveryLock } = yield* PersonDotfiles;
+    const { applyPersonDotfiles } = yield* PersonDotfiles;
+    const { personBootstraps, personDeliveryLock } = yield* DotfilesBootstraps;
     const { carryCodexConversations, copyPreReleaseConversation } = yield* ConversationCarries;
     const { deliverAgentMemory } = yield* AgentMemoryDelivery;
     const { deliverPiProfile, deliverSkillsToWorkspace } = yield* SkillsDelivery;
@@ -507,6 +510,7 @@ export class PersonHomeDeliveries extends Context.Service<
     never,
     | WorkspaceFiles
     | PersonDotfiles
+    | DotfilesBootstraps
     | ConversationCarries
     | AgentMemoryDelivery
     | SkillsDelivery
@@ -567,7 +571,8 @@ export class PersonHomeDeliveries extends Context.Service<
           ExecutorPickups.layer,
           SessionWords.layer,
           PreReleaseMigration.layer,
-          PersonDotfiles.layer,
+          Layer.mergeAll(PersonDotfiles.layer, DotfilesBootstraps.layer),
+          DotfilesBootstraps.layer,
           WorkspaceFiles.layer,
           SkillsDelivery.layer,
           AgentMemoryDelivery.layer,

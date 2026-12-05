@@ -96,7 +96,7 @@ import { SessionGates } from "../capture/session-gates.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { DotfilesBootstraps } from "../provisioning/dotfiles-bootstraps.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What RetirementChecks offers the rest of the engine. */
@@ -138,7 +138,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ServicesRepo
     | AgentConversationRepo
     | ProtocolHost
-    | PersonDotfiles
+    | DotfilesBootstraps
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | ExecutorLayouts
@@ -159,7 +159,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     const harnessLayouts = yield* HarnessLayoutsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
-    const { personBootstraps } = yield* PersonDotfiles;
+    const { personBootstraps } = yield* DotfilesBootstraps;
     const { launchGate } = yield* SessionGates;
     const { creatingExecutors } = yield* LaunchRegistry;
     const { turnsBeingQueued, layoutSteps } = yield* ExecutorLayouts;
@@ -394,7 +394,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ServicesRepo
     | AgentConversationRepo
     | ProtocolHost
-    | PersonDotfiles
+    | DotfilesBootstraps
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | ExecutorLayouts
@@ -474,7 +474,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
           ExecutorIdentity.layer,
           LaunchRegistry.layer,
           SessionGates.layer,
-          PersonDotfiles.layer,
+          DotfilesBootstraps.layer,
           ExecutorLayouts.layer,
         ),
       ),

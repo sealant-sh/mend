@@ -116,6 +116,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { AgentMemoryDelivery } from "../provisioning/agent-memory-delivery.ts";
 import { ConversationCarries } from "../provisioning/conversation-carry.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { DotfilesBootstraps } from "../provisioning/dotfiles-bootstraps.ts";
 import { setupSkippedWords, ExecutorPrep } from "../provisioning/executor-prep.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
@@ -360,13 +361,8 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
 
     const { headHoldsPeople, peopleLiveIn } = yield* PersonDeliveries;
     const { deliverToPerson, scrubOpencodeAs } = yield* PersonHomeDeliveries;
-    const {
-      dotfilesNotPerPerson,
-      resolveDotfiles,
-      personDeliveryLock,
-      awaitBootstrap,
-      watchBootstrap,
-    } = yield* PersonDotfiles;
+    const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
+    const { personDeliveryLock, awaitBootstrap, watchBootstrap } = yield* DotfilesBootstraps;
     const { refuseWorkspaceRepositories, bindLinkedProjects } = yield* LinkedProjects;
     const { provisionWorkspace } = yield* WorkspaceCreates;
     const { timeLaunchStep, displayOfLaunch } = yield* LaunchSteps;

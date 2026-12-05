@@ -156,6 +156,7 @@ import { SessionPrincipals } from "./principals.ts";
 import { AgentMemoryDelivery } from "./provisioning/agent-memory-delivery.ts";
 import { ConversationCarries } from "./provisioning/conversation-carry.ts";
 import { ConversationStarts } from "./provisioning/conversation-start.ts";
+import { DotfilesBootstraps } from "./provisioning/dotfiles-bootstraps.ts";
 import { ExecutorPrep } from "./provisioning/executor-prep.ts";
 import { LaunchSteps } from "./provisioning/launch-steps.ts";
 import { LinkedProjects } from "./provisioning/linked-projects.ts";
@@ -253,6 +254,7 @@ type SessionLaunchesRequirementsNoDeps =
   | WorkspaceFiles
   | LaunchSteps
   | PersonDotfiles
+  | DotfilesBootstraps
   | LinkedProjects
   | WorkspaceCreates
   | ExecutorPrep
@@ -755,7 +757,8 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           NativeHistories.layer,
           WorkspaceFiles.layer,
           LaunchSteps.layer,
-          PersonDotfiles.layer,
+          Layer.mergeAll(PersonDotfiles.layer, DotfilesBootstraps.layer),
+          DotfilesBootstraps.layer,
           LinkedProjects.layer,
           Layer.mergeAll(LinkedProjects.layer, WorkspaceCreates.layer),
           ExecutorPrep.layer,
