@@ -262,7 +262,12 @@
 # only open rows, as Restart assumes), names its setup requests' ids and reads config from answers
 # nobody waits for. No writer of status or provider turn id changed, so no action changes. Full tlx
 # run at 8ddd52aa39, 4 workers: every row as expected, counts as check.sh pins.
-sync 8ddd52aa39840ed14db3565d0c8d34a5bca99319
+# b858be2def7a3cce6edb4104ce37467fcb1e1132 (SLNT-1525): agent-conversation.ts's defects carry an Error instead of a string;
+# protocol-host.ts, codex.ts and antigravity.ts log each failure their Effect.ignore skips. No
+# writer of a turn's status or provider turn id changed, and nothing claims, binds, completes or
+# cancels a turn differently, so no action changes. Full tlx run at b858be2def: every row as
+# expected, counts as check.sh pins.
+sync b858be2def7a3cce6edb4104ce37467fcb1e1132
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
