@@ -2,7 +2,7 @@ import {
   AgentConversationRepo,
   type BusSignal,
   EventBus,
-  ExecutorRepo,
+  ExecutorCallsRepo,
   type MendPointer,
   NotificationSettingsRepo,
   OrganizationsRepo,
@@ -300,7 +300,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
     const devices = yield* PushDevicesRepo;
     const pushSender = yield* PushSender;
     const conversations = yield* AgentConversationRepo;
-    const executor = yield* ExecutorRepo;
+    const executor = yield* ExecutorCallsRepo;
     const executorSeen = new Map<string, ReadonlySet<string>>();
     const organizations = yield* OrganizationsRepo;
     const notificationSettings = yield* NotificationSettingsRepo;

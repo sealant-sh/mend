@@ -2,13 +2,15 @@ import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
+  ExecutorCallsRepo,
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
   SessionHistoryRepo,
   CaptureStoreRepo,
   type BusSignal,
   EventBus,
   makeEventBus,
   EventPublisher,
-  ExecutorRepo,
   ProofArtifactsRepo,
   McpAppsRepo,
   DopplerRepo,
@@ -521,7 +523,11 @@ export const createTenancyApi = async (
       readonly store?: Layer.PartialEffectful<Store["Service"]>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
-      readonly executorRepo?: Layer.PartialEffectful<ExecutorRepo["Service"]>;
+      readonly executorConfigurations?: Layer.PartialEffectful<
+        ExecutorConfigurationsRepo["Service"]
+      >;
+      readonly executorLinks?: Layer.PartialEffectful<ExecutorLinksRepo["Service"]>;
+      readonly executorCalls?: Layer.PartialEffectful<ExecutorCallsRepo["Service"]>;
       readonly slackInstalls?: Layer.PartialEffectful<SlackInstallsRepo["Service"]>;
       readonly boatKeys?: Layer.PartialEffectful<BoatKeysRepo["Service"]>;
       /** sealant's Boat accounts, as the platform answers them (SLNT-790). */
@@ -1231,7 +1237,14 @@ export const createTenancyApi = async (
       recording(HostEnvironment, "hostEnvironment", {}, calls),
       recording(PiProfilesRepo, "piProfiles", options.implement?.piProfiles ?? {}, calls),
       recording(AgentMemoryRepo, "agentMemory", options.implement?.agentMemory ?? {}, calls),
-      recording(ExecutorRepo, "executorRepo", options.implement?.executorRepo ?? {}, calls),
+      recording(
+        ExecutorConfigurationsRepo,
+        "executorConfigurations",
+        options.implement?.executorConfigurations ?? {},
+        calls,
+      ),
+      recording(ExecutorLinksRepo, "executorLinks", options.implement?.executorLinks ?? {}, calls),
+      recording(ExecutorCallsRepo, "executorCalls", options.implement?.executorCalls ?? {}, calls),
       recording(OrganizationExecutor, "executor", options.implement?.executor ?? {}, calls),
       recording(DopplerRepo, "doppler", options.implement?.doppler ?? {}, calls),
       recording(DopplerApi, "dopplerApi", options.implement?.dopplerApi ?? {}, calls),

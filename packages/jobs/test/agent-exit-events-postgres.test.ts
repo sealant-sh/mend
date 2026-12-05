@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { ExecutorRepoLive } from "@mend/db";
+import { ExecutorReposLayer } from "@mend/db";
 import {
   AgentConversationRepoLive,
   ChangePassesRepo,
@@ -70,7 +70,7 @@ const reposLayer = Layer.mergeAll(
   SessionProcessesRepoLive,
   ProjectsRepoLive,
   AgentConversationRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   OrganizationsRepoLive,
   NotificationSettingsRepoLive,
   PushDevicesRepoLive,

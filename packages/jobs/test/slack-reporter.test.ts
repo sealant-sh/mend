@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { ExecutorRepo } from "@mend/db";
+import { ExecutorCallsRepo } from "@mend/db";
 import {
   AgentConversationRepo,
   ChangeLandingsRepo,
@@ -638,7 +638,7 @@ const world = (options: WorldOptions = {}) => {
       listForSession: () => Effect.sync(() => state.processes),
     }),
     Layer.mock(ProjectsRepo, { byId: () => Effect.sync(() => state.project) }),
-    Layer.mock(ExecutorRepo, {
+    Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: state.executorCalls, olderCursor: null })),
     }),
     Layer.mock(AgentConversationRepo, {

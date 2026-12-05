@@ -74,7 +74,7 @@ describe("Executor API authorization", () => {
               used.push(`account:${org}:${user}:${input.target}`);
             }),
         },
-        executorRepo: { calls: () => Effect.succeed({ calls: [], olderCursor: null }) },
+        executorCalls: { calls: () => Effect.succeed({ calls: [], olderCursor: null }) },
       },
     });
   });

@@ -8,8 +8,9 @@ import { ExecutorIdentity } from "@mend/auth";
 import {
   ExecutorInstancesRepo,
   ExecutorInstancesRepoLive,
-  ExecutorRepo,
-  ExecutorRepoLive,
+  ExecutorConfigurationsRepo,
+  ExecutorLinksRepo,
+  ExecutorReposLayer,
   MendDBLive,
   migrations,
 } from "@mend/db";
@@ -41,7 +42,7 @@ const admin = PgClient.layer({ url: Redacted.make(pg.adminUrl) });
 const databaseLayer = MendDBLive.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.href), maxConnections: 6 })),
 );
-const repos = Layer.mergeAll(ExecutorInstancesRepoLive, ExecutorRepoLive).pipe(
+const repos = Layer.mergeAll(ExecutorInstancesRepoLive, ExecutorReposLayer).pipe(
   Layer.provideMerge(databaseLayer),
 );
 const cipher = SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(join(root, "keys"))));
@@ -127,7 +128,12 @@ const run = <A, E>(
   program: Effect.Effect<
     A,
     E,
-    MendRunExecutor | ExecutorInstancesRepo | ExecutorRepo | SecretCipher | SqlClient.SqlClient
+    | MendRunExecutor
+    | ExecutorInstancesRepo
+    | ExecutorConfigurationsRepo
+    | ExecutorLinksRepo
+    | SecretCipher
+    | SqlClient.SqlClient
   >,
 ) =>
   Effect.runPromise(
@@ -146,11 +152,11 @@ const retained = () =>
   run(
     Effect.gen(function* () {
       const row = yield* (yield* ExecutorInstancesRepo).get(org);
-      const config = yield* (yield* ExecutorRepo).configuration(org);
+      const config = yield* (yield* ExecutorConfigurationsRepo).configuration(org);
       return {
         instance: row !== null,
         config: config !== null,
-        links: config === null ? 0 : (yield* (yield* ExecutorRepo).links(config.id)).length,
+        links: config === null ? 0 : (yield* (yield* ExecutorLinksRepo).links(config.id)).length,
       };
     }),
   );
@@ -202,14 +208,15 @@ describe.skipIf(pg.skip)(
             backupAt: new Date(),
             executorOrganizationId: "fixture-org",
           });
-          const repo = yield* ExecutorRepo;
-          yield* repo.saveConfiguration({
+          const executorConfigurations = yield* ExecutorConfigurationsRepo;
+          const executorLinks = yield* ExecutorLinksRepo;
+          yield* executorConfigurations.saveConfiguration({
             id: "fixture-config",
             organizationId: org,
             mode: "mend-run",
             url: "http://executor.localhost:4400",
           });
-          yield* repo.saveLink({
+          yield* executorLinks.saveLink({
             id: "fixture-member",
             configurationId: "fixture-config",
             subject: "member",
@@ -218,7 +225,7 @@ describe.skipIf(pg.skip)(
             sealedCredentials: "sealed fixture grants",
             observedAt: new Date(),
           });
-          yield* repo.saveFlow({
+          yield* executorLinks.saveFlow({
             stateHash: "fixture-flow",
             configurationId: "fixture-config",
             actorId: "fixture-person",
@@ -246,7 +253,7 @@ describe.skipIf(pg.skip)(
       expect(await retained()).toEqual({ instance: false, config: false, links: 0 });
       await expect(fs.stat(backupDirectory)).rejects.toMatchObject({ code: "ENOENT" });
       expect(
-        await run(Effect.flatMap(ExecutorRepo, (repo) => repo.flows("fixture-config"))),
+        await run(Effect.flatMap(ExecutorLinksRepo, (repo) => repo.flows("fixture-config"))),
       ).toEqual([]);
       await act("remove");
       expect(trace).toHaveLength(2);

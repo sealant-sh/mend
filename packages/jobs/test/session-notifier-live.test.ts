@@ -1,4 +1,4 @@
-import { ExecutorRepo } from "@mend/db";
+import { ExecutorCallsRepo } from "@mend/db";
 import {
   AgentConversationRepo,
   NotificationSettingsRepo,
@@ -199,7 +199,7 @@ const makeWorld = (
           ? Effect.succeed(project)
           : Effect.fail(new ProjectNotFoundError({ projectId: id })),
     }),
-    Layer.mock(ExecutorRepo, {
+    Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: executorCalls, olderCursor: null })),
     }),
     Layer.mock(AgentConversationRepo, {

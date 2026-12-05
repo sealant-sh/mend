@@ -1,5 +1,5 @@
 import { CurrentUser, ExecutorRejected, MendApi } from "@mend/api-contracts";
-import { ExecutorRepo } from "@mend/db";
+import { ExecutorCallsRepo } from "@mend/db";
 import { OrganizationExecutor, type ExecutorFailure } from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -163,7 +163,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
     .handle("calls", ({ params, query }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.sessionId);
-        return yield* (yield* ExecutorRepo).calls(params.sessionId, query.before);
+        return yield* (yield* ExecutorCallsRepo).calls(params.sessionId, query.before);
       }),
     )
     .handle("approval", ({ params }) =>

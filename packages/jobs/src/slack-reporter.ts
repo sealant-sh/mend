@@ -1,6 +1,6 @@
 import {
   AgentConversationRepo,
-  ExecutorRepo,
+  ExecutorCallsRepo,
   ChangeLandingsRepo,
   ChangePassesRepo,
   ChangeToursRepo,
@@ -316,7 +316,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const conversations = yield* AgentConversationRepo;
-    const executor = yield* ExecutorRepo;
+    const executor = yield* ExecutorCallsRepo;
     const changes = yield* WorktreeChangesRepo;
     const passes = yield* ChangePassesRepo;
     const tours = yield* ChangeToursRepo;
@@ -1213,7 +1213,7 @@ export const SlackReportsLive: Layer.Layer<
   SlackReports,
   never,
   | AgentConversationRepo
-  | ExecutorRepo
+  | ExecutorCallsRepo
   | ChangeLandingsRepo
   | ChangePassesRepo
   | ChangeToursRepo

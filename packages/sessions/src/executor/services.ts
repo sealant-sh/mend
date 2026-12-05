@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { ExecutorRepo, ExecutorServiceConnectionRow } from "@mend/db";
+import type { ExecutorConfigurationsRepo, ExecutorServiceConnectionRow } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import type {
   ExecutorAddService,
@@ -206,7 +206,7 @@ const request = (access: ServiceAccess, path: string, method = "GET", payload?: 
 
 /** Keeps Executor protocol details out of the organization policy and HTTP handlers. */
 export const executorServiceManagement = (options: {
-  readonly repo: ExecutorRepo["Service"];
+  readonly repo: ExecutorConfigurationsRepo["Service"];
   readonly appUrl: string;
   readonly access: (
     organization: OrganizationId,

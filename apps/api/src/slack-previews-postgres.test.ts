@@ -5,7 +5,7 @@ import {
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   MendDBLive,
   migrations,
   notifyEvent,
@@ -131,12 +131,12 @@ const pg = PgClient.layer({
 });
 const database = MendDBLive.pipe(Layer.provideMerge(pg));
 const repos = Layer.mergeAll(
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   AgentConversationRepoLive,
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,
-  ExecutorRepoLive,
+  ExecutorReposLayer,
   PreviewPreparationsRepoLive,
   PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
   ProjectsRepoLive,
