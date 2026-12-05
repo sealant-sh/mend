@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 import { HttpRouter } from "effect/http";
 
 import type { AccessPolicies } from "../access-policy.ts";
-import type { OrganizationExecutor } from "../executor/executor.ts";
+import type { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { SessionChannelRegistry } from "../session-channel.ts";
 import {
   type ChannelCaller,
@@ -161,5 +161,5 @@ export const MendMcpLive: Layer.Layer<
 export const MendMcpWithoutScreensLive: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  SessionChannelRegistry | SessionPages | OrganizationExecutor | AccessPolicies
+  SessionChannelRegistry | SessionPages | ExecutorCallRelay | AccessPolicies
 > = mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS);

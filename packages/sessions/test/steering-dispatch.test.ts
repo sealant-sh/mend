@@ -33,17 +33,24 @@ import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
 
 import { HandOverFailedError, LaunchStepFailedError } from "../src/engine/refusals.ts";
+import { ProtocolHost } from "../src/protocol-host.ts";
 import {
   type ConversationWait,
   INTERRUPTED_BY_HAND_OVER,
-  ProtocolHost,
   type ProtocolHostHooks,
   type SharedControlDecision,
   waitedOut,
-} from "../src/protocol-host.ts";
+} from "../src/protocol-host/shared.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
+
+/** The host and its turns, driven as one in these tests. */
+type HostAndTurns = ProtocolHost["Service"] & ProtocolTurns["Service"];
+const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pipe(
+  Effect.map(({ host, turns }): HostAndTurns => ({ ...host, ...turns })),
+);
 
 /**
  * Shared steering's dispatch (docs/adr/0016, decision 6, Delivery 18), through the real protocol
@@ -431,7 +438,7 @@ const steeredWorld = (harness: "claude" | "codex") => {
   const sessions = Layer.mock(SessionLaunchRecordsRepo, {
     setProviderSessionId: () => Effect.void,
   });
-  const host = ProtocolHost.layer.pipe(
+  const host = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {
         contextForSession: () => Effect.succeed([]),
@@ -464,7 +471,7 @@ const steeredWorld = (harness: "claude" | "codex") => {
           if (!go) {
             return yield* new HandOverFailedError({ reason: "not-now", message: "not now" });
           }
-          const protocolHost = yield* ProtocolHost;
+          const protocolHost = yield* hostAndTurns;
           yield* protocolHost.detachForHandOver(processA.id);
           live.delete(processA.id);
           yield* nextStart.after;
@@ -527,7 +534,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       Effect.provide(steered.host),
     );
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, aliceHooks);
       // Alice's own turn, which starts the work and ends; Claude says it is idle.
       yield* host.submitTurn(sessionId, "start it", ALICE);
@@ -681,7 +688,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       Effect.provide(steered.host),
     );
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, aliceHooks);
       yield* host.submitTurn(sessionId, "start it", ALICE);
       yield* waitUntil(() => alice.state.turns === 1, "Alice's turn sent");
@@ -761,7 +768,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       const steered = steeredWorld("codex");
       const alice = codexPipe("pipe-a");
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
         // Told to stop: then Codex starts a turn on its own (a queued prompt) before it exits.
         alice.push({
@@ -788,7 +795,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
     const steered = steeredWorld("claude");
     const alice = claudePipe("pipe-a");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
       alice.push({
         type: "system",
@@ -821,7 +828,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
     const steered = steeredWorld("claude");
     const alice = claudePipe("pipe-a");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
       alice.push({
         type: "system",
@@ -952,7 +959,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         });
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, aliceHooks);
         alice.push({ type: "system", subtype: "session_state_changed", state: "idle" });
         yield* pause(30);
@@ -993,7 +1000,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         world.world.update(bobs.id, { status: "cancelled", endedAt: now() });
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, aliceHooks);
         alice.push({ type: "system", subtype: "session_state_changed", state: "idle" });
         yield* pause(30);
@@ -1042,7 +1049,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         }
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         // Mend restarted over it: the process is taken over, not initialized again.
         yield* host.rehydrate({
           process: steered.processA,
@@ -1094,7 +1101,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         new LaunchStepFailedError({ reason: "login-not-written", message: words }),
       );
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
         yield* host.submitTurn(sessionId, "Alice's request", ALICE);
         yield* waitUntil(
@@ -1151,7 +1158,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         }),
       );
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
         const bobs = yield* host.submitTurn(sessionId, "Bob's request", BOB);
         const behind = yield* host.submitTurn(sessionId, "Bob's second request", BOB);
@@ -1204,7 +1211,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         }
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
         const bobs = yield* host.submitTurn(sessionId, "Bob's request", BOB);
         yield* waitUntil(() => lists > 0, "a failed look");
@@ -1232,7 +1239,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
     const steered = steeredWorld("claude");
     const alice = claudePipe("pipe-a");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, steered.hooksFor(ALICE, Effect.void));
       alice.push({
         type: "system",
@@ -1274,7 +1281,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
       );
       const between: { turn: AgentTurn | null } = { turn: null };
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         // The next process starts once Alice's has ended and its output with it; Bob sends a
         // second turn meanwhile, which queues on the conversation.
         steered.nextStart.after = Effect.gen(function* () {
@@ -1344,7 +1351,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
     );
     let lost = 0;
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachAs(steered.processA, alice.pipe, aliceHooks);
       // Storage away for the waiting turn's first read.
       steered.world.faults.beforeRead = Effect.suspend(() =>
@@ -1391,7 +1398,7 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
             runsAs: layout === "person" ? BOB : null,
           });
           return Effect.gen(function* () {
-            const host = yield* ProtocolHost;
+            const host = yield* hostAndTurns;
             yield* attachAs(process, peer.pipe, {
               onRequestChanged: () => Effect.void,
               onTurnCompleted: () => Effect.void,

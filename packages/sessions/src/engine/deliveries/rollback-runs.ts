@@ -121,6 +121,7 @@ import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import {
@@ -907,6 +908,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     never,
     | SealantClient
     | ProtocolHost
+    | ProtocolTurns
     | ServicesRepo
     | CheckpointsRepo
     | PersonLayoutPlatform

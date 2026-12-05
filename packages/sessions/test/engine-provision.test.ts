@@ -101,6 +101,7 @@ import {
   projectSecretsLayer,
   projectsLayer,
   protocolHostStubLayer,
+  protocolTurnsStubLayer,
   referencesEmptyLayer,
   sealantDeadLayer,
   sealantLaunchLayer,
@@ -1125,7 +1126,12 @@ describe("SessionEngine", () => {
       Layer.provide(sessionRunsLayer(world)),
       Layer.provide(sessionProcessesLayer(world)),
       Layer.provide(
-        Layer.mergeAll(agentConversationStubLayer, protocolHostStubLayer, serviceStateLayer(world)),
+        Layer.mergeAll(
+          agentConversationStubLayer,
+          protocolHostStubLayer,
+          protocolTurnsStubLayer,
+          serviceStateLayer(world),
+        ),
       ),
       Layer.provide(Layer.merge(serviceHostStubLayer, forwardAdapterReadyLayer)),
       Layer.provide(Layer.merge(PreviewUrlsNone, networkConfigLayer)),

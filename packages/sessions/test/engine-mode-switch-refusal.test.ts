@@ -16,6 +16,7 @@ import { Deferred, Effect, Fiber, Layer, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { ModeSwitchFailedError } from "../src/engine/refusals.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { engineServices } from "./engine/engine-services.ts";
 import {
@@ -37,14 +38,28 @@ const detachingProtocolHostLayer = (
   attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }>,
   submitted: Array<string>,
   detached: Array<string> = [],
-) =>
-  Layer.effect(
+) => {
+  const recording = recordingProtocolHostLayer(attached, submitted);
+  const live = () => {
+    const current = attached.at(-1)?.process.id;
+    return current !== undefined && !detached.includes(current);
+  };
+  // A turn reaches only a process still hosted: one the host detached refuses it.
+  const turns = Layer.effect(
+    ProtocolTurns,
+    Effect.map(ProtocolTurns, (inner) => ({
+      ...inner,
+      submitTurn: (sessionId, input, author, correlation) =>
+        Effect.suspend(() =>
+          live()
+            ? inner.submitTurn(sessionId, input, author, correlation)
+            : Effect.fail(new ProtocolHostNotLiveError({ processId: "detached" })),
+        ),
+    })),
+  ).pipe(Layer.provide(recording));
+  const hosted = Layer.effect(
     ProtocolHost,
     Effect.map(ProtocolHost, (host) => {
-      const live = () => {
-        const current = attached.at(-1)?.process.id;
-        return current !== undefined && !detached.includes(current);
-      };
       return {
         ...host,
         has: (processId) => Effect.sync(() => !detached.includes(processId)),
@@ -59,15 +74,11 @@ const detachingProtocolHostLayer = (
           ),
         detach: (processId) => Effect.sync(() => void detached.push(processId)),
         detachForHandOver: (processId) => Effect.sync(() => void detached.push(processId)),
-        submitTurn: (sessionId, input, author, correlation) =>
-          Effect.suspend(() =>
-            live()
-              ? host.submitTurn(sessionId, input, author, correlation)
-              : Effect.fail(new ProtocolHostNotLiveError({ processId: "detached" })),
-          ),
       };
     }),
-  ).pipe(Layer.provide(recordingProtocolHostLayer(attached, submitted)));
+  ).pipe(Layer.provide(recording));
+  return Layer.merge(hosted, turns);
+};
 
 const PROVIDER = "5d1c2b7a-9e4f-4a3b-8c6d-0f1e2a3b4c5d";
 const claudeHarness = HARNESS_STATE["claude"];

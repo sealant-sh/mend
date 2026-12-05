@@ -78,15 +78,16 @@ import { SqlError } from "effect/sql";
 import { describe, expect, vi } from "vitest";
 
 import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
+import { ProtocolHost } from "../src/protocol-host.ts";
 import {
-  ProtocolHost,
   type ProtocolPipe,
   REPLAY_QUIET,
   REPLAY_READY_WAIT,
   STREAMED_ITEM_WRITE_DELAY,
   type MessageSendError,
   type TurnSteerError,
-} from "../src/protocol-host.ts";
+} from "../src/protocol-host/shared.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import type { SteerTurnInput } from "../src/protocol-steer.ts";
 import type { PipeStatus } from "../src/resumable-attachment.ts";
 import type { ConversationRepos } from "./engine/fixture.ts";
@@ -94,6 +95,12 @@ import { makePipe, PeerRequest } from "./support/codex-peer.ts";
 import { makeDispatchStore } from "./support/dispatch-store.ts";
 import { type PipeAttachments, pipeOf } from "./support/protocol-pipe.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
+
+/** The host and its turns, driven as one in these tests. */
+type HostAndTurns = ProtocolHost["Service"] & ProtocolTurns["Service"];
+const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pipe(
+  Effect.map(({ host, turns }): HostAndTurns => ({ ...host, ...turns })),
+);
 
 /** A query that failed because storage went away: what the host retries until it lands. */
 const storageAway = (message: string) =>
@@ -827,7 +834,7 @@ const hostLayer = (
   rows?: ReadonlyArray<SessionProcess>,
 ) =>
   // The open host, so a test that reads the session scope registry holds the host's own.
-  ProtocolHost.layerNoDeps.pipe(
+  Layer.mergeAll(ProtocolHost.layerNoDeps, ProtocolTurns.layerNoDeps).pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {
         contextForSession: () => Effect.succeed([]),
@@ -906,7 +913,7 @@ const once = (effect: Effect.Effect<void>): Effect.Effect<void> => {
   });
 };
 
-const attachCodexOn = (host: ProtocolHost["Service"], pipe: ProtocolPipe) =>
+const attachCodexOn = (host: HostAndTurns, pipe: ProtocolPipe) =>
   host.attach({
     process: agentProcess,
     pipe,
@@ -916,7 +923,7 @@ const attachCodexOn = (host: ProtocolHost["Service"], pipe: ProtocolPipe) =>
     hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
   });
 
-const attachCodex = (host: ProtocolHost["Service"], pipe: InteractiveSession) =>
+const attachCodex = (host: HostAndTurns, pipe: InteractiveSession) =>
   attachCodexOn(host, pipeOf(pipe));
 
 /**
@@ -997,7 +1004,7 @@ it.effect("holds a rollback candidate without publishing readiness or dispatchin
   const peer = makePipe(["native-turn"]);
   let readiness = 0;
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     yield* host.attach({
       process: agentProcess,
       pipe: pipeOf(peer.pipe),
@@ -1024,7 +1031,7 @@ it.effect("refuses a native replacement that reuses its source identity without 
   const world = makeConversationWorld();
   const peer = makePipe(["must-not-send"]);
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     const result = yield* (
       host
         .prepareHistoryReplacement?.({
@@ -1052,7 +1059,7 @@ it.effect("refuses a different candidate identity before committing rollback pub
   const peer = makePipe(["native-turn"]);
   let committed = false;
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     yield* host.attach({
       process: agentProcess,
       pipe: pipeOf(peer.pipe),
@@ -1091,7 +1098,7 @@ it.effect("retains a stopped verified candidate without reopening its dispatch g
   const world = makeConversationWorld();
   const peer = makePipe(["native-turn"]);
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     yield* host.attach({
       process: agentProcess,
       pipe: pipeOf(peer.pipe),
@@ -1168,7 +1175,7 @@ it.effect(
     const world = makeConversationWorld();
     const peer = makePipe(["native-turn"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(peer.pipe),
@@ -1209,7 +1216,7 @@ it.effect("detaches a process only once the stop it is given ended it", () => {
   const world = makeConversationWorld();
   const peer = makePipe(["native-turn"]);
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     yield* host.attach({
       process: agentProcess,
       pipe: pipeOf(peer.pipe),
@@ -1241,7 +1248,7 @@ it.effect("seals the origin before dispatching the first queued prompt", () => {
   const peer = makePipe(["first-native"]);
   let sealed = false;
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     yield* host.attach({
       process: agentProcess,
       pipe: pipeOf(peer.pipe),
@@ -1299,7 +1306,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
         world.seed("say pong");
         const peer = makePipe(["native"]);
         return Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           yield* host.attach({
             process: agentProcess,
             pipe: pipeOf(peer.pipe),
@@ -1325,7 +1332,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
     world.seed("say pong");
     const peer = makePipe(["native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(peer.pipe),
@@ -1363,7 +1370,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
     const peer = makePipe(["native"]);
     const refused = { httpConnectionFailed: { httpStatusCode: null } };
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(peer.pipe),
@@ -1413,7 +1420,7 @@ describe("a turn on a login with an endpoint that could not connect", () => {
 describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => {
   /** Through a message, a retry reads its key first, as the engine does. */
   const sendSteer = (
-    host: ProtocolHost["Service"],
+    host: HostAndTurns,
     input: SteerTurnInput,
   ): Effect.Effect<
     AgentTurnSteer,
@@ -1466,7 +1473,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           id: SessionProcessId.make("process-2"),
         });
         return Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           yield* host.attach({
             process: previous,
             pipe: pipeOf(peer.pipe),
@@ -1522,7 +1529,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const { pipe } = makePipe([{ error: "model unavailable" }, "turn-accepted"]);
     const completed: string[] = [];
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(pipe),
@@ -1550,7 +1557,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   });
 
   /** A new turn with these words, through a turn or a message: a message's explanation. */
-  const submit = (host: ProtocolHost["Service"], words: string) =>
+  const submit = (host: HostAndTurns, words: string) =>
     via === "turn"
       ? host.submitTurn(sessionId, words, "user-1").pipe(Effect.as(null))
       : host
@@ -1568,7 +1575,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
 
   /** Attaches Codex with a turn's end that takes as long as `sealed` stays open (its checkpoint). */
   const attachSealing = (
-    host: ProtocolHost["Service"],
+    host: HostAndTurns,
     pipe: InteractiveSession,
     ended: Array<string>,
     sealed: Deferred.Deferred<void>,
@@ -1596,7 +1603,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const sealed = Effect.runSync(Deferred.make<void>());
       const ended: Array<string> = [];
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachSealing(host, peer.pipe, ended, sealed);
         yield* waitUntil(() => world.turns.get(first.id)?.providerTurnId === "native");
         peer.push(nativeCompleted("completed"));
@@ -1625,7 +1632,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const ended: Array<string> = [];
     const second = () => turnWith(world, "second");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachSealing(host, peer.pipe, ended, sealed);
       yield* waitUntil(() => world.turns.get(first.id)?.providerTurnId === "native");
       peer.push(nativeCompleted("completed"));
@@ -1654,7 +1661,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["turn-a", "turn-b"]);
     const attachments = { opened: 0, released: 0 };
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodexOn(host, pipeOf(peer.pipe, attachments));
       yield* submit(host, "first");
       peer.push({
@@ -1694,7 +1701,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     };
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, pipe);
       yield* submit(host, "first").pipe(Effect.exit);
       // Refused once, and said so: nothing reached the agent, so nothing is unconfirmed.
@@ -1729,7 +1736,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         new SessionAttachError({ sessionId: peer.pipe.id, message }),
       );
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodexOn(host, pipe);
         yield* submit(host, "first");
         const taken = attachments.from?.length ?? 0;
@@ -1784,7 +1791,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const peer = makePipe(["turn-a"]);
       const { pipe, cut, attachments, hungUp } = cutPipe(peer, failure, options);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodexOn(host, pipe);
         yield* submit(host, "first");
         expect(turnWith(world, "first")).toMatchObject({ status: "running" });
@@ -1824,7 +1831,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         },
       };
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, pipe);
         yield* submit(host, "first").pipe(Effect.exit);
         yield* TestClock.adjust("60 seconds");
@@ -1843,7 +1850,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b", "turn-c"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = once(
         Effect.sync(() => {
@@ -1866,7 +1873,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["human-a", "human-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const eventEntered = yield* Deferred.make<void>();
       const releaseEvent = yield* Deferred.make<void>();
@@ -1909,7 +1916,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const eventEntered = yield* Deferred.make<void>();
       world.admission.beforeHarnessTurn = Deferred.succeed(eventEntered, undefined).pipe(
@@ -1943,7 +1950,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "healthy words");
       yield* Effect.sleep("50 millis");
@@ -1966,7 +1973,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "healthy words");
       peer.push(autonomousCompleted);
@@ -1991,7 +1998,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "healthy words");
       yield* waitUntil(() => turnWith(world, "healthy words")?.providerTurnId === "human-a");
@@ -2021,7 +2028,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "quick words");
       yield* waitUntil(() => turnWith(world, "quick words")?.status === "completed");
@@ -2040,7 +2047,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const world = makeConversationWorld();
       const peer = makePipe([]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const orphan = world.seed("orphaned");
         world.turns.set(
@@ -2070,7 +2077,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const caller = yield* submit(host, "stopped words").pipe(Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2098,7 +2105,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = once(Effect.die("the claim's notification failed"));
       const first = yield* submit(host, "first").pipe(Effect.exit);
@@ -2120,7 +2127,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = once(storageAway("lost commit acknowledgement"));
       world.admission.beforeRequeue = once(storageAway("storage still down during recovery"));
@@ -2146,7 +2153,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b", "turn-c"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const slowWithdrawal = once(
         Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))),
@@ -2182,7 +2189,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a", "turn-b", "turn-c"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const failingWithdrawal = once(
         Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))).pipe(
@@ -2221,7 +2228,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2259,7 +2266,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe([]);
     const next = makePipe(["on-successor"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.beforeAdmit = Effect.suspend(() => {
         world.admission.beforeAdmit = Effect.void;
@@ -2308,7 +2315,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe([]);
     const next = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       // The process the turn was placed on hands over before the turn is stored, and the
       // successor's own claim fails after it took the turn.
@@ -2348,7 +2355,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["turn-a"]);
     return Effect.gen(function* () {
       yield* TestClock.adjust("1 second");
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = once(Effect.die("the claim's notification failed"));
       yield* submit(host, "first").pipe(Effect.exit);
@@ -2364,7 +2371,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const world = makeConversationWorld();
       const peer = makePipe(["turn-a", "turn-b"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         world.admission.beforePayer = once(storageAway("the payer's save failed"));
         const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
@@ -2391,7 +2398,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe([], { start: () => Promise.resolve() });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       // Codex says the turn started; its bind is still on its way when the send's answer is lost.
       const bind = yield* Deferred.make<void>();
@@ -2438,7 +2445,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe([], { start: () => Promise.resolve() });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const caller = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2460,7 +2467,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const world = makeConversationWorld();
       const peer = makePipe(["turn-a"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         yield* submit(host, "first");
         expect(turnWith(world, "first")).toMatchObject({ status: "running" });
@@ -2491,7 +2498,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["turn-a"]);
     let claims = 0;
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = Effect.gen(function* () {
         claims += 1;
@@ -2520,7 +2527,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const first = yield* submit(host, "first").pipe(Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2554,7 +2561,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const first = yield* submit(host, "first").pipe(Effect.forkChild);
       yield* waitUntil(() => turnWith(world, "first")?.providerTurnId === "turn-a");
@@ -2584,7 +2591,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const caller = yield* submit(host, "first").pipe(Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2600,7 +2607,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe([], { start: () => Promise.resolve() });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const caller = yield* submit(host, "first").pipe(Effect.forkChild);
       yield* waitUntil(() => turnStarts(peer) === 1);
@@ -2633,7 +2640,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const { pipe } = makePipe(["turn-b"]);
       const completed: string[] = [];
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const input = {
           // Rehydrate addresses the surviving thread by its durable id.
           process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
@@ -2688,7 +2695,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const queued = world.seed("queued");
     const { pipe } = makePipe(["turn-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
         pipe: pipeOf(pipe, undefined, 0n),
@@ -2722,7 +2729,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const queued = world.seed("queued");
     const { pipe } = makePipe(["turn-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
         pipe: pipeOf(pipe, undefined, 0n),
@@ -2757,7 +2764,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const { pipe } = makePipe(["turn-b"]);
     const completed: string[] = [];
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
         pipe: pipeOf(pipe, undefined, 0n),
@@ -2782,7 +2789,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const world = makeConversationWorld();
       const { pipe } = makePipe([]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* host.attach({
           process: agentProcess,
           pipe: pipeOf(pipe),
@@ -2821,7 +2828,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const claude = makeClaudePipe();
       const gate = Effect.runSync(Deferred.make<void>());
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* host.attach({
           process: new SessionProcess({ ...agentProcess, harness: "claude", label: "claude" }),
           pipe: pipeOf(claude.pipe),
@@ -2897,7 +2904,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const running = world.seed("running");
     const { pipe, interrupted } = makePipe(["turn-running"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(pipe),
@@ -2930,7 +2937,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makePipe(["turn-a"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const claimed = yield* Deferred.make<void>();
       const go = yield* Deferred.make<void>();
@@ -2952,11 +2959,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
-  const rehydrateCodex = (
-    host: ProtocolHost["Service"],
-    pipe: InteractiveSession,
-    replayTarget?: bigint,
-  ) =>
+  const rehydrateCodex = (host: HostAndTurns, pipe: InteractiveSession, replayTarget?: bigint) =>
     host.rehydrate({
       process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
       pipe: pipeOf(pipe, undefined, replayTarget),
@@ -2981,7 +2984,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     peer.push({ id: "earlier", result: {} });
     peer.pushRaw('{"id":"bef');
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* rehydrateCodex(host, peer.pipe);
       yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-b");
       expect(world.turns.get(queued.id)?.status).toBe("running");
@@ -3010,7 +3013,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const peer = makePipe(["turn-c"]);
         replay.push(peer);
         return Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           yield* rehydrateCodex(host, peer.pipe, replay.target);
           const sent = yield* host.submitTurn(sessionId, "after the restart", "user-1");
           yield* waitUntil(() => world.turns.get(sent.id)?.providerTurnId === "turn-c");
@@ -3032,7 +3035,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const queued = world.seed("queued before the restart");
       const peer = makePipe(["turn-c"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* rehydrateCodex(host, peer.pipe);
         yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
         // No frame came: an older sealant's idle session, or a current one slow to say `ready`.
@@ -3077,7 +3080,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       earlierTurns(peer);
       const completed: Array<AgentTurnId> = [];
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* host.rehydrate({
           process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
           pipe: pipeOf(peer.pipe, undefined, 6n),
@@ -3122,7 +3125,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       peer.push(replayedDelta);
       const starts = () => peer.written.filter((request) => request.method === "turn/start");
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const scopes = yield* SessionScopeRegistry;
         yield* rehydrateCodex(host, peer.pipe);
         yield* settle;
@@ -3180,7 +3183,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const chunk = "y".repeat(32 * 1024);
       const stored = () => world.items.get("cmd-1")?.text ?? null;
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* rehydrateCodex(host, peer.pipe, 0n);
         yield* settle;
         // About 1 MiB of output, in 32 KiB records: twice what an item keeps.
@@ -3228,7 +3231,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         })),
     };
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
         pipe,
@@ -3262,7 +3265,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["turn-c"]);
     earlierTurns(peer);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* rehydrateCodex(host, peer.pipe, 6n);
       yield* settle;
       const sending = yield* host
@@ -3312,7 +3315,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const peer = makePipe(["fallback"]);
       const steerFrames = () => peer.written.filter((request) => request.method === "turn/steer");
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* rehydrateCodex(host, peer.pipe);
         peer.pushRaw(replay.recorded);
         const steering = yield* sendSteer(host, {
@@ -3354,7 +3357,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     peer.pushRaw('{"id":"bef');
     const starts = () => peer.written.filter((request) => request.method === "turn/start");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* rehydrateCodex(host, peer.pipe);
       const steering = yield* sendSteer(host, {
         turnId: ended.id,
@@ -3384,7 +3387,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     peer.push({ id: "earlier", result: {} });
     peer.pushRaw('{"id":"bef');
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* rehydrateCodex(host, peer.pipe);
       const steering = yield* sendSteer(host, {
         turnId: target.id,
@@ -3410,7 +3413,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const turn = world.seed("start");
       const peer = makePipe(["native"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const input = {
           turnId: turn.id,
@@ -3488,7 +3491,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         },
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const input = {
           turnId: turn.id,
@@ -3518,7 +3521,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       world.turns.set(target.id, new AgentTurn({ ...target, status }));
       const peer = makePipe(["native"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const receipt = yield* sendSteer(host, {
           turnId: target.id,
@@ -3543,7 +3546,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const world = makeConversationWorld();
         const turn = world.seed("start");
         return Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           const base = { turnId: turn.id, input: "words", sender: "user-1" };
           expect(
             (yield* sendSteer(host, { ...base, turnId: AgentTurnId.make("missing") }).pipe(
@@ -3577,7 +3580,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.turns.set(ended.id, new AgentTurn({ ...ended, status: "completed", endedAt: now() }));
     const peer = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.beforeSteerQueue = host.detach(processId);
       const receipt = yield* sendSteer(host, {
@@ -3619,7 +3622,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe([]);
     const next = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterSteerQueue = Effect.gen(function* () {
         world.admission.afterSteerQueue = Effect.void;
@@ -3666,7 +3669,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       }),
     );
     return Effect.gen(function* () {
-      yield* ProtocolHost;
+      yield* hostAndTurns;
       const steers = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
         (row) => row.steers,
       );
@@ -3683,7 +3686,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.admission.beforeSteerQueue = Effect.die("database went away");
     const peer = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const attempt = yield* sendSteer(host, {
         turnId: ended.id,
@@ -3708,7 +3711,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.turns.set(other.id, new AgentTurn({ ...other, status: "completed", endedAt: now() }));
     const peer = makePipe(["native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const input = {
         turnId: turn.id,
@@ -3747,7 +3750,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       steer: () => Promise.reject(new Error("pipe write failed")),
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const input = {
         turnId: turn.id,
@@ -3777,7 +3780,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const receipt = yield* sendSteer(host, {
         turnId: turn.id,
@@ -3805,7 +3808,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const attaching = yield* attachCodex(host, peer.pipe).pipe(Effect.forkChild);
       yield* waitUntil(() => starts.length === 1);
       const steering = yield* sendSteer(host, {
@@ -3838,7 +3841,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const admitted = yield* Deferred.make<void>();
       world.admission.afterSteerAdmit = Deferred.succeed(admitted, undefined).pipe(Effect.asVoid);
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const attaching = yield* attachCodex(host, peer.pipe).pipe(Effect.forkChild);
       yield* waitUntil(() => starts.length === 1);
       const steering = yield* sendSteer(host, {
@@ -3875,7 +3878,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         },
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const input = {
           turnId: turn.id,
@@ -3919,7 +3922,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       },
     });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const first = yield* sendSteer(host, {
         turnId: turn.id,
@@ -3964,7 +3967,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         },
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const first = yield* sendSteer(host, {
           turnId: turn.id,
@@ -4000,7 +4003,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["native"]);
     const steerFrames = () => peer.written.filter((request) => request.method === "turn/steer");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const released = yield* Deferred.make<void>();
       let admissions = 0;
@@ -4046,7 +4049,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const original = makePipe(["original-native"]);
     const newer = makePipe(["newer-native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, original.pipe);
       yield* host.attach({
         process: other,
@@ -4090,7 +4093,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         ),
       );
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const receipt = yield* sendSteer(host, {
           turnId: turn.id,
@@ -4121,7 +4124,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const peer = makePipe(["native"]);
     const completions: Array<AgentTurn> = [];
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.attach({
         process: agentProcess,
         pipe: pipeOf(peer.pipe),
@@ -4151,7 +4154,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
 
   const claudeProcess = new SessionProcess({ ...agentProcess, harness: "claude", label: "claude" });
   const attachClaude = (
-    host: ProtocolHost["Service"],
+    host: HostAndTurns,
     peer: ReturnType<typeof makeClaudePipe>,
     onTurnCompleted: (turn: AgentTurn) => Effect.Effect<void> = () => Effect.void,
   ) =>
@@ -4194,7 +4197,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const completions: Array<AgentTurn> = [];
     return Effect.gen(function* () {
       yield* Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachClaude(host, peer, (ended) =>
           Effect.sync(() => {
             completions.push(ended);
@@ -4221,7 +4224,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const turn = world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const completed = yield* Deferred.make<void>();
       yield* attachClaude(host, peer, (ended) =>
         ended.status === "completed"
@@ -4274,7 +4277,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const turn = world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const completed = yield* Deferred.make<void>();
       yield* attachClaude(host, peer, (ended) =>
         ended.status === "completed"
@@ -4320,7 +4323,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const turn = world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const completed = yield* Deferred.make<void>();
       yield* attachClaude(host, peer, (ended) =>
         ended.status === "completed"
@@ -4377,7 +4380,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const turn = world.seed("start");
       const peer = makeClaudePipe();
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const completed = yield* Deferred.make<void>();
         yield* attachClaude(host, peer, (ended) =>
           ended.status === "completed"
@@ -4430,7 +4433,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const completed = yield* Deferred.make<void>();
       yield* attachClaude(host, peer, (ended) =>
         ended.status === "completed"
@@ -4466,7 +4469,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       world.seed("start");
       const peer = makeClaudePipe();
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const completed = yield* Deferred.make<void>();
         yield* attachClaude(host, peer, (ended) =>
           ended.status === "completed"
@@ -4494,7 +4497,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   );
 
   const rehydrateClaude = (
-    host: ProtocolHost["Service"],
+    host: HostAndTurns,
     replay: ReturnType<typeof makeClaudePipe>,
     attachments?: PipeAttachments,
   ) =>
@@ -4528,7 +4531,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         wholeAtItsEnd = reply?.text === parts.join("") && reply.status === "completed";
       });
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* rehydrateClaude(host, replay);
         yield* waitUntil(() => world.turns.get(running.id)?.status === "completed");
         expect(wholeAtItsEnd).toBe(true);
@@ -4547,7 +4550,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     replay.skipRecords(40n);
     replay.push({ type: "system", subtype: "session_state_changed", state: "idle" });
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* rehydrateClaude(host, replay);
       const sent = yield* host.submitTurn(sessionId, "after the restart", "user-1");
       yield* waitUntil(() => replay.sent.some((line) => line.includes("after the restart")));
@@ -4572,7 +4575,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       replay.push(finished);
       const attachments: PipeAttachments = { opened: 0, released: 0 };
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         // The engine relaunches by provider session id on this failure.
         const failure = yield* rehydrateClaude(host, replay, attachments).pipe(Effect.flip);
         expect(failure.message).toContain("cannot be lined up");
@@ -4594,7 +4597,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const parts = Array.from({ length: 550 }, (_, i) => `${i}: Ελληνικά 👩🏽‍💻 e\u0301 \r\n`);
     const expected = parts.join("");
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const completed = yield* Deferred.make<void>();
       yield* attachClaude(host, peer, (ended) =>
         ended.status === "completed"
@@ -4640,7 +4643,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const stored = () =>
         [...world.items.values()].find((item) => item.kind === "assistant-message")?.text;
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const scopes = yield* SessionScopeRegistry;
         const completed = yield* Deferred.make<void>();
         yield* attachClaude(host, peer, (ended) =>
@@ -4695,7 +4698,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       const release = yield* Deferred.make<void>();
       world.admission.beforeUpsert = Deferred.await(release);
@@ -4718,7 +4721,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       const queued = world.seed("restore default effort and answer this");
       const release = yield* Deferred.make<void>();
@@ -4748,7 +4751,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     world.seed("start");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       const release = yield* Deferred.make<void>();
       world.admission.beforeUpsert = Deferred.await(release);
@@ -4786,7 +4789,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       world.admission.beforeBind = once(
         Effect.sync(() => void world.seed("second")).pipe(
@@ -4811,7 +4814,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       world.admission.beforeBind = once(Effect.die("the bind failed"));
       yield* submit(host, "first").pipe(Effect.exit);
@@ -4834,7 +4837,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       const gate = yield* Deferred.make<void>();
       world.admission.beforeHarnessTurn = Deferred.await(gate);
@@ -4856,7 +4859,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const world = makeConversationWorld();
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       peer.refuseNextTurn();
       expect(yield* submit(host, "first")).toBe(
@@ -4883,7 +4886,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const peer = makeClaudePipe();
       const completed: Array<AgentTurn> = [];
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachClaude(host, peer, (ended) => Effect.sync(() => void completed.push(ended)));
         const receipt = yield* sendSteer(host, {
           turnId: turn.id,
@@ -4941,7 +4944,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const turn = world.seed("start");
       const peer = makeClaudePipe();
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachClaude(host, peer);
         world.admission.journalFailure = true;
         const receipt = yield* sendSteer(host, {
@@ -4971,7 +4974,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const next = world.seed("next");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       yield* sendSteer(host, { turnId: turn.id, sender: "user-1", input: "now" });
       peer.push(aborted);
@@ -5001,7 +5004,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     const next = world.seed("next");
     const peer = makeClaudePipe();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachClaude(host, peer);
       yield* sendSteer(host, { turnId: turn.id, sender: "user-1", input: "now" });
       peer.push(aborted);
@@ -5034,7 +5037,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const peer = makeClaudePipe();
       const completed: Array<AgentTurn> = [];
       const beforeRestart = Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachClaude(host, peer);
         yield* sendSteer(host, {
           turnId: turn.id,
@@ -5064,7 +5067,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         replay.push(continued);
         replay.push(finished);
         yield* Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           yield* host.rehydrate({
             process: new SessionProcess({ ...claudeProcess, providerSessionId: "claude-session" }),
             pipe: pipeOf(replay.pipe),
@@ -5145,7 +5148,7 @@ describe("ProtocolHost Codex turn durability", () => {
     );
     const peer = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* host.rehydrate({
         process: new SessionProcess({ ...agentProcess, providerSessionId: "thread-1" }),
         pipe: pipeOf(peer.pipe),
@@ -5195,7 +5198,7 @@ describe("ProtocolHost Codex turn durability", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["turn-b"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const turn = yield* host.submitTurn(sessionId, "finish the work", "user-1");
       yield* waitUntil(() => world.turns.get(turn.id)?.providerTurnId === "turn-b");
@@ -5224,7 +5227,7 @@ describe("ProtocolHost Codex turn durability", () => {
       const world = makeConversationWorld();
       const peer = makePipe(["turn-b"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         const turn = yield* host.submitTurn(sessionId, "finish the work", "user-1");
         yield* waitUntil(() => world.turns.get(turn.id)?.providerTurnId === "turn-b");
@@ -5286,7 +5289,7 @@ describe("ProtocolHost native Plan file permissions", () => {
         const peer = makeClaudePipe();
         const changed: Array<SessionId> = [];
         return Effect.gen(function* () {
-          const host = yield* ProtocolHost;
+          const host = yield* hostAndTurns;
           yield* host.attach({
             process: claudeProcess,
             pipe: pipeOf(peer.pipe),
@@ -5340,7 +5343,7 @@ describe("ProtocolHost native Plan file permissions", () => {
       const peer = makeClaudePipe();
       const consumed = peer.push(write("pending-plan"));
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* host.rehydrate({
           process: claudeProcess,
           pipe: pipeOf(peer.pipe),
@@ -5389,7 +5392,7 @@ describe("ProtocolHost message turn admission", () => {
       world.seed("hold queue");
       const peer = makePipe(["native"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         world.admission.afterMessageAdmit = Effect.sync(() => {
           for (const [id, turn] of world.turns)
@@ -5415,7 +5418,7 @@ describe("ProtocolHost message turn admission", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const result = yield* host.sendMessage(message(), {
         _tag: "Turn",
@@ -5436,7 +5439,7 @@ describe("ProtocolHost message turn admission", () => {
       const world = makeConversationWorld();
       const peer = makePipe([]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         yield* attachCodex(host, peer.pipe);
         world.admission.afterMessageAdmit = host.detach(processId);
         const input = message();
@@ -5464,7 +5467,7 @@ describe("ProtocolHost message turn admission", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const input = message();
       // A query error's message carries its parameters, the person's words among them.
@@ -5486,7 +5489,7 @@ describe("ProtocolHost message turn admission", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["native"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       world.admission.afterClaim = Effect.suspend(() => {
         world.admission.afterClaim = Effect.void;
@@ -5515,7 +5518,7 @@ describe("ProtocolHost message turn admission", () => {
     );
     const peer = makePipe([]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       for (const turnId of [AgentTurnId.make("vanished"), other.id]) {
         const input = { ...message(), intent: "default" as const };
@@ -5533,7 +5536,7 @@ describe("ProtocolHost message turn admission", () => {
   it.effect("refuses a stopped or terminal-only session before storing a message", () => {
     const world = makeConversationWorld();
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const input = message();
       expect(
         yield* host
@@ -5553,7 +5556,7 @@ describe("ProtocolHost message turn admission", () => {
       const world = makeConversationWorld();
       const peer = makePipe(["provider-first", "provider-second"]);
       return Effect.gen(function* () {
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         // SLNT-1237: no process is hosted yet. The words wait on the server, not in a browser.
         const first = yield* host.sendMessage(
           said("Fix the login page."),
@@ -5590,7 +5593,7 @@ describe("ProtocolHost message turn admission", () => {
     const world = makeConversationWorld();
     const peer = makePipe(["provider-late"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       // The send read no hosted process; the process came up, and took what waited, before
       // this message was stored. Its own send hands it over.
       world.admission.beforeAdmit = once(attachCodex(host, peer.pipe).pipe(Effect.orDie));
@@ -5652,7 +5655,7 @@ it.effect(
         })),
     };
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       yield* attachCodexOn(host, pipe).pipe(withInteractiveSealant);
       const first = yield* host
         .submitTurn(sessionId, "priority-first", "user-1")
@@ -5702,7 +5705,7 @@ it.effect("a failed protocol handshake aborts its reader before a new start", ()
     },
   };
   return Effect.gen(function* () {
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     expect((yield* attachCodex(host, pipe).pipe(withInteractiveSealant, Effect.result))._tag).toBe(
       "Failure",
     );
@@ -5722,7 +5725,7 @@ it.effect(
     const world = makeConversationWorld();
     const peer = makePipe(["child-turn"]);
     return Effect.gen(function* () {
-      const host = yield* ProtocolHost;
+      const host = yield* hostAndTurns;
       const binding = yield* Deferred.make<void>();
       const persisted = yield* Deferred.make<void>();
       const pipe: InteractiveSession = {

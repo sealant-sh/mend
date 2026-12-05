@@ -308,6 +308,7 @@ import {
 } from "../../src/access-policy.ts";
 import { type ExecutorSockets, LaunchExecutorSockets } from "../../src/executor-sockets.ts";
 import { HarnessLayoutConfig } from "../../src/harness-layout-steps.ts";
+import { ProtocolTurns } from "../../src/protocol-host/turns.ts";
 import { ResourceStatusReads, ResourceStatusReadsNone } from "../../src/resources/status-reads.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../../src/worktree-reads.ts";
 import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
@@ -1314,16 +1315,20 @@ export const conversationStubLayer = (
 /** Shared agentConversationStubLayer fixture for engine scenarios. */
 export const agentConversationStubLayer: Layer.Layer<ConversationRepos> = conversationStubLayer();
 
-/** Shared protocolHostStubLayer fixture for engine scenarios. */
-export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
-  detachAfter: (_processId, stop) => stop,
-  attach: () => Effect.die("not in test"),
-  rehydrate: () => Effect.die("not in test"),
+/** The turns no scenario asks of its fake host: each dies, as the host's own stub does. */
+export const protocolTurnsStubLayer: Layer.Layer<ProtocolTurns> = Layer.succeed(ProtocolTurns, {
   submitTurn: () => Effect.die("not in test"),
   sendMessage: () => Effect.die("message send not in this test"),
   steerTurn: () => Effect.die("not in test"),
   interruptTurn: () => Effect.die("not in test"),
   respondRequest: () => Effect.die("not in test"),
+});
+
+/** Shared protocolHostStubLayer fixture for engine scenarios. */
+export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
+  detachAfter: (_processId, stop) => stop,
+  attach: () => Effect.die("not in test"),
+  rehydrate: () => Effect.die("not in test"),
   detach: () => Effect.void,
   has: () => Effect.succeed(false),
   requestPriority: () => "normal",
@@ -1343,55 +1348,59 @@ export const recordingProtocolHostLayer = (
   launchLogins: Array<string | null> = [],
   beforeAttach: () => Effect.Effect<void, SealantPlatformError> = () => Effect.void,
 ) =>
-  Layer.succeed(ProtocolHost, {
-    detachAfter: (_processId, stop) => stop,
-    attach: (input) =>
-      beforeAttach().pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            attached.push({ process: input.process, sessionId: input.pipe.sessionId });
-            permissionModes.push(input.permissionMode);
-            launchLogins.push(input.launchedWithLoginOf);
-          }),
+  Layer.mergeAll(
+    Layer.succeed(ProtocolHost, {
+      detachAfter: (_processId, stop) => stop,
+      attach: (input) =>
+        beforeAttach().pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              attached.push({ process: input.process, sessionId: input.pipe.sessionId });
+              permissionModes.push(input.permissionMode);
+              launchLogins.push(input.launchedWithLoginOf);
+            }),
+          ),
         ),
-      ),
-    rehydrate: (input) =>
-      Effect.sync(() => {
-        attached.push({ process: input.process, sessionId: input.pipe.sessionId });
-        launchLogins.push(input.launchedWithLoginOf);
-      }),
-    submitTurn: (sessionId, input, author) =>
-      Effect.sync(() => {
-        submitted.push(input);
-        authors.push(author);
-        return new AgentTurn({
-          id: AgentTurnId.make(`turn-${submitted.length}`),
-          sessionId,
-          processId: attached.at(-1)?.process.id ?? SessionProcessId.make("missing-process"),
-          ordinal: submitted.length - 1,
-          author,
-          input,
-          status: "queued",
-          providerTurnId: null,
-          error: null,
-          usage: null,
-          createdAt: now(),
-          startedAt: null,
-          endedAt: null,
-        });
-      }),
-    sendMessage: () => Effect.die("message send not in this test"),
-    steerTurn: () => Effect.die("not in test"),
-    interruptTurn: () => Effect.void,
-    respondRequest: () => Effect.die("not in test"),
-    detach: () => Effect.void,
-    has: () => Effect.succeed(true),
-    requestPriority: () => "normal",
-    quiescence: () => Effect.succeed(null),
-    awaitQuiescent: () => Effect.void,
-    endWork: () => Effect.void,
-    detachForHandOver: () => Effect.void,
-  });
+      rehydrate: (input) =>
+        Effect.sync(() => {
+          attached.push({ process: input.process, sessionId: input.pipe.sessionId });
+          launchLogins.push(input.launchedWithLoginOf);
+        }),
+      detach: () => Effect.void,
+      has: () => Effect.succeed(true),
+      requestPriority: () => "normal",
+      quiescence: () => Effect.succeed(null),
+      awaitQuiescent: () => Effect.void,
+      endWork: () => Effect.void,
+      detachForHandOver: () => Effect.void,
+    }),
+    Layer.succeed(ProtocolTurns, {
+      submitTurn: (sessionId, input, author) =>
+        Effect.sync(() => {
+          submitted.push(input);
+          authors.push(author);
+          return new AgentTurn({
+            id: AgentTurnId.make(`turn-${submitted.length}`),
+            sessionId,
+            processId: attached.at(-1)?.process.id ?? SessionProcessId.make("missing-process"),
+            ordinal: submitted.length - 1,
+            author,
+            input,
+            status: "queued",
+            providerTurnId: null,
+            error: null,
+            usage: null,
+            createdAt: now(),
+            startedAt: null,
+            endedAt: null,
+          });
+        }),
+      sendMessage: () => Effect.die("message send not in this test"),
+      steerTurn: () => Effect.die("not in test"),
+      interruptTurn: () => Effect.void,
+      respondRequest: () => Effect.die("not in test"),
+    }),
+  );
 
 /** Services bind no real sockets in these worlds. */
 export const serviceHostStubLayer = Layer.succeed(ServiceHost, {
@@ -4379,6 +4388,7 @@ interface EngineOptions {
   };
   /** Conversations people imported (SLNT-895); none unless a test seeds one. */
   readonly importedConversations?: { readonly layer: Layer.Layer<ImportedConversationsRepo> };
+  /** The host, and its turns when the test fakes them; any it leaves out are the turns stub's. */
   readonly protocolHostLayer?: Layer.Layer<ProtocolHost>;
   readonly servicesLayer?: Layer.Layer<ServicesRepo>;
   readonly conversationLayer?: Layer.Layer<
@@ -4744,7 +4754,7 @@ export const withPreparedEngineEffect = <B, A, E>(
       Layer.provide(
         Layer.mergeAll(
           options.conversationLayer ?? agentConversationStubLayer,
-          options.protocolHostLayer ?? protocolHostStubLayer,
+          Layer.merge(protocolTurnsStubLayer, options.protocolHostLayer ?? protocolHostStubLayer),
           serviceStateLayer(world, options.servicesLayer),
         ),
       ),

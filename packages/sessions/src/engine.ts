@@ -102,6 +102,7 @@ import { type ForwardAdapter } from "./forward.ts";
 import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
 import { type ProtocolHost } from "./protocol-host.ts";
+import type { ProtocolTurns } from "./protocol-host/turns.ts";
 import { type ResourceRuntime } from "./resources/runtime.ts";
 import { type ResourceStatusReads } from "./resources/status-reads.ts";
 import { type ServiceHost } from "./service-host.ts";
@@ -183,6 +184,7 @@ type SessionEngineRequirements =
   | WorkspaceCaller
   | WorkspaceHostUserNamespaces
   | ProtocolHost
+  | ProtocolTurns
   | WorkspaceGitHooks
   | AccessPolicies
   | SessionGitOpsRepo
@@ -269,6 +271,7 @@ export const SessionEngineLayer: Layer.Layer<
   | ProjectsRepo
   | SessionProcessObservationsRepo
   | SessionProcessesRepo
+  | ProtocolTurns
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

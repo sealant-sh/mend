@@ -27,10 +27,13 @@ import { McpSchema } from "effect/ai";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { ExecutorCallRelay, ExecutorCallRelayLive } from "../src/executor/call-relay.ts";
 import {
   executorObservations,
   OrganizationExecutor,
   OrganizationExecutorLive,
+  OrganizationExecutorServices,
+  OrganizationExecutorServicesLive,
 } from "../src/executor/executor.ts";
 import { MendRunExecutor } from "../src/executor/mend-run.ts";
 import {
@@ -159,7 +162,11 @@ const transport = Layer.succeed(ExecutorTransport, {
       return answer;
     }),
 });
-const services = OrganizationExecutorLive.pipe(
+const services = Layer.mergeAll(
+  OrganizationExecutorLive,
+  OrganizationExecutorServicesLive,
+  ExecutorCallRelayLive,
+).pipe(
   Layer.provide(
     Layer.succeed(MendRunExecutor, {
       status: () =>
@@ -196,6 +203,8 @@ const run = <A, E>(
     A,
     E,
     | OrganizationExecutor
+    | OrganizationExecutorServices
+    | ExecutorCallRelay
     | ExecutorConfigurationsRepo
     | ExecutorLinksRepo
     | ExecutorCallsRepo
@@ -297,7 +306,7 @@ describe.skipIf(pg.skip)(
       for (const actor of ["bob", "outside"]) {
         await expect(
           run(
-            Effect.flatMap(OrganizationExecutor, (ex) =>
+            Effect.flatMap(OrganizationExecutorServices, (ex) =>
               ex.addService(ORG, actor, {
                 target: "member",
                 name: "Fixture",
@@ -308,11 +317,19 @@ describe.skipIf(pg.skip)(
         ).rejects.toThrow("Only an organization owner");
       }
       await expect(
-        run(Effect.flatMap(OrganizationExecutor, (ex) => ex.directory(ORG, "outside", "person"))),
+        run(
+          Effect.flatMap(OrganizationExecutorServices, (ex) =>
+            ex.directory(ORG, "outside", "person"),
+          ),
+        ),
       ).rejects.toThrow("Only an organization owner");
       await run(addLink("alice"));
       await expect(
-        run(Effect.flatMap(OrganizationExecutor, (ex) => ex.directory(ORG, "alice", "person"))),
+        run(
+          Effect.flatMap(OrganizationExecutorServices, (ex) =>
+            ex.directory(ORG, "alice", "person"),
+          ),
+        ),
       ).rejects.toThrow("Manage services at your organization's own Executor");
     });
     it("uses the channel's person under shared control, or Mend's member, never the owner", async () => {
@@ -321,10 +338,10 @@ describe.skipIf(pg.skip)(
           yield* addLink("alice");
           yield* addLink("bob");
           yield* addLink("member");
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob"), "call", {});
-          yield* ex.relay(caller("carol"), "call", {});
-          yield* ex.relay(caller(null), "call", {});
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob"), "call", {});
+          yield* relay.relay(caller("carol"), "call", {});
+          yield* relay.relay(caller(null), "call", {});
           expect(
             (yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls.map((row) => row.asMember),
           ).toEqual([true, true, false]);
@@ -368,7 +385,7 @@ describe.skipIf(pg.skip)(
     });
     it("serializes rotation across independently built runtimes and commits each rotated grant", async () => {
       await run(addLink("bob", 0));
-      const request = Effect.flatMap(OrganizationExecutor, (ex) =>
+      const request = Effect.flatMap(ExecutorCallRelay, (ex) =>
         ex.relay(caller("bob"), "call", {}),
       );
       await Promise.all([run(request), run(request)]);
@@ -385,9 +402,10 @@ describe.skipIf(pg.skip)(
       failRefresh = true;
       await run(
         Effect.gen(function* () {
+          const relay = yield* ExecutorCallRelay;
           const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob"), "call", {});
-          yield* ex.relay(caller("bob"), "call", {});
+          yield* relay.relay(caller("bob"), "call", {});
+          yield* relay.relay(caller("bob"), "call", {});
           expect((yield* ex.personalStatus(ORG, "bob")).link.state).toBe("refused");
         }),
       );
@@ -400,26 +418,26 @@ describe.skipIf(pg.skip)(
         Effect.gen(function* () {
           yield* addLink("alice");
           yield* addLink("bob");
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob", "held"), "call", {});
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob", "held"), "call", {});
           const row = (yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls[0];
           if (row === undefined) return yield* Effect.die("missing call");
           expect(row.approverId).toBe("bob");
-          const refused = yield* ex.relay(caller("bob"), "resume", {
+          const refused = yield* relay.relay(caller("bob"), "resume", {
             requestId: row.id,
             response: { action: "accept", content: {} },
           });
           expect(refused.isError).toBe(true);
           expect(
             (yield* Effect.result(
-              ex.approve(SESSION, row.id, "alice", { action: "accept", content: {} }),
+              relay.approve(SESSION, row.id, "alice", { action: "accept", content: {} }),
             ))._tag,
           ).toBe("Failure");
-          expect((yield* ex.approval(SESSION, row.id, "bob")).arguments).toEqual({
+          expect((yield* relay.approval(SESSION, row.id, "bob")).arguments).toEqual({
             message: "hello",
           });
           answer = completed;
-          yield* ex.approve(SESSION, row.id, "bob", { action: "accept", content: {} });
+          yield* relay.approve(SESSION, row.id, "bob", { action: "accept", content: {} });
           expect((yield* (yield* ExecutorCallsRepo).call(row.id))?.outcome).toBe("completed");
         }),
       );
@@ -447,17 +465,17 @@ describe.skipIf(pg.skip)(
               if (pointer.type === "executor-call") pointers.push(pointer);
             }
           });
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob", "held-told"), "call", {});
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob", "held-told"), "call", {});
           const onHeld = yield* drain;
           const row = (yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls[0];
           if (row === undefined) return yield* Effect.die("missing call");
           yield* Effect.result(
-            ex.approve(SESSION, row.id, "alice", { action: "accept", content: {} }),
+            relay.approve(SESSION, row.id, "alice", { action: "accept", content: {} }),
           );
           const onRefused = yield* drain;
           answer = completed;
-          yield* ex.approve(SESSION, row.id, "bob", { action: "accept", content: {} });
+          yield* relay.approve(SESSION, row.id, "bob", { action: "accept", content: {} });
           return { onHeld, onRefused, onAnswered: yield* drain };
         }).pipe(Effect.scoped),
       );
@@ -471,14 +489,14 @@ describe.skipIf(pg.skip)(
     it("records missing links and expires approvals without dispatching an answer", async () => {
       await run(
         Effect.gen(function* () {
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob"), "call", {});
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob"), "call", {});
           expect((yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls[0]?.outcome).toBe(
             "refused",
           );
           yield* addLink("member");
           answer = held();
-          yield* ex.relay(caller("carol"), "call", {});
+          yield* relay.relay(caller("carol"), "call", {});
           const repo = yield* ExecutorCallsRepo;
           const row = (yield* repo.calls(SESSION)).calls[0];
           if (row === undefined) return yield* Effect.die("missing held call");
@@ -487,7 +505,7 @@ describe.skipIf(pg.skip)(
           if (saved === null) return yield* Effect.die("missing row");
           yield* repo.saveCall({ ...saved, expiresAt: new Date(0) });
           expect(
-            (yield* ex.approve(SESSION, row.id, "carol", { action: "accept", content: {} }))
+            (yield* relay.approve(SESSION, row.id, "carol", { action: "accept", content: {} }))
               .outcome,
           ).toBe("expired");
         }),
@@ -502,9 +520,9 @@ describe.skipIf(pg.skip)(
       await run(
         Effect.gen(function* () {
           yield* addLink("bob");
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob", "same"), "call", {});
-          yield* ex.relay(caller("bob", "same"), "call", {});
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob", "same"), "call", {});
+          yield* relay.relay(caller("bob", "same"), "call", {});
           expect((yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls[0]?.outcome).toBe(
             "refused",
           );
@@ -519,8 +537,8 @@ describe.skipIf(pg.skip)(
         await run(
           Effect.gen(function* () {
             yield* addLink("bob");
-            const ex = yield* OrganizationExecutor;
-            yield* ex.relay(caller("bob"), "call", {
+            const relay = yield* ExecutorCallRelay;
+            yield* relay.relay(caller("bob"), "call", {
               calls: { path: 'tools["approval-probe"].observe', input: { message: "hello" } },
             });
             const repo = yield* ExecutorCallsRepo;
@@ -532,7 +550,7 @@ describe.skipIf(pg.skip)(
             };
             expect(row).toMatchObject({ ...label, outcome: "held" });
             expect(row.observations).toEqual([{ ...label, outcome: "approval-required" }]);
-            expect((yield* ex.approval(SESSION, row.id, "bob")).call).toMatchObject(label);
+            expect((yield* relay.approval(SESSION, row.id, "bob")).call).toMatchObject(label);
             answer = result({
               status: "completed",
               execution: {
@@ -550,7 +568,7 @@ describe.skipIf(pg.skip)(
               if (saved === null) return yield* Effect.die("missing held call");
               yield* repo.saveCall({ ...saved, expiresAt: new Date(0) });
             }
-            const settled = yield* ex.approve(SESSION, row.id, "bob", {
+            const settled = yield* relay.approve(SESSION, row.id, "bob", {
               action: action === "decline" ? "decline" : "accept",
               content: {},
             });
@@ -577,8 +595,8 @@ describe.skipIf(pg.skip)(
       await run(
         Effect.gen(function* () {
           yield* addLink("bob");
-          const ex = yield* OrganizationExecutor;
-          yield* ex.relay(caller("bob"), "execute", { code: "await tools.probe.observe({})" });
+          const relay = yield* ExecutorCallRelay;
+          yield* relay.relay(caller("bob"), "execute", { code: "await tools.probe.observe({})" });
           const row = (yield* (yield* ExecutorCallsRepo).calls(SESSION)).calls[0];
           expect(row).toMatchObject({
             outcome: "held",

@@ -96,13 +96,14 @@ import {
   isAuthenticationFailure,
   type HarnessLayoutConfig,
 } from "../../harness-layout-steps.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
 import {
   type ProtocolSharedControl,
   type ProtocolHostHooks,
   type RehydrateProtocolProcessInput,
-  ProtocolHost,
   type ProtocolPipe,
-} from "../../protocol-host.ts";
+} from "../../protocol-host/shared.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -550,6 +551,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | MendKeys
     | AgentBridge
     | ProtocolHost
+    | ProtocolTurns
     | EventPublisher
     | WorkspaceCaller
     | WorkspaceGitHooks

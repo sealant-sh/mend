@@ -204,6 +204,8 @@ describe("landing routes", () => {
                     })
                   : Effect.fail(state.bundle);
               }),
+          },
+          landingPullRequests: {
             adoptPullRequest: (input) =>
               Effect.suspend(() => {
                 state.adopts.push(input);

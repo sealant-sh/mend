@@ -1167,7 +1167,7 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   before, up to the stream's 60-second idle timeout).
 - **Mode:** `scripted` (recipes/stop-queued-box.mjs)
 - **Box-only:** `boat`, `real-agent-turn`
-- **Areas:** `packages/sessions/src/protocol-host.ts`,
+- **Areas:** `packages/sessions/src/protocol-host.ts`, `packages/sessions/src/protocol-host/`,
   `packages/db/src/repos/agent-conversation.ts`, `apps/web/src/lib/workbench-events.ts`,
   `apps/api/src/routes/conversation-stream.ts`
 
@@ -1187,7 +1187,8 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   message stays queued with the session reading working and no answer, until someone stops it.
 - **Mode:** `agent`
 - **Box-only:** `boat`, `real-agent-turn`
-- **Areas:** `packages/sessions/src/protocol-host.ts`, `packages/sessions/src/engine/recovery.ts`
+- **Areas:** `packages/sessions/src/protocol-host.ts`, `packages/sessions/src/protocol-host/`,
+  `packages/sessions/src/engine/recovery.ts`
 
 ### start-session.antigravity-conversation
 
@@ -1381,7 +1382,8 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   `apps/web/src/components/new-session/instant-start.ts`,
   `apps/web/src/components/session/composer.tsx`,
   `apps/web/src/components/session/conversation-tile.tsx`, `packages/sessions/src/protocol-host.ts`,
-  `packages/db/src/repos/agent-conversation.ts`, `docs/formal/turn-dispatch/`
+  `packages/sessions/src/protocol-host/`, `packages/db/src/repos/agent-conversation.ts`,
+  `docs/formal/turn-dispatch/`
 
 ### start-session.new-web-cut-short-start
 

@@ -30,6 +30,7 @@ import { Sha } from "@mend/domain";
 import type { Change, Session } from "@mend/domain/workbench";
 import {
   Landing,
+  LandingPullRequests,
   PullRequests,
   type LandingNotStartedError,
   pullRequestAvailability,
@@ -274,7 +275,7 @@ export const LandingsGroupLive = HttpApiBuilder.group(MendApi, "landings", (hand
         // `gh` speaks as the change's owner, so only they ask it.
         const owner = yield* changeOwnerOfWorktree(change.worktreeId);
         if (owner === null || owner !== caller.user.id) return yield* notAllowed(ONLY_THE_OWNER);
-        const adoption = yield* (yield* Landing)
+        const adoption = yield* (yield* LandingPullRequests)
           .adoptPullRequest({ changeId: change.id, background: false })
           .pipe(
             Effect.catchTags({
@@ -308,7 +309,7 @@ export const LandingsGroupLive = HttpApiBuilder.group(MendApi, "landings", (hand
         if (owner === null || owner !== caller.user.id || landing.userId !== caller.user.id) {
           return yield* notAllowed(ONLY_THE_OWNER);
         }
-        const refreshed = yield* (yield* Landing).refreshPullRequest(params.id).pipe(
+        const refreshed = yield* (yield* LandingPullRequests).refreshPullRequest(params.id).pipe(
           Effect.catchTags({
             LandingNotStartedError: () => Effect.fail(new NotFound({ id: params.id })),
             PullRequestStepError: (error) =>

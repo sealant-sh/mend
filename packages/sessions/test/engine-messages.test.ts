@@ -18,11 +18,13 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { ProtocolHost, ProtocolHostNotLiveError } from "../src/protocol-host.ts";
+import { ProtocolHostNotLiveError } from "../src/protocol-host/shared.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {
   conversationStubLayer,
   protocolHostStubLayer,
+  protocolTurnsStubLayer,
   withEngineEffect,
 } from "./engine/fixture.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
@@ -160,30 +162,33 @@ describe("SessionEngine send rule", () => {
               openTurns: () => Effect.sync(() => [...turns.values()]),
             },
           }),
-          protocolHostLayer: Layer.effect(
-            ProtocolHost,
-            Effect.map(ProtocolHost, (host) => ({
-              ...host,
-              sendMessage: (
-                input: SendMessageInput,
-                choice: Parameters<ProtocolHost["Service"]["sendMessage"]>[1],
-              ) =>
-                Effect.gen(function* () {
-                  const admitted =
-                    choice._tag === "Steer"
-                      ? yield* store.admissions.admitSteerMessage(input, choice.turnId)
-                      : yield* store.admissions.admitTurnMessage(input, processId, choice.reason);
-                  return admitted.result;
-                }).pipe(
-                  Effect.catchTags({
-                    SessionStoppingError: () =>
-                      Effect.fail(new ProtocolHostNotLiveError({ processId })),
-                    AgentTurnNotFoundError: Effect.die,
-                    TurnSteerForbiddenError: Effect.die,
-                  }),
-                ),
-            })),
-          ).pipe(Layer.provide(protocolHostStubLayer)),
+          protocolHostLayer: Layer.merge(
+            protocolHostStubLayer,
+            Layer.effect(
+              ProtocolTurns,
+              Effect.map(ProtocolTurns, (inner) => ({
+                ...inner,
+                sendMessage: (
+                  input: SendMessageInput,
+                  choice: Parameters<ProtocolTurns["Service"]["sendMessage"]>[1],
+                ) =>
+                  Effect.gen(function* () {
+                    const admitted =
+                      choice._tag === "Steer"
+                        ? yield* store.admissions.admitSteerMessage(input, choice.turnId)
+                        : yield* store.admissions.admitTurnMessage(input, processId, choice.reason);
+                    return admitted.result;
+                  }).pipe(
+                    Effect.catchTags({
+                      SessionStoppingError: () =>
+                        Effect.fail(new ProtocolHostNotLiveError({ processId })),
+                      AgentTurnNotFoundError: Effect.die,
+                      TurnSteerForbiddenError: Effect.die,
+                    }),
+                  ),
+              })),
+            ).pipe(Layer.provide(protocolTurnsStubLayer)),
+          ),
         },
       );
     });

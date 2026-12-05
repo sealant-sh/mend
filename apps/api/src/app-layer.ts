@@ -206,6 +206,7 @@ import {
   LandingGitCapturedLive,
   LandingGitColocatedLive,
   LandingLive,
+  LandingPullRequestsLive,
   type PullRequests,
   PullRequestsLive,
   PullRequestWorkspaces,
@@ -246,14 +247,18 @@ import {
   ForwardAdapterLive,
   HarnessLayoutConfigLive,
   FollowUpLauncherLive,
-  OrganizationExecutor,
   OrganizationExecutorLive,
+  OrganizationExecutorServicesLive,
+  ExecutorCallRelay,
+  ExecutorCallRelayLive,
   MendRunExecutorLive,
   ExecutorTransportLive,
   type MendMcp,
   MendMcpLive,
   MendMcpWithoutScreensLive,
   ResourceImageResolverLive,
+  ResourceDatabasesLive,
+  ResourceDefinitionsLive,
   ResourcesChannelLive,
   ResourcesLive,
   ResourceTableWritesLive,
@@ -266,6 +271,7 @@ import {
   ResourceRuntimeLive,
   WorktreeServiceRestartsLive,
   ProtocolHost,
+  ProtocolTurns,
   type AccessPolicies,
   AccessPoliciesFromDatabase,
   LaunchExecutorSocketsFromEnv,
@@ -565,7 +571,9 @@ const BridgeLive: Layer.Layer<AgentBridge> = AgentBridgeLive.pipe(
   Layer.provide(MendKeysConfigLive),
 );
 const ServiceHostLayer = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
-const ProtocolHostLayer = ProtocolHost.layer;
+// The processes this server hosts and what is said into their conversations: two services over
+// one map of hosted processes, which both layers build once in this graph.
+const ProtocolHostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer);
 const McpAppRequestsLayer = McpAppRequestsLive.pipe(Layer.provide(ProtocolHostLayer));
 // The session channel (docs/KUBERNETES.md): one registry shared by the per-session socket host
 // and the optional network listener; the deployment mode decides whether sockets are created.
@@ -616,7 +624,7 @@ const SessionPagesLayer = SessionPagesLive.pipe(
 const MendMcpLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  | OrganizationExecutor
+  | ExecutorCallRelay
   | SessionPagesRepo
   | Screens
   | ScreenRecorder
@@ -638,7 +646,7 @@ const MendMcpLayer: Layer.Layer<
 const MendMcpWorkerLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  SessionPagesRepo | OrganizationExecutor | AccessPolicies
+  SessionPagesRepo | ExecutorCallRelay | AccessPolicies
 > = MendMcpWithoutScreensLive.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(SessionChannelRegistryLayer),
@@ -704,6 +712,8 @@ const ResourceScopesLayer = ResourceScopesLive.pipe(Layer.provide(SealantEnv.lay
 const ResourceRuntimeLayer = ResourceRuntimeLive.pipe(
   Layer.provide(Layer.merge(ResourceImageResolverLive, ResourceScopesLayer)),
 );
+// A Postgres resource's databases, on the same scopes; only a person's resource acts reach them.
+const ResourceDatabasesLayer = ResourceDatabasesLive.pipe(Layer.provide(ResourceScopesLayer));
 const FollowUpLauncherLayer = FollowUpLauncherLive.pipe(Layer.provide(SessionEngineLayer));
 // Landing's pull request step (docs/adr/0007-landing.md, "Where each step runs"): `gh` in the
 // session's live workspace, or in a short-lived one with the owner's GitHub credential only.
@@ -1097,7 +1107,11 @@ const NetworkLayer = Layer.mergeAll(NetworkConfigLive, ForwardAdapterLive, Servi
 const IdentityLayer = Layer.mergeAll(
   AuthLive.pipe(Layer.provide(RegistrationPolicyLive)),
   Layer.mergeAll(
-    OrganizationExecutorLive.pipe(
+    Layer.mergeAll(
+      OrganizationExecutorLive,
+      OrganizationExecutorServicesLive,
+      ExecutorCallRelayLive,
+    ).pipe(
       Layer.provide(
         MendRunExecutorLive.pipe(
           Layer.provide(CallerServicesLive.pipe(Layer.provide(SealantEnv.layer))),
@@ -1253,6 +1267,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).
   const landing = Layer.mergeAll(
     LandingLive.pipe(Layer.provide(TourRequestsLive)),
+    LandingPullRequestsLive,
     LandingDescriptionsLive,
   );
   /** What landing reads, and the routes too: the pull request step and the git half. */
@@ -1302,7 +1317,8 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     // The routes write a project's resource table as the runtime does, through one writer.
     Layer.mergeAll(
       ResourceTableWritesLive,
-      ResourcesLive.pipe(Layer.provide(ResourceTableWritesLive)),
+      ResourcesLive.pipe(Layer.provide(ResourceDatabasesLayer)),
+      ResourceDefinitionsLive.pipe(Layer.provide(ResourceTableWritesLive)),
     ).pipe(Layer.provide(Layer.merge(ResourceImageResolverLive, WorktreeServiceRestartsLive))),
     RemovalLive.pipe(
       Layer.provide(landingGit),

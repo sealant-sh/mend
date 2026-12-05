@@ -40,6 +40,7 @@ import { describe, expect } from "vitest";
 
 import { OPENCODE_SEED } from "../src/harness-seeds.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { signalledFixture } from "./engine/clock-fixture.ts";
 import {
@@ -681,7 +682,6 @@ describe("SessionEngine", () => {
         ),
         protocolHostLayer: recordingProtocolHostLayer(attached, [], []),
         resourceRuntime: Layer.succeed(ResourceRuntime, {
-          ensureOwnDatabase: () => Effect.succeed(null),
           bindsAny: () => Effect.succeed(false),
           relink: () => Effect.succeed({ failed: [], atNextStart: [] }),
           stoppedDependency: () => Effect.succeed(null),
@@ -706,8 +706,6 @@ describe("SessionEngine", () => {
           start: () => Effect.die("not in this test"),
           stop: () => Effect.die("not in this test"),
           observe: () => Effect.die("not in this test"),
-          archive: () => Effect.die("not in this test"),
-          reset: () => Effect.die("not in this test"),
         }),
       },
     );
@@ -1053,35 +1051,39 @@ describe("SessionEngine", () => {
   it("keeps a protocol process live, saying so, when its initialization fails and the platform will not close it", async () => {
     const created: CreateOptions[] = [];
     const attached: SessionProcess[] = [];
-    const failingHost = Layer.succeed(ProtocolHost, {
-      detachAfter: (_processId, stop) => stop,
-      rehydrate: () => Effect.die("not in test"),
-      attach: (input) =>
-        Effect.sync(() => attached.push(input.process)).pipe(
-          Effect.andThen(
-            Effect.fail(
-              new SealantPlatformError({
-                code: "protocol-init-failed",
-                status: null,
-                message: "initialize failed",
-                cause: null,
-              }),
+    const failingHost = Layer.mergeAll(
+      Layer.succeed(ProtocolHost, {
+        detachAfter: (_processId, stop) => stop,
+        rehydrate: () => Effect.die("not in test"),
+        attach: (input) =>
+          Effect.sync(() => attached.push(input.process)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new SealantPlatformError({
+                  code: "protocol-init-failed",
+                  status: null,
+                  message: "initialize failed",
+                  cause: null,
+                }),
+              ),
             ),
           ),
-        ),
-      submitTurn: () => Effect.die("not in test"),
-      sendMessage: () => Effect.die("message send not in this test"),
-      steerTurn: () => Effect.die("not in test"),
-      interruptTurn: () => Effect.die("not in test"),
-      respondRequest: () => Effect.die("not in test"),
-      detach: () => Effect.void,
-      has: () => Effect.succeed(false),
-      requestPriority: () => "normal",
-      quiescence: () => Effect.succeed(null),
-      awaitQuiescent: () => Effect.void,
-      endWork: () => Effect.void,
-      detachForHandOver: () => Effect.void,
-    });
+        detach: () => Effect.void,
+        has: () => Effect.succeed(false),
+        requestPriority: () => "normal",
+        quiescence: () => Effect.succeed(null),
+        awaitQuiescent: () => Effect.void,
+        endWork: () => Effect.void,
+        detachForHandOver: () => Effect.void,
+      }),
+      Layer.succeed(ProtocolTurns, {
+        submitTurn: () => Effect.die("not in test"),
+        sendMessage: () => Effect.die("message send not in this test"),
+        steerTurn: () => Effect.die("not in test"),
+        interruptTurn: () => Effect.die("not in test"),
+        respondRequest: () => Effect.die("not in test"),
+      }),
+    );
     // The daemon cannot be reached: the close is refused, and the agent may still run.
     const refusingCloses = Layer.effect(
       SealantClient,
@@ -1136,34 +1138,38 @@ describe("SessionEngine", () => {
   it("records an exited protocol process and failed run when adapter initialization fails", async () => {
     const created: CreateOptions[] = [];
     const attached: SessionProcess[] = [];
-    const failingHost = Layer.succeed(ProtocolHost, {
-      detachAfter: (_processId, stop) => stop,
-      rehydrate: () => Effect.die("not in test"),
-      attach: (input) =>
-        Effect.gen(function* () {
-          attached.push(input.process);
-          return yield* Effect.fail(
-            new SealantPlatformError({
-              code: "protocol-init-failed",
-              status: null,
-              message: "initialize failed",
-              cause: null,
-            }),
-          );
-        }),
-      submitTurn: () => Effect.die("not in test"),
-      sendMessage: () => Effect.die("message send not in this test"),
-      steerTurn: () => Effect.die("not in test"),
-      interruptTurn: () => Effect.die("not in test"),
-      respondRequest: () => Effect.die("not in test"),
-      detach: () => Effect.void,
-      has: () => Effect.succeed(false),
-      requestPriority: () => "normal",
-      quiescence: () => Effect.succeed(null),
-      awaitQuiescent: () => Effect.void,
-      endWork: () => Effect.void,
-      detachForHandOver: () => Effect.void,
-    });
+    const failingHost = Layer.mergeAll(
+      Layer.succeed(ProtocolHost, {
+        detachAfter: (_processId, stop) => stop,
+        rehydrate: () => Effect.die("not in test"),
+        attach: (input) =>
+          Effect.gen(function* () {
+            attached.push(input.process);
+            return yield* Effect.fail(
+              new SealantPlatformError({
+                code: "protocol-init-failed",
+                status: null,
+                message: "initialize failed",
+                cause: null,
+              }),
+            );
+          }),
+        detach: () => Effect.void,
+        has: () => Effect.succeed(false),
+        requestPriority: () => "normal",
+        quiescence: () => Effect.succeed(null),
+        awaitQuiescent: () => Effect.void,
+        endWork: () => Effect.void,
+        detachForHandOver: () => Effect.void,
+      }),
+      Layer.succeed(ProtocolTurns, {
+        submitTurn: () => Effect.die("not in test"),
+        sendMessage: () => Effect.die("message send not in this test"),
+        steerTurn: () => Effect.die("not in test"),
+        interruptTurn: () => Effect.die("not in test"),
+        respondRequest: () => Effect.die("not in test"),
+      }),
+    );
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {

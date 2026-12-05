@@ -19,6 +19,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { McpAppRequests, McpAppRequestsLive } from "../src/mcp-app-requests.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
+
+/** The host and its turns, driven as one in these tests. */
+type HostAndTurns = ProtocolHost["Service"] & ProtocolTurns["Service"];
+const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pipe(
+  Effect.map(({ host, turns }): HostAndTurns => ({ ...host, ...turns })),
+);
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
 
 const postgres = postgresTestConfig();
@@ -32,7 +39,9 @@ const repos = Layer.mergeAll(
   SessionProcessReposLayer,
   SessionReposLayer,
 );
-const hostLayer = ProtocolHost.layer.pipe(Layer.provide(repos));
+const hostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
+  Layer.provide(repos),
+);
 const layer = Layer.mergeAll(
   repos,
   hostLayer,
@@ -49,6 +58,7 @@ const run = <A, E>(
     | McpAppsRepo
     | ConversationTurnsRepo
     | ProtocolHost
+    | ProtocolTurns
     | McpAppRequests
     | SessionProcessesRepo
     | SqlClient.SqlClient
@@ -117,7 +127,7 @@ const attached = (name: string, peer: ReturnType<typeof appPeer>) =>
     const processId = SessionProcessId.make(`process-${name}`);
     yield* sql`INSERT INTO agent_sessions (id,project_id,worktree_id,owner_user_id,harness,worktree,branch,base_sha,status) VALUES (${sessionId},'project','worktree','owner','codex','fixture','mend/fixture',${"a".repeat(40)},'running')`;
     yield* sql`INSERT INTO session_processes (id,session_id,sealant_workspace_id,kind,harness,status,runs_as) VALUES (${processId},${sessionId},'ws','agent-protocol','codex','running','owner')`;
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     const process = yield* (yield* SessionProcessesRepo).byId(processId);
     if (process === null) return yield* Effect.die("missing process");
     yield* host.attach({

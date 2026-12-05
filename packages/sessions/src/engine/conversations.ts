@@ -115,7 +115,9 @@ import {
   PastedImageError,
 } from "../pasted-images.ts";
 import { personPlacesOf } from "../person-deliveries.ts";
-import { ProtocolHostNotLiveError, ProtocolHost, type TurnSteerError } from "../protocol-host.ts";
+import { ProtocolHost } from "../protocol-host.ts";
+import { ProtocolHostNotLiveError, type TurnSteerError } from "../protocol-host/shared.ts";
+import { ProtocolTurns } from "../protocol-host/turns.ts";
 import { type SteerTurnInput } from "../protocol-steer.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
@@ -248,6 +250,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     ConversationsShape,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | HarnessLayoutConfig
     | SessionPrincipals
     | ExecutorIdentity
@@ -268,6 +271,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     const conversationDispatch = yield* ConversationDispatchRepo;
     const conversationRequests = yield* ConversationRequestsRepo;
     const protocolHost = yield* ProtocolHost;
+    const protocolTurns = yield* ProtocolTurns;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -379,7 +383,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
         if (refusal !== null)
           return yield* new SessionTurnRefusedError({ sessionId, message: refusal });
       }
-      return yield* protocolHost.submitTurn(
+      return yield* protocolTurns.submitTurn(
         sessionId,
         input,
         author,
@@ -516,12 +520,12 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
                 message: selectionRefusal,
               });
           }
-          return yield* protocolHost.steerTurn(input);
+          return yield* protocolTurns.steerTurn(input);
         }).pipe(queueingTurn(turn.sessionId)),
       );
     });
 
-    const interruptTurn = (turnId: AgentTurnId) => protocolHost.interruptTurn(turnId);
+    const interruptTurn = (turnId: AgentTurnId) => protocolTurns.interruptTurn(turnId);
 
     const respondRequest = Effect.fn("SessionEngine.respondRequest")(function* (
       requestId: AgentRequestId,
@@ -548,7 +552,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
           message: `Only ${name} can answer this; send a turn instead.`,
         });
       }
-      return yield* protocolHost.respondRequest(request, response, decidedBy);
+      return yield* protocolTurns.respondRequest(request, response, decidedBy);
     });
 
     return Conversations.of({
@@ -568,6 +572,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     Conversations,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | HarnessLayoutConfig
     | SessionPrincipals
     | ExecutorIdentity
@@ -587,6 +592,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     Conversations,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | HarnessLayoutConfig
     | SessionScopeRegistry
     | DeploymentConfig

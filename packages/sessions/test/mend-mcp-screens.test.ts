@@ -22,7 +22,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AccessPoliciesStandard } from "../src/access-policy.ts";
-import { OrganizationExecutor } from "../src/executor/executor.ts";
+import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import { ForwardAdapterLive } from "../src/forward.ts";
 import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
@@ -90,7 +90,7 @@ const appLayer = Layer.mergeAll(
   MendMcpLive.pipe(
     Layer.provide(registry),
     Layer.provide(Layer.mock(ProofCaptures)({})),
-    Layer.provide(Layer.mock(OrganizationExecutor)({})),
+    Layer.provide(Layer.mock(ExecutorCallRelay)({})),
     Layer.provide(AccessPoliciesStandard),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
     Layer.provideMerge(screens),

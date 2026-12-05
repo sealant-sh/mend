@@ -148,6 +148,26 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.launch_follow_up",
     "launch session with follow-up",
   ],
+  "RetainedExecutorPreparations.prepare": [
+    "mend.session.prepare_retained_executor",
+    "ready retained executor for process",
+  ],
+  "RetainedAgentStarts.start": ["mend.agent.start_retained", "start agent in kept executor"],
+  "FreshLaunchAdmissions.admit": ["mend.session.admit_launch", "admit fresh launch"],
+  "FreshExecutorClaims.claim": ["mend.session.claim_launch_executor", "claim executor for launch"],
+  "ClaimedStandbyStarts.startClaimedStandby": [
+    "mend.session.start_claimed_standby",
+    "start claimed standby executor",
+  ],
+  "HarnessStateRestores.restoreHarnessState": [
+    "mend.harness.restore_saved_state",
+    "restore saved harness state",
+  ],
+  "FreshWorkspaceSetups.setUpWorkspace": [
+    "mend.session.set_up_workspace",
+    "set up launch workspace",
+  ],
+  "FreshAgentStarts.startAgent": ["mend.agent.start_fresh", "start agent in new executor"],
   "SessionEngine.launchInRetainedWorkspace": [
     "mend.session.launch_retained",
     "launch in retained workspace",
@@ -204,17 +224,17 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "mend.turn.dispatch": ["mend.turn.dispatch", "dispatch turn"],
   "mend.turn.first_output": ["mend.turn.first_output", "receive first agent output"],
   "mend.turn.input": ["mend.turn.input", "send turn input"],
-  "ProtocolHost.interruptTurn": ["mend.turn.interrupt", "interrupt turn"],
+  "ProtocolTurns.interruptTurn": ["mend.turn.interrupt", "interrupt turn"],
   "SessionEngine.sendTerminalMessage": [
     "mend.turn.queue_terminal_message",
     "queue message for terminal agent",
   ],
   "SessionEngine.respondRequest": ["mend.turn.respond", "answer agent request"],
   "mend.turn.run": ["mend.turn.run", "run turn"],
-  "ProtocolHost.sendMessage": ["mend.turn.send_message", "send conversation message"],
+  "ProtocolTurns.sendMessage": ["mend.turn.send_message", "send conversation message"],
   "ProtocolHost.sendSteer": ["mend.turn.send_steer", "send steer and await turn"],
   "ProtocolHost.steerTurn": ["mend.turn.steer", "steer running turn"],
-  "ProtocolHost.submitTurn": ["mend.turn.submit", "submit turn"],
+  "ProtocolTurns.submitTurn": ["mend.turn.submit", "submit turn"],
   "SessionEngine.deliverTerminalTurns": [
     "mend.turn.type_into_terminal",
     "type queued message into terminal",
@@ -252,7 +272,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.agent.seed_native_history",
     "seed native conversation history",
   ],
-  "ProtocolHost.respondRequest": ["mend.agent.send_response", "send request answer to agent"],
+  "ProtocolTurns.respondRequest": ["mend.agent.send_response", "send request answer to agent"],
   "AntigravityAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
   "ClaudeAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
   "CodexAdapter.sendTurn": ["mend.agent.send_turn", "deliver turn prompt to agent"],
@@ -438,7 +458,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "ChangeSuggester.suggest": ["mend.review.suggest_changes", "draft suggested changes"],
   "FailureSummarizer.summarize": ["mend.review.summarize_failure", "summarize failed run"],
   // landing
-  "Landing.adoptPullRequest": ["mend.landing.adopt_pull_request", "adopt existing pull request"],
+  "LandingPullRequests.adoptPullRequest": [
+    "mend.landing.adopt_pull_request",
+    "adopt existing pull request",
+  ],
   "RequestIntentReader.read": ["mend.landing.classify_request", "classify request intent"],
   "GitOpsRunner.probeRemote": [
     "mend.landing.compare_remote_branch",
@@ -452,7 +475,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   observeLandings: ["mend.landing.observe_state", "observe change landing state"],
   "GitOpsRunner.push": ["mend.landing.push_branch", "push landing branch"],
   "Store.push": ["mend.landing.push_branch", "push landing branch"],
-  "Landing.refreshPullRequest": [
+  "LandingPullRequests.refreshPullRequest": [
     "mend.landing.refresh_pull_request",
     "refresh landed pull request",
   ],
@@ -498,18 +521,18 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.openShell": ["mend.shell.open", "open shell"],
   "SessionEngine.stopShell": ["mend.shell.stop", "stop shell"],
   // resource
-  "Resources.add": ["mend.resource.add", "add resource definition"],
+  "ResourceDefinitions.add": ["mend.resource.add", "add resource definition"],
   "ResourceTableWrites.appendResourceTable": [
     "mend.resource.append_table",
     "append resource table to mend.toml",
   ],
   "Resources.applyChoice": ["mend.resource.apply_choice", "apply worktree resource choice"],
-  "ResourceRuntime.archive": ["mend.resource.archive_instance", "archive resource instance"],
+  "ResourceDatabases.archive": ["mend.resource.archive_instance", "archive resource instance"],
   "ResourceRuntime.stoppedDependency": [
     "mend.resource.find_stopped_dependency",
     "find stopped service dependency",
   ],
-  "Resources.list": ["mend.resource.list", "list project resources"],
+  "ResourceDefinitions.list": ["mend.resource.list", "list project resources"],
   "ResourceStatusReads.forWorktree": [
     "mend.resource.read_worktree_status",
     "read worktree resource status",
@@ -517,7 +540,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "ResourceRuntime.relink": ["mend.resource.relink_workspaces", "relink resources into workspaces"],
   "Resources.remove": ["mend.resource.remove", "remove resource definition"],
   "Resources.reset": ["mend.resource.reset", "reset resource on request"],
-  "ResourceRuntime.reset": ["mend.resource.reset_database", "reset postgres database from dump"],
+  "ResourceDatabases.reset": ["mend.resource.reset_database", "reset postgres database from dump"],
   "ResourceImageResolver.resolve": ["mend.resource.resolve_image", "pin resource image digest"],
   "Resources.start": ["mend.resource.start", "start resource instance"],
   "Resources.stop": ["mend.resource.stop", "stop resource instance"],

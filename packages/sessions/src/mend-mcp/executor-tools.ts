@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { AccessPolicies } from "../access-policy.ts";
-import { OrganizationExecutor } from "../executor/executor.ts";
+import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { asCaller } from "./caller.ts";
 
 /** What an Executor tool answers when the session's worktree policy turns Executor tools off. */
@@ -61,11 +61,11 @@ export const EXECUTOR_MCP_TOOLS = [
   },
 ] as const;
 
-export const ExecutorToolsLive: Layer.Layer<never, never, OrganizationExecutor | AccessPolicies> =
+export const ExecutorToolsLive: Layer.Layer<never, never, ExecutorCallRelay | AccessPolicies> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const executor = yield* OrganizationExecutor;
+      const executor = yield* ExecutorCallRelay;
       const policies = yield* AccessPolicies;
       for (const entry of EXECUTOR_MCP_TOOLS) {
         const json = Schema.toJsonSchemaDocument(entry.schema);

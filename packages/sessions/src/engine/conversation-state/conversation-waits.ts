@@ -78,10 +78,8 @@ import { type AccessPolicyStore } from "../../access-policy.ts";
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { type DotfilesCloner } from "../../dotfiles.ts";
 import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import {
-  type ConversationWait as HostedConversationWait,
-  ProtocolHost,
-} from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { type ConversationWait as HostedConversationWait } from "../../protocol-host/shared.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ServiceHost } from "../../service-host.ts";

@@ -24,7 +24,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AccessPoliciesStandard } from "../src/access-policy.ts";
-import { OrganizationExecutor } from "../src/executor/executor.ts";
+import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import {
   agentProcessRefOf,
   MEND_MCP_CALL_KEY_HEADER,
@@ -91,7 +91,7 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       Layer.provide(registry),
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),
-      Layer.provide(Layer.mock(OrganizationExecutor)({})),
+      Layer.provide(Layer.mock(ExecutorCallRelay)({})),
       Layer.provide(AccessPoliciesStandard),
       Layer.provide(Layer.mock(Screens)({})),
       Layer.provide(Layer.mock(UsersRepo)({})),

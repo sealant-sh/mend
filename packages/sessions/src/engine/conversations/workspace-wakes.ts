@@ -103,6 +103,7 @@ import {
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { type LaunchSlot } from "../../launch-admission.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ServiceHost } from "../../service-host.ts";
@@ -116,7 +117,8 @@ import { workspaceMissing } from "../capture.ts";
 import { HOLD_LAUNCH } from "../conversations.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { LegacyBenchReadOnlyError, type SessionLaunchSetupError } from "../errors.ts";
-import { launchEndWords, FreshLaunches } from "../launches/fresh-launch.ts";
+import { launchEndWords } from "../launches/fresh-launch-state.ts";
+import { FreshLaunches } from "../launches/fresh-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type EngineRefusal } from "../refusals.ts";
@@ -282,6 +284,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     WorkspaceWakes,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | HarnessLayoutConfig
     | SessionScopeRegistry
     | DeploymentConfig

@@ -110,6 +110,7 @@ import {
 } from "../../harness-state.ts";
 import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ScreenNeedsPersonError } from "../../screen-process.ts";
@@ -429,6 +430,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SealantClient
     | WorkspaceCaller
     | ProtocolHost
+    | ProtocolTurns
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionScopeRegistry

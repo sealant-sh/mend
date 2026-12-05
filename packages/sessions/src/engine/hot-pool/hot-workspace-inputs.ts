@@ -113,6 +113,7 @@ import {
   standbyEpochOf,
 } from "../../hot-pool.ts";
 import { type ProtocolHost } from "../../protocol-host.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type ServiceHost } from "../../service-host.ts";
@@ -638,6 +639,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | WorkspaceCaller
     | WorkspaceHostUserNamespaces
     | ProtocolHost
+    | ProtocolTurns
     | UserDotfilesRepo
     | WorkspaceGitHooks
     | SecretFilesRepo

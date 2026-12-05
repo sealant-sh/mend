@@ -98,7 +98,9 @@ import type { ForwardAdapter } from "../../forward.ts";
 import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { HarnessStateIOError, HarnessStateCommandError } from "../../harness-state.ts";
 import { LAUNCH_UNDER_WAY_WORDS } from "../../launch-gate.ts";
-import { type HandOverCheck, ProtocolHost } from "../../protocol-host.ts";
+import { ProtocolHost } from "../../protocol-host.ts";
+import { type HandOverCheck } from "../../protocol-host/shared.ts";
+import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
@@ -528,6 +530,7 @@ export class ConversationHandOvers extends Context.Service<
     ConversationHandOvers,
     never,
     | ProtocolHost
+    | ProtocolTurns
     | WorkspaceCaller
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

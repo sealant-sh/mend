@@ -1,8 +1,5 @@
 import {
-  OrganizationMembersRepo,
-  ProjectsRepo,
   ResourcesRepo,
-  SessionsRepo,
   type StoredResourceInstance,
   type StoredResourceIdentity,
   UsersRepo,
@@ -16,18 +13,9 @@ import {
   type ResourceAct,
   resourceActRefusal,
   type ResourceControlled,
-  type ResourceEnvAnswer,
-  type ResourceFileRead,
-  type ResourceFileTable,
   type ResourceSelectionEntry,
-  type ResourceSessionAnswer,
-  type ResourceSettingEntry,
-  type ResourcesPage,
   resourceSpecDigest,
   resourceStatusLine,
-  resourceTableNotices,
-  resourceListEntries,
-  shellExports,
   type Viewer,
   type WorktreeChoice,
   type ResourceLevel,
@@ -42,23 +30,11 @@ import {
   resourceEnvPrefix,
   changedResourceEnvNames,
   resourceSwitchMessage,
-  resourcePositionals,
-  resourceLevelFlag,
-  resourceLevelHint,
-  resourceChoiceOf,
-  type ResourceAddRequest,
-  type ResourceAdded,
-  resourceAdditionOf,
-  resourceAdditionDefinition,
-  resourceAddedLines,
-  resourceTableToml,
 } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
-import { SessionChannelRegistry } from "../session-channel.ts";
-import { WorktreeReads } from "../worktree-reads.ts";
-import { ResourceTableWrites } from "./append-table.ts";
+import { ResourceDatabases } from "./databases.ts";
 import {
   ImageFailureReason,
   imageRefusalClause,
@@ -68,11 +44,11 @@ import {
 } from "./image-resolver.ts";
 import { type InstanceObserved, relinkLines, ResourceRuntime } from "./runtime.ts";
 import { WorktreeServiceRestarts } from "./service-restarts.ts";
-import { ResourceStatusReads } from "./status-reads.ts";
-import { ResourceTableReads, readDefaultBranchTables, tablesOf } from "./worktree-tables.ts";
+import { ResourceTableReads, tablesOf } from "./worktree-tables.ts";
 
-/** A project as the resource rules read it. */
-export type ResourceProject = ProjectTenancy & { readonly id: ProjectId };
+/** A project as the resource rules read it. */ export type ResourceProject = ProjectTenancy & {
+  readonly id: ProjectId;
+};
 
 /** The act was refused, in the words `resourceActRefusal` gives. */
 export class ResourceActRefusedError extends Schema.TaggedError<ResourceActRefusedError>()(
@@ -118,106 +94,82 @@ export interface ReaderClock {
   readonly timeZone: string;
 }
 
-/** Resource operations authenticated at their common application boundary. */
-export class Resources extends Context.Service<
-  Resources,
-  {
-    readonly add: (
-      project: ResourceProject,
-      viewer: Viewer,
-      request: ResourceAddRequest,
-    ) => Effect.Effect<ResourceAdded, ResourceActRefusedError | ResourceDefinitionRefusedError>;
-    readonly list: (
-      project: ResourceProject,
-      viewer: Viewer,
-      worktreeId: WorktreeId | null,
-      clock: ReaderClock,
-      allInstances?: boolean,
-    ) => Effect.Effect<ResourcesPage, ResourceActRefusedError>;
-    readonly remove: (
-      project: ResourceProject,
-      viewer: Viewer,
-      name: string,
-      options: { readonly level: ResourceLevel; readonly worktreeId: WorktreeId | null },
-    ) => Effect.Effect<
-      { readonly statusLine: string },
-      ResourceActRefusedError | ResourceNameNotFoundError
-    >;
-    readonly use: (
-      project: ResourceProject,
-      viewer: Viewer,
-      worktreeId: WorktreeId,
-      name: string,
-      mode: WorktreeChoice,
-      clock: ReaderClock,
-      except?: SessionId,
-    ) => Effect.Effect<ResourceSelectionEntry, ResourceActRefusedError | ResourceNameNotFoundError>;
-    readonly reset: (
-      project: ResourceProject,
-      viewer: Viewer,
-      name: string,
-      worktreeId: WorktreeId,
-      target: "shared" | "own" | null,
-      clock: ReaderClock,
-    ) => Effect.Effect<
-      { readonly statusLine: string },
-      ResourceActRefusedError | ResourceNameNotFoundError | ResourceNotResetError
-    >;
-    readonly start: (
-      project: ResourceProject,
-      viewer: Viewer,
-      name: string,
-      options: ResourceStartOptions,
-      clock: ReaderClock,
-      except?: SessionId,
-    ) => Effect.Effect<
-      ResourceStarted,
-      ResourceActRefusedError | ResourceDefinitionRefusedError | ResourceImageRefusedError
-    >;
-    readonly stop: (
-      project: ResourceProject,
-      viewer: Viewer,
-      name: string,
-      options: ResourceStopOptions,
-      clock: ReaderClock,
-    ) => Effect.Effect<ResourceControlled, ResourceActRefusedError | ResourceNameNotFoundError>;
-    readonly env: (
-      project: ResourceProject,
-      viewer: Viewer,
-      worktreeId: WorktreeId,
-      clock: ReaderClock,
-    ) => Effect.Effect<ResourceEnvAnswer, ResourceActRefusedError>;
-    readonly forSession: (
-      sessionId: SessionId,
-      argv: ReadonlyArray<string>,
-      clock: ReaderClock,
-    ) => Effect.Effect<ResourceSessionAnswer, { readonly message: string }>;
-  }
->()("@mend/sessions/Resources") {}
+/** Resource operations authenticated at their common application boundary. */ /** A person's acts on a project's resource instances: choose, start, stop, remove and reset. */
+export interface ResourcesShape {
+  readonly remove: (
+    project: ResourceProject,
+    viewer: Viewer,
+    name: string,
+    options: { readonly level: ResourceLevel; readonly worktreeId: WorktreeId | null },
+  ) => Effect.Effect<
+    { readonly statusLine: string },
+    ResourceActRefusedError | ResourceNameNotFoundError
+  >;
+  readonly use: (
+    project: ResourceProject,
+    viewer: Viewer,
+    worktreeId: WorktreeId,
+    name: string,
+    mode: WorktreeChoice,
+    clock: ReaderClock,
+    except?: SessionId,
+  ) => Effect.Effect<ResourceSelectionEntry, ResourceActRefusedError | ResourceNameNotFoundError>;
+  readonly reset: (
+    project: ResourceProject,
+    viewer: Viewer,
+    name: string,
+    worktreeId: WorktreeId,
+    target: "shared" | "own" | null,
+    clock: ReaderClock,
+  ) => Effect.Effect<
+    { readonly statusLine: string },
+    ResourceActRefusedError | ResourceNameNotFoundError | ResourceNotResetError
+  >;
+  readonly start: (
+    project: ResourceProject,
+    viewer: Viewer,
+    name: string,
+    options: ResourceStartOptions,
+    clock: ReaderClock,
+    except?: SessionId,
+  ) => Effect.Effect<
+    ResourceStarted,
+    ResourceActRefusedError | ResourceDefinitionRefusedError | ResourceImageRefusedError
+  >;
+  readonly stop: (
+    project: ResourceProject,
+    viewer: Viewer,
+    name: string,
+    options: ResourceStopOptions,
+    clock: ReaderClock,
+  ) => Effect.Effect<ResourceControlled, ResourceActRefusedError | ResourceNameNotFoundError>;
+}
 
-const refused = (message: string) => new ResourceActRefusedError({ message });
-const decide = (project: ResourceProject, viewer: Viewer, act: ResourceAct) => {
+/** Resource operations authenticated at their common application boundary. */
+export class Resources extends Context.Service<Resources, ResourcesShape>()(
+  "@mend/sessions/Resources",
+) {}
+
+export const refused = (message: string) => new ResourceActRefusedError({ message });
+export const decide = (project: ResourceProject, viewer: Viewer, act: ResourceAct) => {
   const refusal = resourceActRefusal(project, viewer, act);
   return refusal === null ? Effect.void : Effect.fail(refused(refusal));
 };
-const pageLines = (page: ResourcesPage): ReadonlyArray<string> => [
-  ...resourceListEntries(page).flatMap((entry) => [
-    entry.statusLine,
-    ...entry.instances.map((instance) => `  ${instance.statusLine}`),
-  ]),
-  ...(page.file.kind === "read"
-    ? resourceTableNotices(page.file)
-    : page.file.kind === "unavailable" || page.file.kind === "unparsed"
-      ? [page.file.message]
-      : []),
-];
-const flagOf = (args: ReadonlyArray<string>, flag: string): string | null => {
-  const at = args.indexOf(flag);
-  const value = at === -1 ? undefined : args[at + 1];
-  return value === undefined || value.startsWith("--") ? null : value;
-};
-const SESSION_USAGE =
-  "mend resource list · add <name> --preset <p> --version <v> or --image <ref> --port name=port[/udp] · start <name> --project|--worktree [--restart] · stop <name> [--project|--worktree] · use <name> project|worktree|off · remove <name> --project|--worktree · reset <name> [--target shared|own] · load <name> · env";
+
+/** The worktree, when it is the project's; refused as not found otherwise. */
+export const checkedWorktree = (
+  worktrees: WorktreesRepo["Service"],
+  project: ResourceProject,
+  worktreeId: WorktreeId,
+) =>
+  worktrees.byId(worktreeId).pipe(
+    Effect.mapError(() => refused("worktree not found")),
+    Effect.flatMap((worktree) =>
+      worktree.projectId === project.id
+        ? Effect.succeed(worktree)
+        : Effect.fail(refused("worktree not found")),
+    ),
+  );
 
 const controlled = (
   definition: StoredResourceInstance,
@@ -245,51 +197,30 @@ const controlled = (
   ),
   message,
 });
-/** Start reads the chosen worktree; the page reads the default branch beside remembered instances. */
-export const ResourcesLive: Layer.Layer<
-  Resources,
-  never,
-  | ResourceTableWrites
+
+type ResourcesNeeds =
   | ResourcesRepo
   | WorktreesRepo
-  | WorktreeReads
   | ResourceTableReads
   | ResourceImageResolver
   | ResourceRuntime
+  | ResourceDatabases
   | WorktreeServiceRestarts
-  | ResourceStatusReads
-  | UsersRepo
-  | OrganizationMembersRepo
-  | SessionsRepo
-  | ProjectsRepo
-> = Layer.effect(
-  Resources,
-  Effect.gen(function* () {
-    const writes = yield* ResourceTableWrites;
+  | UsersRepo;
+
+const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effect.gen(
+  function* () {
     const repo = yield* ResourcesRepo;
-    const projects = yield* ProjectsRepo;
-    const sessions = yield* SessionsRepo;
     const worktrees = yield* WorktreesRepo;
-    const organizations = yield* OrganizationMembersRepo;
-    const reads = yield* WorktreeReads;
     const tableReads = yield* ResourceTableReads;
     const images = yield* ResourceImageResolver;
     const runtime = yield* ResourceRuntime;
+    const databases = yield* ResourceDatabases;
     const restarts = yield* WorktreeServiceRestarts;
-    const status = yield* ResourceStatusReads;
     const users = yield* UsersRepo;
     /** A person's name as the status line says who stopped an instance; the id when unknown. */
     const nameOf = (id: string) =>
       users.byIds([id]).pipe(Effect.map((found) => found[0]?.name ?? id));
-    const checkedWorktree = (project: ResourceProject, worktreeId: WorktreeId) =>
-      worktrees.byId(worktreeId).pipe(
-        Effect.mapError(() => refused("worktree not found")),
-        Effect.flatMap((worktree) =>
-          worktree.projectId === project.id
-            ? Effect.succeed(worktree)
-            : Effect.fail(refused("worktree not found")),
-        ),
-      );
     const mayChoose = (project: ResourceProject, viewer: Viewer, worktreeId: WorktreeId) =>
       worktrees
         .changeOwnerOf(worktreeId)
@@ -372,158 +303,6 @@ export const ResourcesLive: Layer.Layer<
       return { selection, message: [message, ...linked, ...failed].join("\n") };
     });
 
-    const add = Effect.fn("Resources.add")(function* (
-      project: ResourceProject,
-      viewer: Viewer,
-      request: ResourceAddRequest,
-    ) {
-      yield* decide(project, viewer, { kind: "add", replaces: null });
-      const worktree =
-        request.worktreeId === null ? null : yield* checkedWorktree(project, request.worktreeId);
-      const spec = resourceAdditionDefinition(request.definition);
-      const refusals = resourceDefinitionRefusals(spec);
-      if (refusals.length > 0)
-        return yield* new ResourceDefinitionRefusedError({ name: spec.name, refusals });
-      const table = resourceTableToml(spec);
-      const result =
-        worktree === null
-          ? { kind: "unreachable" as const, reason: "this project has no selected worktree", table }
-          : yield* writes.appendResourceTable({
-              projectId: project.id,
-              worktreeId: worktree.id,
-              name: spec.name,
-              table,
-            });
-      switch (result.kind) {
-        case "written":
-          return {
-            ...result,
-            table,
-            worktree: worktree?.name ?? "",
-            statusLine: `@${spec.name} · added to ${result.path} in ${worktree?.name ?? ""} · start it: mend resource start ${spec.name} --project or --worktree`,
-          } satisfies ResourceAdded;
-        case "declared":
-          return {
-            ...result,
-            table,
-            statusLine: `@${spec.name} · already declared in ${result.path}`,
-          } satisfies ResourceAdded;
-        case "unparsed":
-          return { ...result, table, statusLine: result.message } satisfies ResourceAdded;
-        case "unreachable":
-          return {
-            ...result,
-            table,
-            statusLine: `@${spec.name} · ${result.reason} · add this table to .mend/mend.toml yourself:`,
-          } satisfies ResourceAdded;
-      }
-    });
-
-    const list = Effect.fn("Resources.list")(function* (
-      project: ResourceProject,
-      viewer: Viewer,
-      worktreeId: WorktreeId | null,
-      clock: ReaderClock,
-      allInstances = false,
-    ) {
-      yield* decide(project, viewer, { kind: "read" });
-      if (worktreeId !== null) yield* checkedWorktree(project, worktreeId);
-      const listed = yield* repo.listWithChoices(project.id, allInstances ? null : worktreeId);
-      const shown = yield* status.viewsFor(
-        listed,
-        project.id,
-        allInstances ? null : worktreeId,
-        clock,
-      );
-      const owner = worktreeId === null ? null : yield* worktrees.changeOwnerOf(worktreeId);
-      const choices =
-        allInstances && worktreeId !== null
-          ? yield* repo.bindingRows(project.id, worktreeId)
-          : null;
-      let settings = listed.map(
-        (row): ResourceSettingEntry => ({
-          id: row.definition.id,
-          digest: row.definition.specDigest,
-          spec: row.definition.spec,
-          image: row.definition.image,
-          addedBy: row.definition.startedBy,
-          level:
-            allInstances || worktreeId === null
-              ? row.definition.worktreeId === null
-                ? "project"
-                : "worktree"
-              : row.choice === "worktree"
-                ? "worktree"
-                : "project",
-          worktreeId: row.definition.worktreeId,
-          choice:
-            choices === null
-              ? row.choice
-              : choiceInEffect(
-                  choices.selections.find((selection) => selection.resourceId === row.definition.id)
-                    ?.mode ?? null,
-                  choices.usesProjectResources,
-                ),
-          canRemove:
-            resourceActRefusal(project, viewer, {
-              kind: "remove-definition",
-              addedBy: row.definition.startedBy,
-            }) === null,
-          canChoose:
-            worktreeId !== null &&
-            resourceActRefusal(project, viewer, { kind: "use", changeOwner: owner }) === null,
-          canLoadOwn: worktreeId !== null && owner === viewer.userId,
-          instance: shown(row).instance,
-          statusLine: resourceStatusLine(shown(row).view, clock),
-        }),
-      );
-      let file: ResourceFileRead = { kind: "not-selected" };
-      if (allInstances || worktreeId !== null) {
-        const read =
-          allInstances || worktreeId === null
-            ? yield* readDefaultBranchTables(reads, project.id)
-            : yield* tableReads.forWorktree(project.id, worktreeId);
-        file =
-          read.kind === "read"
-            ? {
-                ...read,
-                worktreeId: allInstances ? null : worktreeId,
-                tables: read.tables.map(
-                  (spec): ResourceFileTable => ({
-                    spec,
-                    digest: resourceSpecDigest(spec),
-                    statusLine: resourceStatusLine({ kind: "defined", definition: spec }, clock),
-                  }),
-                ),
-              }
-            : { ...read, worktreeId: allInstances ? null : worktreeId };
-        const selected =
-          worktreeId === null
-            ? null
-            : allInstances
-              ? yield* tableReads.forWorktree(project.id, worktreeId)
-              : read;
-        if (selected?.kind === "read")
-          settings = settings.map((entry) => {
-            const requested = selected.tables.find((spec) => spec.name === entry.spec.name);
-            return requested === undefined || resourceSpecDigest(requested) === entry.digest
-              ? entry
-              : {
-                  ...entry,
-                  statusLine: resourceStatusLine(
-                    entry.level === "worktree" &&
-                      entry.spec.preset === "postgres" &&
-                      entry.worktreeId === null
-                      ? { kind: "own-on-differing-server", definition: entry.spec, requested }
-                      : { kind: "definition-differs", definition: entry.spec, level: entry.level },
-                    clock,
-                  ),
-                };
-          });
-      }
-      return { settings, file } satisfies ResourcesPage;
-    });
-
     const use = Effect.fn("Resources.use")(function* (
       project: ResourceProject,
       viewer: Viewer,
@@ -533,7 +312,7 @@ export const ResourcesLive: Layer.Layer<
       clock: ReaderClock,
       except?: SessionId,
     ) {
-      yield* checkedWorktree(project, worktreeId);
+      yield* checkedWorktree(worktrees, project, worktreeId);
       yield* mayChoose(project, viewer, worktreeId);
       const definition = (yield* repo.listIdentities(project.id)).find((row) => row.name === name);
       if (definition === undefined) return yield* new ResourceNameNotFoundError({ name });
@@ -585,7 +364,7 @@ export const ResourcesLive: Layer.Layer<
       except?: SessionId,
     ) {
       yield* decide(project, viewer, { kind: "read" });
-      yield* checkedWorktree(project, options.worktreeId);
+      yield* checkedWorktree(worktrees, project, options.worktreeId);
       if (options.level === "worktree") yield* mayChoose(project, viewer, options.worktreeId);
       const read = yield* tableReads.forWorktree(project.id, options.worktreeId);
       if (read.kind === "unavailable" || read.kind === "unparsed")
@@ -736,7 +515,7 @@ export const ResourcesLive: Layer.Layer<
             return yield* refused(
               `@${name} · the project server is not running · own database not made`,
             );
-          const failure = yield* runtime.ensureOwnDatabase(held, options.worktreeId);
+          const failure = yield* databases.ensureOwnDatabase(held, options.worktreeId);
           if (failure !== null)
             return yield* refused(`@${name} · own database not made · ${failure}`);
         }
@@ -770,7 +549,8 @@ export const ResourcesLive: Layer.Layer<
       clock: ReaderClock,
     ) {
       yield* decide(project, viewer, { kind: "read" });
-      if (options.worktreeId !== null) yield* checkedWorktree(project, options.worktreeId);
+      if (options.worktreeId !== null)
+        yield* checkedWorktree(worktrees, project, options.worktreeId);
       else if (options.level !== "project")
         return yield* refused("name the worktree: --worktree-id <w>");
       const any = yield* named(project.id, name);
@@ -806,7 +586,8 @@ export const ResourcesLive: Layer.Layer<
       name: string,
       options: { readonly level: ResourceLevel; readonly worktreeId: WorktreeId | null },
     ) {
-      if (options.worktreeId !== null) yield* checkedWorktree(project, options.worktreeId);
+      if (options.worktreeId !== null)
+        yield* checkedWorktree(worktrees, project, options.worktreeId);
       else if (options.level !== "project")
         return yield* refused("name the worktree: --worktree-id <w>");
       const any = yield* named(project.id, name);
@@ -827,7 +608,7 @@ export const ResourcesLive: Layer.Layer<
       );
       if (definition === null) return yield* refused(`@${name} · no ${options.level} instance`);
       yield* decide(project, viewer, { kind: "remove-definition", addedBy: definition.startedBy });
-      const archived = yield* runtime.archive(definition);
+      const archived = yield* databases.archive(definition);
       if (archived.kind === "failed")
         return yield* refused(`@${name} · not archived · ${archived.message}`);
       yield* repo.removeInstance(definition.id, definition.worktreeId);
@@ -848,7 +629,7 @@ export const ResourcesLive: Layer.Layer<
       clock: ReaderClock,
     ) {
       yield* decide(project, viewer, { kind: "read" });
-      yield* checkedWorktree(project, worktreeId);
+      yield* checkedWorktree(worktrees, project, worktreeId);
       const definition = yield* named(project.id, name);
       if (definition.spec.preset !== "postgres")
         return yield* new ResourceNotResetError({
@@ -858,7 +639,7 @@ export const ResourcesLive: Layer.Layer<
       const mode = yield* effective(project.id, worktreeId, definition.id);
       const target = asked ?? (mode === "worktree" ? "own" : "shared");
       if (target === "own") yield* mayChoose(project, viewer, worktreeId);
-      const outcome = yield* runtime.reset({ definition, worktreeId, target, at: clock.now });
+      const outcome = yield* databases.reset({ definition, worktreeId, target, at: clock.now });
       if (outcome.kind !== "reset")
         return yield* new ResourceNotResetError({
           name,
@@ -877,164 +658,12 @@ export const ResourcesLive: Layer.Layer<
         ),
       };
     });
-    const env = Effect.fnUntraced(function* (
-      project: ResourceProject,
-      viewer: Viewer,
-      worktreeId: WorktreeId,
-      clock: ReaderClock,
-    ) {
-      yield* decide(project, viewer, { kind: "read" });
-      yield* checkedWorktree(project, worktreeId);
-      const answer = yield* runtime.envOf(project.id, worktreeId);
-      const definitions = yield* repo.listForProject(project.id);
-      return {
-        env: answer.env,
-        exports: shellExports(answer.env),
-        statusLines: answer.left.flatMap(({ resource, names }) => {
-          const definition = definitions.find((row) => row.spec.name === resource);
-          return definition === undefined
-            ? []
-            : [resourceStatusLine({ kind: "env-left", definition: definition.spec, names }, clock)];
-        }),
-      } satisfies ResourceEnvAnswer;
-    });
-    const forSession = Effect.fnUntraced(function* (
-      sessionId: SessionId,
-      argv: ReadonlyArray<string>,
-      clock: ReaderClock,
-    ) {
-      const session = yield* sessions.byId(sessionId).pipe(Effect.orDie);
-      const project = yield* projects.byId(session.projectId).pipe(Effect.orDie);
-      const owner = session.ownerUserId;
-      const membership =
-        owner === null ? null : yield* organizations.membershipIn(project.organizationId, owner);
-      if (owner === null || membership === null)
-        return yield* refused("this session's owner is no longer a member of its organization");
-      const viewer: Viewer = {
-        userId: owner,
-        organizationId: membership.organization.id,
-        role: membership.role,
-      };
-      const [verb = "list", ...rest] = argv;
-      const [name, second = ""] = resourcePositionals(rest);
-      const level = resourceLevelFlag(rest);
-      const worktreeId = session.worktreeId;
-      const answer = Effect.gen(function* () {
-        if (rest.includes("--project") && rest.includes("--worktree"))
-          return yield* refused("choose one level: --project or --worktree");
-        if (verb === "add") {
-          const input = resourceAdditionOf(rest);
-          if (!input.ok) return yield* refused(input.message);
-          return {
-            lines: resourceAddedLines(
-              yield* add(project, viewer, { worktreeId, definition: input.definition }),
-            ),
-          };
-        }
-        if (verb === "list")
-          return { lines: pageLines(yield* list(project, viewer, worktreeId, clock)) };
-        if (verb === "env") {
-          const current = yield* env(project, viewer, worktreeId, clock);
-          return { lines: [...current.exports, ...current.statusLines.map((line) => `# ${line}`)] };
-        }
-        if (name === undefined)
-          return yield* refused(`name the resource: mend resource ${verb} db`);
-        switch (verb) {
-          case "start": {
-            if (level === null) return yield* refused(resourceLevelHint(name));
-            const done = yield* start(
-              project,
-              viewer,
-              name,
-              { level, worktreeId, restart: rest.includes("--restart") },
-              clock,
-              sessionId,
-            );
-            return {
-              lines:
-                done.kind === "needs-restart"
-                  ? [done.statusLine, ...done.worktrees.map((row) => row.name), done.hint]
-                  : [done.statusLine, ...(done.message === null ? [] : done.message.split("\n"))],
-            };
-          }
-          case "stop": {
-            const done = yield* stop(
-              project,
-              viewer,
-              name,
-              { worktreeId, ...(level === null ? {} : { level }) },
-              clock,
-            );
-            return {
-              lines: [done.statusLine, ...(done.message === null ? [] : done.message.split("\n"))],
-            };
-          }
-          case "remove": {
-            if (level === null)
-              return yield* refused(
-                `choose a level: mend resource remove ${name} --project or --worktree`,
-              );
-            return {
-              lines: [(yield* remove(project, viewer, name, { level, worktreeId })).statusLine],
-            };
-          }
-          case "use": {
-            const mode = resourceChoiceOf(second);
-            if (mode === null)
-              return yield* refused(
-                `name a choice: mend resource use ${name} project|worktree|off`,
-              );
-            return {
-              lines: (yield* use(
-                project,
-                viewer,
-                worktreeId,
-                name,
-                mode,
-                clock,
-                sessionId,
-              )).statusLine.split("\n"),
-            };
-          }
-          case "reset": {
-            const target = flagOf(rest, "--target");
-            if (target !== null && target !== "shared" && target !== "own")
-              return yield* refused("--target is shared or own");
-            return {
-              lines: [(yield* reset(project, viewer, name, worktreeId, target, clock)).statusLine],
-            };
-          }
-          default:
-            return yield* refused(`unknown resource command "${verb}" · ${SESSION_USAGE}`);
-        }
-      });
-      return yield* answer.pipe(
-        Effect.mapError((error): { readonly message: string } =>
-          error._tag === "ResourceDefinitionRefusedError"
-            ? {
-                message: error.refusals
-                  .map((refusal) => `@${error.name} · ${refusal.key} ${refusal.message}`)
-                  .join("\n"),
-              }
-            : error._tag === "ResourceNameNotFoundError"
-              ? { message: `no @${error.name} in this project · mend resource list shows them` }
-              : { message: error.message },
-        ),
-      );
-    });
-    return { add, list, remove, use, reset, start, stop, env, forSession };
-  }),
+    return { remove, use, reset, start, stop };
+  },
 );
 
-/** Serve the helper through its authenticated session channel. */
-export const ResourcesChannelLive: Layer.Layer<never, never, Resources | SessionChannelRegistry> =
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const resources = yield* Resources;
-      const registry = yield* SessionChannelRegistry;
-      yield* Effect.acquireRelease(
-        Effect.sync(() => registry.serveResources(resources.forSession)),
-        () => Effect.sync(() => registry.serveResources(undefined)),
-      );
-    }),
-  );
+/** A person's acts on resource instances; the runtime and the databases are the root's to give. */
+export const ResourcesLive: Layer.Layer<Resources, never, ResourcesNeeds> = Layer.effect(
+  Resources,
+  makeResources,
+);

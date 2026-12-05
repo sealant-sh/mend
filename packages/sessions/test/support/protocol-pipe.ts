@@ -2,7 +2,7 @@ import type { InteractiveSession } from "@sealant/sdk";
 import { type AttachedSession, SessionAttachError, SessionEndedError } from "@sealant/sdk/effect";
 import { Deferred, Effect, Option, Stream } from "effect";
 
-import type { ProtocolPipe } from "../../src/protocol-host.ts";
+import type { ProtocolPipe } from "../../src/protocol-host/shared.ts";
 import type { PipeStatus } from "../../src/resumable-attachment.ts";
 
 /** What a test pipe saw of its attachments: how many opened, and how many the host released. */

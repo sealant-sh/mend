@@ -21,8 +21,15 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ProtocolHost } from "../src/protocol-host.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makePipe } from "./support/codex-peer.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
+
+/** The host and its turns, driven as one in these tests. */
+type HostAndTurns = ProtocolHost["Service"] & ProtocolTurns["Service"];
+const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pipe(
+  Effect.map(({ host, turns }): HostAndTurns => ({ ...host, ...turns })),
+);
 
 const postgres = postgresTestConfig();
 const database = `mend_message_host_${process.pid}_${Date.now()}`;
@@ -65,7 +72,10 @@ const repos = Layer.mergeAll(
   SessionReposLayer,
   SessionProcessReposLayer,
 );
-const testLayer = Layer.mergeAll(ProtocolHost.layer.pipe(Layer.provide(repos)), repos).pipe(
+const testLayer = Layer.mergeAll(
+  Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(Layer.provide(repos)),
+  repos,
+).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
   ),
@@ -77,6 +87,7 @@ const run = <A, E>(
     A,
     E,
     | ProtocolHost
+    | ProtocolTurns
     | ConversationAdmissionsRepo
     | ConversationTurnsRepo
     | SessionProcessesRepo
@@ -102,7 +113,7 @@ const attached = (name: string, peer: ReturnType<typeof makePipe>) =>
       VALUES (${sessionId},'proj-1','wt-1','user-1','codex','fixture','mend/fixture',${"a".repeat(40)},'running')`;
     yield* sql`INSERT INTO session_processes (id,session_id,sealant_workspace_id,kind,harness,status)
       VALUES (${processId},${sessionId},'ws-1','agent-protocol','codex','running')`;
-    const host = yield* ProtocolHost;
+    const host = yield* hostAndTurns;
     const process = yield* (yield* SessionProcessesRepo).byId(processId);
     if (process === null) return yield* Effect.die("missing process");
     yield* host.attach({
@@ -163,7 +174,7 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
         const sql = yield* SqlClient.SqlClient;
         const conversationAdmissions = yield* ConversationAdmissionsRepo;
         const conversationTurns = yield* ConversationTurnsRepo;
-        const host = yield* ProtocolHost;
+        const host = yield* hostAndTurns;
         const sessionId = SessionId.make("sess-start");
         const processId = SessionProcessId.make("p-start");
         // SLNT-1237: a start the server knows of before any agent process of it exists.

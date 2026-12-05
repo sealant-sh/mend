@@ -35,6 +35,7 @@ import { Clock, Deferred, Effect, Fiber, Layer, Queue, type Scope } from "effect
 import { describe, expect } from "vitest";
 
 import { WorkspaceRetiringError } from "../src/engine/refusals.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   claudeLine,
@@ -98,46 +99,50 @@ describe("pre-release executors and the migration of their shared home (docs/adr
   /** A protocol host whose agents say they are quiescent, or have a turn in flight. */
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
   const quiescentHost = (busy: () => boolean) =>
-    Layer.succeed(ProtocolHost, {
-      detachAfter: (_processId, stop) => stop,
-      attach: () => Effect.void,
-      rehydrate: () => Effect.void,
-      submitTurn: (sessionId, input, author) =>
-        Effect.succeed(
-          new AgentTurn({
-            id: AgentTurnId.make(`turn-${crypto.randomUUID()}`),
-            sessionId,
-            processId: SessionProcessId.make("process"),
-            ordinal: 0,
-            author,
-            input,
-            status: "queued",
-            providerTurnId: null,
-            error: null,
-            usage: null,
-            createdAt: now(),
-            startedAt: null,
-            endedAt: null,
-          }),
-        ),
-      sendMessage: () => Effect.die("message send not in this test"),
-      steerTurn: () => Effect.die("not in test"),
-      interruptTurn: () => Effect.void,
-      respondRequest: () => Effect.die("not in test"),
-      detach: () => Effect.void,
-      has: () => Effect.succeed(true),
-      requestPriority: () => "normal",
-      quiescence: () =>
-        Effect.sync(() => ({
-          quiescent: !busy(),
-          openTurn: busy(),
-          work: [],
-          settleMs: 0,
-        })),
-      awaitQuiescent: () => Effect.void,
-      endWork: () => Effect.void,
-      detachForHandOver: () => Effect.void,
-    });
+    Layer.mergeAll(
+      Layer.succeed(ProtocolHost, {
+        detachAfter: (_processId, stop) => stop,
+        attach: () => Effect.void,
+        rehydrate: () => Effect.void,
+        detach: () => Effect.void,
+        has: () => Effect.succeed(true),
+        requestPriority: () => "normal",
+        quiescence: () =>
+          Effect.sync(() => ({
+            quiescent: !busy(),
+            openTurn: busy(),
+            work: [],
+            settleMs: 0,
+          })),
+        awaitQuiescent: () => Effect.void,
+        endWork: () => Effect.void,
+        detachForHandOver: () => Effect.void,
+      }),
+      Layer.succeed(ProtocolTurns, {
+        submitTurn: (sessionId, input, author) =>
+          Effect.succeed(
+            new AgentTurn({
+              id: AgentTurnId.make(`turn-${crypto.randomUUID()}`),
+              sessionId,
+              processId: SessionProcessId.make("process"),
+              ordinal: 0,
+              author,
+              input,
+              status: "queued",
+              providerTurnId: null,
+              error: null,
+              usage: null,
+              createdAt: now(),
+              startedAt: null,
+              endedAt: null,
+            }),
+          ),
+        sendMessage: () => Effect.die("message send not in this test"),
+        steerTurn: () => Effect.die("not in test"),
+        interruptTurn: () => Effect.void,
+        respondRequest: () => Effect.die("not in test"),
+      }),
+    );
 
   /**
    * A worktree whose launch ran `shared` with the flag on (its image not yet known, so prepare

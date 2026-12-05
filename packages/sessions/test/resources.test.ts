@@ -65,14 +65,17 @@ import {
   type AppendResourceTableResult,
   ResourceTableWrites,
 } from "../src/resources/append-table.ts";
+import { ResourceDatabasesLive } from "../src/resources/databases.ts";
+import { ResourceDefinitions, ResourceDefinitionsLive } from "../src/resources/definitions.ts";
 import { ResourceImageResolver } from "../src/resources/image-resolver.ts";
 import { ResourceRemoval, ResourceRemovalLive } from "../src/resources/removal.ts";
-import { Resources, ResourcesChannelLive, ResourcesLive } from "../src/resources/resources.ts";
+import { Resources, ResourcesLive } from "../src/resources/resources.ts";
 import { ResourceRuntime, ResourceRuntimeLive } from "../src/resources/runtime.ts";
 import {
   WorktreeServiceRestartsLive,
   WorktreeServiceRestarts,
 } from "../src/resources/service-restarts.ts";
+import { ResourcesChannelLive } from "../src/resources/session-commands.ts";
 import { ResourceStatusReads, ResourceStatusReadsLive } from "../src/resources/status-reads.ts";
 import { ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
 import { SessionChannelRegistry, SessionChannelRegistryLive } from "../src/session-channel.ts";
@@ -299,7 +302,8 @@ const restarts = Layer.succeed(WorktreeServiceRestarts, {
 });
 let appended: { readonly name: string; readonly table: string } | null = null;
 let writeResult: AppendResourceTableResult = { kind: "written", path: ".mend/mend.toml" };
-const resources = ResourcesLive.pipe(
+const databasesLayer = ResourceDatabasesLive.pipe(Layer.provide(Layer.merge(repos, scopes)));
+const resources = Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
   Layer.provide(
     Layer.mock(ResourceTableWrites, {
       appendResourceTable: (input) =>
@@ -312,7 +316,7 @@ const resources = ResourcesLive.pipe(
   Layer.provideMerge(ResourceStatusReadsLive),
   Layer.provide(tableReads),
   Layer.provide(Layer.mock(ResourceLoadsRepo, { latest: () => Effect.sync(() => loadRows) })),
-  Layer.provideMerge(Layer.merge(runtimeLayer, restarts)),
+  Layer.provideMerge(Layer.mergeAll(runtimeLayer, databasesLayer, restarts)),
 );
 const removalLayer = ResourceRemovalLive.pipe(Layer.provideMerge(Layer.merge(repos, scopes)));
 const channel = ResourcesChannelLive.pipe(
@@ -567,7 +571,9 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       statusLine: expect.stringContaining("definition differs"),
     });
     const listed = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) => actions.list(awaitedProject, maria, WORKTREE, clock)),
+      Effect.flatMap(ResourceDefinitions, (actions) =>
+        actions.list(awaitedProject, maria, WORKTREE, clock),
+      ),
     );
     expect(listed.settings.find((entry) => entry.spec.name === "db")?.statusLine).toContain(
       "definition differs",
@@ -1164,7 +1170,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
     defaultFile = '[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n';
     file.text = "";
     const page = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
+      Effect.flatMap(ResourceDefinitions, (actions) =>
         actions.list(awaitedProject, maria, WORKTREE, clock, true),
       ),
     );
@@ -1180,7 +1186,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
     await start("db");
     file.text = "";
     const page = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
+      Effect.flatMap(ResourceDefinitions, (actions) =>
         actions.list(awaitedProject, maria, WORKTREE, clock, true),
       ),
     );
@@ -1193,7 +1199,9 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
   it("keeps malformed file source out of the status response", async () => {
     file.text = VERIFIER_FILE;
     const page = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) => actions.list(awaitedProject, maria, WORKTREE, clock)),
+      Effect.flatMap(ResourceDefinitions, (actions) =>
+        actions.list(awaitedProject, maria, WORKTREE, clock),
+      ),
     );
     expect(page.file.kind).toBe("unparsed");
     expect(JSON.stringify(page)).not.toContain("fake-value-gate1201");

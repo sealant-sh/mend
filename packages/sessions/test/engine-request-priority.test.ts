@@ -19,10 +19,12 @@ import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
 
 import { ProtocolHost } from "../src/protocol-host.ts";
+import { ProtocolTurns } from "../src/protocol-host/turns.ts";
 import { lifecycleLayer, seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {
   conversationStubLayer,
   protocolHostStubLayer,
+  protocolTurnsStubLayer,
   recordingProtocolHostLayer,
   sealantLaunchLayer,
   setup,
@@ -223,9 +225,9 @@ describe("person workflows with normal owner allowance exhausted", () => {
       const deliver = (words: string) =>
         reserve.pipe(Effect.andThen(Effect.sync(() => delivered.push(words))), Effect.asVoid);
       let startRecord: Effect.Effect<void> = Effect.void;
-      const host = Layer.effect(
-        ProtocolHost,
-        Effect.map(ProtocolHost, (original) => ({
+      const turnsOverHost = Layer.effect(
+        ProtocolTurns,
+        Effect.map(ProtocolTurns, (original) => ({
           ...original,
           sendMessage: (input: SendMessageInput) =>
             Effect.gen(function* () {
@@ -252,7 +254,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
             }).pipe(Effect.orDie),
           interruptTurn: () => deliver("interrupt").pipe(Effect.orDie),
         })),
-      ).pipe(Layer.provide(protocolHostStubLayer));
+      ).pipe(Layer.provide(protocolTurnsStubLayer));
+      const host = Layer.merge(protocolHostStubLayer, turnsOverHost);
       return withEngineEffect(
         (world, tmp) =>
           Effect.gen(function* () {

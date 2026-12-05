@@ -140,7 +140,13 @@ import {
 } from "@mend/domain/workbench";
 import { InferenceProvider, InferenceError } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
-import { Landing, LandingGit, PullRequests, PullRequestWorkspaces } from "@mend/landing";
+import {
+  Landing,
+  LandingGit,
+  LandingPullRequests,
+  PullRequests,
+  PullRequestWorkspaces,
+} from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
 import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
@@ -150,6 +156,8 @@ import {
   McpAppConnections,
   McpAppRequestsLive,
   OrganizationExecutor,
+  OrganizationExecutorServices,
+  ExecutorCallRelay,
   SessionRepository,
   SessionScopeRegistry,
   readWorktreeTables,
@@ -163,6 +171,8 @@ import {
   ResourceImageResolver,
   ResourceRemoval,
   ResourceRuntime,
+  ResourceDatabases,
+  ResourceDefinitionsLive,
   ResourcesLive,
   ResourceTableWrites,
   ResourceLoads,
@@ -530,6 +540,7 @@ export const createTenancyApi = async (
       readonly landings?: Layer.PartialEffectful<ChangeLandingsRepo["Service"]>;
       readonly githubWorkspaces?: PullRequestWorkspaces["Service"];
       readonly landing?: Layer.PartialEffectful<Landing["Service"]>;
+      readonly landingPullRequests?: Layer.PartialEffectful<LandingPullRequests["Service"]>;
       readonly landingGit?: Layer.PartialEffectful<LandingGit["Service"]>;
       readonly gitOps?: Layer.PartialEffectful<SessionGitOpsRepo["Service"]>;
       readonly reads?: Layer.PartialEffectful<WorktreeReads["Service"]>;
@@ -549,6 +560,8 @@ export const createTenancyApi = async (
       readonly store?: Layer.PartialEffectful<Store["Service"]>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
+      readonly executorServices?: Layer.PartialEffectful<OrganizationExecutorServices["Service"]>;
+      readonly executorCallRelay?: Layer.PartialEffectful<ExecutorCallRelay["Service"]>;
       readonly executorConfigurations?: Layer.PartialEffectful<
         ExecutorConfigurationsRepo["Service"]
       >;
@@ -597,6 +610,7 @@ export const createTenancyApi = async (
       readonly resourceRemoval?: Layer.PartialEffectful<ResourceRemoval["Service"]>;
       readonly resourceArchives?: Layer.PartialEffectful<ResourceArchivesRepo["Service"]>;
       readonly resourceRuntime?: Layer.PartialEffectful<ResourceRuntime["Service"]>;
+      readonly resourceDatabases?: Layer.PartialEffectful<ResourceDatabases["Service"]>;
       /** What restarts a worktree's Services after a switch; none run here. */
       readonly serviceRestarts?: Layer.PartialEffectful<WorktreeServiceRestarts["Service"]>;
       readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
@@ -929,6 +943,12 @@ export const createTenancyApi = async (
       recording(ChangeLandingsRepo, "landings", options.implement?.landings ?? {}, calls),
       Layer.mock(PullRequests, { proofItems: () => Effect.succeed([]) }),
       recording(Landing, "landing", options.implement?.landing ?? {}, calls),
+      recording(
+        LandingPullRequests,
+        "landingPullRequests",
+        options.implement?.landingPullRequests ?? {},
+        calls,
+      ),
       recording(LandingGit, "landingGit", options.implement?.landingGit ?? {}, calls),
       recording(SessionGitOpsRepo, "gitOps", options.implement?.gitOps ?? {}, calls),
       recording(ChangeToursRepo, "changeTours", {}, calls),
@@ -1238,8 +1258,6 @@ export const createTenancyApi = async (
               observedAt: new Date(),
             }),
           observe: () => Effect.succeed({ kind: "observed", byKey: new Map() }),
-          archive: () => Effect.succeed({ kind: "archived", startedForArchive: false }),
-          ensureOwnDatabase: () => Effect.succeed(null),
           bindsAny: () => Effect.succeed(false),
           relink: () => Effect.succeed({ failed: [], atNextStart: [] }),
           ...options.implement?.resourceRuntime,
@@ -1337,6 +1355,18 @@ export const createTenancyApi = async (
       recording(ExecutorLinksRepo, "executorLinks", options.implement?.executorLinks ?? {}, calls),
       recording(ExecutorCallsRepo, "executorCalls", options.implement?.executorCalls ?? {}, calls),
       recording(OrganizationExecutor, "executor", options.implement?.executor ?? {}, calls),
+      recording(
+        OrganizationExecutorServices,
+        "executorServices",
+        options.implement?.executorServices ?? {},
+        calls,
+      ),
+      recording(
+        ExecutorCallRelay,
+        "executorCallRelay",
+        options.implement?.executorCallRelay ?? {},
+        calls,
+      ),
       recording(DopplerRepo, "doppler", options.implement?.doppler ?? {}, calls),
       recording(DopplerApi, "dopplerApi", options.implement?.dopplerApi ?? {}, calls),
       recording(GithubLoginsRepo, "githubLogins", options.implement?.githubLogins ?? {}, calls),
@@ -1477,7 +1507,20 @@ export const createTenancyApi = async (
     MemberRemovalLive,
     HandoffStartLive,
     ConversationImportLive,
-    ResourcesLive.pipe(
+    Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
+      // Nothing runs on Sealant here: an archive finds no own database to save.
+      Layer.provide(
+        recording(
+          ResourceDatabases,
+          "resourceDatabases",
+          {
+            archive: () => Effect.succeed({ kind: "archived", startedForArchive: false }),
+            ensureOwnDatabase: () => Effect.succeed(null),
+            ...options.implement?.resourceDatabases,
+          },
+          calls,
+        ),
+      ),
       Layer.provide(
         recording(
           ResourceTableWrites,
