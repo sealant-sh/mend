@@ -144,7 +144,7 @@ export class ExternalAgentObserver extends Context.Service<
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
@@ -329,7 +329,7 @@ export class ExternalAgentObserver extends Context.Service<
           ? null
           : found;
       const members = yield* sessions.listForWorktree(session.worktreeId);
-      const known = yield* sessionProcesses.listForSessions(members.map((member) => member.id));
+      const known = yield* processes.listForSessions(members.map((member) => member.id));
       const ownerOf = new Map(members.map((member) => [member.id, member.ownerUserId]));
       // The home is the worktree's, so siblings read the same transcripts: a conversation
       // another session of the worktree carries is that session's.
@@ -373,7 +373,7 @@ export class ExternalAgentObserver extends Context.Service<
       const session = yield* sessions.byId(sessionId);
       if (session.sealantWorkspaceId === null) return;
       const workspaceId = session.sealantWorkspaceId;
-      const rows = yield* sessionProcesses.listForSession(sessionId);
+      const rows = yield* processes.listForSession(sessionId);
       const sight = yield* observationSightOf(session, workspaceId, rows);
       if (sight === null) return;
       // While the engine runs its own agent in this home, transcript writes are presumed to
@@ -460,7 +460,7 @@ export class ExternalAgentObserver extends Context.Service<
           providerSessionId !== null &&
           rows.some((row) => row.providerSessionId === providerSessionId);
         if (!fresh && alreadyObserved) continue;
-        const created = yield* sessionProcesses.create({
+        const created = yield* processes.create({
           sessionId,
           sealantWorkspaceId: workspaceId,
           sealantSessionId: null,
@@ -498,7 +498,7 @@ export class ExternalAgentObserver extends Context.Service<
      */
     const observeExternalAgents = Effect.fn("SessionEngine.observeExternalAgents")(function* () {
       observationPass += 1;
-      const live = yield* sessionProcesses.listLive();
+      const live = yield* processes.listLive();
       const sessionIds = new Set(live.map((row) => row.sessionId));
       for (const settled of yield* sessions.listRecentlySettled()) {
         sessionIds.add(settled.id);

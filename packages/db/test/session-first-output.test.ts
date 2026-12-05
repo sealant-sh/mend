@@ -94,9 +94,9 @@ describe.skipIf(postgres.skip)("an agent process's first output, in Postgres", (
     const later = new Date("2026-09-30T17:16:10.000Z");
     const result = await run(
       Effect.gen(function* () {
-        const sessionProcesses = yield* SessionProcessesRepo;
+        const processes = yield* SessionProcessesRepo;
         const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-        const agent = yield* sessionProcesses.create({
+        const agent = yield* processes.create({
           sessionId: SESSION,
           sealantWorkspaceId: SealantWorkspaceId.make("ws-1"),
           sealantSessionId: "pty-1",
@@ -107,8 +107,8 @@ describe.skipIf(postgres.skip)("an agent process's first output, in Postgres", (
         });
         const stampedFirst = yield* sessionProcessObservations.markFirstOutput(agent.id, first);
         const stampedAgain = yield* sessionProcessObservations.markFirstOutput(agent.id, later);
-        const after = yield* sessionProcesses.byId(agent.id);
-        const listed = yield* sessionProcesses.listForSession(SESSION);
+        const after = yield* processes.byId(agent.id);
+        const listed = yield* processes.listForSession(SESSION);
         return { agent, stampedFirst, stampedAgain, after, listed };
       }),
     );

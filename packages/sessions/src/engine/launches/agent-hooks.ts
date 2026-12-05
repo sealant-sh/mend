@@ -120,7 +120,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { detach } = yield* SessionPrincipals;
     const { returnsPending, ingestTerminalTurns, deliverTerminalTurns, noOp, agentWaitChanges } =
@@ -153,7 +153,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
       if (report.providerSessionId === null) return noOp(sessionId, "unidentified");
       for (let attempt = 0; attempt < AGENT_WAIT_MOVE_ATTEMPTS; attempt++) {
         const live = liveTerminalAgentsOf(
-          yield* sessionProcesses.listForSession(sessionId),
+          yield* processes.listForSession(sessionId),
           report.harness,
         );
         if (live.length === 0) return noOp(sessionId, "no-live-agent");

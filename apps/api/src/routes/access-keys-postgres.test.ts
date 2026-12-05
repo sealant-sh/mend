@@ -475,10 +475,10 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
     cleo = await signUp("cleo@example.invalid", "Cleo");
     const orgs = await inWorld(
       Effect.gen(function* () {
-        const organizationsRepo = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationsRepo;
         const organizationMembers = yield* OrganizationMembersRepo;
-        const home = yield* organizationsRepo.create("Acme", null);
-        const elsewhere = yield* organizationsRepo.create("Globex", null);
+        const home = yield* organizations.create("Acme", null);
+        const elsewhere = yield* organizations.create("Globex", null);
         yield* organizationMembers.addMember(home.id, ana.id, "owner", null);
         yield* organizationMembers.addMember(home.id, ben.id, "member", null);
         yield* organizationMembers.addMember(elsewhere.id, cleo.id, "owner", null);
@@ -911,9 +911,9 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
     it("is refused listing, switching, leaving, joining and creating organizations, and changes nothing", async () => {
       const invitation = await inWorld(
         Effect.gen(function* () {
-          const organizationsRepo2 = yield* OrganizationsRepo;
+          const organizations = yield* OrganizationsRepo;
           const organizationInvitations = yield* OrganizationInvitationsRepo;
-          const initech = yield* organizationsRepo2.create("Initech", null);
+          const initech = yield* organizations.create("Initech", null);
           return yield* organizationInvitations.createInvitation({
             organizationId: initech.id,
             role: "member",

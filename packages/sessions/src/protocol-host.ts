@@ -801,7 +801,7 @@ const layerNoDeps: Layer.Layer<
     // Each turn's trace, continued from the context it was accepted in (turn-trace.ts).
     const turnTraces = makeTurnTraces(conversations.traceOf);
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
     const apps = yield* McpAppsRepo;
     const sessionScopes = yield* SessionScopeRegistry;
@@ -2515,7 +2515,7 @@ const layerNoDeps: Layer.Layer<
     });
 
     const placeTurn = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* sessionProcesses.listForSession(sessionId);
+      const rows = yield* processes.listForSession(sessionId);
       const process = rows.findLast(
         (candidate) =>
           candidate.kind === "agent-protocol" &&

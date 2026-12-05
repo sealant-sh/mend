@@ -199,7 +199,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { resourceEnvOf } = yield* SessionWords;
@@ -233,7 +233,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       if (retired !== null) {
         return yield* new WorkspaceRetiringError({ message: retired });
       }
-      const existing = yield* sessionProcesses.listForSession(sessionId);
+      const existing = yield* processes.listForSession(sessionId);
       const shellNumber =
         existing.reduce((largest, process) => {
           if (process.kind !== "shell" || process.label === null) return largest;
@@ -257,7 +257,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
         ...(Object.keys(shellEnv).length === 0 ? {} : { env: shellEnv }),
       });
       const shellWorkspaceId = session.sealantWorkspaceId ?? SealantWorkspaceId.make(workspace.id);
-      const shellProcess = yield* sessionProcesses
+      const shellProcess = yield* processes
         .create({
           sessionId,
           sealantWorkspaceId: shellWorkspaceId,
@@ -295,7 +295,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       processId: SessionProcessId,
       requestedLabel: string,
     ) {
-      const shell = yield* sessionProcesses.byId(processId);
+      const shell = yield* processes.byId(processId);
       if (shell === null || shell.kind !== "shell" || shell.exitedAt !== null) {
         return yield* new ShellProcessNotFoundError({ processId });
       }
@@ -306,7 +306,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
           message: "A shell label must contain between 1 and 64 characters.",
         });
       }
-      const siblings = yield* sessionProcesses.listForSession(shell.sessionId);
+      const siblings = yield* processes.listForSession(shell.sessionId);
       if (
         siblings.some(
           (process) =>
@@ -321,8 +321,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
           message: `A live shell named "${label}" already exists in this session.`,
         });
       }
-      yield* sessionProcesses.setLabel(processId, label);
-      return (yield* sessionProcesses.byId(processId)) ?? shell;
+      yield* processes.setLabel(processId, label);
+      return (yield* processes.byId(processId)) ?? shell;
     });
 
     const wakeScreen = Effect.fn("SessionEngine.wakeScreen")(function* (sessionId: SessionId) {
@@ -359,7 +359,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       const before = terminalTypedAt.get(processId);
       if (before === undefined || before.getTime() < typedAt.getTime())
         terminalTypedAt.set(processId, typedAt);
-      const process = yield* sessionProcesses.byId(processId);
+      const process = yield* processes.byId(processId);
       if (
         process === null ||
         process.kind !== "agent-pty" ||

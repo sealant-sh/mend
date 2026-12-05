@@ -140,7 +140,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     const sessionScopes = yield* SessionScopeRegistry;
     const sessions = yield* SessionsRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const {
@@ -352,7 +352,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       const harness = session.harness;
       if (HARNESS_STATE[harness] === undefined) return null;
       const project = yield* projects.byId(session.projectId);
-      const agents = agentProcessesOf(yield* sessionProcesses.listForSession(session.id));
+      const agents = agentProcessesOf(yield* processes.listForSession(session.id));
       const agent = agents.findLast((candidate) => candidate.harness === harness) ?? null;
       if (agent === null) return null;
       if (capture !== null) return yield* inOneReadPass(harvestFromCapture(session, agent));
@@ -473,7 +473,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
      */
     const harnessStateFor = Effect.fnUntraced(function* (session: Session) {
       const project = yield* projects.byId(session.projectId);
-      const agents = agentProcessesOf(yield* sessionProcesses.listForSession(session.id));
+      const agents = agentProcessesOf(yield* processes.listForSession(session.id));
       const processDirs = agents
         .toReversed()
         .map((agent) => processStatePathOf(project.storePath, session.id, agent.id));

@@ -279,7 +279,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     const sealant = yield* SealantClient;
     const resourceRuntime = yield* ResourceRuntime;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
@@ -340,7 +340,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
             return verdict;
           }
           // A Stop or a restart ended the attempt: whatever finishes the start reads it ended.
-          const row = yield* sessionProcesses.byId(processId);
+          const row = yield* processes.byId(processId);
           if (row === null || row.exitedAt !== null) return verdict;
           const status = yield* ptyStatusOf(workspaceId, ptyId);
           if (status !== null && status.status !== "running" && status.status !== "starting") {
@@ -407,8 +407,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
       if (start.beforeOpen !== undefined) yield* start.beforeOpen;
       const previewUrl = yield* previewUrlFor(session, service, start.filePreview);
       const workspaceId = SealantWorkspaceId.make(workspace.id);
-      const attempts = yield* sessionProcesses.listForService(service.id);
-      const attempt = yield* sessionProcesses.create({
+      const attempts = yield* processes.listForService(service.id);
+      const attempt = yield* processes.create({
         sessionId: service.sessionId,
         sealantWorkspaceId: workspaceId,
         sealantSessionId: null,
@@ -472,7 +472,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
         Effect.catchTag("SessionNotFoundError", () => Effect.void),
       );
       yield* forkSealantBackground(
-        watchProcess((yield* sessionProcesses.byId(attempt.id)) ?? attempt),
+        watchProcess((yield* processes.byId(attempt.id)) ?? attempt),
         scope,
       );
       return {
@@ -533,7 +533,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
         startId === null ? null : serviceStartCorrelation(service.id, startId);
       if (
         launchCorrelationId !== null &&
-        (yield* sessionProcesses.listForService(service.id)).some(
+        (yield* processes.listForService(service.id)).some(
           (earlier) => earlier.launchCorrelationId === launchCorrelationId,
         )
       ) {
@@ -599,7 +599,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
       forward: "rebind" | "keep-bound",
     ) {
       const { service, attempt, workspaceId } = started;
-      const current = yield* sessionProcesses.byId(attempt.id);
+      const current = yield* processes.byId(attempt.id);
       const latest = yield* services.byId(service.id);
       if (
         current === null ||
@@ -609,7 +609,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
       ) {
         return { view: yield* readServiceView(service.id), outcome: { _tag: "Ended" } as const };
       }
-      yield* sessionProcesses.setStatus(attempt.id, "running");
+      yield* processes.setStatus(attempt.id, "running");
       const currentForward =
         forward === "rebind" || latest.currentForwardId === null
           ? null

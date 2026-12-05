@@ -126,17 +126,17 @@ describe.skipIf(postgres.skip)("organizations", () => {
   it("bootstraps the first account once, even when two registrations race", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const organizationsRepo = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationsRepo;
         const organizationMembers = yield* OrganizationMembersRepo;
         const roles = yield* InstanceRolesRepo;
         const outcomes = yield* Effect.all(
           [
-            organizationsRepo.bootstrapFirstAccount("alice"),
-            organizationsRepo.bootstrapFirstAccount("dave"),
+            organizations.bootstrapFirstAccount("alice"),
+            organizations.bootstrapFirstAccount("dave"),
           ],
           { concurrency: 2 },
         );
-        const again = yield* organizationsRepo.bootstrapFirstAccount("alice");
+        const again = yield* organizations.bootstrapFirstAccount("alice");
         const operators = yield* roles.operators();
         const winner = operators[0] ?? "";
         const membership = yield* organizationMembers.membershipIn(acme, winner);
@@ -199,24 +199,24 @@ describe.skipIf(postgres.skip)("organizations", () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const organizationsRepo2 = yield* OrganizationsRepo;
-        const organizationMembersRepo = yield* OrganizationMembersRepo;
-        const globex = yield* organizationsRepo2.create("Globex", null);
-        yield* organizationMembersRepo.addMember(globex.id, "bob", "owner", null);
-        yield* organizationMembersRepo.addMember(acme, "bob", "member", null);
-        const twice = yield* organizationMembersRepo
+        const organizations = yield* OrganizationsRepo;
+        const organizationMembers = yield* OrganizationMembersRepo;
+        const globex = yield* organizations.create("Globex", null);
+        yield* organizationMembers.addMember(globex.id, "bob", "owner", null);
+        yield* organizationMembers.addMember(acme, "bob", "member", null);
+        const twice = yield* organizationMembers
           .addMember(acme, "bob", "owner", null)
           .pipe(Effect.flip);
-        const duplicateName = yield* organizationsRepo2.create("  globex ", null).pipe(Effect.flip);
-        const both = yield* organizationMembersRepo.memberships("bob");
-        const inAcme = yield* organizationMembersRepo.roleOf(acme, "bob");
-        const inGlobex = yield* organizationMembersRepo.roleOf(globex.id, "bob");
-        const removed = yield* organizationMembersRepo.removeMember(acme, "bob", {
+        const duplicateName = yield* organizations.create("  globex ", null).pipe(Effect.flip);
+        const both = yield* organizationMembers.memberships("bob");
+        const inAcme = yield* organizationMembers.roleOf(acme, "bob");
+        const inGlobex = yield* organizationMembers.roleOf(globex.id, "bob");
+        const removed = yield* organizationMembers.removeMember(acme, "bob", {
           actorUserId: "alice",
           revocationLeaseMs: 0,
         });
         const owed = yield* sql`SELECT user_id FROM ssh_key_revocations WHERE user_id = 'bob'`;
-        const left = yield* organizationMembersRepo.memberships("bob");
+        const left = yield* organizationMembers.memberships("bob");
         return {
           twice: twice._tag,
           twiceOrganization:
@@ -428,7 +428,7 @@ describe.skipIf(postgres.skip)("organizations", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const organizationInvitations = yield* OrganizationInvitationsRepo;
-        const organizationMembersRepo2 = yield* OrganizationMembersRepo;
+        const organizationMembers = yield* OrganizationMembersRepo;
         const revoked = yield* organizationInvitations.createInvitation({
           organizationId: acme,
           role: "member",
@@ -471,10 +471,10 @@ describe.skipIf(postgres.skip)("organizations", () => {
           },
         );
         const spent = yield* organizationInvitations.invitationByToken(open.token);
-        const bobIn = (yield* organizationMembersRepo2.memberships("bob")).map(
+        const bobIn = (yield* organizationMembers.memberships("bob")).map(
           (membership) => membership.role,
         );
-        yield* organizationMembersRepo2.removeMember(acme, "bob", {
+        yield* organizationMembers.removeMember(acme, "bob", {
           actorUserId: "alice",
           revocationLeaseMs: 0,
         });
@@ -586,9 +586,9 @@ describe.skipIf(postgres.skip)("organizations", () => {
   it("a project starts with the default shell profile on, and the switch turns it off", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const projectsRepo = yield* ProjectsRepo;
+        const projects = yield* ProjectsRepo;
         const projectSettings = yield* ProjectSettingsRepo;
-        const created = yield* projectsRepo.create({
+        const created = yield* projects.create({
           id: ProjectId.make("p-acme-shell"),
           organizationId: acme,
           visibility: "private",
@@ -602,7 +602,7 @@ describe.skipIf(postgres.skip)("organizations", () => {
           gitAuthMode: "mend-key",
         });
         const turnedOff = yield* projectSettings.setDefaultShellProfile(created.id, false);
-        const reread = yield* projectsRepo.byId(created.id);
+        const reread = yield* projects.byId(created.id);
         const missing = yield* projectSettings
           .setDefaultShellProfile(ProjectId.make("p-none"), true)
           .pipe(Effect.flip);

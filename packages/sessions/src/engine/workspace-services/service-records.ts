@@ -229,7 +229,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     const clock = yield* Clock.Clock;
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
@@ -261,7 +261,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
         const attempt =
           existing.currentAttemptId === null
             ? null
-            : yield* sessionProcesses.byId(existing.currentAttemptId);
+            : yield* processes.byId(existing.currentAttemptId);
         const forward =
           existing.currentForwardId === null
             ? null
@@ -396,7 +396,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       attemptId: SessionProcessId | null,
     ) {
       const ready =
-        (attemptId === null ? null : yield* sessionProcesses.launchOf(attemptId))?.ready ??
+        (attemptId === null ? null : yield* processes.launchOf(attemptId))?.ready ??
         DEFAULT_SERVICE_LAUNCH.ready;
       const previewUrl =
         ready._tag === "Http" && service.hostPolicy === "preserve"
@@ -503,9 +503,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       const service = yield* services.byName(sessionId, name);
       if (service === null || !(yield* serviceIsLive(service))) return null;
       const attempt =
-        service.currentAttemptId === null
-          ? null
-          : yield* sessionProcesses.byId(service.currentAttemptId);
+        service.currentAttemptId === null ? null : yield* processes.byId(service.currentAttemptId);
       return { service, attempt: attempt !== null && attempt.exitedAt === null ? attempt : null };
     });
 

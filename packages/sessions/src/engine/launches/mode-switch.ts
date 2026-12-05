@@ -263,7 +263,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
 
@@ -317,7 +317,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
             to,
           });
         }
-        const rows = yield* sessionProcesses.listForSession(sessionId);
+        const rows = yield* processes.listForSession(sessionId);
         const liveAgents = rows.filter(isLiveAgentProcess);
         const wantedKind = to === "protocol" ? "agent-protocol" : "agent-pty";
         if (liveAgents.some((agent) => agent.kind === wantedKind)) {
@@ -534,7 +534,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
      * the person switches it back.
      */
     const awaitTerminalAt = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const agent = currentAgentProcess(yield* sessionProcesses.listForSession(sessionId));
+      const agent = currentAgentProcess(yield* processes.listForSession(sessionId));
       if (
         agent === null ||
         agent.kind !== "agent-pty" ||
@@ -577,7 +577,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         clock.currentTimeMillisUnsafe() - closedAt < Duration.toMillis(TERMINAL_RETURN_GRACE)
       )
         return;
-      const agent = yield* sessionProcesses.byId(processId);
+      const agent = yield* processes.byId(processId);
       if (
         agent === null ||
         agent.kind !== "agent-pty" ||
@@ -588,7 +588,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         returnsPending.delete(processId);
         return;
       }
-      const rows = yield* sessionProcesses.listForSession(agent.sessionId);
+      const rows = yield* processes.listForSession(agent.sessionId);
       if (!tookOverConversation(rows, agent)) {
         returnsPending.delete(processId);
         return;

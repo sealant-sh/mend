@@ -88,7 +88,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { clearAgentStartingWords } = yield* SessionWords;
     const { launchGate } = yield* SessionGates;
@@ -161,7 +161,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       const activeRun = yield* sessionRuns.activeForSession(sessionId);
       if (activeRun === null) return null;
       if (activeRun.createdAt.getTime() > session.settledAt.getTime()) return null;
-      const rows = yield* sessionProcesses.listForSession(sessionId);
+      const rows = yield* processes.listForSession(sessionId);
       if (
         rows.some(
           (process) => isLiveProcess(process) && process.sealantRunId === activeRun.sealantRunId,
@@ -228,7 +228,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         Effect.catchTag("SessionRunActiveError", (error) =>
           Effect.gen(function* () {
             const stale = error.activeRun;
-            const rows = yield* sessionProcesses.listForSession(input.sessionId);
+            const rows = yield* processes.listForSession(input.sessionId);
             const carriers = rows.filter((process) => process.sealantRunId === stale.sealantRunId);
             if (carriers.some(isLiveProcess)) return yield* runActiveRefusal(stale);
             const settledWithSession = yield* settleRunsOfSettled(input.sessionId);
@@ -296,7 +296,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       sessionId: SessionId,
       sealantRunId: SealantRunId,
     ) {
-      const rows = yield* sessionProcesses.listForSession(sessionId);
+      const rows = yield* processes.listForSession(sessionId);
       return (
         rows.find(
           (process) => isAgentProcessKind(process.kind) && process.sealantRunId === sealantRunId,

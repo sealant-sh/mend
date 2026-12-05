@@ -30,7 +30,7 @@ export const RegistrationPolicyLive: Layer.Layer<
     const audit = yield* AuditEventsRepo;
     const users = yield* UsersRepo;
     const organizationInvitations = yield* OrganizationInvitationsRepo;
-    const organizationsRepo = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationsRepo;
 
     const decide = Effect.fnUntraced(function* (input: {
       readonly email: string;
@@ -96,10 +96,10 @@ export const RegistrationPolicyLive: Layer.Layer<
             Effect.catch((error) => Effect.succeed(error._tag)),
           );
         if (accepted === null) return;
-        if (yield* organizationsRepo.bootstrapFirstAccount(user.id)) return;
+        if (yield* organizations.bootstrapFirstAccount(user.id)) return;
         return yield* strand(user.id, accepted);
       }
-      if (yield* organizationsRepo.bootstrapFirstAccount(user.id)) return;
+      if (yield* organizations.bootstrapFirstAccount(user.id)) return;
       yield* strand(user.id, "no invitation");
     });
 

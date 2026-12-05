@@ -117,7 +117,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
     const { inOneReadPass, opencodeConversationFor, commitConversationState } =
@@ -508,7 +508,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     const harvestLatestIfMissing = (sessionId: SessionId) =>
       Effect.gen(function* () {
         const session = yield* sessions.byId(sessionId);
-        const agent = currentAgentProcess(yield* sessionProcesses.listForSession(sessionId));
+        const agent = currentAgentProcess(yield* processes.listForSession(sessionId));
         if (agent === null || agent.sealantWorkspaceId !== session.sealantWorkspaceId) return;
         const project = yield* projects.byId(session.projectId);
         const manifestPath = path.join(

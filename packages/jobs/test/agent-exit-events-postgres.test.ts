@@ -127,7 +127,7 @@ const seedSession = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const sessions = yield* SessionsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const changes = yield* WorktreeChangesRepo;
     const worktreeId = WorktreeId.make(`wt-${name}`);
@@ -155,7 +155,7 @@ const seedSession = (
     yield* sql`UPDATE worktree_changes SET session_id = ${sessionId} WHERE id = ${change.id}`;
     yield* sessions.setStatus(sessionId, status, SessionStatus.literals);
     const create = (kind: SessionProcessKind) =>
-      sessionProcesses.create({
+      processes.create({
         sessionId,
         sealantWorkspaceId: workspaceId,
         sealantSessionId: `pty-${name}-${kind}`,
@@ -442,13 +442,13 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
       await run(
         Effect.gen(function* () {
           const sessions = yield* SessionsRepo;
-          const sessionProcessObservationsRepo = yield* SessionProcessObservationsRepo;
-          const sessionProcessesRepo = yield* SessionProcessesRepo;
+          const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+          const processes = yield* SessionProcessesRepo;
           const finishing = yield* seedSession("finishing", "running", null);
           const marker = yield* seedSession("marker", "idle", finishedTurn());
           const workers = yield* startWorkers();
 
-          const set = yield* sessionProcessObservationsRepo.setWaiting(
+          const set = yield* sessionProcessObservations.setWaiting(
             finishing.agentId,
             finishing.sessionId,
             null,
@@ -458,7 +458,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
           yield* sessions.setStatus(finishing.sessionId, "idle", SessionStatus.literals);
           // Each worker handles its events in NOTIFY order: once the marker's exit is handled, the
           // finished turn's events before it have been handled too.
-          yield* sessionProcessesRepo.markExited(marker.agentId, "exited", 0);
+          yield* processes.markExited(marker.agentId, "exited", 0);
 
           yield* eventually(() => {
             const observed = workers.observed();

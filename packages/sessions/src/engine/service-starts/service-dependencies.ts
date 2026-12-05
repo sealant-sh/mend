@@ -153,7 +153,7 @@ export class ServiceDependencies extends Context.Service<
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-    const sessionProcesses = yield* SessionProcessesRepo;
+    const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const { readServiceView, withServiceLifecycle } = yield* ServiceLifecycles;
@@ -215,7 +215,7 @@ export class ServiceDependencies extends Context.Service<
       return yield* withServiceLifecycle(
         Effect.gen(function* () {
           const latest = yield* services.byId(service.id);
-          const current = yield* sessionProcesses.byId(attempt.id);
+          const current = yield* processes.byId(attempt.id);
           if (
             latest === null ||
             latest.currentAttemptId !== attempt.id ||
@@ -246,7 +246,7 @@ export class ServiceDependencies extends Context.Service<
     ) =>
       (attemptId === null
         ? Effect.succeed([])
-        : Effect.map(sessionProcesses.launchOf(attemptId), (launch) => launch?.depends ?? [])
+        : Effect.map(processes.launchOf(attemptId), (launch) => launch?.depends ?? [])
       ).pipe(
         Effect.flatMap((names) => dependencyAddressesOf(sessionId, names)),
         Effect.mapError(

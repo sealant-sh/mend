@@ -318,10 +318,10 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
           yield* sql`INSERT INTO "user" ("id", "name", "email", "createdAt")
             VALUES (${person.id}, ${person.name}, ${person.email}, now())`;
         }
-        const organizationsRepo = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationsRepo;
         const organizationMembers = yield* OrganizationMembersRepo;
-        const home = yield* organizationsRepo.create("Acme", null);
-        const elsewhere = yield* organizationsRepo.create("Elsewhere", null);
+        const home = yield* organizations.create("Acme", null);
+        const elsewhere = yield* organizations.create("Elsewhere", null);
         yield* organizationMembers.addMember(home.id, "anna", "owner", null);
         yield* organizationMembers.addMember(home.id, "ben", "member", null);
         yield* organizationMembers.addMember(home.id, "cleo", "member", null);

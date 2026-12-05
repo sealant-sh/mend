@@ -115,13 +115,13 @@ describe.skipIf(postgres.skip)("a terminal agent's wait, in Postgres", () => {
     const result = await run(
       Effect.gen(function* () {
         const sessionProcessObservations = yield* SessionProcessObservationsRepo;
-        const sessionProcesses = yield* SessionProcessesRepo;
+        const processes = yield* SessionProcessesRepo;
         const agent = yield* createProcess("agent-pty");
         const set = yield* sessionProcessObservations.setWaiting(agent.id, SESSION, null, WAIT);
-        const afterSet = yield* sessionProcesses.byId(agent.id);
+        const afterSet = yield* processes.byId(agent.id);
         const cleared = yield* sessionProcessObservations.setWaiting(agent.id, SESSION, WAIT, null);
-        const afterClear = yield* sessionProcesses.byId(agent.id);
-        yield* sessionProcesses.markExited(agent.id, "exited", 0);
+        const afterClear = yield* processes.byId(agent.id);
+        yield* processes.markExited(agent.id, "exited", 0);
         return { agent, set, afterSet, cleared, afterClear };
       }),
     );
@@ -135,21 +135,21 @@ describe.skipIf(postgres.skip)("a terminal agent's wait, in Postgres", () => {
   it("refuses a wait for another session's agent, or for a row that is not a terminal agent", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const sessionProcessObservationsRepo = yield* SessionProcessObservationsRepo;
-        const sessionProcessesRepo = yield* SessionProcessesRepo;
+        const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+        const processes = yield* SessionProcessesRepo;
         const others = yield* createProcess("agent-pty", OTHER_SESSION);
         const shell = yield* createProcess("shell");
         const protocol = yield* createProcess("agent-protocol");
         const outcomes = [
-          yield* sessionProcessObservationsRepo.setWaiting(others.id, SESSION, null, WAIT),
-          yield* sessionProcessObservationsRepo.setWaiting(shell.id, SESSION, null, WAIT),
-          yield* sessionProcessObservationsRepo.setWaiting(protocol.id, SESSION, null, WAIT),
+          yield* sessionProcessObservations.setWaiting(others.id, SESSION, null, WAIT),
+          yield* sessionProcessObservations.setWaiting(shell.id, SESSION, null, WAIT),
+          yield* sessionProcessObservations.setWaiting(protocol.id, SESSION, null, WAIT),
         ];
         const rows = yield* Effect.forEach([others, shell, protocol], (row) =>
-          sessionProcessesRepo.byId(row.id),
+          processes.byId(row.id),
         );
         yield* Effect.forEach([others, shell, protocol], (row) =>
-          sessionProcessesRepo.markExited(row.id, "exited", 0),
+          processes.markExited(row.id, "exited", 0),
         );
         return { outcomes, waits: rows.map((row) => row?.waiting) };
       }),
@@ -161,26 +161,21 @@ describe.skipIf(postgres.skip)("a terminal agent's wait, in Postgres", () => {
   it("clears the wait when the row ends, and a late report does not bring it back", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const sessionProcessObservationsRepo2 = yield* SessionProcessObservationsRepo;
-        const sessionProcessesRepo2 = yield* SessionProcessesRepo;
+        const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+        const processes = yield* SessionProcessesRepo;
         const exiting = yield* createProcess("agent-pty");
-        yield* sessionProcessObservationsRepo2.setWaiting(exiting.id, SESSION, null, WAIT);
-        yield* sessionProcessesRepo2.markExited(exiting.id, "exited", 0);
-        const late = yield* sessionProcessObservationsRepo2.setWaiting(
-          exiting.id,
-          SESSION,
-          null,
-          WAIT,
-        );
-        const afterExit = yield* sessionProcessesRepo2.byId(exiting.id);
+        yield* sessionProcessObservations.setWaiting(exiting.id, SESSION, null, WAIT);
+        yield* processes.markExited(exiting.id, "exited", 0);
+        const late = yield* sessionProcessObservations.setWaiting(exiting.id, SESSION, null, WAIT);
+        const afterExit = yield* processes.byId(exiting.id);
 
         const reaped = yield* createProcess("agent-pty");
-        yield* sessionProcessObservationsRepo2.setWaiting(reaped.id, SESSION, null, WAIT);
-        yield* sessionProcessesRepo2.reapLiveForWorkspace(SealantWorkspaceId.make("ws-1"));
-        const afterReap = yield* sessionProcessesRepo2.byId(reaped.id);
+        yield* sessionProcessObservations.setWaiting(reaped.id, SESSION, null, WAIT);
+        yield* processes.reapLiveForWorkspace(SealantWorkspaceId.make("ws-1"));
+        const afterReap = yield* processes.byId(reaped.id);
 
         const next = yield* createProcess("agent-pty");
-        yield* sessionProcessesRepo2.markExited(next.id, "exited", 0);
+        yield* processes.markExited(next.id, "exited", 0);
         return { late, afterExit, afterReap, next };
       }),
     );
@@ -195,51 +190,51 @@ describe.skipIf(postgres.skip)("a terminal agent's wait, in Postgres", () => {
     const otherKind = new AgentWait({ kind: "question", tool: null, since: WAIT.since });
     const result = await run(
       Effect.gen(function* () {
-        const sessionProcessObservationsRepo3 = yield* SessionProcessObservationsRepo;
-        const sessionProcessesRepo3 = yield* SessionProcessesRepo;
+        const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+        const processes = yield* SessionProcessesRepo;
         const agent = yield* createProcess("agent-pty");
-        yield* sessionProcessObservationsRepo3.setWaiting(agent.id, SESSION, null, otherTool);
-        const staleTool = yield* sessionProcessObservationsRepo3.setWaiting(
+        yield* sessionProcessObservations.setWaiting(agent.id, SESSION, null, otherTool);
+        const staleTool = yield* sessionProcessObservations.setWaiting(
           agent.id,
           SESSION,
           WAIT,
           null,
         );
-        const afterStaleTool = yield* sessionProcessesRepo3.byId(agent.id);
-        yield* sessionProcessObservationsRepo3.setWaiting(agent.id, SESSION, otherTool, otherKind);
-        const staleKind = yield* sessionProcessObservationsRepo3.setWaiting(
+        const afterStaleTool = yield* processes.byId(agent.id);
+        yield* sessionProcessObservations.setWaiting(agent.id, SESSION, otherTool, otherKind);
+        const staleKind = yield* sessionProcessObservations.setWaiting(
           agent.id,
           SESSION,
           WAIT,
           null,
         );
-        const staleOpen = yield* sessionProcessObservationsRepo3.setWaiting(
+        const staleOpen = yield* sessionProcessObservations.setWaiting(
           agent.id,
           SESSION,
           null,
           WAIT,
         );
-        const afterStaleKind = yield* sessionProcessesRepo3.byId(agent.id);
-        const otherSession = yield* sessionProcessObservationsRepo3.setWaiting(
+        const afterStaleKind = yield* processes.byId(agent.id);
+        const otherSession = yield* sessionProcessObservations.setWaiting(
           agent.id,
           OTHER_SESSION,
           otherKind,
           null,
         );
-        const own = yield* sessionProcessObservationsRepo3.setWaiting(
+        const own = yield* sessionProcessObservations.setWaiting(
           agent.id,
           SESSION,
           otherKind,
           null,
         );
-        const afterOwn = yield* sessionProcessesRepo3.byId(agent.id);
-        const again = yield* sessionProcessObservationsRepo3.setWaiting(
+        const afterOwn = yield* processes.byId(agent.id);
+        const again = yield* sessionProcessObservations.setWaiting(
           agent.id,
           SESSION,
           otherKind,
           null,
         );
-        yield* sessionProcessesRepo3.markExited(agent.id, "exited", 0);
+        yield* processes.markExited(agent.id, "exited", 0);
         return {
           staleTool,
           afterStaleTool,
@@ -267,34 +262,34 @@ describe.skipIf(postgres.skip)("a terminal agent's wait, in Postgres", () => {
   it("records a terminal agent's session id once, and never on an ended row", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const sessionProcessObservationsRepo4 = yield* SessionProcessObservationsRepo;
-        const sessionProcessesRepo4 = yield* SessionProcessesRepo;
+        const sessionProcessObservations = yield* SessionProcessObservationsRepo;
+        const processes = yield* SessionProcessesRepo;
         const agent = yield* createProcess("agent-pty");
-        const first = yield* sessionProcessObservationsRepo4.claimProviderSessionId(
+        const first = yield* sessionProcessObservations.claimProviderSessionId(
           agent.id,
           SESSION,
           "thread-a",
         );
-        const second = yield* sessionProcessObservationsRepo4.claimProviderSessionId(
+        const second = yield* sessionProcessObservations.claimProviderSessionId(
           agent.id,
           SESSION,
           "thread-b",
         );
-        const afterClaims = yield* sessionProcessesRepo4.byId(agent.id);
-        const otherSession = yield* sessionProcessObservationsRepo4.claimProviderSessionId(
+        const afterClaims = yield* processes.byId(agent.id);
+        const otherSession = yield* sessionProcessObservations.claimProviderSessionId(
           (yield* createProcess("agent-pty")).id,
           OTHER_SESSION,
           "thread-c",
         );
         const ended = yield* createProcess("agent-pty");
-        yield* sessionProcessesRepo4.markExited(ended.id, "exited", 0);
-        const late = yield* sessionProcessObservationsRepo4.claimProviderSessionId(
+        yield* processes.markExited(ended.id, "exited", 0);
+        const late = yield* sessionProcessObservations.claimProviderSessionId(
           ended.id,
           SESSION,
           "thread-d",
         );
-        const afterLate = yield* sessionProcessesRepo4.byId(ended.id);
-        yield* sessionProcessesRepo4.markExited(agent.id, "exited", 0);
+        const afterLate = yield* processes.byId(ended.id);
+        yield* processes.markExited(agent.id, "exited", 0);
         return { first, second, afterClaims, otherSession, late, afterLate };
       }),
     );

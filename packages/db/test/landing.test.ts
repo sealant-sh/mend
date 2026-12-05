@@ -127,12 +127,12 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
   it("keeps the project's setting and a session's own override", async () => {
     await run(
       Effect.gen(function* () {
-        const projectsRepo = yield* ProjectsRepo;
+        const projects = yield* ProjectsRepo;
         const projectSettings = yield* ProjectSettingsRepo;
         const sessions = yield* SessionsRepo;
-        expect((yield* projectsRepo.byId(PROJECT)).autoLand).toBe("inherit");
+        expect((yield* projects.byId(PROJECT)).autoLand).toBe("inherit");
         expect((yield* projectSettings.setAutoLand(PROJECT, "off")).autoLand).toBe("off");
-        expect((yield* projectsRepo.byId(PROJECT)).autoLand).toBe("off");
+        expect((yield* projects.byId(PROJECT)).autoLand).toBe("off");
         yield* projectSettings.setAutoLand(PROJECT, "inherit");
         const cascade = {
           autoTour: "inherit",

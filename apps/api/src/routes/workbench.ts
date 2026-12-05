@@ -1045,9 +1045,9 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("workspaceImage", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projectsRepo2 = yield* ProjectsRepo;
+        const projects = yield* ProjectsRepo;
         const projectSettings = yield* ProjectSettingsRepo;
-        const current = yield* projectsRepo2
+        const current = yield* projects
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         if (payload.workspaceImage === null) {
