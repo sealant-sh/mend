@@ -12,7 +12,7 @@ import { constants, deflateRawSync, deflateSync } from "node:zlib";
 import { Duration, Effect } from "effect";
 
 import { ENCODING } from "../src/screen/rfb-client.ts";
-import { SCREEN_WORKER, ScreenWorkers, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkers, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 
 const STOPS = Number(process.argv[2] ?? 200);
 const RECTS = 4000;

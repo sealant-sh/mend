@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { ForwardAdapterLive } from "../src/forward.ts";
 import { makeHands } from "../src/screen/hands.ts";
-import { SCREEN_WORKER, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import { dialLog } from "./forward-fixture.ts";
 import { decodePng } from "./png.ts";
 import {

@@ -30,7 +30,7 @@ import {
 } from "../src/screen/rfb-framebuffer.ts";
 import { ByteQueue } from "../src/screen/rfb-queue.ts";
 import { VncSignIn } from "../src/screen/rfb-sign-in.ts";
-import { SCREEN_WORKER, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import { XVNC_PASSWORD, connect, startXvnc } from "./xvnc.ts";
 
 const { values } = parseArgs({ options: { runs: { type: "string", default: "15" } } });

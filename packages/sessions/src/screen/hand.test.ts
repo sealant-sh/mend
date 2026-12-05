@@ -16,7 +16,7 @@ import {
 import { planActions } from "./hand-steps.ts";
 import { type Hand, openHand } from "./hand.ts";
 import type { Input } from "./rfb-client.ts";
-import { SCREEN_WORKER, ScreenWorkerModule, ScreenWorkersLive } from "./screen-workers.ts";
+import { ScreenWorkerModule, ScreenWorkersLive } from "./screen-workers.ts";
 
 const EXITING_WORKER = new URL("../../test/screen-worker-exits.ts", import.meta.url);
 const QUITTING_WORKER = new URL("../../test/screen-worker-quits.ts", import.meta.url);

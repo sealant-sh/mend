@@ -25,12 +25,7 @@ import {
   PREVIEW_GATEWAY_DEFAULTS,
   type PreviewGatewaySettings,
 } from "../../src/preview-gateway-settings.ts";
-import {
-  PREVIEW_TIMING,
-  PreviewConfig,
-  PreviewIdentity,
-  PreviewIdentityLive,
-} from "../../src/preview-identity.ts";
+import { PreviewConfig, PreviewIdentity, PreviewIdentityLive } from "../../src/preview-identity.ts";
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { servePreviews } from "../../src/preview-serving.ts";
 import { type RunningFixture, spawnFixture } from "../fixtures/preview/apps.ts";

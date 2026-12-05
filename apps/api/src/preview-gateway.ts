@@ -22,11 +22,7 @@ import {
 import { budgetMessage, Budgets, ceilingMessage, overCeiling } from "./budgets.ts";
 import { ConnectionRegistry } from "./connections.ts";
 import { makePreviewActivity } from "./preview-activity.ts";
-import {
-  type PreviewGatewayLimits,
-  PreviewGatewayOptions,
-  type PreviewGatewaySettings,
-} from "./preview-gateway-settings.ts";
+import { type PreviewGatewayLimits, PreviewGatewayOptions } from "./preview-gateway-settings.ts";
 import {
   budgetPage,
   CEILING_RETRY_SECONDS,

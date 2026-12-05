@@ -9,7 +9,6 @@ import { PASSWORD, RELAYED_CANVAS, RELAYED_SERVER, queueOf } from "../../test/rf
 import { SLOW_DECODE_CHANNEL } from "../../test/screen-worker-slow-decode.ts";
 import { VncSignIn } from "./rfb-sign-in.ts";
 import {
-  SCREEN_WORKER,
   ScreenWorkers,
   WorkerStopped,
   ScreenWorkerModule,

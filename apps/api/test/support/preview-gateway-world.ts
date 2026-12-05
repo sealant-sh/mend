@@ -53,7 +53,7 @@ import {
   type PreviewGatewaySettings,
 } from "../../src/preview-gateway-settings.ts";
 import { PreviewGatewayLive } from "../../src/preview-gateway.ts";
-import { PreviewIdentityLive, PREVIEW_TIMING, PreviewConfig } from "../../src/preview-identity.ts";
+import { PreviewIdentityLive, PreviewConfig } from "../../src/preview-identity.ts";
 import {
   grantCookieOf,
   previewOriginOf,

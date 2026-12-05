@@ -23,7 +23,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll } from "vitest";
 
 import { ForwardAdapterLive } from "../src/forward.ts";
-import { SCREEN_WORKER, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import {
   type ScreenCallAnswer,
   type ScreenCaller,

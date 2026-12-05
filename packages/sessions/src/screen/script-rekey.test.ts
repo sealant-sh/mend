@@ -15,7 +15,7 @@ import {
 import { connectInside, dockerReady } from "../../test/xvnc.ts";
 import { planActions } from "./hand-steps.ts";
 import { openHand } from "./hand.ts";
-import { SCREEN_WORKER, ScreenWorkersLive } from "./screen-workers.ts";
+import { ScreenWorkersLive } from "./screen-workers.ts";
 import { SCREEN_REKEYED, screenPort, screenRekeyArgv, screenStartOfArgv } from "./script.ts";
 
 const REKEYED_FULL = "newfull1";
