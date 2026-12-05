@@ -401,7 +401,17 @@
 # unchanged; a caller reaches each through the service that now holds it. No hot-pool, claim,
 # retire, drain, discard, stop or session-process call changed, so no action changes. Full tlx run at
 # a10e75acd8: every row as expected (`code` 129,386,795 states, 237 s on four workers).
-sync a10e75acd8d5365242c140eec684fc9a14ace5ae
+# 321caa9c4d is the SLNT-1546 branch after its repository split. SLNT-1546 split Mend's large db
+# repositories into small services without changing what any statement does: SessionProcessesRepo
+# kept the rows (existsForWorkspace among them) in repos/session-processes/session-processes.ts, and
+# what is observed of a live process moved to SessionProcessObservationsRepo; the engine services
+# here yield the narrower repositories they call (SessionsRepo's reads, lifecycle, launch records,
+# capture drains, observations, executor evidence and executors are services of their own, and
+# CaptureRuntime carries the chains repository where it carried the whole capture store). Each call
+# reaches the same statement through the service that now holds it. No hot-pool, claim, retire,
+# drain, discard, stop or session-process statement changed, so no action changes. Full tlx run at
+# 321caa9c4d: every row as expected, counts as check.sh pins.
+sync 321caa9c4d212cc31cabb1c152ebc8f6afd41481
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

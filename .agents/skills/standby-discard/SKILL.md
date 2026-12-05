@@ -23,8 +23,8 @@ The model stands for the code in the coverage record below. Diff that code from 
 your tree:
 
 ```sh
-git diff --stat aa029659e3 -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts packages/sessions/src/capture-channel/standby.ts
-git diff aa029659e3 -- packages/sessions/src/engine.ts packages/sessions/src/engine packages/db/src/repos/hot-workspaces.ts | grep -nE '^[-+].*(hotWorkspaces\.|drainHotWorkspace|reconcileHotPoolOnce|hotPoolSweep|provisionHotWorkspace|claimHotSession|claimedEntry|adoptClaimedWorkspace|acceptExecutor|replanClaimedStandby|readClaimedStandby|discardStandbyNeverClaimed|existsForWorkspace|changingBoatKey|leavingBoatAccounts|discardUnsaved|retire|setFailed|setReady|sessions\.create)'
+git diff --stat 321caa9c4d -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts packages/sessions/src/capture-channel/standby.ts
+git diff 321caa9c4d -- packages/sessions/src/engine.ts packages/sessions/src/engine packages/db/src/repos/hot-workspaces.ts | grep -nE '^[-+].*(hotWorkspaces\.|drainHotWorkspace|reconcileHotPoolOnce|hotPoolSweep|provisionHotWorkspace|claimHotSession|claimedEntry|adoptClaimedWorkspace|acceptExecutor|replanClaimedStandby|readClaimedStandby|discardStandbyNeverClaimed|existsForWorkspace|changingBoatKey|leavingBoatAccounts|discardUnsaved|retire|setFailed|setReady|sessions\.create)'
 ```
 
 The session engine changes often. It was one file, `engine.ts`, until the engine split into
@@ -154,7 +154,7 @@ guards allow it, and the value it acts on was read where and when the code reads
 | `Settle`, `Resume`, `Restart`                                      | `settleSession`; a person's resume or wake running `launchSession`; a process restart (`resume()`, then the boot sweep)                                                                                                                               |
 | (relied on, not modelled)                                          | `standbyApiFor` and `captureApiFor` (`packages/sessions/src/capture-channel/standby.ts`, `engine/capture/capture-apis.ts`): a workspace with no session under its id uploads nothing, which is why discarding an unclaimed standby loses nothing      |
 
-**Sync commit: `aa029659e3`** (2026-11-13), the SLNT-823 fix on the branch of mend#1628, on top of
+**Sync commit: `321caa9c4d`** (2026-11-13), the SLNT-823 fix on the branch of mend#1628, on top of
 `origin/main` at `a37a2600f0`. Once that pull request merges, its squash commit on `main` stands for
 it: use that commit in step 1, or fetch this one with `git fetch origin pull/1628/head`. Between
 `374094f416` and `a37a2600f0` the covered code changed only in ways no action models:

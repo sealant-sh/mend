@@ -271,7 +271,16 @@
 # ProtocolHostShape interface, and the class moved below the host's layer to carry layerNoDeps and
 # layer as statics; the layer's body is unchanged. No function's body changed, so no action
 # changes. Full tlx run at 6aa1410d1d: every row as expected.
-sync 6aa1410d1dd8a2dd2ae3194eadd6fe2cfe46c033
+# 321caa9c4d212cc31cabb1c152ebc8f6afd41481 (SLNT-1546): AgentConversationRepo became eight services in
+# repos/agent-conversation/; the turn writers this model covers sit in ConversationDispatchRepo
+# (claimNextTurn, bindOwnSend, putBackOwn, failOwn, failTurn, failUnconfirmedTurn, completeTurn,
+# cancel*, requeueQueuedTurns) and ConversationAdmissionsRepo (submitTurn, admitTurnMessage,
+# queueOpeningTurn, takeWaitingTurns, endWaitingTurns), with lockOpenConversation and the queued
+# insert in internal.ts. Each statement moved unchanged; protocol-host.ts yields the services it
+# calls, and its steering takes the admissions, steers and turns repos in place of the whole one.
+# No writer of a turn's status or provider turn id changed, so no action changes. Full tlx run at
+# 321caa9c4d: every row as expected, counts as check.sh pins.
+sync 321caa9c4d212cc31cabb1c152ebc8f6afd41481
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
