@@ -46,6 +46,7 @@ import {
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
@@ -296,7 +297,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo
@@ -348,6 +348,8 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

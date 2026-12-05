@@ -49,6 +49,7 @@ import {
   type AuditEventsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -213,6 +214,11 @@ export const SessionEngineLayer: Layer.Layer<
   | SessionProcessesRepo
   | OrganizationMembersRepo
   | OrganizationsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | OrganizationsRepo
+  | PreviewControlsRepo
+  | PreviewsRepo
   | ProjectsRepo
   | SessionProcessesRepo
 > = Layer.unwrap(

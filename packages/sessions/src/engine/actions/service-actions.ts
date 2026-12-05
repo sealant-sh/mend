@@ -50,6 +50,7 @@ import {
   type MessageSettingsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
@@ -519,7 +520,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -546,6 +546,8 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

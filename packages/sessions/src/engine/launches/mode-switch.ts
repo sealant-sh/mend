@@ -47,6 +47,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -703,7 +704,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
@@ -757,6 +757,8 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
       )
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -386,7 +386,7 @@ describe("GET /worktrees/:id/previews", () => {
         {},
         {
           implement: {
-            previews: {
+            previewControls: {
               activityOf: () =>
                 Effect.succeed(
                   idleMinutes === null
@@ -399,6 +399,8 @@ describe("GET /worktrees/:id/previews", () => {
                         idleMinutes,
                       },
                 ),
+            },
+            previews: {
               ensureForWorktree: () => Effect.succeed([web]),
               gatewaySnapshots: () => Effect.succeed(new Map([[web.preview.id, snapshot]])),
             },

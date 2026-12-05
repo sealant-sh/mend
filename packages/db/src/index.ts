@@ -86,6 +86,7 @@ export * from "./repos/store-refs.ts";
 export * from "./repos/worktree-changes.ts";
 export * from "./repos/worktrees.ts";
 export * from "./repos/previews.ts";
+export * from "./repos/previews/index.ts";
 export * from "./repos/preview-preparations.ts";
 export * from "./repos/preview-grants.ts";
 export * from "./repos/unique-violation.ts";

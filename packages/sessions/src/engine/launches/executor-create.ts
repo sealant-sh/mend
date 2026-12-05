@@ -45,6 +45,7 @@ import {
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -419,7 +420,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo
@@ -471,6 +471,8 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionSocketHost
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

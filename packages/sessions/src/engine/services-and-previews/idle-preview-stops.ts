@@ -3,6 +3,7 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   AgentConversationRepo,
   type ProjectServiceRecipesRepo,
   type HarnessLayoutsRepo,
@@ -110,7 +111,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | SessionGates
     | LaunchRegistry
     | DrainRegistry
@@ -119,6 +119,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ServicePlanRegistry
     | ServiceStops
     | ProcessOwnership
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -129,6 +131,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const { launchGate } = yield* SessionGates;
     const { creatingExecutors } = yield* LaunchRegistry;
     const { drains } = yield* DrainRegistry;
@@ -153,10 +156,10 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
               read.resolution.attempt.attemptId !== attemptId
             )
               return false;
-            if ((yield* previews.controlOf(previewId))._tag === "Stopped") return false;
+            if ((yield* previewControls.controlOf(previewId))._tag === "Stopped") return false;
             const attempt = yield* processes.byId(attemptId);
             if (attempt === null || attempt.exitedAt !== null) return false;
-            const activity = yield* previews.activityOf(previewId);
+            const activity = yield* previewControls.activityOf(previewId);
             const now = clock.currentTimeMillisUnsafe();
             if (
               now -
@@ -198,7 +201,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
             if ((yield* processes.byId(attemptId))?.exitedAt == null) return false;
             const aliases = yield* previews.previewsOfService(service.id);
             for (const id of new Set([previewId, ...aliases])) {
-              yield* previews.recordIdleStop(
+              yield* previewControls.recordIdleStop(
                 id,
                 attemptId,
                 Math.ceil(idleMs / 60_000),
@@ -229,7 +232,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | SessionGates
     | LaunchRegistry
     | DrainRegistry
@@ -238,6 +240,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ServicePlanRegistry
     | ServiceStops
     | ProcessOwnership
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
@@ -248,7 +252,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | HarnessLayoutsRepo
     | SessionScopeRegistry
@@ -317,6 +320,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

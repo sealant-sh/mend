@@ -488,7 +488,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo

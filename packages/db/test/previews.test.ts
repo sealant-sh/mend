@@ -24,12 +24,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
-import {
-  PreviewsRepo,
-  PreviewsRepoLive,
-  TAILNET_PORT_QUIET_HOURS,
-  TAILNET_PORT_RENEW_AFTER_HOURS,
-} from "../src/repos/previews.ts";
+import { TAILNET_PORT_QUIET_HOURS, TAILNET_PORT_RENEW_AFTER_HOURS } from "../src/repos/previews.ts";
+import { PreviewReposLayer } from "../src/repos/previews/index.ts";
+import { PreviewControlsRepo } from "../src/repos/previews/preview-controls.ts";
+import { PreviewTailnetPortsRepo } from "../src/repos/previews/preview-tailnet-ports.ts";
+import { PreviewsRepo } from "../src/repos/previews/previews.ts";
 import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
 import { SessionProcessObservationsRepo } from "../src/repos/session-processes/session-process-observations.ts";
 import { WorktreeNotFoundError } from "../src/repos/worktrees.ts";
@@ -50,7 +49,7 @@ const cryptoWith = (bytes: (size: number) => Uint8Array) =>
     }),
   );
 const repoLayer = (crypto = cryptoWith(randomBytes)) =>
-  Layer.mergeAll(PreviewsRepoLive, SessionsRepoLive, SessionProcessReposLayer).pipe(
+  Layer.mergeAll(PreviewReposLayer, SessionsRepoLive, SessionProcessReposLayer).pipe(
     Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
     Layer.provide(crypto),
   );
@@ -60,7 +59,12 @@ const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    PreviewsRepo | SessionsRepo | SessionProcessObservationsRepo | SqlClient.SqlClient
+    | PreviewsRepo
+    | PreviewControlsRepo
+    | PreviewTailnetPortsRepo
+    | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SqlClient.SqlClient
   >,
   crypto?: Layer.Layer<Crypto.Crypto>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(repoLayer(crypto)), Effect.scoped));
@@ -195,24 +199,32 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       Effect.gen(function* () {
         const { worktree } = yield* seed("activity");
         const repo = yield* PreviewsRepo;
+        const previewControls = yield* PreviewControlsRepo;
         const id = yield* repo.ensureNamed(worktree, "web");
         const recent = new Date("2026-10-31T10:00:00Z");
-        yield* repo.touchActivity(new Map([[id, recent]]));
-        yield* repo.touchActivity(new Map([[id, new Date(recent.getTime() - 1000)]]));
-        expect((yield* repo.activityOf(id))?.lastAdmittedAt).toEqual(recent);
-        const candidate = (yield* repo.idleCandidates()).find((row) => row.previewId === id);
+        yield* previewControls.touchActivity(new Map([[id, recent]]));
+        yield* previewControls.touchActivity(new Map([[id, new Date(recent.getTime() - 1000)]]));
+        expect((yield* previewControls.activityOf(id))?.lastAdmittedAt).toEqual(recent);
+        const candidate = (yield* previewControls.idleCandidates()).find(
+          (row) => row.previewId === id,
+        );
         expect(candidate?.lastAdmittedAt).toEqual(recent);
-        yield* repo.recordIdleStop(id, SessionProcessId.make("att-activity-2"), 30, recent);
-        expect(yield* repo.activityOf(id)).toMatchObject({
+        yield* previewControls.recordIdleStop(
+          id,
+          SessionProcessId.make("att-activity-2"),
+          30,
+          recent,
+        );
+        expect(yield* previewControls.activityOf(id)).toMatchObject({
           idleStoppedAttemptId: "att-activity-2",
           idleMinutes: 30,
           idleStoppedAt: recent,
         });
-        yield* repo.touchActivity(new Map([[id, new Date(recent.getTime() + 1000)]]));
-        expect((yield* repo.activityOf(id))?.idleMinutes).toBe(30);
+        yield* previewControls.touchActivity(new Map([[id, new Date(recent.getTime() + 1000)]]));
+        expect((yield* previewControls.activityOf(id))?.idleMinutes).toBe(30);
         const sql = yield* SqlClient.SqlClient;
         yield* sql`DELETE FROM previews WHERE id = ${id}`;
-        expect(yield* repo.activityOf(id)).toBeNull();
+        expect(yield* previewControls.activityOf(id)).toBeNull();
       }),
     ));
 
@@ -257,9 +269,10 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       Effect.gen(function* () {
         const { project, worktree } = yield* seed("fixed-port");
         const repo = yield* PreviewsRepo;
+        const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
         const sql = yield* SqlClient.SqlClient;
         const { preview } = yield* repo.ensureProject(project, "web");
-        expect(yield* repo.assignTailnetPort(preview.id, [24001])).toEqual({
+        expect(yield* previewTailnetPorts.assignTailnetPort(preview.id, [24001])).toEqual({
           _tag: "Assigned",
           port: 24001,
         });
@@ -267,12 +280,12 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
         yield* sql`UPDATE preview_ports SET last_used_at = now() - interval '7 days' WHERE preview_id = ${preview.id}`;
         const other = yield* seed("fixed-port-other");
         const ordinary = yield* repo.ensureNamed(other.worktree, "web");
-        expect(yield* repo.assignTailnetPort(ordinary, [24001])).toEqual({
+        expect(yield* previewTailnetPorts.assignTailnetPort(ordinary, [24001])).toEqual({
           _tag: "PoolFull",
           size: 1,
           nextFreeAt: null,
         });
-        expect(yield* repo.assignTailnetPort(ordinary, [24001, 24002])).toEqual({
+        expect(yield* previewTailnetPorts.assignTailnetPort(ordinary, [24001, 24002])).toEqual({
           _tag: "Assigned",
           port: 24002,
         });
@@ -280,7 +293,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
           SELECT last_used_at + make_interval(hours => ${TAILNET_PORT_QUIET_HOURS}) AS at
           FROM preview_ports WHERE port = 24002`;
         const waiting = yield* repo.ensureNamed(other.worktree, "another");
-        expect(yield* repo.assignTailnetPort(waiting, [24001, 24002])).toEqual({
+        expect(yield* previewTailnetPorts.assignTailnetPort(waiting, [24001, 24002])).toEqual({
           _tag: "PoolFull",
           size: 2,
           nextFreeAt: ordinaryLease?.at,
@@ -290,8 +303,8 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
           id: preview.id,
           state: "unassigned",
         });
-        expect((yield* repo.tailnetPorts([preview.id])).get(preview.id)).toBe(24001);
-        expect(yield* repo.assignTailnetPort(preview.id, [24002])).toEqual({
+        expect((yield* previewTailnetPorts.tailnetPorts([preview.id])).get(preview.id)).toBe(24001);
+        expect(yield* previewTailnetPorts.assignTailnetPort(preview.id, [24002])).toEqual({
           _tag: "ReservedOutsidePool",
           port: 24001,
         });
@@ -300,8 +313,9 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     ).then((id) =>
       run(
         Effect.gen(function* () {
+          const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
           const repo = yield* PreviewsRepo;
-          expect(yield* repo.assignTailnetPort(id, [24001])).toEqual({
+          expect(yield* previewTailnetPorts.assignTailnetPort(id, [24001])).toEqual({
             _tag: "Assigned",
             port: 24001,
           });
@@ -309,7 +323,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
           if (preview?.projectId == null) return yield* Effect.die("missing project preview");
           const sql = yield* SqlClient.SqlClient;
           yield* sql`DELETE FROM projects WHERE id = ${preview.projectId}`;
-          expect(yield* repo.byTailnetPort(24001)).toBeNull();
+          expect(yield* previewTailnetPorts.byTailnetPort(24001)).toBeNull();
         }),
       ),
     ));
@@ -669,7 +683,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     await run(
       Effect.gen(function* () {
         const { preview } = yield* live("control");
-        const previews = yield* PreviewsRepo;
+        const previews = yield* PreviewControlsRepo;
         expect(yield* previews.controlOf(preview.id)).toEqual(PREVIEW_CONTROL_INITIAL);
         expect(
           yield* previews.changeControl(preview.id, {
@@ -768,6 +782,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       Effect.gen(function* () {
         const { preview } = yield* live("bound");
         const previews = yield* PreviewsRepo;
+        const previewControls = yield* PreviewControlsRepo;
         const sql = yield* SqlClient.SqlClient;
         expect(yield* previews.gatewaySnapshot(preview.id)).toEqual({
           preview,
@@ -795,7 +810,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
         });
         yield* sql`UPDATE session_processes SET status = 'running', sealant_session_id = 'pty-att-bound-1'
           WHERE id = 'att-bound-1'`;
-        const stopped = yield* previews.changeControl(preview.id, {
+        const stopped = yield* previewControls.changeControl(preview.id, {
           _tag: "Stop",
           by: "alice",
           at: new Date("2026-10-25T08:00:00Z"),
@@ -810,11 +825,15 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
           _tag: "Stopped",
           control: { ...stopped, byName: "Alice" },
         });
-        yield* previews.changeControl(preview.id, {
+        yield* previewControls.changeControl(preview.id, {
           _tag: "Start",
-          seq: yield* previews.nextControlSeq(),
+          seq: yield* previewControls.nextControlSeq(),
         });
-        yield* previews.changeControl(preview.id, { _tag: "Stop", by: "gone", at: new Date() });
+        yield* previewControls.changeControl(preview.id, {
+          _tag: "Stop",
+          by: "gone",
+          at: new Date(),
+        });
         expect(
           (yield* previews.gatewaySnapshot(preview.id))?.resolution,
           "a person with no name, or no row, reads as a member",
@@ -965,7 +984,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     it("gives a preview one port at its first open, the same however many open it at once", async () => {
       await run(
         Effect.gen(function* () {
-          const previews = yield* PreviewsRepo;
+          const previews = yield* PreviewTailnetPortsRepo;
           const first = yield* keptPreview("once");
           const set = [31001, 31002, 31003];
           expect(yield* previews.tailnetPorts([first.id])).toEqual(new Map());
@@ -986,7 +1005,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     it("gives previews opened at once a port each, and says the set's size when none is free", async () => {
       await run(
         Effect.gen(function* () {
-          const previews = yield* PreviewsRepo;
+          const previews = yield* PreviewTailnetPortsRepo;
           const opened = yield* Effect.forEach(["a", "b", "c"], (name) =>
             keptPreview(`full-${name}`),
           );
@@ -1022,7 +1041,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       async (kind) => {
         await run(
           Effect.gen(function* () {
-            const previews = yield* PreviewsRepo;
+            const previews = yield* PreviewTailnetPortsRepo;
             const sql = yield* SqlClient.SqlClient;
             const base = kind === "worktree" ? 31200 : 31300;
             const set = [base + 1, base + 2];
@@ -1080,7 +1099,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     it("takes back a port whose preview had no open connection for the quiet period, and gives that preview a fresh one at its next open", async () => {
       await run(
         Effect.gen(function* () {
-          const previews = yield* PreviewsRepo;
+          const previews = yield* PreviewTailnetPortsRepo;
           const [idle, busy, next] = yield* Effect.forEach(["idle", "busy", "next"], (name) =>
             keptPreview(`reclaim-${name}`),
           );
@@ -1119,7 +1138,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
       async (first) => {
         await run(
           Effect.gen(function* () {
-            const previews = yield* PreviewsRepo;
+            const previews = yield* PreviewTailnetPortsRepo;
             const sql = yield* SqlClient.SqlClient;
             const [web, docs] = yield* Effect.forEach(["web", "docs"], (name) =>
               keptPreview(`renew-${first}-${name}`),
@@ -1176,7 +1195,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     it("gives the least recently used port first, never-used ports before any", async () => {
       await run(
         Effect.gen(function* () {
-          const previews = yield* PreviewsRepo;
+          const previews = yield* PreviewTailnetPortsRepo;
           const held = yield* Effect.forEach(["a", "b", "c"], (name) => keptPreview(`lru-${name}`));
           const set = [31601, 31602, 31603];
           for (const preview of held) yield* previews.assignTailnetPort(preview.id, set);
@@ -1205,7 +1224,7 @@ describe.skipIf(postgres.skip)("preview identity and binding in Postgres", () =>
     it("replaces an assignment whose port left the set at the next open, and frees the old port", async () => {
       await run(
         Effect.gen(function* () {
-          const previews = yield* PreviewsRepo;
+          const previews = yield* PreviewTailnetPortsRepo;
           const moved = yield* keptPreview("moved");
           expect(yield* previews.assignTailnetPort(moved.id, [31401, 31402])).toEqual({
             _tag: "Assigned",

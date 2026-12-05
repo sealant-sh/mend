@@ -390,7 +390,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads

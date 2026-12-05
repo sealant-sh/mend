@@ -48,6 +48,7 @@ import {
   type ProjectServiceRecipesRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
@@ -329,7 +330,6 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | DopplerRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -358,6 +358,8 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

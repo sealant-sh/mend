@@ -47,6 +47,7 @@ import {
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -554,7 +555,6 @@ export class ConversationHandOvers extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -580,6 +580,8 @@ export class ConversationHandOvers extends Context.Service<
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -35,6 +35,7 @@ import type {
   MessageSettingsRepo,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  PreviewControlsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -468,7 +469,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | AgentConversationRepo
   | PreviewUrls
   | ServiceObservationsRepo
-  | PreviewsRepo
   | ServiceHost
   | ForwardAdapter
   | CheckpointsRepo
@@ -513,6 +513,8 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionProcessObservationsRepo
   | OrganizationMembersRepo
   | OrganizationsRepo
+  | PreviewsRepo
+  | PreviewControlsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

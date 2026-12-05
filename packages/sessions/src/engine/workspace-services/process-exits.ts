@@ -502,7 +502,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads

@@ -46,6 +46,7 @@ import {
   type EventPublisher,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -579,7 +580,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | ServicesRepo
     | ServiceHost
     | ServiceObservationsRepo
-    | PreviewsRepo
     | SealantClient
     | HarnessLayoutsRepo
     | SessionScopeRegistry
@@ -645,6 +645,8 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

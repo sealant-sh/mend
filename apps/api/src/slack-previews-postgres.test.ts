@@ -14,7 +14,8 @@ import {
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
   PreviewsRepo,
-  PreviewsRepoLive,
+  PreviewControlsRepo,
+  PreviewReposLayer,
   ProjectsRepo,
   ProjectReposLayer,
   ReviewCommentsRepoLive,
@@ -138,7 +139,7 @@ const repos = Layer.mergeAll(
   ChangeToursRepoLive,
   ExecutorReposLayer,
   PreviewPreparationsRepoLive,
-  PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
+  PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
   ProjectReposLayer,
   ReviewCommentsRepoLive,
   ServiceObservationsRepoLive,
@@ -409,7 +410,7 @@ describe.skipIf(postgres.skip)("Slack previews, from Postgres to the thread", ()
 
     await run(
       Effect.gen(function* () {
-        const previews = yield* PreviewsRepo;
+        const previews = yield* PreviewControlsRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* previews.changeControl(previewId, {
           _tag: "Stop",

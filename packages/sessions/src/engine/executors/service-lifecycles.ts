@@ -3,6 +3,7 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ServiceForwardsRepo,
   ServiceObservationsRepo,
 } from "@mend/db";
@@ -52,6 +53,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
     | ServicesRepo
     | ServiceHost
     | ServiceObservationsRepo
+    | PreviewControlsRepo
     | PreviewsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -63,6 +65,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
     const serviceForwards = yield* ServiceForwardsRepo;
     const serviceObservations = yield* ServiceObservationsRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const serviceHost = yield* ServiceHost;
 
     // Service lifecycle calls are rare and may span platform I/O. One engine-local permit keeps
@@ -98,7 +101,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
       yield* Effect.forEach(
         ids,
         (previewId) =>
-          previews.changeControl(previewId, {
+          previewControls.changeControl(previewId, {
             _tag: "Stop",
             by: person,
             at: new Date(clock.currentTimeMillisUnsafe()),
@@ -112,7 +115,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
       const ids = yield* previews.previewsOfService(serviceId);
       yield* Effect.forEach(
         ids,
-        (previewId) => previews.changeControl(previewId, { _tag: "Start", seq: cause.seq }),
+        (previewId) => previewControls.changeControl(previewId, { _tag: "Start", seq: cause.seq }),
         { discard: true },
       );
     });
@@ -204,6 +207,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
     | ServicesRepo
     | ServiceHost
     | ServiceObservationsRepo
+    | PreviewControlsRepo
     | PreviewsRepo
   > = Layer.effect(this, this.make);
 }

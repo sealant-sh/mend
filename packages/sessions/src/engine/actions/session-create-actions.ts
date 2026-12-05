@@ -50,6 +50,7 @@ import {
   type PreReleaseMigrationRecord,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import type {
   ProjectId,
@@ -374,7 +375,6 @@ export class SessionCreateActions extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -400,6 +400,8 @@ export class SessionCreateActions extends Context.Service<
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -9,7 +9,7 @@ import {
   OrganizationReposLayer,
   PreviewGrantsRepoLive,
   PreviewsRepo,
-  PreviewsRepoLive,
+  PreviewReposLayer,
   ProjectReposLayer,
   ServicesRepoLive,
   SessionProcessReposLayer,
@@ -57,7 +57,7 @@ const pgLayer = (url: string) =>
 
 export const previewReposLayer = (url: string) =>
   Layer.mergeAll(
-    PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
+    PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
     PreviewGrantsRepoLive,
     UpgradeTicketsRepoLive,
     SessionsRepoLive,

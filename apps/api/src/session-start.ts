@@ -13,7 +13,8 @@ import {
   AgentConversationRepo,
   HarnessModelsRepo,
   ProjectsRepo,
-  PreviewsRepo,
+  type PreviewsRepo,
+  type PreviewTailnetPortsRepo,
   SessionsRepo,
   SettingsRepo,
   RemovalFencesRepo,
@@ -220,6 +221,7 @@ type SessionStartRequirements =
   | ProjectAccess
   | ProjectsRepo
   | PreviewsRepo
+  | PreviewTailnetPortsRepo
   | PreviewSetupConfig
   | RemovalFencesRepo
   | SessionCreateActions
@@ -245,7 +247,9 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
     const conversations = yield* AgentConversationRepo;
     const harnessModels = yield* HarnessModelsRepo;
     const fences = yield* RemovalFencesRepo;
-    const previewContext = yield* Effect.context<PreviewsRepo | PreviewSetupConfig>();
+    const previewContext = yield* Effect.context<
+      PreviewsRepo | PreviewTailnetPortsRepo | PreviewSetupConfig
+    >();
 
     /**
      * Whether the session's opening turn carries the prompt guard (docs/adr/0007-landing.md,

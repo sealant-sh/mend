@@ -140,7 +140,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionPagesRepo
     | import("@mend/db").ServicesRepo
     | import("@mend/db").ServiceObservationsRepo
-    | import("@mend/db").PreviewsRepo
     | import("../../service-host.ts").ServiceHost
     | import("@mend/db").WorktreeChangesRepo
     | import("../../worktree-reads.ts").WorktreeReads
@@ -187,6 +186,8 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionProcessObservationsRepo
     | import("@mend/db").OrganizationsRepo
     | import("@mend/db").OrganizationMembersRepo
+    | import("@mend/db").PreviewsRepo
+    | import("@mend/db").PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

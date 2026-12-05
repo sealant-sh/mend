@@ -5,6 +5,8 @@ import {
 } from "@mend/api-contracts";
 import {
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
+  PreviewControlsRepo,
   ProjectsRepo,
   ProjectServiceRecipesRepo,
   SessionsRepo,
@@ -63,7 +65,6 @@ const SESSION_LABEL = "Project preview";
 const make: Effect.Effect<
   ProjectPreviews["Service"],
   never,
-  | PreviewsRepo
   | ProjectsRepo
   | ProjectServiceRecipesRepo
   | SessionsRepo
@@ -77,8 +78,11 @@ const make: Effect.Effect<
   | PreviewReadNeeds
   | Budgets
   | Scope.Scope
+  | PreviewTailnetPortsRepo
 > = Effect.gen(function* () {
   const previews = yield* PreviewsRepo;
+  const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
+  const previewControls = yield* PreviewControlsRepo;
   const projects = yield* ProjectsRepo;
   const recipes = yield* ProjectServiceRecipesRepo;
   const sessions = yield* SessionsRepo;
@@ -142,7 +146,10 @@ const make: Effect.Effect<
       .ensureProject(id, declared.service)
       .pipe(Effect.mapError(() => refused("The project is no longer available.")));
     if (setup._tag === "On" && setup.routing.mode === "tailnet-https") {
-      const port = yield* previews.assignTailnetPort(fixed.preview.id, setup.routing.ports);
+      const port = yield* previewTailnetPorts.assignTailnetPort(
+        fixed.preview.id,
+        setup.routing.ports,
+      );
       switch (port._tag) {
         case "Assigned":
           break;
@@ -172,7 +179,7 @@ const make: Effect.Effect<
     const port =
       preview === null
         ? null
-        : ((yield* previews.tailnetPorts([preview.id])).get(preview.id) ?? null);
+        : ((yield* previewTailnetPorts.tailnetPorts([preview.id])).get(preview.id) ?? null);
     const url =
       setup._tag !== "On" || preview === null
         ? null
@@ -268,9 +275,9 @@ const make: Effect.Effect<
           );
         const binding = (yield* previews.resolveById(fixed.preview.id))?.binding;
         if (binding?._tag === "Bound") {
-          yield* previews.changeControl(fixed.preview.id, {
+          yield* previewControls.changeControl(fixed.preview.id, {
             _tag: "Start",
-            seq: yield* previews.nextControlSeq(),
+            seq: yield* previewControls.nextControlSeq(),
           });
           return yield* read(id);
         }
@@ -347,7 +354,6 @@ const make: Effect.Effect<
 export const ProjectPreviewsLive: Layer.Layer<
   ProjectPreviews,
   never,
-  | PreviewsRepo
   | ProjectsRepo
   | ProjectServiceRecipesRepo
   | SessionsRepo
@@ -360,4 +366,5 @@ export const ProjectPreviewsLive: Layer.Layer<
   | PreviewSetupConfig
   | PreviewReadNeeds
   | Budgets
+  | PreviewTailnetPortsRepo
 > = Layer.effect(ProjectPreviews, make);

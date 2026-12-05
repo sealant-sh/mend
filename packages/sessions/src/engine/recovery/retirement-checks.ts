@@ -458,7 +458,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads

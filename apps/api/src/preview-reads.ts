@@ -1,6 +1,7 @@
 import {
   PreviewPreparationsRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
@@ -35,6 +36,7 @@ export interface DescribedPreviews {
 
 type PreviewReads =
   | PreviewsRepo
+  | PreviewControlsRepo
   | PreviewPreparationsRepo
   | ServiceObservationsRepo
   | SessionProcessesRepo
@@ -51,6 +53,7 @@ export const describeWorktreePreviews = (
 ): Effect.Effect<DescribedPreviews, never, PreviewReads> =>
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const observations = yield* ServiceObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -77,7 +80,9 @@ export const describeWorktreePreviews = (
         const boundService =
           view.binding._tag === "Bound" ? yield* services.byId(view.binding.serviceId) : null;
         const activity =
-          resolution?._tag === "Dormant" ? yield* previews.activityOf(view.preview.id) : null;
+          resolution?._tag === "Dormant"
+            ? yield* previewControls.activityOf(view.preview.id)
+            : null;
         const facts = previewStatusesOf(
           {
             preview: view.preview,

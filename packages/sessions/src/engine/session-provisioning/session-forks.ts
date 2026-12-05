@@ -48,6 +48,7 @@ import {
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationsRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -547,7 +548,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
     | ProjectsRepo
     | WorktreesRepo
     | HarnessLayoutsRepo
@@ -618,6 +618,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

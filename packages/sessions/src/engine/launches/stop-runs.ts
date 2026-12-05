@@ -46,6 +46,7 @@ import {
   type EventPublisher,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -609,7 +610,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo
@@ -660,6 +660,8 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionSocketHost
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

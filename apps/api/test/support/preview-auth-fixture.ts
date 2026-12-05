@@ -15,8 +15,10 @@ import {
   PreviewGrantsRepoLive,
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
-  PreviewsRepo,
-  PreviewsRepoLive,
+  type PreviewsRepo,
+  type PreviewControlsRepo,
+  type PreviewTailnetPortsRepo,
+  PreviewReposLayer,
   previewTicketScope,
   ProjectReposLayer,
   PushDevicesRepoLive,
@@ -129,7 +131,7 @@ export const databaseLayer = MendDBLive.pipe(Layer.provideMerge(pg));
 export const repos = Layer.mergeAll(
   UpgradeTicketsRepoLive,
   PreviewGrantsRepoLive,
-  PreviewsRepoLive.pipe(Layer.provide(NodeCrypto.layer)),
+  PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
   DevicesRepoLive,
   ProjectReposLayer,
   ServicesRepoLive,
@@ -501,6 +503,8 @@ export const setUpPreviewAuth = async (): Promise<People> => {
       | PreviewSetupConfig
       | ProjectPreviews
       | PreviewsRepo
+      | PreviewControlsRepo
+      | PreviewTailnetPortsRepo
       | ProjectAccess
       | ServicesRepo
       | PreviewPreparationsRepo

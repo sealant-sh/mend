@@ -4,6 +4,7 @@ import {
   SessionProcessObservationsRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ServiceForwardsRepo,
   type AgentConversationRepo,
   type BoatKeysRepo,
@@ -134,7 +135,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
@@ -149,6 +149,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServiceAttempts
     | ProcessOwnership
     | PreviewPreparations
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -164,6 +166,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const forwardAdapter = yield* ForwardAdapter;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { withServiceLifecycle } = yield* ServiceLifecycles;
@@ -344,7 +347,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
       );
       return yield* withServiceLifecycle(
         Effect.gen(function* () {
-          const control = yield* previews.controlOf(request.previewId);
+          const control = yield* previewControls.controlOf(request.previewId);
           const current = yield* sessionProcesses.byId(attempt.id);
           const live = current !== null && current.exitedAt === null;
           if (control._tag === "Stopped" || control.revision !== request.revision) {
@@ -463,7 +466,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
           progress: () => Effect.void,
           admit: Effect.gen(function* () {
             if (previewRemainingMs(request.deadline) === 0) return "claim-lost";
-            const control = yield* previews.controlOf(request.previewId);
+            const control = yield* previewControls.controlOf(request.previewId);
             return control._tag === "Stopped" || control.revision !== request.revision
               ? "stopped"
               : null;
@@ -552,7 +555,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
@@ -567,6 +569,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServiceAttempts
     | ProcessOwnership
     | PreviewPreparations
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewStarts,
@@ -577,7 +581,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | PreviewsRepo
     | ForwardAdapter
     | SealantClient
     | ResourceStatusReads
@@ -647,6 +650,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | MessageSettingsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

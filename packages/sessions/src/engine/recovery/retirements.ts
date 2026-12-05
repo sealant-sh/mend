@@ -35,6 +35,7 @@ import type {
   MessageSettingsRepo,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  PreviewControlsRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
@@ -655,7 +656,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -676,6 +676,8 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

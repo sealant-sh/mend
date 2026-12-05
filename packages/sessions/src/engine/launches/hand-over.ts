@@ -46,6 +46,7 @@ import {
   type EventPublisher,
   type SessionProcessObservationsRepo,
   type OrganizationsRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -528,7 +529,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionRepository
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -545,6 +545,8 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

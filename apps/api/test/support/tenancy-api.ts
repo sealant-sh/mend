@@ -60,6 +60,8 @@ import {
   ResourceLoadsRepo,
   PreviewPreparationsRepo,
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
+  PreviewControlsRepo,
   PushDevice,
   PushDevicesRepo,
   type FencedRow,
@@ -491,6 +493,8 @@ export const createTenancyApi = async (
       readonly gitAuthor?: Layer.PartialEffectful<UserGitAuthorRepo["Service"]>;
       readonly projectPreviews?: Layer.PartialEffectful<ProjectPreviews["Service"]>;
       readonly previews?: Layer.PartialEffectful<PreviewsRepo["Service"]>;
+      readonly previewControls?: Layer.PartialEffectful<PreviewControlsRepo["Service"]>;
+      readonly previewTailnetPorts?: Layer.PartialEffectful<PreviewTailnetPortsRepo["Service"]>;
       readonly preparations?: Layer.PartialEffectful<PreviewPreparationsRepo["Service"]>;
       readonly previewIdentity?: Layer.PartialEffectful<PreviewIdentity["Service"]>;
       readonly observations?: Layer.PartialEffectful<ServiceObservationsRepo["Service"]>;
@@ -1020,6 +1024,18 @@ export const createTenancyApi = async (
         calls,
       ),
       recording(PreviewsRepo, "previews", options.implement?.previews ?? {}, calls),
+      recording(
+        PreviewControlsRepo,
+        "previewControls",
+        options.implement?.previewControls ?? {},
+        calls,
+      ),
+      recording(
+        PreviewTailnetPortsRepo,
+        "previewTailnetPorts",
+        options.implement?.previewTailnetPorts ?? {},
+        calls,
+      ),
       recording(
         PreviewPreparationsRepo,
         "preparations",

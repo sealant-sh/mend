@@ -1,6 +1,8 @@
 import type {
   PreviewGrantsRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
+  PreviewTailnetPortsRepo,
   UpgradeTicketsRepo,
   SessionsRepo,
   SessionProcessesRepo,
@@ -30,6 +32,7 @@ type GatewayNeeds =
   | PreviewIdentity
   | PreviewConfig
   | PreviewsRepo
+  | PreviewControlsRepo
   | ServiceActions
   | WorkspaceCaller
   | ForwardAdapter
@@ -80,6 +83,7 @@ export const servePreviews = <E, R>(
       | PreviewConfig
       | PreviewGrantsRepo
       | PreviewsRepo
+      | PreviewTailnetPortsRepo
       | UpgradeTicketsRepo
       | ProjectAccess
       | EventBus

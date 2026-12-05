@@ -5,6 +5,7 @@ import {
   SessionProcessesRepo,
   ServicesRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   ProjectServiceRecipesRepo,
   AgentConversationRepo,
   type HarnessLayoutsRepo,
@@ -212,7 +213,6 @@ export class PreviewPreparations extends Context.Service<
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -225,6 +225,8 @@ export class PreviewPreparations extends Context.Service<
     | ServiceStops
     | LaunchGating
     | WorkspaceWakes
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
 
@@ -236,6 +238,7 @@ export class PreviewPreparations extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
     const { capture } = yield* SessionPrincipals;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
@@ -304,7 +307,7 @@ export class PreviewPreparations extends Context.Service<
       if (view?.binding._tag === "Bound") {
         return { _tag: "Running" } as const;
       }
-      const control = previewId === null ? null : yield* previews.controlOf(previewId);
+      const control = previewId === null ? null : yield* previewControls.controlOf(previewId);
       if (control?._tag === "Stopped") return { _tag: "Stopped" } as const;
       const snapshot =
         previewId === null ? null : yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
@@ -388,7 +391,7 @@ export class PreviewPreparations extends Context.Service<
         return yield* failure.value;
       }
       if (plan.stopped) return stopped;
-      if (previewId !== null && (yield* previews.controlOf(previewId))._tag === "Stopped") {
+      if (previewId !== null && (yield* previewControls.controlOf(previewId))._tag === "Stopped") {
         return stopped;
       }
       if (!(yield* workspaceLive(session))) return { _tag: "SessionEnded" } as const;
@@ -624,7 +627,6 @@ export class PreviewPreparations extends Context.Service<
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -637,6 +639,8 @@ export class PreviewPreparations extends Context.Service<
     | ServiceStops
     | LaunchGating
     | WorkspaceWakes
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewPreparations,
@@ -647,7 +651,6 @@ export class PreviewPreparations extends Context.Service<
     | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | PreviewsRepo
     | ProjectServiceRecipesRepo
     | HarnessLayoutsRepo
     | SessionScopeRegistry
@@ -717,6 +720,8 @@ export class PreviewPreparations extends Context.Service<
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

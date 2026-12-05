@@ -36,6 +36,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   OrganizationMembersRepo,
+  PreviewControlsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -568,7 +569,6 @@ export class ExternalAgentObserver extends Context.Service<
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
@@ -606,6 +606,8 @@ export class ExternalAgentObserver extends Context.Service<
     | ProtocolHost
     | SessionSocketHost
     | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

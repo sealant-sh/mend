@@ -3,6 +3,7 @@ import {
   type SessionNotFoundError,
   SessionsRepo,
   PreviewsRepo,
+  PreviewControlsRepo,
   type SessionProcessesRepo,
   type ServicesRepo,
   type ServiceForwardsRepo,
@@ -131,7 +132,6 @@ export class ServicePlanRegistry extends Context.Service<
     ServicePlanRegistryShape,
     never,
     | SessionsRepo
-    | PreviewsRepo
     | SessionWords
     | DrainRegistry
     | ExecutorWiring
@@ -140,12 +140,15 @@ export class ServicePlanRegistry extends Context.Service<
     | PersonDeliveries
     | ServiceRecipes
     | Scope.Scope
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sessions = yield* SessionsRepo;
     const previews = yield* PreviewsRepo;
+    const previewControls = yield* PreviewControlsRepo;
     const { resourceEnvOf } = yield* SessionWords;
     const { enterJoin, leaveJoin } = yield* DrainRegistry;
     const { setupRunner } = yield* ExecutorWiring;
@@ -185,7 +188,7 @@ export class ServicePlanRegistry extends Context.Service<
               .ensureNamed(session.worktreeId, plan.progress.service)
               .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)));
             if (previewId === null) continue;
-            yield* previews.changeControl(previewId, {
+            yield* previewControls.changeControl(previewId, {
               _tag: "Stop",
               by: person,
               at: new Date(clock.currentTimeMillisUnsafe()),
@@ -243,7 +246,6 @@ export class ServicePlanRegistry extends Context.Service<
     ServicePlanRegistry,
     never,
     | SessionsRepo
-    | PreviewsRepo
     | SessionWords
     | DrainRegistry
     | ExecutorWiring
@@ -251,6 +253,8 @@ export class ServicePlanRegistry extends Context.Service<
     | WorkspaceFiles
     | PersonDeliveries
     | ServiceRecipes
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServicePlanRegistry,
@@ -311,7 +315,6 @@ export class ServicePlanRegistry extends Context.Service<
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
@@ -321,6 +324,8 @@ export class ServicePlanRegistry extends Context.Service<
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -4,6 +4,7 @@ import {
   HarnessModelsRepo,
   ProjectsRepo,
   PreviewsRepo,
+  PreviewTailnetPortsRepo,
   RemovalFencesRepo,
   SessionsRepo,
   SessionNotFoundError,
@@ -328,26 +329,30 @@ const startWorld = (
               ),
           }),
         ),
-        Layer.mock(PreviewsRepo, {
-          projectPreview: () =>
-            Effect.succeed(
-              options.fixedPreview === true
-                ? {
-                    targetMode: "default",
-                    preview: {
-                      id: PreviewId.make("fixed"),
-                      scope: "project",
-                      state: "unassigned",
-                      projectId: PROJECT,
-                      worktreeId: null,
-                      label: PreviewLabel.make("aaaaaaaaaaaaaaaaaaaaaaaaaa"),
-                      serviceName: "web",
-                    },
-                  }
-                : null,
-            ),
-          tailnetPorts: () => Effect.succeed(new Map([[PreviewId.make("fixed"), 20001]])),
-        }),
+        Layer.mergeAll(
+          Layer.mock(PreviewsRepo, {
+            projectPreview: () =>
+              Effect.succeed(
+                options.fixedPreview === true
+                  ? {
+                      targetMode: "default",
+                      preview: {
+                        id: PreviewId.make("fixed"),
+                        scope: "project",
+                        state: "unassigned",
+                        projectId: PROJECT,
+                        worktreeId: null,
+                        label: PreviewLabel.make("aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                        serviceName: "web",
+                      },
+                    }
+                  : null,
+              ),
+          }),
+          Layer.mock(PreviewTailnetPortsRepo, {
+            tailnetPorts: () => Effect.succeed(new Map([[PreviewId.make("fixed"), 20001]])),
+          }),
+        ),
         Layer.succeed(PreviewSetupConfig, { setup: options.previewSetup ?? { _tag: "Off" } }),
         // No removal is under way in this world.
         Layer.mock(RemovalFencesRepo, { admitsStart: () => Effect.succeed(true) }),

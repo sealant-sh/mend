@@ -35,11 +35,12 @@ import type {
   SessionNotFoundError,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  PreviewsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
   SessionsRepo,
-  PreviewsRepo,
+  PreviewControlsRepo,
   WorktreesRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
@@ -210,7 +211,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
     | ProjectsRepo
     | WorktreesRepo
     | HarnessLayoutsRepo
@@ -223,12 +223,13 @@ export class SessionProvisioning extends Context.Service<
     | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
+    | PreviewControlsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
-    const previews = yield* PreviewsRepo;
+    const previews = yield* PreviewControlsRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
 
@@ -550,7 +551,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
     | ProjectsRepo
     | WorktreesRepo
     | HarnessLayoutsRepo
@@ -563,6 +563,7 @@ export class SessionProvisioning extends Context.Service<
     | LaunchSupervision
     | HotSessionClaims
     | HotPoolReconciles
+    | PreviewControlsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,
@@ -571,7 +572,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
     | ProjectsRepo
     | WorktreesRepo
     | HarnessLayoutsRepo
@@ -642,6 +642,8 @@ export class SessionProvisioning extends Context.Service<
     | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

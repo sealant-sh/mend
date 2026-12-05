@@ -34,6 +34,7 @@ import type {
   SessionGitOpsRepo,
   SessionProcessObservationsRepo,
   OrganizationMembersRepo,
+  PreviewControlsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -463,7 +464,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo
@@ -522,6 +522,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

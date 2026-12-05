@@ -622,7 +622,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | WorktreeChangesRepo
     | WorktreeReads
@@ -632,6 +631,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | EventPublisher
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | PreviewsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -23,6 +23,7 @@ import {
   OrganizationsRepo,
   FoldersRepo,
   type PreviewGatewaySnapshot,
+  PreviewControlsRepo,
   PreviewsRepo,
   ProjectLinkNotFoundError,
   SessionRepositoriesRepoMemory,
@@ -2413,142 +2414,148 @@ export const previewsRepoOf = (world: World) => {
   };
   const keptIn = (worktreeId: string) =>
     [...world.previews.values()].filter((preview) => preview.worktreeId === worktreeId);
-  return Layer.mock(PreviewsRepo, {
-    activityOf: (id) => Effect.sync(() => activity.get(id) ?? null),
-    recordIdleStop: (id, attemptId, minutes, at) =>
-      Effect.sync(() => {
-        activity.set(id, {
-          previewId: id,
-          lastAdmittedAt: activity.get(id)?.lastAdmittedAt ?? null,
-          idleStoppedAttemptId: attemptId,
-          idleStoppedAt: at,
-          idleMinutes: minutes,
-        });
-      }),
-    byIds: () => Effect.die("unused"),
-    projectPreview: () => Effect.succeed(null),
-    ensureProject: () => Effect.die("unused"),
-    useProject: () => Effect.die("unused"),
-    previewsOfService: (serviceId) =>
-      Effect.sync(() => {
-        const service = world.services.get(serviceId);
-        const session = service === undefined ? undefined : world.sessions.get(service.sessionId);
-        if (service === undefined || session === undefined) return [];
-        return [...world.previews.values()]
-          .filter(
-            (preview) =>
-              preview.worktreeId === session.worktreeId &&
-              preview.serviceName === service.name &&
-              selectPreviewTarget(preview, targetsOf(session.worktreeId)).service?.id === serviceId,
-          )
-          .map((preview) => preview.id);
-      }),
-    touchActivity: (stamps) =>
-      Effect.sync(() => {
-        for (const [id, at] of stamps) {
-          const previous = activity.get(id);
+  return Layer.mergeAll(
+    Layer.mock(PreviewControlsRepo, {
+      activityOf: (id) => Effect.sync(() => activity.get(id) ?? null),
+      recordIdleStop: (id, attemptId, minutes, at) =>
+        Effect.sync(() => {
           activity.set(id, {
             previewId: id,
-            lastAdmittedAt: new Date(
-              Math.max(at.getTime(), previous?.lastAdmittedAt?.getTime() ?? 0),
-            ),
-            idleStoppedAttemptId: previous?.idleStoppedAttemptId ?? null,
-            idleStoppedAt: previous?.idleStoppedAt ?? null,
-            idleMinutes: previous?.idleMinutes ?? null,
+            lastAdmittedAt: activity.get(id)?.lastAdmittedAt ?? null,
+            idleStoppedAttemptId: attemptId,
+            idleStoppedAt: at,
+            idleMinutes: minutes,
           });
-        }
-      }),
-    ensureForWorktree: (worktreeId) =>
-      Effect.sync(() => {
-        const targets = targetsOf(worktreeId);
-        const named = new Set(keptIn(worktreeId).map((preview) => preview.serviceName));
-        for (const { service } of targets) {
-          const session = world.sessions.get(service.sessionId);
-          if (service.browserScheme === null || named.has(service.name) || session === undefined)
-            continue;
-          named.add(service.name);
-          const id = PreviewId.make(`preview-${service.name}`);
+        }),
+      touchActivity: (stamps) =>
+        Effect.sync(() => {
+          for (const [id, at] of stamps) {
+            const previous = activity.get(id);
+            activity.set(id, {
+              previewId: id,
+              lastAdmittedAt: new Date(
+                Math.max(at.getTime(), previous?.lastAdmittedAt?.getTime() ?? 0),
+              ),
+              idleStoppedAttemptId: previous?.idleStoppedAttemptId ?? null,
+              idleStoppedAt: previous?.idleStoppedAt ?? null,
+              idleMinutes: previous?.idleMinutes ?? null,
+            });
+          }
+        }),
+      controlOf: (id) =>
+        Effect.sync(() => world.previewControls.get(id) ?? PREVIEW_CONTROL_INITIAL),
+      changeControl: (id, request) =>
+        Effect.sync(() => {
+          const next = changePreviewControl(
+            world.previewControls.get(id) ?? PREVIEW_CONTROL_INITIAL,
+            request._tag === "Stop" ? { ...request, seq: (world.controlSeq += 1) } : request,
+          );
+          world.previewControls.set(id, next);
+          return next;
+        }),
+      nextControlSeq: () => Effect.sync(() => (world.controlSeq += 1)),
+    }),
+    Layer.mock(PreviewsRepo, {
+      byIds: () => Effect.die("unused"),
+      projectPreview: () => Effect.succeed(null),
+      ensureProject: () => Effect.die("unused"),
+      useProject: () => Effect.die("unused"),
+      previewsOfService: (serviceId) =>
+        Effect.sync(() => {
+          const service = world.services.get(serviceId);
+          const session = service === undefined ? undefined : world.sessions.get(service.sessionId);
+          if (service === undefined || session === undefined) return [];
+          return [...world.previews.values()]
+            .filter(
+              (preview) =>
+                preview.worktreeId === session.worktreeId &&
+                preview.serviceName === service.name &&
+                selectPreviewTarget(preview, targetsOf(session.worktreeId)).service?.id ===
+                  serviceId,
+            )
+            .map((preview) => preview.id);
+        }),
+      ensureForWorktree: (worktreeId) =>
+        Effect.sync(() => {
+          const targets = targetsOf(worktreeId);
+          const named = new Set(keptIn(worktreeId).map((preview) => preview.serviceName));
+          for (const { service } of targets) {
+            const session = world.sessions.get(service.sessionId);
+            if (service.browserScheme === null || named.has(service.name) || session === undefined)
+              continue;
+            named.add(service.name);
+            const id = PreviewId.make(`preview-${service.name}`);
+            world.previews.set(id, {
+              id,
+              projectId: session.projectId,
+              worktreeId: session.worktreeId,
+              serviceName: service.name,
+              label: PreviewLabel.make(service.name.padEnd(26, "a").slice(0, 26)),
+              state: "kept",
+              scope: "worktree",
+            });
+          }
+          return keptIn(worktreeId).map((preview) => ({
+            preview,
+            binding: resolvePreviewBinding(preview, targets),
+          }));
+        }),
+      ensureNamed: (worktreeId, serviceName) =>
+        Effect.sync(() => {
+          const kept = keptIn(worktreeId).find((preview) => preview.serviceName === serviceName);
+          if (kept !== undefined) return kept.id;
+          const session = [...world.sessions.values()].find(
+            (candidate) => candidate.worktreeId === worktreeId,
+          );
+          const id = PreviewId.make(`preview-${serviceName}`);
           world.previews.set(id, {
             id,
-            projectId: session.projectId,
-            worktreeId: session.worktreeId,
-            serviceName: service.name,
-            label: PreviewLabel.make(service.name.padEnd(26, "a").slice(0, 26)),
+            projectId: session?.projectId ?? ProjectId.make("project-fixture"),
+            worktreeId: WorktreeId.make(worktreeId),
+            serviceName,
+            label: PreviewLabel.make(serviceName.padEnd(26, "a").slice(0, 26)),
             state: "kept",
             scope: "worktree",
           });
-        }
-        return keptIn(worktreeId).map((preview) => ({
-          preview,
-          binding: resolvePreviewBinding(preview, targets),
-        }));
-      }),
-    ensureNamed: (worktreeId, serviceName) =>
-      Effect.sync(() => {
-        const kept = keptIn(worktreeId).find((preview) => preview.serviceName === serviceName);
-        if (kept !== undefined) return kept.id;
-        const session = [...world.sessions.values()].find(
-          (candidate) => candidate.worktreeId === worktreeId,
-        );
-        const id = PreviewId.make(`preview-${serviceName}`);
-        world.previews.set(id, {
-          id,
-          projectId: session?.projectId ?? ProjectId.make("project-fixture"),
-          worktreeId: WorktreeId.make(worktreeId),
-          serviceName,
-          label: PreviewLabel.make(serviceName.padEnd(26, "a").slice(0, 26)),
-          state: "kept",
-          scope: "worktree",
-        });
-        return id;
-      }),
-    controlOf: (id) => Effect.sync(() => world.previewControls.get(id) ?? PREVIEW_CONTROL_INITIAL),
-    changeControl: (id, request) =>
-      Effect.sync(() => {
-        const next = changePreviewControl(
-          world.previewControls.get(id) ?? PREVIEW_CONTROL_INITIAL,
-          request._tag === "Stop" ? { ...request, seq: (world.controlSeq += 1) } : request,
-        );
-        world.previewControls.set(id, next);
-        return next;
-      }),
-    nextControlSeq: () => Effect.sync(() => (world.controlSeq += 1)),
-    previewOfService: (serviceId) =>
-      Effect.sync(() => {
-        const service = world.services.get(serviceId);
-        const session = service === undefined ? undefined : world.sessions.get(service.sessionId);
-        if (service === undefined || session === undefined) return null;
-        const kept = [...world.previews.values()].find(
-          (preview) =>
-            preview.worktreeId === session.worktreeId && preview.serviceName === service.name,
-        );
-        if (kept === undefined) return null;
-        const selected = selectPreviewTarget(kept, targetsOf(session.worktreeId));
-        return selected.service?.id === serviceId ? kept.id : null;
-      }),
-    resolveById: (id) =>
-      Effect.sync(() => {
-        const preview = world.previews.get(id);
-        if (preview === undefined) return null;
-        return {
-          preview,
-          binding: resolvePreviewBinding(
+          return id;
+        }),
+      previewOfService: (serviceId) =>
+        Effect.sync(() => {
+          const service = world.services.get(serviceId);
+          const session = service === undefined ? undefined : world.sessions.get(service.sessionId);
+          if (service === undefined || session === undefined) return null;
+          const kept = [...world.previews.values()].find(
+            (preview) =>
+              preview.worktreeId === session.worktreeId && preview.serviceName === service.name,
+          );
+          if (kept === undefined) return null;
+          const selected = selectPreviewTarget(kept, targetsOf(session.worktreeId));
+          return selected.service?.id === serviceId ? kept.id : null;
+        }),
+      resolveById: (id) =>
+        Effect.sync(() => {
+          const preview = world.previews.get(id);
+          if (preview === undefined) return null;
+          return {
             preview,
-            preview.worktreeId === null ? [] : targetsOf(preview.worktreeId),
-          ),
-        };
-      }),
-    gatewaySnapshot: (id) => Effect.sync(() => snapshotOf(id)),
-    gatewaySnapshots: (ids) =>
-      Effect.sync(() => {
-        const read = new Map<PreviewId, PreviewGatewaySnapshot>();
-        for (const id of ids) {
-          const found = snapshotOf(id);
-          if (found !== null) read.set(id, found);
-        }
-        return read;
-      }),
-  });
+            binding: resolvePreviewBinding(
+              preview,
+              preview.worktreeId === null ? [] : targetsOf(preview.worktreeId),
+            ),
+          };
+        }),
+      gatewaySnapshot: (id) => Effect.sync(() => snapshotOf(id)),
+      gatewaySnapshots: (ids) =>
+        Effect.sync(() => {
+          const read = new Map<PreviewId, PreviewGatewaySnapshot>();
+          for (const id of ids) {
+            const found = snapshotOf(id);
+            if (found !== null) read.set(id, found);
+          }
+          return read;
+        }),
+    }),
+  );
 };
 
 /** A `setup_runs` row as the test world keeps it; `leaseUntil` is the world clock's millis. */

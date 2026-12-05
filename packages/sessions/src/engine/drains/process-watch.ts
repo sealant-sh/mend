@@ -34,6 +34,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   OrganizationMembersRepo,
+  PreviewControlsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -556,7 +557,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | ProjectsRepo
@@ -610,6 +610,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | WorkspaceGitHooks
     | SessionProcessObservationsRepo
     | OrganizationMembersRepo
+    | PreviewControlsRepo
+    | PreviewsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

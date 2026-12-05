@@ -45,6 +45,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type OrganizationMembersRepo,
+  type PreviewControlsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -253,7 +254,6 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | DopplerRepo
     | ServicesRepo
     | ServiceObservationsRepo
-    | PreviewsRepo
     | ServiceHost
     | ForwardAdapter
     | SecretCipher
@@ -305,6 +305,8 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
       )
     | OrganizationMembersRepo
     | OrganizationsRepo
+    | PreviewsRepo
+    | PreviewControlsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
