@@ -388,7 +388,11 @@
 # drain, discard, stop or session-process call is added, removed or reordered, so no action
 # changes. Full tlx run at 5a69e2d752, eight workers: every row as expected (`code` 129,386,795
 # states, 131 s).
-sync 5a69e2d7523fcb72f525f74e71871560316d5707
+# 3d46c9afec (SLNT-1533): each split service's composite layer is wrapped in memoizedLayer
+# (Layer.suspend), so the graph builds its provide tree once; no function body changes, so no
+# action changes. Full tlx run at 3d46c9afec, eight workers: every row as expected (`code`
+# 129,386,795 states, 119 s).
+sync 3d46c9afecab4540b84f01b175b340aa1ed2dc4f
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
