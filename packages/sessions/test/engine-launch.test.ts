@@ -1,22 +1,54 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
-import { ProjectLinksRepo, ProjectLinkNotFoundError, ReferenceNotFoundError, ReferencesRepo, InstanceRolesRepo } from "@mend/db";
+
+import {
+  ProjectLinksRepo,
+  ProjectLinkNotFoundError,
+  ReferenceNotFoundError,
+  ReferencesRepo,
+  InstanceRolesRepo,
+} from "@mend/db";
 import { ReferenceId } from "@mend/domain";
-import { presetDefinition, PresetVersion, Project, Reference, ResourceName, SessionProcess, validateProjectEnvironmentName, LAUNCH_BOOTING, LAUNCH_PREPARING } from "@mend/domain/workbench";
+import {
+  presetDefinition,
+  PresetVersion,
+  Project,
+  Reference,
+  ResourceName,
+  SessionProcess,
+  validateProjectEnvironmentName,
+  LAUNCH_BOOTING,
+  LAUNCH_PREPARING,
+} from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
-import { type PrepareInput, ProtocolHost, ResourceRuntime, startFromBase, SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import {
+  type PrepareInput,
+  ProtocolHost,
+  ResourceRuntime,
+  startFromBase,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+} from "@mend/sessions";
 import { harnessHomePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions, WorkspacePhase } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { OPENCODE_SEED } from "../src/harness-seeds.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { signalledFixture } from "./engine/clock-fixture.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 describe("SessionEngine", () => {
   it.each(["claude", "codex"] as const)(
@@ -470,7 +502,8 @@ describe("SessionEngine", () => {
           expect(world.sessions.get(session.id)?.model).toBe("gpt-test");
           expect(world.sessions.get(session.id)?.effort).toBe("high");
 
-          const duplicate = yield* launchActions.launchProtocol(session.id, { mode: "protocol", permissionMode: "bypass" }, null)
+          const duplicate = yield* launchActions
+            .launchProtocol(session.id, { mode: "protocol", permissionMode: "bypass" }, null)
             .pipe(Effect.flip);
           expect(duplicate).toMatchObject({ _tag: "SessionBusyError", reason: "agent-live" });
           expect(attached).toHaveLength(1);
@@ -480,7 +513,12 @@ describe("SessionEngine", () => {
           expect(attached[1]?.process.kind).toBe("agent-protocol");
 
           yield* launchActions.stop(session.id);
-          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.launchFollowUp(
+            session.id,
+            "address the review",
+            "follow-up-1",
+            "user-2",
+          );
           expect(attached[2]?.process.kind).toBe("agent-protocol");
           expect(attached[2]?.process.launchCorrelationId).toBe("follow-up-1");
           expect(submitted).toEqual(["inspect replay", "address the review"]);
@@ -841,7 +879,8 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const launching = yield* launchActions.launch(session.id, ["codex"])
+              const launching = yield* launchActions
+                .launch(session.id, ["codex"])
                 .pipe(Effect.forkChild({ startImmediately: true }));
               const summary = () => world.sessions.get(session.id)?.summary;
               yield* untilChanged(
@@ -928,7 +967,8 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const launching = yield* launchActions.launch(session.id, ["codex"])
+              const launching = yield* launchActions
+                .launch(session.id, ["codex"])
                 .pipe(Effect.forkChild({ startImmediately: true }));
               const summary = () => world.sessions.get(session.id)?.summary;
               // The watch is up once the create is accepted.
@@ -1073,7 +1113,8 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          const error = yield* launchActions.launchProtocol(session.id, { mode: "protocol", permissionMode: "ask" }, "user-1")
+          const error = yield* launchActions
+            .launchProtocol(session.id, { mode: "protocol", permissionMode: "ask" }, "user-1")
             .pipe(Effect.flip);
           expect(error).toMatchObject({ code: "protocol-init-failed" });
           const attempted = attached[0];
@@ -1138,7 +1179,8 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
 
-          const error = yield* launchActions.launchProtocol(session.id, { mode: "protocol", permissionMode: "ask" }, "user-1")
+          const error = yield* launchActions
+            .launchProtocol(session.id, { mode: "protocol", permissionMode: "ask" }, "user-1")
             .pipe(Effect.flip);
           expect(error).toBeInstanceOf(SealantPlatformError);
           expect(error).toMatchObject({ code: "protocol-init-failed" });

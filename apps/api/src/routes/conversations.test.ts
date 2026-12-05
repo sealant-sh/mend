@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
+
 import { SessionId } from "@mend/domain";
-import { CONVERSATION_ARCHIVE_CONTENT_TYPE, type ConversationArchiveHeader, encodeConversationArchive, Session } from "@mend/domain/workbench";
-import type { SessionEngine, SessionEngineServices } from "@mend/sessions";
+import {
+  CONVERSATION_ARCHIVE_CONTENT_TYPE,
+  type ConversationArchiveHeader,
+  encodeConversationArchive,
+  Session,
+} from "@mend/domain/workbench";
+import { engineServices, type EngineServices } from "@mend/sessions/testing";
 import { Effect, Result, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
 import { ids, makeSession } from "../../test/support/tenancy-harness.ts";
 import { checkConversation } from "../conversation-import.ts";
@@ -242,7 +249,10 @@ const worldWith = async (limits: Parameters<typeof createTenancyApi>[0] = {}) =>
   // The sessions a launch is under way for, as the engine answers it.
   const launching = new Set<SessionId>();
   let count = 0;
-  const provisionSessionIn: SessionEngineServices["Service"]["provisionSessionIn"] = (worktreeId, input) =>
+  const provisionSessionIn: EngineServices["sessionCreate"]["provisionSessionIn"] = (
+    worktreeId,
+    input,
+  ) =>
     Effect.sync(() => {
       count += 1;
       const session = new Session({

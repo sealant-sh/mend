@@ -1,14 +1,24 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { type PersonExecOptions, SealantPlatformError } from "@mend/sealant";
-import { ForwardAdapter, type ForwardTarget, LaunchActions, ServiceActions } from "@mend/sessions";
+import { ForwardAdapter, type ForwardTarget } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import { sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect, type World, type WorldSetupRun } from "./engine/fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+  type World,
+  type WorldSetupRun,
+} from "./engine/fixture.ts";
 import { resourcePreviewFixture } from "./engine/resource-preview-fixture.ts";
 
 const ownerStart = { kind: "person", userId: "user-fixture" } as const;
@@ -85,12 +95,12 @@ describe("[setup] in a recipe start", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(tmp, session.worktree, "mend.toml", WITH_SETUP);
           write(tmp, session.worktree, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
           const startId = "9b6f3c2e-0c1d-4a7e-8f0a-2d3c4b5a6e7f";
 
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart, startId);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart, startId);
 
           expect(execs.map((exec) => [exec.step, exec.cwd])).toEqual([
             ["pnpm install --frozen-lockfile", "/workspace/repo"],
@@ -111,7 +121,7 @@ describe("[setup] in a recipe start", () => {
               exitCode: 0,
             },
           ]);
-          expect(yield* engine.serviceStartProgress(session.id, startId)).toMatchObject({
+          expect(yield* engine.services.serviceStartProgress(session.id, startId)).toMatchObject({
             state: "started",
             setup: { state: "ran" },
           });
@@ -145,23 +155,25 @@ describe("[setup] in a recipe start", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(tmp, session.worktree, "mend.toml", WITH_SETUP);
           write(tmp, session.worktree, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-          const web = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
-          yield* engine.stopServices(session.id, ownerStop);
+          const web = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
+          yield* engine.services.stopServices(session.id, ownerStop);
           expect(execs).toHaveLength(2);
 
           const unchangedId = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b";
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart, unchangedId);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart, unchangedId);
           expect(execs, "a done stamp skips setup").toHaveLength(2);
-          expect(yield* engine.serviceStartProgress(session.id, unchangedId)).toMatchObject({
+          expect(
+            yield* engine.services.serviceStartProgress(session.id, unchangedId),
+          ).toMatchObject({
             setup: { state: "unchanged" },
           });
-          yield* engine.stopServices(session.id, ownerStop);
+          yield* engine.services.stopServices(session.id, ownerStop);
 
           write(tmp, session.worktree, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n# changed\n");
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           expect(execs, "a changed input runs it again").toHaveLength(4);
           expect(web.service.name).toBe("web");
         }),
@@ -194,10 +206,10 @@ describe("[setup] in a recipe start", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(tmp, session.worktree, "mend.toml", WITH_SETUP);
 
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
           expect(error.message).toBe(
@@ -216,7 +228,7 @@ describe("[setup] in a recipe start", () => {
           expect(opensOf(spawned, "pnpm dev")).toEqual([]);
           expect(world.setupRuns).toMatchObject([{ state: "failed", exitCode: 1 }]);
 
-          const automatic = yield* engine
+          const automatic = yield* engine.services
             .runServiceRecipe(session.id, "web", automaticStart)
             .pipe(Effect.flip);
           expect(automatic.message).toContain("an automatic start does not run it again");
@@ -224,7 +236,7 @@ describe("[setup] in a recipe start", () => {
           expect(execs).toHaveLength(1);
 
           fails = false;
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           expect(execs).toHaveLength(3);
           expect(world.setupRuns).toMatchObject([{ state: "done" }]);
         }),
@@ -262,7 +274,7 @@ describe("[setup] in a recipe start", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(
             tmp,
             session.worktree,
@@ -270,21 +282,21 @@ describe("[setup] in a recipe start", () => {
             '[setup]\nrun = []\n\n[service.web]\ncommand = "pnpm dev"\nport = 3000\n',
           );
           expect(
-            (yield* engine.listServiceRecipes(session.id)).map((recipe) => recipe.name),
+            (yield* engine.services.listServiceRecipes(session.id)).map((recipe) => recipe.name),
           ).toEqual(["web"]);
 
           const startId = "6c5b4a39-2817-4f6e-9d5c-4b3a29180f7e";
-          yield* engine.runServiceRecipe(session.id, "web", ownerStart, startId);
+          yield* engine.services.runServiceRecipe(session.id, "web", ownerStart, startId);
           expect(opensOf(spawned, "pnpm dev")).toHaveLength(1);
           expect(execs).toEqual([]);
-          expect(yield* engine.serviceStartProgress(session.id, startId)).toMatchObject({
+          expect(yield* engine.services.serviceStartProgress(session.id, startId)).toMatchObject({
             setup: {
               state: "refused",
               reason: "mend.toml · setup.run · must list at least one command",
             },
           });
 
-          const automatic = yield* engine
+          const automatic = yield* engine.services
             .runServiceRecipe(session.id, "web", automaticStart)
             .pipe(Effect.flip);
           expect(automatic.message).toBe(
@@ -343,13 +355,12 @@ describe("a long [setup]", () => {
         (world, tmp) => setup(tmp, world),
         (world, tmp, project) =>
           Effect.gen(function* () {
-            const launchActions = yield* LaunchActions;
-            const serviceActions = yield* ServiceActions;
+            const engine = yield* engineServices;
             const first = yield* provisionIn(project);
             const second = yield* provisionIn(project);
-            yield* launchActions.launch(first.session.id, ["codex"]);
-            yield* launchActions.launch(second.session.id, ["codex"]);
-            const api = yield* serviceActions.runService(
+            yield* engine.launches.launch(first.session.id, ["codex"]);
+            yield* engine.launches.launch(second.session.id, ["codex"]);
+            const api = yield* engine.services.runService(
               second.session.id,
               ["node", "api.js"],
               4000,
@@ -357,11 +368,12 @@ describe("a long [setup]", () => {
             );
             write(tmp, first.session.worktree, "mend.toml", WITH_SETUP);
 
-            const starting = yield* serviceActions.runServiceRecipe(first.session.id, "web", ownerStart)
+            const starting = yield* engine.services
+              .runServiceRecipe(first.session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => steps.length > 0, "setup's first step running");
 
-            yield* serviceActions.stopService(api.service.id, ownerStop);
+            yield* engine.services.stopService(api.service.id, ownerStop);
             expect(steps, "still on its first two-minute step").toEqual([
               "pnpm install --frozen-lockfile",
             ]);
@@ -427,15 +439,15 @@ describe("a long [setup]", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", WITH_SETUP);
-            const request = yield* engine
+            const request = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart, startId)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => running.length > 0, "setup running");
             expect(world.setupRuns).toMatchObject([{ state: "running" }]);
 
-            yield* engine.stopServices(session.id, ownerStop);
+            yield* engine.services.stopServices(session.id, ownerStop);
             yield* clock.untilChanged(() => stops.length > 0, "the setup's processes stopped");
             const error = yield* Fiber.join(request);
 
@@ -448,7 +460,7 @@ describe("a long [setup]", () => {
             expect(running, "the second step never ran").toEqual([
               "pnpm install --frozen-lockfile",
             ]);
-            expect(yield* engine.serviceStartProgress(session.id, startId)).toMatchObject({
+            expect(yield* engine.services.serviceStartProgress(session.id, startId)).toMatchObject({
               state: "stopped",
               setup: { state: "stopped", step: "pnpm install --frozen-lockfile" },
             });
@@ -609,21 +621,21 @@ describe("[setup] and the process lifecycle", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
-              const shell = yield* engine.openShell(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              const shell = yield* engine.terminals.openShell(session.id);
               write(tmp, session.worktree, "mend.toml", ONE_STEP);
-              const starting = yield* engine
+              const starting = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.forkChild);
               yield* clock.untilChanged(() => setupWorld.steps.length > 0, "setup running");
 
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               const agentExited = () =>
                 [...world.processes.values()].some(
                   (process) => process.kind === "agent-pty" && process.exitedAt !== null,
                 );
               yield* clock.untilChanged(agentExited, "the stop ends the agent");
-              yield* engine.stopShell(shell.id);
+              yield* engine.terminals.stopShell(shell.id);
               expect(stopped, "setup holds the workspace").toEqual([]);
 
               yield* setupWorld.finishStep();
@@ -654,9 +666,9 @@ describe("one run of [setup] per directory", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               write(tmp, session.worktree, "mend.toml", ONE_STEP);
-              const starting = yield* engine
+              const starting = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.flip, Effect.forkChild);
               yield* clock.untilChanged(() => setupWorld.steps.length > 0, "setup running");
@@ -698,7 +710,7 @@ describe("one run of [setup] per directory", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
             const workspaceId = world.sessions.get(session.id)?.sealantWorkspaceId ?? "";
             world.setupRuns.push({
@@ -715,7 +727,7 @@ describe("one run of [setup] per directory", () => {
               outputTail: null,
             });
 
-            yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+            yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
             expect(order).toEqual(["stop lapsed-claim", "pnpm install --frozen-lockfile"]);
             expect(world.setupRuns).toMatchObject([{ state: "done", workspaceId }]);
@@ -751,11 +763,11 @@ describe("one run of [setup] per directory", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
             world.setupRuns.push(lapsedRow(world, session, "gone-workspace"));
 
-            yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+            yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
             expect(order).toEqual(["pnpm install --frozen-lockfile"]);
             expect(world.setupRuns).toMatchObject([{ state: "done" }]);
@@ -791,10 +803,10 @@ describe("one run of [setup] per directory", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               write(tmp, session.worktree, "mend.toml", ONE_STEP);
               world.setupRuns.push(lapsedRow(world, session, "unreachable-workspace"));
-              const starting = yield* engine
+              const starting = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.flip, Effect.forkChild);
 
@@ -813,7 +825,9 @@ describe("one run of [setup] per directory", () => {
               // The request's hold ran out long ago; the plan goes on waiting until the Stop.
               const held = yield* Fiber.join(starting);
               expect(held.message).toMatch(/^web waits on setup, which has not finished yet/u);
-              expect(yield* engine.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
+              expect(yield* engine.services.stopServiceStarts(session.id, "web", ownerStop)).toBe(
+                1,
+              );
               expect(order).toEqual([]);
               expect(world.setupRuns).toMatchObject([{ claimId: "lapsed-claim" }]);
             }),
@@ -850,14 +864,14 @@ describe("one run of [setup] per directory", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
-            const starting = yield* engine
+            const starting = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => setupWorld.steps.length > 0, "setup running");
 
-            yield* engine.stopServices(session.id, ownerStop);
+            yield* engine.services.stopServices(session.id, ownerStop);
             const error = yield* Fiber.join(starting);
 
             expect(error.message).toBe("a Stop came before web started");
@@ -882,20 +896,20 @@ describe("one run of [setup] per directory", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
             write(tmp, session.worktree, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-            const web = yield* engine
+            const web = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.forkChild);
             yield* clock.untilChanged(() => setupWorld.steps.length === 1, "web's setup running");
             const apiStart = "5d4c3b2a-1908-4f7e-8d6c-5b4a39281706";
-            const api = yield* engine
+            const api = yield* engine.services
               .runServiceRecipe(session.id, "api", ownerStart, apiStart)
               .pipe(Effect.forkChild);
             const waiting = Effect.suspend(() =>
               Effect.map(
-                engine.serviceStartProgress(session.id, apiStart),
+                engine.services.serviceStartProgress(session.id, apiStart),
                 (progress) => progress?.setup?.reason === "another start is running setup here",
               ),
             );
@@ -940,16 +954,16 @@ describe("stopping and reporting a first start's [setup]", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
-            const starting = yield* engine
+            const starting = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => setupWorld.steps.length > 0, "setup running");
             expect(sessionServices(world, session.id), "no Service row yet").toEqual([]);
 
-            expect(yield* engine.stopServiceStarts(session.id, "api", ownerStop)).toBe(0);
-            expect(yield* engine.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
+            expect(yield* engine.services.stopServiceStarts(session.id, "api", ownerStop)).toBe(0);
+            expect(yield* engine.services.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
             const error = yield* Fiber.join(starting);
 
             expect(error.message).toBe("a Stop came before web started");
@@ -972,14 +986,14 @@ describe("stopping and reporting a first start's [setup]", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(
             tmp,
             session.worktree,
             "mend.toml",
             '[setup]\nrun = []\n\n[service.web]\ncommand = "pnpm dev"\nport = 3000\n',
           );
-          const started = yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+          const started = yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
           expect(started.setup).toMatchObject({
             state: "refused",
             reason: "mend.toml · setup.run · must list at least one command",
@@ -998,12 +1012,12 @@ describe("stopping and reporting a first start's [setup]", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(tmp, session.worktree, "mend.toml", ONE_STEP);
           const run = (options?: { readonly setupAgain?: boolean }) =>
-            engine
+            engine.services
               .runServiceRecipe(session.id, "web", ownerStart, undefined, options)
-              .pipe(Effect.andThen(engine.stopServices(session.id, ownerStop)));
+              .pipe(Effect.andThen(engine.services.stopServices(session.id, ownerStop)));
           yield* run();
           yield* run();
           expect(execs, "a done stamp skips it").toHaveLength(1);
@@ -1030,9 +1044,9 @@ describe("stopping and reporting a first start's [setup]", () => {
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
           const { engine, session } = yield* provisionIn(project);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           write(tmp, session.worktree, "mend.toml", ONE_STEP);
-          const error = yield* engine
+          const error = yield* engine.services
             .runServiceRecipe(session.id, "web", ownerStart)
             .pipe(Effect.flip);
           expect(error.message).toBe(
@@ -1085,10 +1099,10 @@ describe("a [setup] run whose processes could not be confirmed stopped", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               write(tmp, session.worktree, "mend.toml", ONE_STEP);
 
-              const error = yield* engine
+              const error = yield* engine.services
                 .runServiceRecipe(session.id, "web", ownerStart)
                 .pipe(Effect.flip);
               const [kept] = world.setupRuns;
@@ -1101,7 +1115,7 @@ describe("a [setup] run whose processes could not be confirmed stopped", () => {
 
               platformAnswers = true;
               yield* TestClock.adjust("61 seconds");
-              yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+              yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
 
               expect(order).toEqual([
                 "pnpm install --frozen-lockfile",
@@ -1147,10 +1161,10 @@ describe("a [setup] run whose processes could not be confirmed stopped", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
 
-            const error = yield* engine
+            const error = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip);
 
@@ -1191,9 +1205,9 @@ describe("a [setup] run whose processes could not be confirmed stopped", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
-            const starting = yield* engine
+            const starting = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => steps.length > 0, "setup running");
@@ -1239,18 +1253,18 @@ describe("a Stop while setup's done stamp is written", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
             world.setupFinishing = () =>
               Effect.sync(() => finishing.push("done")).pipe(
                 Effect.andThen(Deferred.await(written)),
               );
-            const starting = yield* engine
+            const starting = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => finishing.length > 0, "the stamp is being written");
 
-            expect(yield* engine.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
+            expect(yield* engine.services.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
             yield* Deferred.succeed(written, undefined);
             const error = yield* Fiber.join(starting);
 
@@ -1259,7 +1273,7 @@ describe("a Stop while setup's done stamp is written", () => {
             expect(opensOf(spawned, "pnpm dev")).toEqual([]);
 
             world.setupFinishing = undefined;
-            yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+            yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
             expect(steps).toEqual([
               "pnpm install --frozen-lockfile",
               "pnpm install --frozen-lockfile",
@@ -1295,16 +1309,16 @@ describe("a Stop while setup's done stamp is answered", () => {
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             write(tmp, session.worktree, "mend.toml", ONE_STEP);
             world.setupFinished = () =>
               Effect.sync(() => written.push("done")).pipe(Effect.andThen(Deferred.await(answer)));
-            const starting = yield* engine
+            const starting = yield* engine.services
               .runServiceRecipe(session.id, "web", ownerStart)
               .pipe(Effect.flip, Effect.forkChild);
             yield* clock.untilChanged(() => written.length > 0, "the stamp is written");
 
-            expect(yield* engine.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
+            expect(yield* engine.services.stopServiceStarts(session.id, "web", ownerStop)).toBe(1);
             yield* TestClock.adjust("20 seconds");
             yield* Fiber.join(starting);
 
@@ -1312,7 +1326,7 @@ describe("a Stop while setup's done stamp is answered", () => {
             expect(opensOf(spawned, "pnpm dev")).toEqual([]);
 
             world.setupFinished = undefined;
-            yield* engine.runServiceRecipe(session.id, "web", ownerStart);
+            yield* engine.services.runServiceRecipe(session.id, "web", ownerStart);
             expect(steps).toEqual([
               "pnpm install --frozen-lockfile",
               "pnpm install --frozen-lockfile",

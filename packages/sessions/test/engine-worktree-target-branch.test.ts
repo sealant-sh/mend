@@ -1,10 +1,10 @@
-
+import { SessionCreateActions } from "@mend/sessions";
 import { CaptureSections, git } from "@mend/store";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { setup, withEngine } from "./engine/fixture.ts";
-import { SessionCreateActions } from "@mend/sessions";
 
 // Someone presses Create worktree in T3 with a chosen branch. This is every standalone
 // creation, and the returned branch must describe the checkout the next conversation receives.
@@ -70,7 +70,11 @@ describe("explicit worktree target branches", () => {
             targetBranch: { refName: string; newRefName?: string };
           } = { kind: "base", base: null, targetBranch };
           const outcome = yield* Effect.result(
-            sessionCreateActions.ensureWorktree(project.id, { name: null, start: refusedStart }, "owner"),
+            sessionCreateActions.ensureWorktree(
+              project.id,
+              { name: null, start: refusedStart },
+              "owner",
+            ),
           );
           expect(outcome._tag).toBe("Failure");
         }

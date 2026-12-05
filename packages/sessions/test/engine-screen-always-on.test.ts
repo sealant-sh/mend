@@ -1,16 +1,18 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { composeLaunchArgv, type SessionProcess } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeWorld, recordingProtocolHostLayer, type World } from "./engine/fixture.ts";
 import { launched, type Platform, screenRows, withScreens } from "./engine/screen-fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /** The engine's own fibers run on the event loop: give them turns until `done` holds. */
 const until = (done: () => Effect.Effect<boolean>, what: string) =>
@@ -107,20 +109,25 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
           const { engine, session: first } = yield* launched(world);
           yield* screenRuns(world, first.id, "the cold launch's screen");
 
-          const second = yield* engine.provisionSessionIn(first.worktreeId, {
+          const second = yield* engine.sessionCreate.provisionSessionIn(first.worktreeId, {
             harness: "claude",
             label: null,
             ownerUserId: "user-fixture",
           });
-          yield* engine.launch(second.id, ["claude"]);
+          yield* engine.launches.launch(second.id, ["claude"]);
           yield* screenRuns(world, second.id, "the join's screen");
           const joined = yield* runningScreen(world, second.id);
           expect(joined?.screen.display).toBe(11);
 
-          yield* engine.stop(second.id);
+          yield* engine.launches.stop(second.id);
           expect(yield* runningScreen(world, second.id)).toBeNull();
           savedState(world, second.id);
-          yield* engine.launchFollowUp(second.id, "Carry on.", "follow-up-1", "user-fixture");
+          yield* engine.launches.launchFollowUp(
+            second.id,
+            "Carry on.",
+            "follow-up-1",
+            "user-fixture",
+          );
           yield* screenRuns(world, second.id, "the follow-up's screen");
           expect(screenStarts(platform)).toBe(3);
         }),
@@ -135,7 +142,7 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
           yield* screenRuns(world, session.id, "the screen at launch");
           const before = yield* runningScreen(world, session.id);
 
-          yield* engine.stop(session.id);
+          yield* engine.launches.stop(session.id);
           const stopped = yield* world.screens.latestForSession(session.id);
           expect(stopped?.life).toEqual({
             _tag: "Ended",
@@ -143,7 +150,7 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
           });
           expect(world.processes.get(before?.row.id ?? "")?.exitedAt).not.toBeNull();
 
-          yield* engine.resumeSession(session.id, "shell");
+          yield* engine.launches.resumeSession(session.id, "shell");
           yield* screenRuns(world, session.id, "the screen after the resume");
           const after = yield* runningScreen(world, session.id);
           expect(after?.row.id).not.toBe(before?.row.id);
@@ -209,7 +216,7 @@ describe("the screen runs with its session (ADR 0020, D7)", () => {
           expect(agents).toHaveLength(1);
 
           failing = false;
-          yield* engine.wakeScreen(session.id);
+          yield* engine.terminals.wakeScreen(session.id);
           yield* screenRuns(world, session.id, "the retried screen");
         }),
       {

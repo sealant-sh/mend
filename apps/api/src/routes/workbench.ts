@@ -1,14 +1,267 @@
 import * as fs from "node:fs";
-import { AccessPolicyOwnersOnly, AccessPolicyRejected, ChangeDiff, ChangedFileView, ChangeStats, CurrentUser, GitAccessView, GitAuthorView, GitBridgeStatusView, GitKeyCheckAccepted, GitKeyCheckNoKey, GitKeyCheckRefused, GitKeyCheckUnreachable, GitKeyView, EnvironmentLoadedEntry, EnvironmentLoadReport, EnvironmentRejected, EnvironmentRejectedEntry, EnvironmentStaleWrite, MendApi, NotFound, NothingUnsaved, PastedImage, PastedImageRejected, ProjectBranch, ProjectGitCheck, ProjectCapabilities, ProjectDetail, ProjectEnvironmentMutationResult, ProjectFileListing, ProjectHotSessionsStatus, ProjectInstallDetection, ProjectPullRequests, ProjectSecretMutationResult, ClusterBindingDuplicate, ClusterBindingMutationResult, ClusterBindingRejected, ClusterServiceAccountResult, ProjectClusterBindingsView, ProjectWorkspaceImageSaveResult, ProcessLogPage, DotfilesSnapshotFileView, DotfilesSnapshotView, DotfilesView, HandoffUnsupported, InvalidSessionMessage, MessageKeyConflict, MessageTargetAmbiguous, ObservationStamp, LastReview, OpenReviewResult, ReviewRangeRefused, ReviewReplyRefused, PathsOutsideGit, ProtocolSessionNotLive, AgentRequestResolved, RemovalReport, ReviewDiffFileView, ReviewDiffHunkView, ReviewDiffView, SendSessionMessageRequest, SessionActive, SessionAnnotation, SessionInboxMark, SessionInboxRow, SharedControlPerson, SharedControlRefused, ConversationItemsPage, ConversationTurnsPage, ConversationRequestsPage, InvalidHistoryCursor, WorktreeAnnotation, SessionDetail, SessionRepositoryView, SessionServicesStopped, SessionStopPreview, StopSessionRunning, StopSessionService, SessionNotSteerable, TurnSteerForbidden, InvalidTurnSteer, TurnSteerKeyConflict, WorkspaceReplaceRefused, SessionNotLive, ServiceSetupFailed, ServiceStartUnderWay, SettingsFailure, StoreFailure, SessionTranscript, TranscriptEvent, WorkspacePackageResolutionView, RemovedProjectsDisk } from "@mend/api-contracts";
-import { ProjectLinksRepo, AgentConversationRepo, SessionHistoryRepo, AuditEventsRepo, SessionControlEventsRepo, SessionSharedControlRepo, type SharedControlSessionMissing, type SharedControlStepRefused, ChangePassesRepo, ChangeLandingsRepo, ChangeToursRepo, CheckpointsRepo, FollowUpsRepo, HotWorkspacesRepo, ImportedConversationsRepo, OrganizationSettingsRepo, OrganizationsRepo, ProjectClusterBindingsRepo, ProjectEnvironmentRepo, ProjectMountsRepo, ProjectNotFoundError, ProjectSecretsRepo, ProjectServiceRecipesRepo, ProjectsRepo, ProjectEnvironmentDuplicateNameError, ProjectEnvironmentInvalidInputError, ProjectEnvironmentLimitError, ReferencesRepo, ReviewCommentsRepo, ReviewSlicesRepo, ServiceForwardsRepo, ServiceObservationsRepo, ServicesRepo, SessionProcessesRepo, SessionRepositoriesRepo, WorktreeChangesRepo, WorktreesRepo, HarnessModelsRepo, SessionsRepo, SessionInboxMarksRepo, type SessionAnnotationRow, type HistoryCursor, SettingsRepo, UserDotfilesRepo, UsersRepo, UserEvents, UserGitAccessRepo, UserGitAuthorRepo } from "@mend/db";
-import { ClientMessageId, dotfilesRepositoryUrlCredentialIssue, MendSettings, observedSupport, reservedPortRefusal, runtimeSupportFor, type WorkspaceImage, workspaceImagesEqual, type ChangeId, ProjectId, ReferenceId, type ReviewSliceId, type SessionId, type WorktreeId } from "@mend/domain";
-import { type BrokeredSecretBinding, brokeredSecretBindingProblems, PROJECT_NAME_PATTERN, ProjectName, DiffDigest, ReviewCommentAnchor, reviewTargetExists, reviewTargetFile, currentAgentProcess, holdsWorkspace, isAgentProcessKind, type Checkpoint, type ReviewSlice, formatProjectEnvironmentIssue, parseDotenv, resolveServiceEndpoints, routeDotenvName, validateProjectSecretValue, ServiceView, canChangeVisibility, canManageProject, canSeeProject, canToggleSharedControl, OPENCODE_NOT_STEERABLE, captureDiscardAuditData, captureStatusLine, type SessionControlKind, canRemoveProject, AMBIENT_REMOVED_GUIDANCE, type GitAuthMode, gitAuthorIssue, normalizeGitAuthor, resolveLaunchOptions, runsInTerminal, type Project, type Worktree, Session, agentActivity, sessionAsk, requestOfTurn, sessionTitleFrom, worktreeTitle, type SessionStatus, RECIPE_NAME, RepositoryCloneUrl, repositoryCloneUrlIssue, redactRepositoryUrl } from "@mend/domain/workbench";
+
+import {
+  AccessPolicyOwnersOnly,
+  AccessPolicyRejected,
+  ChangeDiff,
+  ChangedFileView,
+  ChangeStats,
+  CurrentUser,
+  GitAccessView,
+  GitAuthorView,
+  GitBridgeStatusView,
+  GitKeyCheckAccepted,
+  GitKeyCheckNoKey,
+  GitKeyCheckRefused,
+  GitKeyCheckUnreachable,
+  GitKeyView,
+  EnvironmentLoadedEntry,
+  EnvironmentLoadReport,
+  EnvironmentRejected,
+  EnvironmentRejectedEntry,
+  EnvironmentStaleWrite,
+  MendApi,
+  NotFound,
+  NothingUnsaved,
+  PastedImage,
+  PastedImageRejected,
+  ProjectBranch,
+  ProjectGitCheck,
+  ProjectCapabilities,
+  ProjectDetail,
+  ProjectEnvironmentMutationResult,
+  ProjectFileListing,
+  ProjectHotSessionsStatus,
+  ProjectInstallDetection,
+  ProjectPullRequests,
+  ProjectSecretMutationResult,
+  ClusterBindingDuplicate,
+  ClusterBindingMutationResult,
+  ClusterBindingRejected,
+  ClusterServiceAccountResult,
+  ProjectClusterBindingsView,
+  ProjectWorkspaceImageSaveResult,
+  ProcessLogPage,
+  DotfilesSnapshotFileView,
+  DotfilesSnapshotView,
+  DotfilesView,
+  HandoffUnsupported,
+  InvalidSessionMessage,
+  MessageKeyConflict,
+  MessageTargetAmbiguous,
+  ObservationStamp,
+  LastReview,
+  OpenReviewResult,
+  ReviewRangeRefused,
+  ReviewReplyRefused,
+  PathsOutsideGit,
+  ProtocolSessionNotLive,
+  AgentRequestResolved,
+  RemovalReport,
+  ReviewDiffFileView,
+  ReviewDiffHunkView,
+  ReviewDiffView,
+  SendSessionMessageRequest,
+  SessionActive,
+  SessionAnnotation,
+  SessionInboxMark,
+  SessionInboxRow,
+  SharedControlPerson,
+  SharedControlRefused,
+  ConversationItemsPage,
+  ConversationTurnsPage,
+  ConversationRequestsPage,
+  InvalidHistoryCursor,
+  WorktreeAnnotation,
+  SessionDetail,
+  SessionRepositoryView,
+  SessionServicesStopped,
+  SessionStopPreview,
+  StopSessionRunning,
+  StopSessionService,
+  SessionNotSteerable,
+  TurnSteerForbidden,
+  InvalidTurnSteer,
+  TurnSteerKeyConflict,
+  WorkspaceReplaceRefused,
+  SessionNotLive,
+  ServiceSetupFailed,
+  ServiceStartUnderWay,
+  SettingsFailure,
+  StoreFailure,
+  SessionTranscript,
+  TranscriptEvent,
+  WorkspacePackageResolutionView,
+  RemovedProjectsDisk,
+} from "@mend/api-contracts";
+import {
+  ProjectLinksRepo,
+  AgentConversationRepo,
+  SessionHistoryRepo,
+  AuditEventsRepo,
+  SessionControlEventsRepo,
+  SessionSharedControlRepo,
+  type SharedControlSessionMissing,
+  type SharedControlStepRefused,
+  ChangePassesRepo,
+  ChangeLandingsRepo,
+  ChangeToursRepo,
+  CheckpointsRepo,
+  FollowUpsRepo,
+  HotWorkspacesRepo,
+  ImportedConversationsRepo,
+  OrganizationSettingsRepo,
+  OrganizationsRepo,
+  ProjectClusterBindingsRepo,
+  ProjectEnvironmentRepo,
+  ProjectMountsRepo,
+  ProjectNotFoundError,
+  ProjectSecretsRepo,
+  ProjectServiceRecipesRepo,
+  ProjectsRepo,
+  ProjectEnvironmentDuplicateNameError,
+  ProjectEnvironmentInvalidInputError,
+  ProjectEnvironmentLimitError,
+  ReferencesRepo,
+  ReviewCommentsRepo,
+  ReviewSlicesRepo,
+  ServiceForwardsRepo,
+  ServiceObservationsRepo,
+  ServicesRepo,
+  SessionProcessesRepo,
+  SessionRepositoriesRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  HarnessModelsRepo,
+  SessionsRepo,
+  SessionInboxMarksRepo,
+  type SessionAnnotationRow,
+  type HistoryCursor,
+  SettingsRepo,
+  UserDotfilesRepo,
+  UsersRepo,
+  UserEvents,
+  UserGitAccessRepo,
+  UserGitAuthorRepo,
+} from "@mend/db";
+import {
+  ClientMessageId,
+  dotfilesRepositoryUrlCredentialIssue,
+  MendSettings,
+  observedSupport,
+  reservedPortRefusal,
+  runtimeSupportFor,
+  type WorkspaceImage,
+  workspaceImagesEqual,
+  type ChangeId,
+  ProjectId,
+  ReferenceId,
+  type ReviewSliceId,
+  type SessionId,
+  type WorktreeId,
+} from "@mend/domain";
+import {
+  type BrokeredSecretBinding,
+  brokeredSecretBindingProblems,
+  PROJECT_NAME_PATTERN,
+  ProjectName,
+  DiffDigest,
+  ReviewCommentAnchor,
+  reviewTargetExists,
+  reviewTargetFile,
+  currentAgentProcess,
+  holdsWorkspace,
+  isAgentProcessKind,
+  type Checkpoint,
+  type ReviewSlice,
+  formatProjectEnvironmentIssue,
+  parseDotenv,
+  resolveServiceEndpoints,
+  routeDotenvName,
+  validateProjectSecretValue,
+  ServiceView,
+  canChangeVisibility,
+  canManageProject,
+  canSeeProject,
+  canToggleSharedControl,
+  OPENCODE_NOT_STEERABLE,
+  captureDiscardAuditData,
+  captureStatusLine,
+  type SessionControlKind,
+  canRemoveProject,
+  AMBIENT_REMOVED_GUIDANCE,
+  type GitAuthMode,
+  gitAuthorIssue,
+  normalizeGitAuthor,
+  resolveLaunchOptions,
+  runsInTerminal,
+  type Project,
+  type Worktree,
+  Session,
+  agentActivity,
+  sessionAsk,
+  requestOfTurn,
+  sessionTitleFrom,
+  worktreeTitle,
+  type SessionStatus,
+  RECIPE_NAME,
+  RepositoryCloneUrl,
+  repositoryCloneUrlIssue,
+  redactRepositoryUrl,
+} from "@mend/domain/workbench";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
 import { asSealantUser, SealantClient, WorkspaceRuntimesReport } from "@mend/sealant";
-import { ResourceStatusReads, CaptureRuntime, detectInstall, DotfilesCloner, DotfilesResolveError, FollowUpDelivery, LAUNCH_ADMISSION, type ReadStamp, type SessionTurnRefusedError, startFromBase, WorkspaceCaller, WorktreeReads, type WorktreeReadError, stampLabel, HotPoolReconciles, LaunchActions, SessionCreateActions, RetirementChecks, CaptureStatusReads, TerminalActions, ConversationActions, Conversations, ServiceActions, ChangeActions, WorktreeGitActions, Transcripts } from "@mend/sessions";
-import { AgentBridge, DeploymentConfig, MendKeys, SecretCipher, Store, DotfilesStore, ChangeSummary, describeGitRemoteFailure, referenceDirectory, preparedRemoteEnvironment, checkGitAccess, checkMendKeyWithGitHub, type GitRemoteOperation, worktreePathOf, type DiffFileFact, type GitError, pathsBeyondGitWords, SourcePolicy } from "@mend/store";
+import {
+  ResourceStatusReads,
+  CaptureRuntime,
+  detectInstall,
+  DotfilesCloner,
+  DotfilesResolveError,
+  FollowUpDelivery,
+  LAUNCH_ADMISSION,
+  type ReadStamp,
+  type SessionTurnRefusedError,
+  startFromBase,
+  WorkspaceCaller,
+  WorktreeReads,
+  type WorktreeReadError,
+  stampLabel,
+  HotPoolReconciles,
+  LaunchActions,
+  SessionCreateActions,
+  RetirementChecks,
+  CaptureStatusReads,
+  TerminalActions,
+  ConversationActions,
+  Conversations,
+  ServiceActions,
+  ChangeActions,
+  WorktreeGitActions,
+  Transcripts,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DeploymentConfig,
+  MendKeys,
+  SecretCipher,
+  Store,
+  DotfilesStore,
+  ChangeSummary,
+  describeGitRemoteFailure,
+  referenceDirectory,
+  preparedRemoteEnvironment,
+  checkGitAccess,
+  checkMendKeyWithGitHub,
+  type GitRemoteOperation,
+  worktreePathOf,
+  type DiffFileFact,
+  type GitError,
+  pathsBeyondGitWords,
+  SourcePolicy,
+} from "@mend/store";
 import { Clock, Context, DateTime, Duration, Effect, Option, Result, Schema } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
+
 import { ProjectAccess, signInOf } from "../access.ts";
 import { importAdoptedProjectSkills } from "../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../adoptions.ts";
@@ -21,14 +274,27 @@ import { ProjectCreation } from "../project-creation.ts";
 import { renameProject } from "../project-operations.ts";
 import { Removal } from "../removal.ts";
 import { HostEnvironment } from "../services/host-environment.ts";
-import { resolveWorkspaceEnvironmentWithSealant, saveResolvedWorkspaceEnvironment, unresolvedPackagesMessage } from "../services/workspace-environment.ts";
+import {
+  resolveWorkspaceEnvironmentWithSealant,
+  saveResolvedWorkspaceEnvironment,
+  unresolvedPackagesMessage,
+} from "../services/workspace-environment.ts";
 import { budgetExceeded } from "../session-budgets.ts";
 import { nameOnMessage } from "../session-naming.ts";
 import { LAUNCH_ANSWER_WINDOW, SessionStart } from "../session-start.ts";
-import { requireOwnerRuns, SessionSteering, sessionControlView, sharedControlView } from "../session-steering.ts";
+import {
+  requireOwnerRuns,
+  SessionSteering,
+  sessionControlView,
+  sharedControlView,
+} from "../session-steering.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { classifyGhError, Gh, parseGithubRepo } from "./github.ts";
-import { newProjectWorkspaceImageFor, refuseUnrunnableEnvironment, reservedPortRefusalFor } from "./organization-settings.ts";
+import {
+  newProjectWorkspaceImageFor,
+  refuseUnrunnableEnvironment,
+  reservedPortRefusalFor,
+} from "./organization-settings.ts";
 import { projectContents, projectRawFile } from "./project-file-reads.ts";
 import { digestReviewPatch, parseReviewDiff } from "./review-diff.ts";
 import { reviewThreads } from "./review-threads.ts";
@@ -1535,7 +1801,8 @@ export const ProjectLinksGroupLive = HttpApiBuilder.group(MendApi, "projectLinks
         }
         const target =
           worktreeName === ""
-            ? yield* sessionCreateActions.ensureWorktree(
+            ? yield* sessionCreateActions
+                .ensureWorktree(
                   linked.id,
                   { name: linked.defaultBranch, start: startFromBase(null) },
                   (yield* CurrentUser).user.id,
@@ -3052,7 +3319,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("wakeScreen", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* SessionSteering).session(params.id);
-        yield* (yield* TerminalActions).wakeScreen(params.id)
+        yield* (yield* TerminalActions)
+          .wakeScreen(params.id)
           .pipe(
             Effect.mapError((error) =>
               error._tag === "SessionNotFoundError"
@@ -3150,7 +3418,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           });
         }
         const conversationActions = yield* ConversationActions;
-        return yield* conversationActions.submitTurn(params.id, payload.input, caller.user.id, payload.selection)
+        return yield* conversationActions
+          .submitTurn(params.id, payload.input, caller.user.id, payload.selection)
           .pipe(
             Effect.tap(() => nameOnMessage(session)),
             Effect.catchTag("ProtocolHostNotLiveError", (error) =>
@@ -3212,7 +3481,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* RetirementChecks).workspaceRetirement(params.id, caller.user.id)
+        return yield* (yield* RetirementChecks)
+          .workspaceRetirement(params.id, caller.user.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -3224,7 +3494,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        yield* (yield* LaunchActions).replaceWorkspaceNow(params.id, caller.user.id, payload.seen)
+        yield* (yield* LaunchActions)
+          .replaceWorkspaceNow(params.id, caller.user.id, payload.seen)
           .pipe(
             Effect.catchTags({
               SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
@@ -3247,7 +3518,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         const session = yield* steering.session(params.id);
         const caller = yield* CurrentUser;
-        yield* (yield* ConversationActions).endBackgroundWork(session.id, caller.user.id, { kind: payload.kind, id: payload.id })
+        yield* (yield* ConversationActions)
+          .endBackgroundWork(session.id, caller.user.id, { kind: payload.kind, id: payload.id })
           .pipe(
             Effect.catchTags({
               SessionNotFoundError: () => Effect.fail(new NotFound({ id: params.id })),
@@ -3265,7 +3537,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const { session } = yield* (yield* SessionSteering).turn(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* ConversationActions).steerTurn({
+        return yield* (yield* ConversationActions)
+          .steerTurn({
             turnId: params.id,
             input: payload.input,
             sender: caller.user.id,
@@ -3321,7 +3594,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           });
         }
         const conversationActions = yield* ConversationActions;
-        yield* conversationActions.interruptTurn(params.id)
+        yield* conversationActions
+          .interruptTurn(params.id)
           .pipe(
             Effect.catchTag("ProtocolHostNotLiveError", (error) =>
               Effect.fail(new ProtocolSessionNotLive({ processId: error.processId })),
@@ -3446,7 +3720,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         yield* steering.process(params.id);
         const terminalActions = yield* TerminalActions;
-        return yield* terminalActions.stopShell(params.id)
+        return yield* terminalActions
+          .stopShell(params.id)
           .pipe(
             Effect.catchTag("ShellProcessNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -3474,7 +3749,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         yield* refuseReservedSessionPort(yield* steering.session(params.id), payload.port);
         const serviceActions = yield* ServiceActions;
-        return yield* serviceActions.addService(
+        return yield* serviceActions
+          .addService(
             params.id,
             payload.port,
             payload.name,
@@ -3504,7 +3780,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         yield* refuseReservedSessionPort(session, payload.port);
         const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* serviceActions.runService(
+        return yield* serviceActions
+          .runService(
             params.id,
             payload.argv,
             payload.port,
@@ -3539,7 +3816,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         yield* requireOwnerRuns(yield* steering.session(params.id), "command");
         const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* serviceActions.runServiceRecipe(
+        return yield* serviceActions
+          .runServiceRecipe(
             params.id,
             payload.name,
             { kind: "person", userId: caller.user.id },
@@ -3588,7 +3866,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("serviceStart", ({ params }) =>
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
-        const progress = yield* (yield* ServiceActions).serviceStartProgress(session.id, params.startId)
+        const progress = yield* (yield* ServiceActions)
+          .serviceStartProgress(session.id, params.startId)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -3713,7 +3992,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         yield* steering.service(params.id);
         const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* serviceActions.restartService(params.id, { kind: "person", userId: caller.user.id })
+        return yield* serviceActions
+          .restartService(params.id, { kind: "person", userId: caller.user.id })
           .pipe(
             Effect.catchTag("ServiceNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -3732,7 +4012,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         yield* steering.service(params.id);
         const serviceActions = yield* ServiceActions;
         const caller = yield* CurrentUser;
-        return yield* serviceActions.stopService(params.id, { kind: "person", userId: caller.user.id })
+        return yield* serviceActions
+          .stopService(params.id, { kind: "person", userId: caller.user.id })
           .pipe(
             Effect.catchTag("ServiceNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -3768,7 +4049,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         let current = session;
         if (LIVE_STATES.has(current.status) || liveProcesses.length > 0) {
           const launchActions = yield* LaunchActions;
-          yield* launchActions.stop(params.id)
+          yield* launchActions
+            .stop(params.id)
             .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
           current = yield* sessions
             .byId(params.id)
@@ -3802,7 +4084,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         // The row goes after the workspace does, never before: a row removed under its own sweep
         // leaves the workspace unaddressable (and, in capture mode, whatever it has not saved).
-        const removal = yield* (yield* LaunchActions).removeWhenStopped(params.id)
+        const removal = yield* (yield* LaunchActions)
+          .removeWhenStopped(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         if (removal === "removed") return new RemovalReport({ removed: true, leftover: null });
         const pending = yield* sessions.byId(params.id).pipe(Effect.option);
@@ -3823,7 +4106,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const before = yield* steering.owned(params.id);
         const launchActions = yield* LaunchActions;
         const caller = yield* CurrentUser;
-        const discarded = yield* launchActions.discardUnsavedAndStop(
+        const discarded = yield* launchActions
+          .discardUnsavedAndStop(
             params.id,
             caller.user.name.trim() === "" ? caller.user.email : caller.user.name,
           )
@@ -3881,7 +4165,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const launchActions = yield* LaunchActions;
         const sessions = yield* SessionsRepo;
         const caller = yield* CurrentUser;
-        yield* launchActions.stopSession(params.id, { kind: "person", userId: caller.user.id })
+        yield* launchActions
+          .stopSession(params.id, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* recordControl(params.id, "stop", null);
         return yield* sessions
@@ -3892,7 +4177,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("stopPreview", ({ params }) =>
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
-        const reach = yield* (yield* LaunchActions).stopSessionReach(session.id)
+        const reach = yield* (yield* LaunchActions)
+          .stopSessionReach(session.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         const members = yield* (yield* SessionsRepo).listForWorktree(session.worktreeId);
         const users = yield* UsersRepo;
@@ -3944,7 +4230,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         yield* steering.stop(params.id);
         const caller = yield* CurrentUser;
-        const ended = yield* (yield* ServiceActions).stopServiceStarts(params.id, payload.name, { kind: "person", userId: caller.user.id })
+        const ended = yield* (yield* ServiceActions)
+          .stopServiceStarts(params.id, payload.name, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         return { ended };
       }),
@@ -3956,7 +4243,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const serviceActions = yield* ServiceActions;
         const sessions = yield* SessionsRepo;
         const caller = yield* CurrentUser;
-        const stopped = yield* serviceActions.stopServices(params.id, { kind: "person", userId: caller.user.id })
+        const stopped = yield* serviceActions
+          .stopServices(params.id, { kind: "person", userId: caller.user.id })
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* recordControl(params.id, "services-stop", null);
         const session = yield* sessions
@@ -4220,7 +4508,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const transcripts = yield* Transcripts;
-        const result = yield* transcripts.transcript(params.id)
+        const result = yield* transcripts
+          .transcript(params.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
               Effect.fail(new NotFound({ id: params.id })),
@@ -4266,7 +4555,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
                 effort: payload.effort ?? session.effort,
               })
             : null;
-        return yield* launchActions.switchMode(
+        return yield* launchActions
+          .switchMode(
             params.id,
             payload.to,
             {

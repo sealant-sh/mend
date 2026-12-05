@@ -1,18 +1,125 @@
-import * as Context from "effect/Context";
-import { LaunchRequest, type BudgetExceeded, type HarnessLayoutRefused, type NotFound, type SessionAgentLive, type SessionMovedOn, type StoreFailure, type RemovalInProgress } from "@mend/api-contracts";
-import { AgentConversationRepo, AuditEventsRepo, SessionControlEventsRepo, SessionProcessesRepo, SessionsRepo, SlackDefaultsRepo, SlackEventClaimsRepo, SlackInstallsRepo, SlackLinksRepo, SlackThreadsRepo, type SealedSlackInstall, type SlackThreadSession, WorktreesRepo } from "@mend/db";
+import {
+  LaunchRequest,
+  type BudgetExceeded,
+  type HarnessLayoutRefused,
+  type NotFound,
+  type SessionAgentLive,
+  type SessionMovedOn,
+  type StoreFailure,
+  type RemovalInProgress,
+} from "@mend/api-contracts";
+import {
+  AgentConversationRepo,
+  AuditEventsRepo,
+  SessionControlEventsRepo,
+  SessionProcessesRepo,
+  SessionsRepo,
+  SlackDefaultsRepo,
+  SlackEventClaimsRepo,
+  SlackInstallsRepo,
+  SlackLinksRepo,
+  SlackThreadsRepo,
+  type SealedSlackInstall,
+  type SlackThreadSession,
+  WorktreesRepo,
+} from "@mend/db";
 import { ProjectId, SessionId, type OrganizationId } from "@mend/domain";
-import { pullRequestMediaLine, currentAgentProcess, isCredentialProvider, isLiveProcess, loginChoiceOf, unchosenLoginSummary, type AgentTurn, type Project, type RequestIntent, type RequestIntentReading, type Session, type SessionProcess, type SlackLinkedMentionJob, type SlackProjectSource } from "@mend/domain/workbench";
-import { NO_THREAD_PROJECT, THREAD_PROJECT_CANDIDATE_LIMIT, THREAD_PROJECT_ENTRY_LIMIT, ThreadProjectReader, type ThreadProjectOptions } from "@mend/inference";
+import {
+  pullRequestMediaLine,
+  currentAgentProcess,
+  isCredentialProvider,
+  isLiveProcess,
+  loginChoiceOf,
+  unchosenLoginSummary,
+  type AgentTurn,
+  type Project,
+  type RequestIntent,
+  type RequestIntentReading,
+  type Session,
+  type SessionProcess,
+  type SlackLinkedMentionJob,
+  type SlackProjectSource,
+} from "@mend/domain/workbench";
+import {
+  NO_THREAD_PROJECT,
+  THREAD_PROJECT_CANDIDATE_LIMIT,
+  THREAD_PROJECT_ENTRY_LIMIT,
+  ThreadProjectReader,
+  type ThreadProjectOptions,
+} from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
 import { makeWindowLimiter } from "@mend/network";
 import { asSealantUser, SealantClients, withInteractiveSealant } from "@mend/sealant";
-import { ResourceStatusReads, PASTED_IMAGE_TYPES, ConversationActions, LaunchActions, SteeringRefusals } from "@mend/sessions";
-import { answersFromMention, channelDefaultChanged, channelSettingsMessage, DEFAULT_MENTION_VOCABULARY, escapeSlack, fetchLimit, helpMessage, imageRefusal, imagesNotAttached, isDirectMessage, isStoppedState, landedMessage, landingLine, LISTED_SESSIONS, linkPrompt, linkUrl, notLanded, outsiderMessage, parseMention, projectPicker, projectsLinkedIn, projectsNamedBy, reactionFor, renderFollowUpTurn, renderOpeningTurn, requestKeyOfPicker, sessionListMessage, sessionUrl, setsChannelDefault, settingsUrl, skippedImage, SLACK_ACTIONS, slackToPlain, NO_PREVIEWS, editedReceipt, postedReceipt, receiptAfter, statusKey, storedReceipt, statusMessage, switchOffered, threadContext, threadOfChannelSettings, turnImages, userMentionPattern, type ParsedMention, type SlackMessage, type SlackReaction, type SlackSessionState, type SlackThreadFile, type SlackThreadMessage, type ThreadContext, type ThreadImage, type ThreadImageLimits, type ThreadImageSkip } from "@mend/slack";
+import {
+  ResourceStatusReads,
+  PASTED_IMAGE_TYPES,
+  ConversationActions,
+  LaunchActions,
+  SteeringRefusals,
+} from "@mend/sessions";
+import {
+  answersFromMention,
+  channelDefaultChanged,
+  channelSettingsMessage,
+  DEFAULT_MENTION_VOCABULARY,
+  escapeSlack,
+  fetchLimit,
+  helpMessage,
+  imageRefusal,
+  imagesNotAttached,
+  isDirectMessage,
+  isStoppedState,
+  landedMessage,
+  landingLine,
+  LISTED_SESSIONS,
+  linkPrompt,
+  linkUrl,
+  notLanded,
+  outsiderMessage,
+  parseMention,
+  projectPicker,
+  projectsLinkedIn,
+  projectsNamedBy,
+  reactionFor,
+  renderFollowUpTurn,
+  renderOpeningTurn,
+  requestKeyOfPicker,
+  sessionListMessage,
+  sessionUrl,
+  setsChannelDefault,
+  settingsUrl,
+  skippedImage,
+  SLACK_ACTIONS,
+  slackToPlain,
+  NO_PREVIEWS,
+  editedReceipt,
+  postedReceipt,
+  receiptAfter,
+  statusKey,
+  storedReceipt,
+  statusMessage,
+  switchOffered,
+  threadContext,
+  threadOfChannelSettings,
+  turnImages,
+  userMentionPattern,
+  type ParsedMention,
+  type SlackMessage,
+  type SlackReaction,
+  type SlackSessionState,
+  type SlackThreadFile,
+  type SlackThreadMessage,
+  type ThreadContext,
+  type ThreadImage,
+  type ThreadImageLimits,
+  type ThreadImageSkip,
+} from "@mend/slack";
 import { SlackApi, type SlackApiError, updateRefusalOf } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
 import { SecretCipher, Store } from "@mend/store";
 import { Cause, Clock, Config, Effect, FiberSet, Layer, Option, Schema, type Fiber } from "effect";
+import * as Context from "effect/Context";
+
 import { type Actor, ProjectAccess } from "./access.ts";
 import { OwnerLanding } from "./owner-landing.ts";
 import { SessionStart } from "./session-start.ts";
@@ -814,7 +921,8 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
             );
             continue;
           }
-          const stored = yield* conversationActions.storePastedImage(sessionId, fetched.success.bytes, sender)
+          const stored = yield* conversationActions
+            .storePastedImage(sessionId, fetched.success.bytes, sender)
             .pipe(Effect.result);
           if (stored._tag === "Failure") {
             const failure = stored.failure;
@@ -1096,7 +1204,8 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
       userId: string,
       { thread, session }: SwitchedSession,
     ) {
-      const stoppedByEngine = yield* launchActions.stopSession(session.id, { kind: "person", userId })
+      const stoppedByEngine = yield* launchActions
+        .stopSession(session.id, { kind: "person", userId })
         .pipe(Effect.exit);
       if (stoppedByEngine._tag === "Failure") {
         yield* Effect.logWarning("slack runner: the switched session was not stopped").pipe(
@@ -1595,7 +1704,8 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
           if (answer.kind === "refused") {
             return yield* refuse(token, mention, notAnswered(answer.reason), false);
           }
-          const answered = yield* conversationActions.respondRequest(question.id, { answers: answer.answers }, userId)
+          const answered = yield* conversationActions
+            .respondRequest(question.id, { answers: answer.answers }, userId)
             .pipe(Effect.result);
           if (answered._tag === "Success") {
             if (images.length > 0) yield* whisper(token, mention, answerLeavesImages);
@@ -1619,7 +1729,9 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         requestFiles: mention.files,
         images: new Map(attached.map((image) => [image.file.id, image])),
       });
-      const sent = yield* conversationActions.submitTurn(session.id, turn, userId).pipe(Effect.result);
+      const sent = yield* conversationActions
+        .submitTurn(session.id, turn, userId)
+        .pipe(Effect.result);
       // A turn the sender could not run on their own login (docs/adr/0016, decision 6), or one to
       // another person's opencode session: said, and nothing is resumed or started in its place.
       if (sent._tag === "Failure" && sent.failure._tag === "SessionTurnRefusedError") {
@@ -2193,7 +2305,9 @@ export const SlackRunnerLive: Layer.Layer<
   | SealantClients
   | SecretCipher
   | SessionControlEventsRepo
-  | ConversationActions | LaunchActions | SteeringRefusals
+  | ConversationActions
+  | LaunchActions
+  | SteeringRefusals
   | ResourceStatusReads
   | SessionProcessesRepo
   | SessionStart

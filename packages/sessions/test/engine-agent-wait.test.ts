@@ -1,12 +1,32 @@
 import { SessionId } from "@mend/domain";
-import { AgentHookReport, AgentWait, type HookedHarness, SessionProcess, agentWaitLine, currentAgentProcess, liveAgentsReading } from "@mend/domain/workbench";
+import {
+  AgentHookReport,
+  AgentWait,
+  type HookedHarness,
+  SessionProcess,
+  agentWaitLine,
+  currentAgentProcess,
+  liveAgentsReading,
+} from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
-import { CHANNEL_NOT_STARTED_HERE, CONTAINER_TOKEN_REFUSED, containerTokenRefused, pickupOnly } from "../src/channel-identity.ts";
+
+import {
+  CHANNEL_NOT_STARTED_HERE,
+  CONTAINER_TOKEN_REFUSED,
+  containerTokenRefused,
+  pickupOnly,
+} from "../src/channel-identity.ts";
 import { CLAUDE_AGENT_HOOKS } from "../src/claude-settings.ts";
-import { sealantLaunchLayer, servedSocketApis, setup, withEngine, type World } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import {
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  withEngine,
+  type World,
+} from "./engine/fixture.ts";
 
 const report = (
   event: string,
@@ -54,7 +74,10 @@ const own = (
 
 const withTerminalSession = <A, E>(
   harness: HookedHarness,
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
+  work: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
   spawned: Array<ReadonlyArray<string>> = [],
 ) => {
   const created: Array<CreateOptions> = [];
@@ -81,7 +104,10 @@ const withTerminalSession = <A, E>(
 };
 
 const withClaudeSession = <A, E>(
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
+  work: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<A, E, SessionCreateActions | LaunchActions | TerminalActions>,
   spawned: Array<ReadonlyArray<string>> = [],
 ) => withTerminalSession("claude", work, spawned);
 
@@ -276,7 +302,9 @@ describe("a terminal agent's hooks (G4)", () => {
         const asked = agentOf(world, sessionId);
         const wait = asked?.waiting ?? null;
         if (asked === null || wait === null) throw new Error("no wait");
-        expect(yield* terminalActions.personTyped(asked.id, new Date(wait.since.getTime() - 1))).toBe(false);
+        expect(
+          yield* terminalActions.personTyped(asked.id, new Date(wait.since.getTime() - 1)),
+        ).toBe(false);
         expect(statusOf(world, sessionId)).toBe("waiting");
         expect(agentOf(world, sessionId)?.waiting).toEqual(wait);
       }),

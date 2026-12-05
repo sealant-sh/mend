@@ -1,15 +1,34 @@
 import { SessionId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
+import {
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+  HotPoolReconciles,
+} from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
-import type { CreateOptions, WorkspaceCaptureOwnerMap, WorkspaceCaptureReplanned } from "@sealant/sdk";
+import type {
+  CreateOptions,
+  WorkspaceCaptureOwnerMap,
+  WorkspaceCaptureReplanned,
+} from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer, memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock } from "./engine/clock-fixture.ts";
-import { isPickupExec, recordingProtocolHostLayer, redeemPickupExec, secretFilesLayerOf, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions, TerminalActions, HotPoolReconciles } from "@mend/sessions";
+import {
+  isPickupExec,
+  recordingProtocolHostLayer,
+  redeemPickupExec,
+  secretFilesLayerOf,
+  servedSocketApis,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
   const npmrc = "//registry.npmjs.org/:_authToken=npm_redeem_rules_0123456789";
@@ -57,7 +76,11 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
             ownerUserId: "user-fixture",
           });
           const converse = (sessionId: SessionId, owner: string) =>
-            launchActions.launchProtocol(sessionId, { mode: "protocol", permissionMode: "bypass" }, owner);
+            launchActions.launchProtocol(
+              sessionId,
+              { mode: "protocol", permissionMode: "bypass" },
+              owner,
+            );
           yield* converse(sibling.id, "user-fixture");
           expect(world.sessions.get(sibling.id)?.sealantWorkspaceId).toBe("workspace-1");
           expect(answers).toEqual(["answered", "answered"]);

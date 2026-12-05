@@ -1,6 +1,68 @@
-import { EngineLease, type ProjectsRepo, type WorktreesRepo, type SessionRunsRepo, type SessionProcessesRepo, type PreviewsRepo, type HarnessLayoutsRepo, type AgentConversationRepo, type HotWorkspacesRepo, type AgentMemoryRepo, type ServiceForwardsRepo, type SetupRunsRepo, type RemovalFencesRepo, type CheckpointsRepo, type WorktreeChangesRepo, type InstanceRolesRepo, type ServicesRepo, type OrganizationsRepo, type SessionChannelTokensRepo, type UserAgentLoginsRepo, type SessionHistoryRepo, type UserGitAuthorRepo, type BoatKeysRepo, type UserDotfilesRepo, type SkillsRepo, type PiProfilesRepo, type SecretFilesRepo, type McpServersRepo, type DopplerRepo, type ScreensRepo, type ImportedConversationsRepo, type ReferencesRepo, type ProjectMountsRepo, type ProjectLinksRepo, type SessionRepositoriesRepo, type FoldersRepo, type ProjectEnvironmentRepo, type ProjectSecretsRepo, type ProjectClusterBindingsRepo, type ProjectServiceRecipesRepo, type SessionPagesRepo, type ServiceObservationsRepo, type EventPublisher, type SessionGitOpsRepo, type SessionsRepo, type OrganizationSettingsRepo, type MessageSettingsRepo, type AuditEventsRepo } from "@mend/db";
+import {
+  EngineLease,
+  type ProjectsRepo,
+  type WorktreesRepo,
+  type SessionRunsRepo,
+  type SessionProcessesRepo,
+  type PreviewsRepo,
+  type HarnessLayoutsRepo,
+  type AgentConversationRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type RemovalFencesRepo,
+  type CheckpointsRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type ServicesRepo,
+  type OrganizationsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type EventPublisher,
+  type SessionGitOpsRepo,
+  type SessionsRepo,
+  type OrganizationSettingsRepo,
+  type MessageSettingsRepo,
+  type AuditEventsRepo,
+} from "@mend/db";
+import type { NetworkConfig } from "@mend/network";
+import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type {
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
+  SecretCipher,
+  DeploymentConfig,
+} from "@mend/store";
 import { Effect, Layer } from "effect";
-import { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
+
+import type { AccessPolicyStore, AccessPolicies } from "./access-policy.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "./capture-runtime.ts";
+import type { DotfilesCloner } from "./dotfiles.ts";
 import { ChangeActions } from "./engine/actions/change-actions.ts";
 import { ConversationActions } from "./engine/actions/conversation-actions.ts";
 import { LaunchActions } from "./engine/actions/launch-actions.ts";
@@ -16,6 +78,7 @@ import { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
 import { HandOvers } from "./engine/launches/hand-over.ts";
 import { SocketApis } from "./engine/launches/socket-api.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
+import { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
 import { CaptureReaper } from "./engine/recovery/capture-reaper.ts";
 import { CaptureStatusReads } from "./engine/recovery/capture-status-reads.ts";
@@ -25,25 +88,19 @@ import { IdlePreviewStops } from "./engine/services-and-previews/idle-preview-st
 import { SessionShells } from "./engine/services-and-previews/session-shells.ts";
 import { SessionProvisioning } from "./engine/session-provisioning.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
-import type { ResourceRuntime } from "./resources/runtime.ts";
-import type { CaptureDrainPolicy, CaptureRuntime } from "./capture-runtime.ts";
-import type { SessionRepository } from "./session-repository.ts";
-import type { WorktreeReads } from "./worktree-reads.ts";
-import type { SourcePolicy, MendKeys, AgentBridge, DotfilesStore, SecretCipher, DeploymentConfig } from "@mend/store";
+import type { ForwardAdapter } from "./forward.ts";
 import type { HarnessLayoutConfig } from "./harness-layout-steps.ts";
-import type { ResourceStatusReads } from "./resources/status-reads.ts";
-import type { DotfilesCloner } from "./dotfiles.ts";
-import type { AccessPolicyStore, AccessPolicies } from "./access-policy.ts";
-import type { ServiceHost } from "./service-host.ts";
-import type { SessionSocketHost } from "./session-socket.ts";
-import type { WorkspaceCaller } from "./workspace-caller.ts";
 import type { WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
 import type { ProtocolHost } from "./protocol-host.ts";
-import type { WorkspaceGitHooks } from "./workspace-git-hooks.ts";
+import type { ResourceRuntime } from "./resources/runtime.ts";
+import type { ResourceStatusReads } from "./resources/status-reads.ts";
+import type { ServiceHost } from "./service-host.ts";
 import type { PreviewUrls } from "./service-launch.ts";
-import type { ForwardAdapter } from "./forward.ts";
-import type { NetworkConfig } from "@mend/network";
+import type { SessionRepository } from "./session-repository.ts";
+import type { SessionSocketHost } from "./session-socket.ts";
+import type { WorkspaceCaller } from "./workspace-caller.ts";
+import type { WorkspaceGitHooks } from "./workspace-git-hooks.ts";
+import type { WorktreeReads } from "./worktree-reads.ts";
 
 /** What the composition root provides the engine. */
 type SessionEngineRequirements =

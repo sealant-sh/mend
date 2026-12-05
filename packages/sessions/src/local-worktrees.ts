@@ -1,11 +1,18 @@
-import { ProjectLocalWorktreesRepo, type ProjectNotFoundError, ProjectsRepo, WorktreesRepo } from "@mend/db";
+import {
+  ProjectLocalWorktreesRepo,
+  type ProjectNotFoundError,
+  ProjectsRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import type { Worktree } from "@mend/domain/workbench";
 import { Context, Effect, Layer } from "effect";
-import { SessionCreateActions, type SessionCreateActionsShape } from "./engine/actions/session-create-actions.ts";
 
-
+import {
+  SessionCreateActions,
+  type SessionCreateActionsShape,
+} from "./engine/actions/session-create-actions.ts";
 
 /** Failures of the engine's checkout, checkpoint, and change creation. */
 export type LocalWorktreeStartError = Effect.Error<

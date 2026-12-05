@@ -3,16 +3,28 @@
 // the environment or a record.
 
 import { linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
-import { PersonLayoutPlatform, type PersonSessionOptions, type PlacedLogin, SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type PersonSessionOptions,
+  type PlacedLogin,
+  SealantPlatformError,
+  type WorkspaceRef,
+} from "@mend/sealant";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { CLAUDE_AGENT_HOOKS } from "../src/claude-settings.ts";
 import { SHARED_HOME_CLAUDE_KEY_REFUSAL } from "../src/harness-layout-steps.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { LAYOUT_READY, MARIA, answerLayout, personPlatform } from "./engine/person-fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const FAKE_KEY = "sk-ant-api03-FAKE-not-a-real-key-0000000000a1b2";
 const keyPathOf = (accountId: string) =>

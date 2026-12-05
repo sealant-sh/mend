@@ -1,11 +1,37 @@
-import { ProjectPreviewRefused, type ProjectPreviewTarget, type ProjectPreviewView } from "@mend/api-contracts";
-import { PreviewsRepo, ProjectsRepo, ProjectServiceRecipesRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
+import {
+  ProjectPreviewRefused,
+  type ProjectPreviewTarget,
+  type ProjectPreviewView,
+} from "@mend/api-contracts";
+import {
+  PreviewsRepo,
+  ProjectsRepo,
+  ProjectServiceRecipesRepo,
+  SessionsRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
-import { previewAuthTarget, previewStatusLine, type PreviewDeclaration } from "@mend/domain/workbench";
-import { ProjectLocalWorktrees, WorktreeReads, SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
-import { LEGACY_MEND_TOML, MEND_TOML, parseMendToml, resolveDeclarations } from "@mend/sessions/recipes";
+import {
+  previewAuthTarget,
+  previewStatusLine,
+  type PreviewDeclaration,
+} from "@mend/domain/workbench";
+import {
+  ProjectLocalWorktrees,
+  WorktreeReads,
+  SessionCreateActions,
+  LaunchActions,
+  ServiceActions,
+} from "@mend/sessions";
+import {
+  LEGACY_MEND_TOML,
+  MEND_TOML,
+  parseMendToml,
+  resolveDeclarations,
+} from "@mend/sessions/recipes";
 import { Context, Effect, Layer, type Scope } from "effect";
+
 import { Budgets } from "./budgets.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { describeWorktreePreviews } from "./preview-reads.ts";
@@ -43,7 +69,9 @@ const make: Effect.Effect<
   | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
-  | SessionCreateActions | LaunchActions | ServiceActions
+  | SessionCreateActions
+  | LaunchActions
+  | ServiceActions
   | WorktreeReads
   | PreviewSetupConfig
   | PreviewReadNeeds
@@ -261,7 +289,8 @@ const make: Effect.Effect<
             Effect.provideContext(readContext),
             Effect.mapError((error) => refused(error.message)),
           );
-          holder = yield* sessionCreateActions.provisionSessionIn(worktreeId, {
+          holder = yield* sessionCreateActions
+            .provisionSessionIn(worktreeId, {
               harness: "shell",
               label: SESSION_LABEL,
               ownerUserId: userId,
@@ -273,7 +302,8 @@ const make: Effect.Effect<
               ),
             );
         }
-        yield* launchActions.wakeWorkspace(holder.id, { reason: "preview", runsAs: userId })
+        yield* launchActions
+          .wakeWorkspace(holder.id, { reason: "preview", runsAs: userId })
           .pipe(
             Effect.mapError(() =>
               refused(
@@ -281,7 +311,8 @@ const make: Effect.Effect<
               ),
             ),
           );
-        const current = yield* serviceActions.serviceDeclarations(holder.id)
+        const current = yield* serviceActions
+          .serviceDeclarations(holder.id)
           .pipe(
             Effect.mapError(() =>
               refused("The target worktree's Service recipes could not be read."),
@@ -299,7 +330,8 @@ const make: Effect.Effect<
           return yield* refused(
             `The target worktree needs a runnable HTTP Service named ${declared.service} in .mend/mend.toml.`,
           );
-        yield* serviceActions.runServiceRecipe(holder.id, declared.service, { kind: "person", userId })
+        yield* serviceActions
+          .runServiceRecipe(holder.id, declared.service, { kind: "person", userId })
           .pipe(
             Effect.catchTag("ServiceStartUnderWayError", () => Effect.succeed(null)),
             Effect.mapError((error) => refused(error.message)),
@@ -321,7 +353,9 @@ export const ProjectPreviewsLive: Layer.Layer<
   | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
-  | SessionCreateActions | LaunchActions | ServiceActions
+  | SessionCreateActions
+  | LaunchActions
+  | ServiceActions
   | WorktreeReads
   | PreviewSetupConfig
   | PreviewReadNeeds

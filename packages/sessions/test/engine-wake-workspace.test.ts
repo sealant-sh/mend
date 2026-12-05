@@ -1,11 +1,12 @@
 import { isWakeShell, protocolIdleReading, protocolIdleStopDue } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Schedule } from "effect";
 import { expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 it("screen wake restores a stopped workspace without an agent and can idle-stop again", async () => {
   const created: CreateOptions[] = [];
@@ -113,7 +114,9 @@ it("refuses a concurrent screen wake with session_starting", async () => {
           launchActions.wakeWorkspace(session.id, { reason: "screen" }),
         );
         yield* Deferred.await(opening);
-        const refused = yield* Effect.flip(launchActions.wakeWorkspace(session.id, { reason: "screen" }));
+        const refused = yield* Effect.flip(
+          launchActions.wakeWorkspace(session.id, { reason: "screen" }),
+        );
         expect(refused).toMatchObject({ _tag: "SessionBusyError", reason: "launch-under-way" });
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(first);

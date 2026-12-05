@@ -1,20 +1,32 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { WorktreeId } from "@mend/domain";
 import { SealantClient } from "@mend/sealant";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Effect, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
+
 import { OPENCODE_CAPTURED_SEED } from "../src/harness-seeds.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
 import { shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
-import { EXECUTOR_END_LOOKS, POLL_INTERVAL, makeEngineClock, statusLooks } from "./engine/clock-fixture.ts";
-import { sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
+import {
+  EXECUTOR_END_LOOKS,
+  POLL_INTERVAL,
+  makeEngineClock,
+  statusLooks,
+} from "./engine/clock-fixture.ts";
+import {
+  sealantLaunchLayer,
+  setup,
+  withPreparedEngineEffect,
+  type World,
+} from "./engine/fixture.ts";
 import { writeOpencodeDatabase } from "./opencode-db.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /**
  * What the engine does on its own once an agent's PTY exits, driven on the TestClock: the

@@ -1,12 +1,55 @@
-import { OrganizationRuntimeSwitchView, OrganizationRuntimeView, OrganizationSessionRuntimeView, OrganizationSettingsView, OrganizationWorkspaceEnvironmentSaveResult, SettingsFailure, WorkspacePackageResolutionView, type OrganizationSettingsRequest, type OrganizationWorkspaceEnvironmentRequest } from "@mend/api-contracts";
-import { AuditEventsRepo, OrganizationSettingsRepo, ProjectMountsRepo, ProjectServiceRecipesRepo, ProjectsRepo, SettingsRepo, type OrganizationMembership } from "@mend/db";
-import { environmentRefusal, movesAnything, newProjectWorkspaceImage, observedSupport, ORGANIZATION_SETTING_KEYS, organizationDefaults, type OrganizationId, OrganizationSettings, reservedPortRefusal, runtimeName, runtimeSupportFor, type RuntimeSupportReading, runtimeSwitchImpact, type RuntimeSwitchImpact, type RuntimeSwitchMoves, type SessionRuntime, type SessionRuntimeOffer, sessionRuntimeFor, workspaceImagesEqual, type WorkspaceImage } from "@mend/domain";
+import {
+  OrganizationRuntimeSwitchView,
+  OrganizationRuntimeView,
+  OrganizationSessionRuntimeView,
+  OrganizationSettingsView,
+  OrganizationWorkspaceEnvironmentSaveResult,
+  SettingsFailure,
+  WorkspacePackageResolutionView,
+  type OrganizationSettingsRequest,
+  type OrganizationWorkspaceEnvironmentRequest,
+} from "@mend/api-contracts";
+import {
+  AuditEventsRepo,
+  OrganizationSettingsRepo,
+  ProjectMountsRepo,
+  ProjectServiceRecipesRepo,
+  ProjectsRepo,
+  SettingsRepo,
+  type OrganizationMembership,
+} from "@mend/db";
+import {
+  environmentRefusal,
+  movesAnything,
+  newProjectWorkspaceImage,
+  observedSupport,
+  ORGANIZATION_SETTING_KEYS,
+  organizationDefaults,
+  type OrganizationId,
+  OrganizationSettings,
+  reservedPortRefusal,
+  runtimeName,
+  runtimeSupportFor,
+  type RuntimeSupportReading,
+  runtimeSwitchImpact,
+  type RuntimeSwitchImpact,
+  type RuntimeSwitchMoves,
+  type SessionRuntime,
+  type SessionRuntimeOffer,
+  sessionRuntimeFor,
+  workspaceImagesEqual,
+  type WorkspaceImage,
+} from "@mend/domain";
 import { type AuditData, canSeeProject } from "@mend/domain/workbench";
 import { WorkspaceRuntimesReport } from "@mend/sealant";
+import { HotPoolReconciles } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
 import { Effect } from "effect";
-import { resolveWorkspaceEnvironmentWithSealant, unresolvedPackagesMessage } from "../services/workspace-environment.ts";
-import { HotPoolReconciles } from "@mend/sessions";
+
+import {
+  resolveWorkspaceEnvironmentWithSealant,
+  unresolvedPackagesMessage,
+} from "../services/workspace-environment.ts";
 
 /**
  * An organization's own defaults (docs/adr/0003-organizations-and-tenancy.md, "Resources that were

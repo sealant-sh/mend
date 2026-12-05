@@ -1,16 +1,39 @@
 import { createHash } from "node:crypto";
-import type { ProofMissingParams, ProofScreenshotParams, ProofVideoStartParams } from "@mend/agent-protocol";
-import { AgentConversationRepo, ProofArtifactsRepo, ScreensRepo, WorktreeChangesRepo } from "@mend/db";
+
+import type {
+  ProofMissingParams,
+  ProofScreenshotParams,
+  ProofVideoStartParams,
+} from "@mend/agent-protocol";
+import {
+  AgentConversationRepo,
+  ProofArtifactsRepo,
+  ScreensRepo,
+  WorktreeChangesRepo,
+} from "@mend/db";
 import { ProofArtifactId, type SessionId } from "@mend/domain";
-import { FrameDigest, ProofArtifact, type ProofSource, SCREEN_LIMITS, proofBlobKey, proofLabel } from "@mend/domain/workbench";
+import {
+  FrameDigest,
+  ProofArtifact,
+  type ProofSource,
+  SCREEN_LIMITS,
+  proofBlobKey,
+  proofLabel,
+} from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
 import { Context, DateTime, Effect, Fiber, Layer, Semaphore } from "effect";
 import { McpSchema } from "effect/ai";
+
+import { ChangeActions } from "../engine/actions/change-actions.ts";
 import { screenFrameBlobKey } from "../screen/frames.ts";
-import { ScreenRecorder, type RecordingId, type RecordedVideo, type RecordingUnavailable } from "../screen/recorder.ts";
+import {
+  ScreenRecorder,
+  type RecordingId,
+  type RecordedVideo,
+  type RecordingUnavailable,
+} from "../screen/recorder.ts";
 import { Screens } from "../screen/screens.ts";
 import type { Caller } from "./caller.ts";
-import { ChangeActions } from "../engine/actions/change-actions.ts";
 
 export class ProofCaptures extends Context.Service<
   ProofCaptures,

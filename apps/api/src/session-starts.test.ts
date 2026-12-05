@@ -1,12 +1,35 @@
 import { PgClient } from "@effect/sql-pg";
-import { BudgetExceeded, LaunchRequest, NewWorkbenchSession, NotFound, StartSessionRequest } from "@mend/api-contracts";
-import { MendDBLive, SessionStartsRepoLive, SessionsRepo, SessionsRepoLive, migrations } from "@mend/db";
+import {
+  BudgetExceeded,
+  LaunchRequest,
+  NewWorkbenchSession,
+  NotFound,
+  StartSessionRequest,
+} from "@mend/api-contracts";
+import {
+  MendDBLive,
+  SessionStartsRepoLive,
+  SessionsRepo,
+  SessionsRepoLive,
+  migrations,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
-import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
+import { LaunchActions, SessionPrincipals } from "@mend/sessions";
+import {
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Redacted,
+  String as Str,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts, SessionStartsLive } from "./session-starts.ts";
 
@@ -112,10 +135,14 @@ const makeProcess = async (
       };
     }),
   );
-  const engine = Layer.mock(SessionEngine, {
-    detach: (effect) => Effect.forkDetach(effect),
-    launchUnderWay: () => false,
-  });
+  const engine = Layer.mergeAll(
+    Layer.mock(SessionPrincipals, {
+      detach: (effect) => Effect.forkDetach(effect),
+    }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+  );
   const layer = SessionStartsLive.pipe(Layer.provide(sessionStart), Layer.provide(engine));
   const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
   await runtime.runPromise(Effect.void);

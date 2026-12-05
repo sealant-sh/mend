@@ -1,10 +1,39 @@
 import { PgClient } from "@effect/sql-pg";
-import { AgentConversationRepo, AgentConversationRepoLive, AuditEventsRepoLive, DevicesRepo, DevicesRepoLive, MendDBLive, MemberRevocationsRepoLive, MemberRevocationsRepo, OrganizationsRepoLive, ProjectsRepoLive, SessionControlEventsRepoLive, SessionsRepoLive, SlackLinksRepoLive, UserEvents, UsersRepoLive, migrations } from "@mend/db";
+import {
+  AgentConversationRepo,
+  AgentConversationRepoLive,
+  AuditEventsRepoLive,
+  DevicesRepo,
+  DevicesRepoLive,
+  MendDBLive,
+  MemberRevocationsRepoLive,
+  MemberRevocationsRepo,
+  OrganizationsRepoLive,
+  ProjectsRepoLive,
+  SessionControlEventsRepoLive,
+  SessionsRepoLive,
+  SlackLinksRepoLive,
+  UserEvents,
+  UsersRepoLive,
+  migrations,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
-import { Cause, Deferred, Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, String as Str } from "effect";
+import { AccessWindDown, Conversations, HotPoolReconciles, LaunchActions } from "@mend/sessions";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Schema,
+  String as Str,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
 import { ConnectionRegistry } from "./connections.ts";
 import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
 import { SshKeyRevoker } from "./ssh-key-revocation.ts";
@@ -82,25 +111,33 @@ const externalLayer = Layer.mergeAll(
   Layer.unwrap(
     Effect.gen(function* () {
       const conversations = yield* AgentConversationRepo;
-      return Layer.mock(SessionEngine, {
-        launchUnderWay: () => false,
-        cancelQueuedTurnsBy: (userId, sessionIds) =>
-          Effect.forEach(sessionIds, (sessionId) =>
-            Effect.gen(function* () {
-              const turns = yield* conversations.openTurns(sessionId);
-              const queued = turns.filter(
-                (turn) => turn.author === userId && turn.status === "queued",
-              );
-              yield* Effect.forEach(queued, (turn) => conversations.cancelOpenForTurn(turn.id));
-              return queued.length;
-            }),
-          ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),
-        windDownPerson: (userId) =>
-          recordDispatch(`windDown:${userId}`).pipe(
-            Effect.as({ stopped: 0, retired: [], remaining: 0 }),
-          ),
-        reconcileHotSessions: () => Effect.void,
-      });
+      return Layer.mergeAll(
+        Layer.mock(LaunchActions, {
+          launchUnderWay: () => false,
+        }),
+        Layer.mock(Conversations, {
+          cancelQueuedTurnsBy: (userId, sessionIds) =>
+            Effect.forEach(sessionIds, (sessionId) =>
+              Effect.gen(function* () {
+                const turns = yield* conversations.openTurns(sessionId);
+                const queued = turns.filter(
+                  (turn) => turn.author === userId && turn.status === "queued",
+                );
+                yield* Effect.forEach(queued, (turn) => conversations.cancelOpenForTurn(turn.id));
+                return queued.length;
+              }),
+            ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),
+        }),
+        Layer.mock(AccessWindDown, {
+          windDownPerson: (userId) =>
+            recordDispatch(`windDown:${userId}`).pipe(
+              Effect.as({ stopped: 0, retired: [], remaining: 0 }),
+            ),
+        }),
+        Layer.mock(HotPoolReconciles, {
+          requestHotReconcile: () => Effect.void,
+        }),
+      );
     }),
   ),
 );

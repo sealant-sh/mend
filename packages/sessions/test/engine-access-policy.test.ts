@@ -1,11 +1,36 @@
 import { AccessPoliciesRepo, accessPolicyPin, DopplerRepo } from "@mend/db";
 import { AccessPolicyId, OrganizationId, SealantWorkspaceId } from "@mend/domain";
-import { type AccessPolicyRules, type ProjectAccessPolicy, AccessRevocation, STANDARD_ACCESS_POLICY_RULES, Session, STANDARD_PROJECT_ACCESS_POLICY, Worktree } from "@mend/domain/workbench";
-import { AccessPolicyEnforcement, AccessPolicyEnforcementLive, AccessPolicyStore, SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  type AccessPolicyRules,
+  type ProjectAccessPolicy,
+  AccessRevocation,
+  STANDARD_ACCESS_POLICY_RULES,
+  Session,
+  STANDARD_PROJECT_ACCESS_POLICY,
+  Worktree,
+} from "@mend/domain/workbench";
+import {
+  AccessPolicyEnforcement,
+  AccessPolicyEnforcementLive,
+  AccessPolicyStore,
+  SessionCreateActions,
+  LaunchActions,
+} from "@mend/sessions";
 import type { CreateOptions, RevokeAccessOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { mcpServersLayerOf, projectSecretsLayer, projectsLayer, sealantLaunchLayer, secretCipherStubLayer, sessionsLayer, setup, withEngine, worktreesLayer } from "./engine/fixture.ts";
+
+import {
+  mcpServersLayerOf,
+  projectSecretsLayer,
+  projectsLayer,
+  sealantLaunchLayer,
+  secretCipherStubLayer,
+  sessionsLayer,
+  setup,
+  withEngine,
+  worktreesLayer,
+} from "./engine/fixture.ts";
 
 /**
  * A launch under a project's Access policy (agent-home `workspace-isolation-architecture.md`

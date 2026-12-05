@@ -1,39 +1,109 @@
-import { whileAdmitted, RemovalFencesRepo, SessionProcessesRepo, type SessionNotFoundError, type ScreenDisplaysFullError, type ProjectNotFoundError, type ProjectsRepo, type WorktreesRepo, type SessionRunsRepo, type PreviewsRepo, type HarnessLayoutsRepo, type AgentConversationRepo, type HotWorkspacesRepo, type AgentMemoryRepo, type ServiceForwardsRepo, type SetupRunsRepo, type CheckpointsRepo, type WorktreeChangesRepo, type InstanceRolesRepo, type ServicesRepo, type OrganizationsRepo, type SessionChannelTokensRepo, type UserAgentLoginsRepo, type SessionHistoryRepo, type UserGitAuthorRepo, type BoatKeysRepo, type UserDotfilesRepo, type SkillsRepo, type PiProfilesRepo, type SecretFilesRepo, type McpServersRepo, type DopplerRepo, type ScreensRepo, type ImportedConversationsRepo, type ReferencesRepo, type ProjectMountsRepo, type ProjectLinksRepo, type SessionRepositoriesRepo, type FoldersRepo, type ProjectEnvironmentRepo, type ProjectSecretsRepo, type ProjectClusterBindingsRepo, type ProjectServiceRecipesRepo, type SessionPagesRepo, type ServiceObservationsRepo, type EventPublisher, type SessionGitOpsRepo, type SessionsRepo, type OrganizationSettingsRepo, type MessageSettingsRepo } from "@mend/db";
-import { withInteractiveSealant, type SealantPlatformError, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
-import { Effect, Layer, Context } from "effect";
-import { LaunchRegistry } from "../capture/launch-registry.ts";
-import { ProcessWatch } from "../drains/process-watch.ts";
-import { LaunchGating } from "../launches/gate.ts";
-import { ProcessOwnership } from "../launches/process-ownership.ts";
-import { SessionPrincipals } from "../principals.ts";
-import { SessionShells } from "../services-and-previews/session-shells.ts";
-import { memoizedLayer } from "../memoized-layer.ts";
+import {
+  whileAdmitted,
+  RemovalFencesRepo,
+  SessionProcessesRepo,
+  type SessionNotFoundError,
+  type ScreenDisplaysFullError,
+  type ProjectNotFoundError,
+  type ProjectsRepo,
+  type WorktreesRepo,
+  type SessionRunsRepo,
+  type PreviewsRepo,
+  type HarnessLayoutsRepo,
+  type AgentConversationRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type CheckpointsRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type ServicesRepo,
+  type OrganizationsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type EventPublisher,
+  type SessionGitOpsRepo,
+  type SessionsRepo,
+  type OrganizationSettingsRepo,
+  type MessageSettingsRepo,
+} from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
-import type { SessionNotLiveError, LegacyBenchReadOnlyError, SessionLaunchSetupError, ShellProcessNotFoundError, ShellLabelError } from "../errors.ts";
-import type { EngineRefusal } from "../refusals.ts";
-import type { ScreenNeedsPersonError } from "../../screen-process.ts";
-import type { HarnessStateError } from "../../harness-state.ts";
-import type { DotfilesResolveError, DotfilesCloner } from "../../dotfiles.ts";
-import type { ScreenPasswords } from "../../screen/passwords.ts";
-import type { ResourceRuntime } from "../../resources/runtime.ts";
-import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
-import type { SessionRepository } from "../../session-repository.ts";
-import type { WorktreeReads } from "../../worktree-reads.ts";
-import type { SourcePolicy, MendKeys, AgentBridge, DotfilesStore, SecretCipher, DeploymentConfig } from "@mend/store";
-import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { NetworkConfig } from "@mend/network";
+import {
+  withInteractiveSealant,
+  type SealantPlatformError,
+  type SealantClient,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
+import type {
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
+  SecretCipher,
+  DeploymentConfig,
+} from "@mend/store";
+import { Effect, Layer, Context } from "effect";
+
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
-import type { ServiceHost } from "../../service-host.ts";
-import type { SessionSocketHost } from "../../session-socket.ts";
-import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
+import type { DotfilesResolveError, DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { HarnessStateError } from "../../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import type { ProtocolHost } from "../../protocol-host.ts";
-import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ScreenNeedsPersonError } from "../../screen-process.ts";
+import type { ScreenPasswords } from "../../screen/passwords.ts";
+import type { ServiceHost } from "../../service-host.ts";
 import type { PreviewUrls } from "../../service-launch.ts";
-import type { ForwardAdapter } from "../../forward.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
+import { LaunchRegistry } from "../capture/launch-registry.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
+import type {
+  SessionNotLiveError,
+  LegacyBenchReadOnlyError,
+  SessionLaunchSetupError,
+  ShellProcessNotFoundError,
+  ShellLabelError,
+} from "../errors.ts";
+import { LaunchGating } from "../launches/gate.ts";
+import { ProcessOwnership } from "../launches/process-ownership.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
+import { SessionPrincipals } from "../principals.ts";
+import type { EngineRefusal } from "../refusals.ts";
+import { SessionShells } from "../services-and-previews/session-shells.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import type { NetworkConfig } from "@mend/network";
 
 /** A person's shells and screen in a session's workspace, each run as the session's owner. */
 export interface TerminalActionsShape {
@@ -44,52 +114,52 @@ export interface TerminalActionsShape {
    * attach through the TTY route with `?process=<id>`.
    */
   readonly openShell: (
-      sessionId: SessionId,
-      /** Who opened it: in a person-layout executor it runs as them (docs/adr/0016). */
-      openedBy?: string,
-    ) => Effect.Effect<
-      SessionProcess,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | SealantPlatformError
-      | EngineRefusal
-    >;
+    sessionId: SessionId,
+    /** Who opened it: in a person-layout executor it runs as them (docs/adr/0016). */
+    openedBy?: string,
+  ) => Effect.Effect<
+    SessionProcess,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+  >;
   /**
    * The session's screen (ADR 0020): Xvnc on the session's display, as its person, recorded as a
    * `screen` process. Idempotent: a live screen this process started is answered as it is.
    */
   readonly startScreen: (
-      sessionId: SessionId,
-    ) => Effect.Effect<
-      Screen,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | SealantPlatformError
-      | EngineRefusal
-      | ScreenDisplaysFullError
-      | ScreenNeedsPersonError
-    >;
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    Screen,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | SealantPlatformError
+    | EngineRefusal
+    | ScreenDisplaysFullError
+    | ScreenNeedsPersonError
+  >;
   /**
    * Wake the workspace and start its screen, with no agent process or turn (ADR 0020).
    * Concurrent wakes wait their turn and read the workspace and screen again, starting each once.
    */
   readonly wakeScreen: (
-      sessionId: SessionId,
-    ) => Effect.Effect<
-      void,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-      | ScreenDisplaysFullError
-      | ScreenNeedsPersonError
-    >;
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    void,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+    | ScreenDisplaysFullError
+    | ScreenNeedsPersonError
+  >;
   /** Ends the session's screen for `reason`; one already ended, or never started, is left. */
   readonly stopScreen: (sessionId: SessionId, reason: ScreenEndReason) => Effect.Effect<void>;
   /** The live screen's passwords, held only by the process that started or rekeyed it. */
@@ -101,13 +171,13 @@ export interface TerminalActionsShape {
   readonly rekeyScreen: (sessionId: SessionId) => Effect.Effect<boolean>;
   /** Stop one supporting shell process group. Repeating a completed stop is idempotent. */
   readonly stopShell: (
-      processId: SessionProcessId,
-    ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError>;
+    processId: SessionProcessId,
+  ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError>;
   /** Rename one live supporting shell inside its owning session. */
   readonly renameShell: (
-      processId: SessionProcessId,
-      label: string,
-    ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError | ShellLabelError>;
+    processId: SessionProcessId,
+    label: string,
+  ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError | ShellLabelError>;
   /**
    * The person typed into this process's terminal at `typedAt` (G4): a terminal agent that asked
    * for their permission or answer before then has it, so that wait clears; true when one did
@@ -120,7 +190,9 @@ export interface TerminalActionsShape {
 export class TerminalActions extends Context.Service<TerminalActions, TerminalActionsShape>()(
   "@mend/sessions/engine/actions/TerminalActions",
 ) {
-  static readonly make: Effect.Effect<TerminalActionsShape, never,
+  static readonly make: Effect.Effect<
+    TerminalActionsShape,
+    never,
     | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -163,11 +235,17 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
           const process = yield* processes.byId(processId);
           return process === null
             ? false
-            : yield* whileAdmitted(removalFences, process.sessionId, personTyped(processId, typedAt));
+            : yield* whileAdmitted(
+                removalFences,
+                process.sessionId,
+                personTyped(processId, typedAt),
+              );
         }),
     });
   });
-  static readonly layerNoDeps: Layer.Layer<TerminalActions, never,
+  static readonly layerNoDeps: Layer.Layer<
+    TerminalActions,
+    never,
     | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -177,7 +255,9 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ProcessOwnership
     | SessionShells
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<TerminalActions, never,
+  static readonly layer: Layer.Layer<
+    TerminalActions,
+    never,
     | ProjectsRepo
     | WorktreesRepo
     | SealantClient
@@ -245,14 +325,27 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | (SessionsRepo
-    | SessionScopeRegistry
-    | DeploymentConfig
-    | OrganizationSettingsRepo
-    | CaptureRuntime
-    | NetworkConfig)
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
     | MessageSettingsRepo
   > = memoizedLayer(() =>
-    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionPrincipals.layer, SessionShells.layer, ProcessWatch.layer, LaunchGating.layer, LaunchRegistry.layer, ProcessOwnership.layer))),
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          SessionShells.layer,
+          ProcessWatch.layer,
+          LaunchGating.layer,
+          LaunchRegistry.layer,
+          ProcessOwnership.layer,
+        ),
+      ),
+    ),
   );
 }

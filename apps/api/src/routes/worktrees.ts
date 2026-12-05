@@ -1,13 +1,54 @@
-import { CurrentUser, RawFileNotFound, MendApi, NotFound, SessionAnnotation, StoreFailure, WorktreeAnnotation, WorktreeDetail, WorktreeListing, WorktreeNameTaken, WorktreeNotFound, WorktreeContents, WorktreeFile, WorktreeMatch, WorktreeRangeDiff, WorktreeRangeFile } from "@mend/api-contracts";
-import { PreviewsRepo, SessionsRepo, ServicesRepo, SessionProcessesRepo, CheckpointsRepo, WorktreeChangesRepo, WorktreesRepo } from "@mend/db";
+import {
+  CurrentUser,
+  RawFileNotFound,
+  MendApi,
+  NotFound,
+  SessionAnnotation,
+  StoreFailure,
+  WorktreeAnnotation,
+  WorktreeDetail,
+  WorktreeListing,
+  WorktreeNameTaken,
+  WorktreeNotFound,
+  WorktreeContents,
+  WorktreeFile,
+  WorktreeMatch,
+  WorktreeRangeDiff,
+  WorktreeRangeFile,
+} from "@mend/api-contracts";
+import {
+  PreviewsRepo,
+  SessionsRepo,
+  ServicesRepo,
+  SessionProcessesRepo,
+  CheckpointsRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import type { CheckpointId, WorktreeId } from "@mend/domain";
-import { worktreesByViewerActivity, WorktreeGitRefused, currentAgentProcess, previewStatusLine } from "@mend/domain/workbench";
+import {
+  worktreesByViewerActivity,
+  WorktreeGitRefused,
+  currentAgentProcess,
+  previewStatusLine,
+} from "@mend/domain/workbench";
 import { InferenceProvider } from "@mend/inference";
 import { NetworkConfig, previewFrameSite } from "@mend/network";
-import { startFromBase, WorktreeReads, readWorktreeBranchRefs, readWorktreeGitStatus, type RawView, WorktreeGitActions, SessionCreateActions, RetirementChecks, ChangeActions } from "@mend/sessions";
+import {
+  startFromBase,
+  WorktreeReads,
+  readWorktreeBranchRefs,
+  readWorktreeGitStatus,
+  type RawView,
+  WorktreeGitActions,
+  SessionCreateActions,
+  RetirementChecks,
+  ChangeActions,
+} from "@mend/sessions";
 import { type DiffFileFact, isWorktreeRelativePath } from "@mend/store";
 import { Clock, Duration, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
+
 import { ProjectAccess, signInOf } from "../access.ts";
 import { LIVE_STATES } from "../live-states.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
@@ -287,7 +328,8 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
           }
         }
         const caller = yield* CurrentUser;
-        return yield* sessionCreateActions.ensureWorktree(
+        return yield* sessionCreateActions
+          .ensureWorktree(
             params.id,
             { name: payload.name, start: startFromBase(payload.base, payload.targetBranch) },
             caller.user.id,

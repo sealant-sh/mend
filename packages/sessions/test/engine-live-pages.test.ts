@@ -1,15 +1,31 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { SessionPagesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
-import { defaultWorkspaceImage, PageId, SessionId, ProjectId, OrganizationId, SealantWorkspaceId, Sha, WorktreeId } from "@mend/domain";
+import {
+  defaultWorkspaceImage,
+  PageId,
+  SessionId,
+  ProjectId,
+  OrganizationId,
+  SealantWorkspaceId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
 import { PageRef, Project, Session } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
+import { Transcripts } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { sealantDeadLayer, sessionProcessesLayer, sessionsLayer, withEngine } from "./engine/fixture.ts";
+
+import {
+  sealantDeadLayer,
+  sessionProcessesLayer,
+  sessionsLayer,
+  withEngine,
+} from "./engine/fixture.ts";
 import { execAnswer } from "./fake-workspace.ts";
-import { Transcripts } from "@mend/sessions";
 
 const jsonl = (entries: ReadonlyArray<unknown>) =>
   entries.map((entry) => JSON.stringify(entry)).join("\n");

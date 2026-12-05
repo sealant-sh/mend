@@ -1,13 +1,58 @@
-import { type BusSignal, MendPointer, AgentConversationRepo, AuditEventsRepo, ChangeLandingsRepo, ProjectsRepo, SessionNotFoundError, SessionsRepo, SettingsRepo, SlackInstallsRepo, SlackThreadsRepo, WorktreeChangesRepo, WorktreesRepo, type NewAuditEvent } from "@mend/db";
-import { AgentTurnId, ChangeId, ChangeLandingId, CheckpointId, defaultSettings, OrganizationId, ProjectId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+import {
+  type BusSignal,
+  MendPointer,
+  AgentConversationRepo,
+  AuditEventsRepo,
+  ChangeLandingsRepo,
+  ProjectsRepo,
+  SessionNotFoundError,
+  SessionsRepo,
+  SettingsRepo,
+  SlackInstallsRepo,
+  SlackThreadsRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  type NewAuditEvent,
+} from "@mend/db";
+import {
+  AgentTurnId,
+  ChangeId,
+  ChangeLandingId,
+  CheckpointId,
+  defaultSettings,
+  OrganizationId,
+  ProjectId,
+  SessionId,
+  SessionProcessId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
 import { AgentTurn, Change, ChangeLanding, Project, Worktree } from "@mend/domain/workbench";
 import { RequestIntentReader } from "@mend/inference";
 import { Landing, type LandInput } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { WorkspaceGitHooks, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
+import {
+  WorkspaceGitHooks,
+  WorktreeReads,
+  WORKTREE_STAMP,
+  ChangeActions,
+  LaunchActions,
+} from "@mend/sessions";
 import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
-import { Cause, Deferred, Effect, Exit, Layer, Logger, Option, Queue, Schema, Stream } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Option,
+  Queue,
+  Schema,
+  Stream,
+} from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { automaticLanding } from "./automatic-landing.ts";
@@ -241,25 +286,29 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
           };
         }),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      flushCaptures: (id) =>
-        Effect.gen(function* () {
-          if (id === a.session.id && holdA) {
-            yield* Effect.gen(function* () {
-              yield* Deferred.succeed(flushStarted, undefined);
-              yield* Deferred.await(flushRelease);
-            }).pipe(
-              Effect.onExit((exit) =>
-                Effect.sync(() => {
-                  flushExit = exit;
-                }),
-              ),
-            );
-          }
-          return "flushed" as const;
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(ChangeActions, {
+        flushCaptures: (id) =>
+          Effect.gen(function* () {
+            if (id === a.session.id && holdA) {
+              yield* Effect.gen(function* () {
+                yield* Deferred.succeed(flushStarted, undefined);
+                yield* Deferred.await(flushRelease);
+              }).pipe(
+                Effect.onExit((exit) =>
+                  Effect.sync(() => {
+                    flushExit = exit;
+                  }),
+                ),
+              );
+            }
+            return "flushed" as const;
+          }),
+      }),
+    ),
     Layer.mock(Landing, {
       land: (input) =>
         Effect.sync(() => {

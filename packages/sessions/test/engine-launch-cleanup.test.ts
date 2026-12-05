@@ -81,7 +81,7 @@ describe("a fresh launch that ends after its executor was provisioned", () => {
         (world, _tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            const exit = yield* Effect.exit(engine.launch(session.id, ["codex"]));
+            const exit = yield* Effect.exit(engine.launches.launch(session.id, ["codex"]));
 
             expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
             expect(created).toHaveLength(1);
@@ -121,7 +121,7 @@ describe("a fresh launch that ends after its executor was provisioned", () => {
               const { engine, session } = yield* provisionIn(project);
               // The launch runs in the engine's scope: the engine shutting down is what interrupts
               // it, once it is under way in the new workspace.
-              yield* Effect.forkChild(engine.launch(session.id, ["codex"]));
+              yield* Effect.forkChild(engine.launches.launch(session.id, ["codex"]));
               yield* Deferred.await(reached);
               return { world, sessionId: session.id };
             }),

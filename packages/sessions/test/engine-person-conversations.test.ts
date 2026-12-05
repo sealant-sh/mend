@@ -2,24 +2,101 @@
 // the conversation's home, a terminal takeover, and shared steering through the engine.
 
 import * as path from "node:path";
-import { AgentConversationRepo, AgentMemoryRepo, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
-import { AgentRequestId, AgentTurnId, McpServerId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, WorktreeId } from "@mend/domain";
-import { AgentRequest, AgentTurn, Session, McpServerName, McpServerUrl, SessionProcess, linuxHomeOf } from "@mend/domain/workbench";
-import { type HomeLogins, PersonLayoutPlatform, type PersonLogin, type PersonSessionOptions, SealantClient, SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import { NoLiveAgent, ProtocolHost, type ProtocolHostHooks, type AttachProtocolProcessInput, Restart, WorkspaceHostUserNamespaces, SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
+
+import {
+  AgentConversationRepo,
+  AgentMemoryRepo,
+  linuxLoginNameOf,
+  makeHarnessLayoutsMemoryState,
+} from "@mend/db";
+import {
+  AgentRequestId,
+  AgentTurnId,
+  McpServerId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+  WorktreeId,
+} from "@mend/domain";
+import {
+  AgentRequest,
+  AgentTurn,
+  Session,
+  McpServerName,
+  McpServerUrl,
+  SessionProcess,
+  linuxHomeOf,
+} from "@mend/domain/workbench";
+import {
+  type HomeLogins,
+  PersonLayoutPlatform,
+  type PersonLogin,
+  type PersonSessionOptions,
+  SealantClient,
+  SealantPlatformError,
+  type WorkspaceRef,
+} from "@mend/sealant";
+import {
+  NoLiveAgent,
+  ProtocolHost,
+  type ProtocolHostHooks,
+  type AttachProtocolProcessInput,
+  Restart,
+  WorkspaceHostUserNamespaces,
+  SessionCreateActions,
+  LaunchActions,
+  ConversationActions,
+} from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Queue, Schema } from "effect";
 import { describe, expect } from "vitest";
+
 import { CLAUDE_AGENT_HOOKS, claudeSettingsOf } from "../src/claude-settings.ts";
 import type { EngineRefusal } from "../src/engine/refusals.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { claudeLine, commandOf, peopleDir, PROJECT_DIR, writeUnder } from "./engine-person-runtime-fixtures.ts";
-import { configuredHarnessHomePath, headFlush, seedStoppedBeforeRestart, shipCaptureFiles, shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
+import {
+  claudeLine,
+  commandOf,
+  peopleDir,
+  PROJECT_DIR,
+  writeUnder,
+} from "./engine-person-runtime-fixtures.ts";
+import {
+  configuredHarnessHomePath,
+  headFlush,
+  seedStoppedBeforeRestart,
+  shipCaptureFiles,
+  shipCapturedHarnessHome,
+} from "./engine/capture-fixture.ts";
 import { signalWrites, signalled, watched } from "./engine/clock-fixture.ts";
-import { agentConversationStub, agentMemoryLayerOf, completedTurnOf, mcpServersLayerOf, now, recordedTurnsLayer, recordingProtocolHostLayer, redeemPickupExec, sealantLaunchLayer, setup, transcriptIn, transcriptLine, type World, withEngine, withEngineEffect, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { LAYOUT_READY, MARIA, answerLayout, isPrepare, personPlatform } from "./engine/person-fixture.ts";
+import {
+  agentConversationStub,
+  agentMemoryLayerOf,
+  completedTurnOf,
+  mcpServersLayerOf,
+  now,
+  recordedTurnsLayer,
+  recordingProtocolHostLayer,
+  redeemPickupExec,
+  sealantLaunchLayer,
+  setup,
+  transcriptIn,
+  transcriptLine,
+  type World,
+  withEngine,
+  withEngineEffect,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
+import {
+  LAYOUT_READY,
+  MARIA,
+  answerLayout,
+  isPrepare,
+  personPlatform,
+} from "./engine/person-fixture.ts";
 import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
 
 /** Why a hand-over did not go: the platform's code, or the engine's refusal and its reason. */
@@ -934,7 +1011,8 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
                 transcriptLine("claude", provider),
             },
           );
-          refusal = yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
+          refusal = yield* launchActions
+            .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
         }),
       {
@@ -1126,7 +1204,8 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
             fence: held.fence + 1,
             takenAt: Date.now(),
           });
-          const lost = yield* launchActions.switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
+          const lost = yield* launchActions
+            .switchMode(session.id, "pty", { mode: "pty" }, "user-fixture")
             .pipe(Effect.flip);
           lostWith = lost.message;
         }),
@@ -1626,8 +1705,12 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
    * The next launch can be held past its admission (`holdNextLaunch`).
    */
   const inTheHandOverGap = (scenario: {
-    readonly between: (context: GapContext) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
-    readonly after?: (context: GapContext) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
+    readonly between: (
+      context: GapContext,
+    ) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
+    readonly after?: (
+      context: GapContext,
+    ) => Effect.Effect<void, never, SessionCreateActions | LaunchActions | ConversationActions>;
   }) =>
     Effect.gen(function* () {
       const spawned: Array<ReadonlyArray<string>> = [];
@@ -1811,7 +1894,8 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           between: (gap) =>
             Effect.gen(function* () {
               seen.aliceEnded = (gap.world.processes.get(gap.alice.id)?.exitedAt ?? null) !== null;
-              const launched = yield* (yield* LaunchActions).launch(gap.sessionId, LAUNCH_ARGV, { over: NoLiveAgent })
+              const launched = yield* (yield* LaunchActions)
+                .launch(gap.sessionId, LAUNCH_ARGV, { over: NoLiveAgent })
                 .pipe(Effect.result);
               seen.launch = launched._tag === "Failure" ? launched.failure._tag : "launched";
             }),
@@ -1854,7 +1938,8 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
               }
               const stopsBefore = gap.stops.length;
               const hold = yield* gap.holdNextLaunch;
-              const restarting = yield* (yield* LaunchActions).launch(gap.sessionId, LAUNCH_ARGV, { over: Restart })
+              const restarting = yield* (yield* LaunchActions)
+                .launch(gap.sessionId, LAUNCH_ARGV, { over: Restart })
                 .pipe(Effect.forkChild);
               yield* hold.held;
               const back = yield* steering
@@ -2283,10 +2368,12 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           const row = world.sessions.get(session.id);
           if (row === undefined) return yield* Effect.die("no session");
           world.sessions.set(session.id, new Session({ ...row, sharedControlEnabledAt: now() }));
-          const followUp = yield* launchActions.launchFollowUp(session.id, "fix the review comment", "corr-1", MARIA)
+          const followUp = yield* launchActions
+            .launchFollowUp(session.id, "fix the review comment", "corr-1", MARIA)
             .pipe(Effect.flip);
           refusals.push(followUp.message);
-          const launched = yield* launchActions.launchProtocol(session.id, { mode: "protocol", prompt: "start here" }, MARIA)
+          const launched = yield* launchActions
+            .launchProtocol(session.id, { mode: "protocol", prompt: "start here" }, MARIA)
             .pipe(Effect.flip);
           refusals.push(launched.message);
         }),
@@ -2356,7 +2443,8 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           expect(alice?.runsAs).toBe("user-fixture");
           if (alice === undefined) return yield* Effect.die("no protocol process");
           asking = askedBy(alice.id, session.id);
-          const steerer = yield* conversationActions.respondRequest(AgentRequestId.make("request-1"), { decision: "accept" }, MARIA)
+          const steerer = yield* conversationActions
+            .respondRequest(AgentRequestId.make("request-1"), { decision: "accept" }, MARIA)
             .pipe(Effect.flip);
           refusals.push(steerer.message);
           yield* conversationActions.respondRequest(
@@ -2458,7 +2546,8 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
                 : { sharedControlUserIds: [options.grantedTo] }),
             }),
           );
-          const sent = yield* conversationActions.submitTurn(session.id, "please", options.author)
+          const sent = yield* conversationActions
+            .submitTurn(session.id, "please", options.author)
             .pipe(Effect.result);
           if (sent._tag === "Failure" && sent.failure._tag === "SessionTurnRefusedError") {
             refused = sent.failure.message;

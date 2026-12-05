@@ -1,13 +1,14 @@
 import { AgentConversationRepo, linuxLoginNameOf } from "@mend/db";
 import { AgentTurnId, SessionProcessId } from "@mend/domain";
 import { AgentTurn, Worktree } from "@mend/domain/workbench";
+import { SessionCreateActions, WorktreeGitActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { agentConversationStub, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
 import { answerLayout, LAYOUT_READY, personPlatform } from "./engine/person-fixture.ts";
-import { SessionCreateActions, WorktreeGitActions } from "@mend/sessions";
 
 const owner = "user-fixture";
 
@@ -168,11 +169,13 @@ describe("owner branch operations in the session engine", () => {
             refName: "main",
           } satisfies import("@mend/domain/workbench").WorktreeBranchAction;
           expect(
-            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, "someone-else", action)))
-              .code,
+            (yield* Effect.flip(
+              worktreeGitActions.changeWorktreeBranch(session.id, "someone-else", action),
+            )).code,
           ).toBe("forbidden");
           expect(
-            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action))).code,
+            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action)))
+              .code,
           ).toBe("forbidden");
           const worktree = world.worktrees.get(session.worktreeId);
           if (!worktree) return yield* Effect.die("missing worktree");
@@ -183,7 +186,8 @@ describe("owner branch operations in the session engine", () => {
             ownerUserId: owner,
           });
           expect(
-            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action))).code,
+            (yield* Effect.flip(worktreeGitActions.changeWorktreeBranch(session.id, owner, action)))
+              .code,
           ).toBe("busy");
           expect(created).toHaveLength(0);
         }),

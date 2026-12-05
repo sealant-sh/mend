@@ -1,14 +1,26 @@
 import { isWakeShell, SessionProcess } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
+import {
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+  ConversationActions,
+} from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { makeEngineClock, signalledFixture } from "./engine/clock-fixture.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions, TerminalActions, ConversationActions } from "@mend/sessions";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 describe("SessionEngine", () => {
   it.effect(
@@ -36,7 +48,9 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const caller = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+              const caller = yield* launchActions
+                .launch(session.id, ["codex"])
+                .pipe(Effect.forkChild);
               yield* Deferred.await(createAsked);
               yield* Fiber.interrupt(caller);
               expect(world.sessions.get(session.id)?.status).toBe("starting");
@@ -104,7 +118,8 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const caller = yield* launchActions.wakeWorkspace(session.id, { reason: "preview" })
+              const caller = yield* launchActions
+                .wakeWorkspace(session.id, { reason: "preview" })
                 .pipe(Effect.forkChild);
               yield* Deferred.await(createAsked);
               yield* Fiber.interrupt(caller);
@@ -194,7 +209,8 @@ describe("SessionEngine", () => {
                       expect(world.sessions.get(session.id)?.status).toBe("idle");
                       armed = true;
                     }
-                    const launching = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                    const launching = yield* launchActions
+                      .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.forkChild);
                     yield* Deferred.await(entered);
                     if (stopped) yield* launchActions.stop(session.id, "stopped by the person");
@@ -232,8 +248,16 @@ describe("SessionEngine", () => {
                           process.exitedAt === null,
                       ),
                     ).toEqual([]);
-                    yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
-                    yield* conversationActions.submitTurn(session.id, "Please continue", "user-fixture");
+                    yield* launchActions.launchProtocol(
+                      session.id,
+                      { mode: "protocol" },
+                      "user-fixture",
+                    );
+                    yield* conversationActions.submitTurn(
+                      session.id,
+                      "Please continue",
+                      "user-fixture",
+                    );
                     yield* untilChanged(
                       () => submitted.length === 1,
                       "the follow-up to reach the new agent",
@@ -314,15 +338,18 @@ describe("SessionEngine", () => {
                     ownerUserId: "user-fixture",
                     start: { kind: "base", base: null },
                   });
-                  const launching = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                  const launching = yield* launchActions
+                    .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                     .pipe(Effect.forkChild);
                   yield* Deferred.await(entered);
                   yield* driven(launchActions.stop(session.id));
-                  const followUp = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                  const followUp = yield* launchActions
+                    .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                     .pipe(Effect.forkChild);
                   const concurrent =
                     action === "concurrent sends"
-                      ? yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                      ? yield* launchActions
+                          .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                           .pipe(Effect.forkChild)
                       : null;
                   yield* TestClock.adjust(0);
@@ -350,7 +377,11 @@ describe("SessionEngine", () => {
                   }
                   expect(Exit.isSuccess(resumed)).toBe(true);
                   expect(attached).toHaveLength(1);
-                  yield* conversationActions.submitTurn(session.id, "Please continue", "user-fixture");
+                  yield* conversationActions.submitTurn(
+                    session.id,
+                    "Please continue",
+                    "user-fixture",
+                  );
                   expect(submitted).toEqual(["Please continue"]);
                   expect(world.sessions.get(session.id)?.status).toBe("running");
                   expect(
@@ -455,7 +486,8 @@ describe("SessionEngine", () => {
                     ownerUserId: "user-fixture",
                     start: { kind: "base", base: null },
                   });
-                  const launching = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                  const launching = yield* launchActions
+                    .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                     .pipe(Effect.forkChild);
                   yield* Deferred.await(entered);
                   if (stopped) yield* driven(launchActions.stop(session.id));
@@ -524,7 +556,9 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launching = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+          const launching = yield* launchActions
+            .launch(session.id, ["codex"])
+            .pipe(Effect.forkChild);
           yield* Deferred.await(createAsked);
 
           yield* launchActions.stop(session.id);
@@ -575,7 +609,9 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launching = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+          const launching = yield* launchActions
+            .launch(session.id, ["codex"])
+            .pipe(Effect.forkChild);
           yield* Deferred.await(createAsked);
           expect(launchActions.launchUnderWay(session.id)).toBe(true);
 
@@ -641,7 +677,9 @@ describe("SessionEngine", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          const launching = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+          const launching = yield* launchActions
+            .launch(session.id, ["codex"])
+            .pipe(Effect.forkChild);
           yield* Deferred.await(openAsked);
 
           yield* launchActions.stop(session.id);
@@ -697,7 +735,9 @@ describe("SessionEngine", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              const launching = yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.forkChild);
+              const launching = yield* launchActions
+                .launch(session.id, ["codex"])
+                .pipe(Effect.forkChild);
               yield* Deferred.await(openAsked);
 
               yield* launchActions.stop(session.id);

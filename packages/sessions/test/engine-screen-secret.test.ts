@@ -1,9 +1,18 @@
 import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
-import { SessionChannelNetworkHost, SessionChannelNetworkHostLive, SessionChannelRegistry, SessionChannelRegistryLive, SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import {
+  SessionChannelNetworkHost,
+  SessionChannelNetworkHostLive,
+  SessionChannelRegistry,
+  SessionChannelRegistryLive,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+} from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { servedSocketApis } from "./engine/fixture.ts";
 import { withScreens } from "./engine/screen-fixture.ts";
 

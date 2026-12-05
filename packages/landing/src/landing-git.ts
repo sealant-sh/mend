@@ -1,10 +1,18 @@
 import { CheckpointsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
-import { git as gitIn, type GitError, holdsCommitOn, PushRefusedError, Store, worktreePathOf } from "@mend/store";
+import { SessionProvisioning, ChangeActions } from "@mend/sessions";
+import {
+  git as gitIn,
+  type GitError,
+  holdsCommitOn,
+  PushRefusedError,
+  Store,
+  worktreePathOf,
+} from "@mend/store";
 import { Effect, Layer } from "effect";
+
 import { branchWords, gitWords, landingPushWords, missingWords } from "./git-words.ts";
 import { LandingGit, LandingStepError, type LandingPlace } from "./landing.ts";
-import { SessionProvisioning, ChangeActions } from "@mend/sessions";
 
 /**
  * `LandingGit` for a co-located session: the worktree is a linked worktree of the project's bare

@@ -3,14 +3,25 @@
 
 import { linuxLoginNameOf } from "@mend/db";
 import { EndpointUrl } from "@mend/domain/endpoint-url";
-import { PersonLayoutPlatform, type PersonSessionOptions, type PlacedLogin, type WorkspaceRef } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type PersonSessionOptions,
+  type PlacedLogin,
+  type WorkspaceRef,
+} from "@mend/sealant";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { SessionOptions } from "@sealant/sdk";
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { LAYOUT_READY, MARIA, answerLayout, personPlatform } from "./engine/person-fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const CLAUDE_ENDPOINT = "https://gateway.example.com/anthropic";
 const CODEX_ENDPOINT = "http://10.0.0.5:4000/v1";

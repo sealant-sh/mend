@@ -1,28 +1,128 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { BudgetExceeded, ConnectedAccount, NotFound, SessionAgentLive, SessionMovedOn, SessionNotSteerable, StoreFailure, type LaunchRequest } from "@mend/api-contracts";
-import { AgentConversationRepo, AuditEventsRepo, SessionControlEventsRepo, SessionNotFoundError, SessionProcessesRepo, OrganizationsRepo, ProjectsRepo, ServicesRepo, SessionsRepo, SlackDefaultsRepo, SlackEventClaimsRepo, SlackInstallsRepo, SlackLinksRepo, SlackThreadsRepo, type NewAuditEvent, type SealedSlackInstall, type SlackLink, type SlackOwnedSession, type SlackThreadSession, WorktreesRepo } from "@mend/db";
-import { AgentRequestId, AgentTurnId, ChangeId, ChangeLandingId, OrganizationId, ProjectId, SealantWorkspaceId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
-import { AgentRequest, AgentTurn, ChangeLanding, idleStopSummary, Project, Session, SessionProcess, type AgentInputQuestion, type AgentTurnStatus, type RequestIntentReading, type SessionStatus, type SlackLinkedMentionJob, type SlackPendingMention } from "@mend/domain/workbench";
-import { InferenceError, InferenceProvider, ThreadProjectReaderLive, type InferenceRequest } from "@mend/inference";
+
+import {
+  BudgetExceeded,
+  ConnectedAccount,
+  NotFound,
+  SessionAgentLive,
+  SessionMovedOn,
+  SessionNotSteerable,
+  StoreFailure,
+  type LaunchRequest,
+} from "@mend/api-contracts";
+import {
+  AgentConversationRepo,
+  AuditEventsRepo,
+  SessionControlEventsRepo,
+  SessionNotFoundError,
+  SessionProcessesRepo,
+  OrganizationsRepo,
+  ProjectsRepo,
+  ServicesRepo,
+  SessionsRepo,
+  SlackDefaultsRepo,
+  SlackEventClaimsRepo,
+  SlackInstallsRepo,
+  SlackLinksRepo,
+  SlackThreadsRepo,
+  type NewAuditEvent,
+  type SealedSlackInstall,
+  type SlackLink,
+  type SlackOwnedSession,
+  type SlackThreadSession,
+  WorktreesRepo,
+} from "@mend/db";
+import {
+  AgentRequestId,
+  AgentTurnId,
+  ChangeId,
+  ChangeLandingId,
+  OrganizationId,
+  ProjectId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
+import {
+  AgentRequest,
+  AgentTurn,
+  ChangeLanding,
+  idleStopSummary,
+  Project,
+  Session,
+  SessionProcess,
+  type AgentInputQuestion,
+  type AgentTurnStatus,
+  type RequestIntentReading,
+  type SessionStatus,
+  type SlackLinkedMentionJob,
+  type SlackPendingMention,
+} from "@mend/domain/workbench";
+import {
+  InferenceError,
+  InferenceProvider,
+  ThreadProjectReaderLive,
+  type InferenceRequest,
+} from "@mend/inference";
 import { SlackReports } from "@mend/jobs";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
 import { currentSealantRequestPriority, SealantClients, SealantPrincipal } from "@mend/sealant";
-import { ResourceStatusReadsNone, ProtocolHostNotLiveError, SessionNotLiveError, SessionTurnRefusedError, storePastedImage, type SessionEngineServices } from "@mend/sessions";
-import { channelDefaultActionId, channelSettingsBlockId, projectPickerBlockId, SLACK_ACTIONS, type SlackThreadFile, type SlackThreadMessage } from "@mend/slack";
+import {
+  ResourceStatusReadsNone,
+  ProtocolHostNotLiveError,
+  SessionNotLiveError,
+  SessionTurnRefusedError,
+  storePastedImage,
+  ConversationActions,
+  LaunchActions,
+  SteeringRefusals,
+} from "@mend/sessions";
+import { engineServices, type EngineServices } from "@mend/sessions/testing";
+import {
+  channelDefaultActionId,
+  channelSettingsBlockId,
+  projectPickerBlockId,
+  SLACK_ACTIONS,
+  type SlackThreadFile,
+  type SlackThreadMessage,
+} from "@mend/slack";
 import { SlackApi, makeFakeSlack, type FakeSlackWorkspace } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
-import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy, harnessHomePathOf, SecretCipher, Store } from "@mend/store";
+import {
+  AgentBridge,
+  makeSourcePolicy,
+  MendKeys,
+  SourcePolicy,
+  harnessHomePathOf,
+  SecretCipher,
+  Store,
+} from "@mend/store";
 import { Effect, Layer, Logger } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import { ADMISSION_REFUSED, refusedAdmissions } from "../test/support/refused-admissions.ts";
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { OwnerLanding, OwnerLandingLive, type OwnerLandingInput } from "./owner-landing.ts";
 import { SessionStart, type CreateSessionInput } from "./session-start.ts";
 import { SessionSteering, SessionSteeringLive } from "./session-steering.ts";
-import { chooseProject, followUpWhenNotLive, intentOfRequest, makeSlackRunner, mentionOf, ownerOnly, parsePickerRequestKey, pickerRequestKey, refusalDetail, refusalWords, type SlackRunner } from "./slack-runner.ts";
+import {
+  chooseProject,
+  followUpWhenNotLive,
+  intentOfRequest,
+  makeSlackRunner,
+  mentionOf,
+  ownerOnly,
+  parsePickerRequestKey,
+  pickerRequestKey,
+  refusalDetail,
+  refusalWords,
+  type SlackRunner,
+} from "./slack-runner.ts";
 
 const ACME = OrganizationId.make("org-acme");
 const NOW = new Date("2026-09-23T10:00:00.000Z");
@@ -151,7 +251,7 @@ const account = (
 interface WorldOptions {
   readonly submitRefused?: SessionTurnRefusedError;
   /** What the engine does with a turn once it is noted; a queued turn unless said. */
-  readonly submitTurn?: SessionEngineServices["Service"]["submitTurn"];
+  readonly submitTurn?: EngineServices["conversation"]["submitTurn"];
   /** Collects every log line, as JSON. */
   readonly logs?: string[];
   readonly steeringRefused?: string;
@@ -681,60 +781,64 @@ const world = (options: WorldOptions = {}) => {
       record: (event) =>
         note(`controls.record:${event.sessionId}:${event.kind}:${event.actorUserId}`),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      // Co-located: into the session's harness home under the store, as the engine writes it.
-      storePastedImage: (sessionId, bytes, sender) =>
-        Effect.gen(function* () {
-          pastedAs.push(`${sessionId}:${sender}`);
-          if (options.imagesNotLive === true) {
-            return yield* new SessionNotLiveError({ sessionId });
-          }
-          const session =
-            sessionsCreated.get(sessionId) ??
-            (earlierSession !== null && sessionId === EARLIER ? earlierSession : null);
-          if (session === null || storeRoot === undefined) {
-            return yield* new SessionNotFoundError({ sessionId });
-          }
-          return yield* storePastedImage(
-            harnessHomePathOf(path.join(storeRoot, session.projectId), sessionId),
-            bytes,
-          );
-        }),
-      // The sender's own login, as a person-layout worktree asks for it (docs/adr/0016).
-      steeringRefusal: (session, sender) =>
-        Effect.sync(() => {
-          steeringChecks.push({ sessionId: session.id, sender });
-          return options.steeringRefused ?? null;
-        }),
-      stopSession: (sessionId) =>
-        note(`engine.stopSession:${sessionId}`).pipe(
-          Effect.andThen(
-            options.stopFails === true
-              ? Effect.fail(new SessionNotFoundError({ sessionId }))
-              : Effect.succeed({ workspace: "none", runningSessions: [], services: [] } as const),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+        stopSession: (sessionId) =>
+          note(`engine.stopSession:${sessionId}`).pipe(
+            Effect.andThen(
+              options.stopFails === true
+                ? Effect.fail(new SessionNotFoundError({ sessionId }))
+                : Effect.succeed({ workspace: "none", runningSessions: [], services: [] } as const),
+            ),
           ),
-        ),
-      submitTurn: (sessionId, input, author) =>
-        Effect.gen(function* () {
-          yield* note(`engine.submitTurn:${sessionId}:${author}:${input}`);
-          if (options.submitTurn !== undefined) {
-            return yield* options.submitTurn(sessionId, input, author);
-          }
-          if (options.submitRefused !== undefined) return yield* options.submitRefused;
-          if (earlier?.live === false)
-            return yield* new ProtocolHostNotLiveError({ processId: sessionId });
-          return agentTurn(sessionId, "queued", 2);
-        }),
-      respondRequest: (requestId, response, decidedBy) =>
-        note(
-          `engine.respondRequest:${requestId}:${decidedBy}:${JSON.stringify("answers" in response ? response.answers : response.decision)}`,
-        ).pipe(
-          Effect.andThen(
-            question === null ? Effect.die("no question in this test") : Effect.succeed(question),
+      }),
+      Layer.mock(ConversationActions, {
+        storePastedImage: (sessionId, bytes, sender) =>
+          Effect.gen(function* () {
+            pastedAs.push(`${sessionId}:${sender}`);
+            if (options.imagesNotLive === true) {
+              return yield* new SessionNotLiveError({ sessionId });
+            }
+            const session =
+              sessionsCreated.get(sessionId) ??
+              (earlierSession !== null && sessionId === EARLIER ? earlierSession : null);
+            if (session === null || storeRoot === undefined) {
+              return yield* new SessionNotFoundError({ sessionId });
+            }
+            return yield* storePastedImage(
+              harnessHomePathOf(path.join(storeRoot, session.projectId), sessionId),
+              bytes,
+            );
+          }),
+        submitTurn: (sessionId, input, author) =>
+          Effect.gen(function* () {
+            yield* note(`engine.submitTurn:${sessionId}:${author}:${input}`);
+            if (options.submitTurn !== undefined) {
+              return yield* options.submitTurn(sessionId, input, author);
+            }
+            if (options.submitRefused !== undefined) return yield* options.submitRefused;
+            if (earlier?.live === false)
+              return yield* new ProtocolHostNotLiveError({ processId: sessionId });
+            return agentTurn(sessionId, "queued", 2);
+          }),
+        respondRequest: (requestId, response, decidedBy) =>
+          note(
+            `engine.respondRequest:${requestId}:${decidedBy}:${JSON.stringify("answers" in response ? response.answers : response.decision)}`,
+          ).pipe(
+            Effect.andThen(
+              question === null ? Effect.die("no question in this test") : Effect.succeed(question),
+            ),
           ),
-        ),
-    }),
+      }),
+      Layer.mock(SteeringRefusals, {
+        steeringRefusal: (session, sender) =>
+          Effect.sync(() => {
+            steeringChecks.push({ sessionId: session.id, sender });
+            return options.steeringRefused ?? null;
+          }),
+      }),
+    ),
     Layer.mock(Store, {
       listTopLevel: (dir) =>
         dir.endsWith(billing.id)

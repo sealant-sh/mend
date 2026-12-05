@@ -1,12 +1,32 @@
-import * as Context from "effect/Context";
-import { AgentConversationRepo, ScreensRepo, ServicesRepo, SessionControlEventsRepo, SessionProcessesRepo, SessionsRepo, WorktreesRepo } from "@mend/db";
+import {
+  AgentConversationRepo,
+  ScreensRepo,
+  ServicesRepo,
+  SessionControlEventsRepo,
+  SessionProcessesRepo,
+  SessionsRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
-import { currentAgentProcess, DEFAULT_PROTOCOL_IDLE_STOP_MINUTES, idleStopSummary, isLiveProcess, isWakeShell, protocolIdleReading, protocolIdleStopDue, screenHeldByPerson, type Session, type SessionProcess } from "@mend/domain/workbench";
+import {
+  currentAgentProcess,
+  DEFAULT_PROTOCOL_IDLE_STOP_MINUTES,
+  idleStopSummary,
+  isLiveProcess,
+  isWakeShell,
+  protocolIdleReading,
+  protocolIdleStopDue,
+  screenHeldByPerson,
+  type Session,
+  type SessionProcess,
+} from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
+import { ChangeActions, LaunchActions } from "@mend/sessions";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
+import * as Context from "effect/Context";
+
 import { makeTerminalOutput } from "./terminal-output.ts";
-import { ChangeActions, LaunchActions } from "@mend/sessions";
 
 /**
  * The idle stop (docs: "When Boat VMs stop"). A protocol agent (a Slack-started session,
@@ -64,7 +84,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
   | ServicesRepo
   | SealantClient
   | SessionControlEventsRepo
-  | ChangeActions | LaunchActions
+  | ChangeActions
+  | LaunchActions
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo
@@ -141,7 +162,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
       // Capture mode: an executor with captures still to ship is not idle — a stop now would only
       // sit draining them (docs/adr/0002, "Stop drains, then terminates"). Asked only of a session
       // otherwise due, so an idle pass flushes nobody else.
-      const captures = yield* changeActions.readCaptures(session.id)
+      const captures = yield* changeActions
+        .readCaptures(session.id)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       const reading = protocolIdleReading({
         ...facts,

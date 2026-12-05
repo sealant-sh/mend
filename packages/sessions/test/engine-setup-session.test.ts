@@ -1,16 +1,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { HotWorkspacesRepo } from "@mend/db";
 import { AgentTurnId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { CUSTOM_BASE, lifecycleLayer } from "./engine/capture-fixture.ts";
 import { hotWorkspacesEmptyLayer, setup, withEngine } from "./engine/fixture.ts";
 import { resourcePreviewFixture } from "./engine/resource-preview-fixture.ts";
-import { SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
 
 const RECIPES = `[setup]
 run = ["echo setup-must-not-run"]

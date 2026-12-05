@@ -1,11 +1,53 @@
-import * as Context from "effect/Context";
-import { BudgetExceeded, HarnessLayoutRefused, LaunchRequest, NotFound, WorktreeNotFound, SessionAgentLive, SessionMovedOn, StoreFailure, RemovalInProgress } from "@mend/api-contracts";
-import { AgentConversationRepo, HarnessModelsRepo, ProjectsRepo, PreviewsRepo, SessionsRepo, SettingsRepo, RemovalFencesRepo } from "@mend/db";
+import {
+  BudgetExceeded,
+  HarnessLayoutRefused,
+  LaunchRequest,
+  NotFound,
+  WorktreeNotFound,
+  SessionAgentLive,
+  SessionMovedOn,
+  StoreFailure,
+  RemovalInProgress,
+} from "@mend/api-contracts";
+import {
+  AgentConversationRepo,
+  HarnessModelsRepo,
+  ProjectsRepo,
+  PreviewsRepo,
+  SessionsRepo,
+  SettingsRepo,
+  RemovalFencesRepo,
+} from "@mend/db";
 import type { ProjectId } from "@mend/domain";
-import { composeLaunchArgv, SETUP_SESSION_PROMPT, type SessionPurpose, PROMPTABLE_HARNESSES, resolveAutoLand, resolveAutomation, resolveLaunchOptions, WAITING_TURN_NOT_STARTED, withLandingGuard, type HarnessLayout, type Session, type SessionOrigin, type Worktree } from "@mend/domain/workbench";
+import {
+  composeLaunchArgv,
+  SETUP_SESSION_PROMPT,
+  type SessionPurpose,
+  PROMPTABLE_HARNESSES,
+  resolveAutoLand,
+  resolveAutomation,
+  resolveLaunchOptions,
+  WAITING_TURN_NOT_STARTED,
+  withLandingGuard,
+  type HarnessLayout,
+  type Session,
+  type SessionOrigin,
+  type Worktree,
+} from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
-import { Expected, NoLiveAgent, Restart, startFromBase, type LaunchOver, SessionCreateActions, LaunchActions, SessionPrincipals } from "@mend/sessions";
+import {
+  Expected,
+  NoLiveAgent,
+  Restart,
+  startFromBase,
+  type LaunchOver,
+  SessionCreateActions,
+  LaunchActions,
+  SessionPrincipals,
+} from "@mend/sessions";
 import { Cause, Duration, Effect, Fiber, Layer, Option } from "effect";
+import * as Context from "effect/Context";
+
 import { type Actor, ProjectAccess } from "./access.ts";
 import { Budgets, budgetMessage } from "./budgets.ts";
 import { engineFailureAsStoreFailure } from "./engine-failure.ts";
@@ -181,7 +223,9 @@ type SessionStartRequirements =
   | PreviewsRepo
   | PreviewSetupConfig
   | RemovalFencesRepo
-  | SessionCreateActions | LaunchActions | SessionPrincipals
+  | SessionCreateActions
+  | LaunchActions
+  | SessionPrincipals
   | SessionsRepo
   | SettingsRepo;
 
@@ -254,7 +298,8 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
         Effect.provideService(RemovalFencesRepo, fences),
       );
       // Ownership is stamped at provision: launches apply the OWNER's dotfiles.
-      return yield* sessionCreateActions.provision({
+      return yield* sessionCreateActions
+        .provision({
           projectId,
           harness: input.harness,
           label: input.label ?? (input.purpose === "setup" ? "Set up this project" : null),
@@ -309,7 +354,8 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
         projectId: worktree.projectId,
         worktreeId: worktree.id,
       }).pipe(Effect.provideService(RemovalFencesRepo, fences));
-      return yield* sessionCreateActions.provisionSessionIn(worktree.id, {
+      return yield* sessionCreateActions
+        .provisionSessionIn(worktree.id, {
           harness: input.harness,
           label: input.label,
           ownerUserId: actor.userId,

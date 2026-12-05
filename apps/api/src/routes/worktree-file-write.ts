@@ -1,11 +1,18 @@
-import { CurrentUser, type RemovalInProgress, SessionNotSteerable, StoreFailure, WorktreeNotFound } from "@mend/api-contracts";
+import {
+  CurrentUser,
+  type RemovalInProgress,
+  SessionNotSteerable,
+  StoreFailure,
+  WorktreeNotFound,
+} from "@mend/api-contracts";
 import { SessionsRepo } from "@mend/db";
 import { SessionId, type WorktreeId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
+import { ChangeActions } from "@mend/sessions";
 import { isWorktreeRelativePath } from "@mend/store";
 import { Effect } from "effect";
+
 import { ProjectAccess } from "../access.ts";
-import { ChangeActions } from "@mend/sessions";
 
 /** A change's owner, or someone sharing its first conversation's control, may edit its files. */
 export const writeWorktreeContents = (
@@ -38,7 +45,8 @@ export const writeWorktreeContents = (
       return yield* new StoreFailure({
         message: "write a text file of at most 1 MiB inside the worktree, outside .git",
       });
-    yield* (yield* ChangeActions).writeWorktreeFile(first.id, input.path, input.contents, caller)
+    yield* (yield* ChangeActions)
+      .writeWorktreeFile(first.id, input.path, input.contents, caller)
       .pipe(
         Effect.mapError(
           (error) =>

@@ -1,20 +1,35 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+
 import { McpServerId, SealantWorkspaceId, SessionProcessId, type SessionId } from "@mend/domain";
-import { composeLaunchArgv, McpServerName, McpServerUrl, Session, SessionProcess } from "@mend/domain/workbench";
+import {
+  composeLaunchArgv,
+  McpServerName,
+  McpServerUrl,
+  Session,
+  SessionProcess,
+} from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
+
 import { PROMPT_SCRIPT, promptCommandOf } from "../src/agent-command.ts";
 import { mendMcpFlags } from "../src/mend-mcp/launch.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { mcpServersLayerOf, now, sealantLaunchLayer, setup, withEngine, type World } from "./engine/fixture.ts";
+import {
+  mcpServersLayerOf,
+  now,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  type World,
+} from "./engine/fixture.ts";
 import { observeOpencodePrompt } from "./engine/opencode-launch.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const BYPASS_FLAGS = [
   "--dangerously-skip-permissions",

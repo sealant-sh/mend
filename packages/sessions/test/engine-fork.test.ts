@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+
 import { prepareNativeHistorySeed, sealNativeHistory } from "@mend/agent-protocol";
 import { AgentTurnId, SealantRunId, SessionProcessId } from "@mend/domain";
 import { AgentTurn, TurnBoundaryId } from "@mend/domain/workbench";
@@ -9,8 +10,16 @@ import { startFromBase, SessionCreateActions, ChangeActions, LaunchActions } fro
 import { worktreePathOf } from "@mend/store";
 import { Effect, Result } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { HARNESS_HOME_MOUNT_PATH } from "../src/harness-state.ts";
-import { makeWorld, recordedTurnsLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import {
+  makeWorld,
+  recordedTurnsLayer,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { personPlatform } from "./engine/person-fixture.ts";
 import { makeHistoryMemory } from "./session-history-memory.ts";
 
@@ -77,14 +86,16 @@ describe("fork session receipts and exact retained evidence", () => {
               start: startFromBase(null),
               ownerUserId: "source-owner",
             });
-            const old = yield* sessionCreateActions.forkSession({
+            const old = yield* sessionCreateActions
+              .forkSession({
                 actor: "asker",
                 commandId: "old-boundary",
                 request: { sourceSessionId: source.id, at: { kind: "latestStable" }, title: null },
               })
               .pipe(Effect.result);
             expect(Result.isFailure(old) && old.failure.reason).toBe("boundary_unavailable");
-            const forbidden = yield* sessionCreateActions.forkSession({
+            const forbidden = yield* sessionCreateActions
+              .forkSession({
                 actor: "outsider",
                 commandId: "outsider",
                 request: { sourceSessionId: source.id, at: { kind: "latestStable" }, title: null },
@@ -209,13 +220,15 @@ describe("fork session receipts and exact retained evidence", () => {
               title: null,
             } as const;
             loginActive = false;
-            const noLogin = yield* sessionCreateActions.forkSession({ actor: "asker", commandId: "missing-login", request })
+            const noLogin = yield* sessionCreateActions
+              .forkSession({ actor: "asker", commandId: "missing-login", request })
               .pipe(Effect.result);
             expect(Result.isFailure(noLogin) && noLogin.failure.reason).toBe("login_required");
             expect(history.operations.size).toBe(0);
             loginActive = true;
             history.seeds.delete(seed.manifest.id);
-            const missingHistory = yield* sessionCreateActions.forkSession({ actor: "asker", commandId: "missing-history", request })
+            const missingHistory = yield* sessionCreateActions
+              .forkSession({ actor: "asker", commandId: "missing-history", request })
               .pipe(Effect.result);
             expect(Result.isFailure(missingHistory) && missingHistory.failure.reason).toBe(
               "boundary_unavailable",
@@ -224,8 +237,16 @@ describe("fork session receipts and exact retained evidence", () => {
             history.seeds.set(seed.manifest.id, seed);
             const [a, b] = yield* Effect.all(
               [
-                sessionCreateActions.forkSession({ actor: "asker", commandId: "fork-command", request }),
-                sessionCreateActions.forkSession({ actor: "asker", commandId: "fork-command", request }),
+                sessionCreateActions.forkSession({
+                  actor: "asker",
+                  commandId: "fork-command",
+                  request,
+                }),
+                sessionCreateActions.forkSession({
+                  actor: "asker",
+                  commandId: "fork-command",
+                  request,
+                }),
               ],
               { concurrency: 2 },
             );
@@ -260,7 +281,8 @@ describe("fork session receipts and exact retained evidence", () => {
             expect(turns.filter((item) => item.sessionId === ready.intent.childSessionId)).toEqual(
               [],
             );
-            const conflict = yield* sessionCreateActions.forkSession({
+            const conflict = yield* sessionCreateActions
+              .forkSession({
                 actor: "asker",
                 commandId: "fork-command",
                 request: { ...request, title: "different" },

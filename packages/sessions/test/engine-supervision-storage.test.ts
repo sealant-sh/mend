@@ -1,10 +1,11 @@
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Stream } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
+
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { recordingProtocolHostLayer, setup, withEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /** What a query reads when Postgres restarts under it: the repos turn it into a defect. */
 const connectionLost = new SqlError.SqlError({

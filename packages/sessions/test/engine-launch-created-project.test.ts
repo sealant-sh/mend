@@ -1,15 +1,23 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+
 import { defaultWorkspaceImage, OrganizationId, ProjectId } from "@mend/domain";
 import { Project, type SessionProcess } from "@mend/domain/workbench";
+import type { SessionEngineServices } from "@mend/sessions";
 import { decodeManifest, Store, worktreePathOf } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  withPreparedEngineEffect,
+  type World,
+} from "./engine/fixture.ts";
 
 const owner = "user-fixture";
 
@@ -95,7 +103,7 @@ describe.each([
       readonly readmeSha: string;
       readonly memory: MemoryCaptureStore;
       readonly submitted: ReadonlyArray<string>;
-    }) => Effect.Effect<A, unknown, SessionCreateActions | LaunchActions>,
+    }) => Effect.Effect<A, unknown, SessionEngineServices>,
   ) => {
     const created: CreateOptions[] = [];
     const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
@@ -116,7 +124,7 @@ describe.each([
   };
   const provision = (project: Project) =>
     Effect.gen(function* () {
-      return yield* (yield* SessionCreateActions).provision({
+      return yield* (yield* engineServices).sessionCreate.provision({
         projectId: project.id,
         harness: "codex",
         label: null,
@@ -126,11 +134,11 @@ describe.each([
       });
     });
   const open = (
-    sessionId: Parameters<SessionCreateActions | LaunchActions["Service"]["launchProtocol"]>[0],
+    sessionId: Parameters<EngineServices["launches"]["launchProtocol"]>[0],
     prompt: string,
   ) =>
     Effect.gen(function* () {
-      yield* (yield* LaunchActions).launchProtocol(
+      yield* (yield* engineServices).launches.launchProtocol(
         sessionId,
         { mode: "protocol", prompt, permissionMode: "bypass" },
         owner,

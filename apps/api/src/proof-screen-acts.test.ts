@@ -1,16 +1,51 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentConversationRepo, makeScreensMemory, ProofArtifactsRepo, ScreensRepo, WorktreeChangesRepo } from "@mend/db";
-import { ChangeId, ProjectId, type ProofArtifactId, SealantWorkspaceId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
+
+import {
+  AgentConversationRepo,
+  makeScreensMemory,
+  ProofArtifactsRepo,
+  ScreensRepo,
+  WorktreeChangesRepo,
+} from "@mend/db";
+import {
+  ChangeId,
+  ProjectId,
+  type ProofArtifactId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
 import { Change, ProofArtifact } from "@mend/domain/workbench";
-import { type Caller, ForwardAdapterLive, ProofCaptures, ProofCapturesLive, ScreenHost, Screens, ScreensLive, ScreenWorkerModule, ScreenWorkersLive } from "@mend/sessions";
-import { dockerReady, makeScreenWorld, screenSealantLayer, startXvnc, type Xvnc } from "@mend/sessions/testing";
+import {
+  type Caller,
+  ForwardAdapterLive,
+  ProofCaptures,
+  ProofCapturesLive,
+  ScreenHost,
+  Screens,
+  ScreensLive,
+  ScreenWorkerModule,
+  ScreenWorkersLive,
+  ChangeActions,
+  LaunchActions,
+} from "@mend/sessions";
+import {
+  dockerReady,
+  makeScreenWorld,
+  screenSealantLayer,
+  startXvnc,
+  type Xvnc,
+} from "@mend/sessions/testing";
 import { BlobStore, BlobStoreFsLive, GitError } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Clock, Deferred, Effect, Fiber, Layer, Redacted } from "effect";
 import { BufferSource, Input, MP4 } from "mediabunny";
 import { afterAll, beforeAll, describe, expect } from "vitest";
+
 import { ScreenH264 } from "./screen-h264.ts";
 import { ScreenRecorderLive } from "./screen-recorder.ts";
 import { ScreenVideoSource } from "./screen-video-source.ts";
@@ -148,13 +183,17 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
           }),
           Layer.mock(WorktreeChangesRepo, { bySession: () => Effect.succeed(change) }),
           Layer.mock(AgentConversationRepo, { listTurns: () => Effect.succeed([]) }),
-          Layer.mock(SessionEngine, {
-            launchUnderWay: () => false,
-            checkpointNow: () =>
-              Effect.fail(
-                new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "no git fixture" }),
-              ),
-          }),
+          Layer.mergeAll(
+            Layer.mock(LaunchActions, {
+              launchUnderWay: () => false,
+            }),
+            Layer.mock(ChangeActions, {
+              checkpointNow: () =>
+                Effect.fail(
+                  new GitError({ args: [], cwd: "/repo", exitCode: 1, stderr: "no git fixture" }),
+                ),
+            }),
+          ),
         ),
       ),
     );

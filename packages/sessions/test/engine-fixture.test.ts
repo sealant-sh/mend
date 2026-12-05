@@ -1,10 +1,12 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
+
+import { SessionCreateActions } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Exit } from "effect";
 import { expect, vi } from "vitest";
+
 import { setup, withEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions } from "@mend/sessions";
 
 it.effect(
   "engine fixture rows share the caller's Clock and close before their directory is removed",

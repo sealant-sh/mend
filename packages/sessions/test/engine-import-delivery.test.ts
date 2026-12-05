@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+
 import { makeHarnessLayoutsMemoryState } from "@mend/db";
 import { ProjectId, type SessionId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
@@ -7,10 +8,17 @@ import { ProtocolHost, SessionCreateActions, LaunchActions } from "@mend/session
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { HARNESS_HOME_MOUNT_PATH } from "../src/harness-state.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
-import { pickedUpWrites, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import {
+  pickedUpWrites,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { LAYOUT_READY, isPrepare, personPlatform } from "./engine/person-fixture.ts";
 import { makeImportedConversationsMemory } from "./imported-conversations-memory.ts";
 

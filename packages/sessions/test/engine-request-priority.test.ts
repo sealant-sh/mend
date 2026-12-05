@@ -1,15 +1,40 @@
 import { AgentConversationRepo } from "@mend/db";
-import { AgentTurnId, ClientMessageId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
+import {
+  AgentTurnId,
+  ClientMessageId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+} from "@mend/domain";
 import { AgentTurn, MessageInput, type SendMessageInput } from "@mend/domain/workbench";
-import { currentSealantRequestPriority, facadeRequestPriority, SealantClient, SealantPlatformError } from "@mend/sealant";
+import {
+  currentSealantRequestPriority,
+  facadeRequestPriority,
+  SealantClient,
+  SealantPlatformError,
+} from "@mend/sealant";
+import {
+  SessionCreateActions,
+  LaunchActions,
+  SessionPrincipals,
+  ConversationActions,
+} from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
+
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { lifecycleLayer, seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
-import { agentConversationStub, protocolHostStubLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngineEffect } from "./engine/fixture.ts";
+import {
+  agentConversationStub,
+  protocolHostStubLayer,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngineEffect,
+} from "./engine/fixture.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
-import { SessionCreateActions, LaunchActions, SessionPrincipals, ConversationActions } from "@mend/sessions";
 
 const exhausted = () =>
   new SealantPlatformError({
@@ -248,7 +273,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
               clientMessageId: ClientMessageId.make(crypto.randomUUID()),
               intent: "queue",
             };
-            startRecord = sessionPrincipals.detach(
+            startRecord = sessionPrincipals
+              .detach(
                 Stream.runDrain(
                   Stream.fromEffect(
                     Effect.gen(function* () {

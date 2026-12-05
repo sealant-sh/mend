@@ -2,20 +2,44 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { UserDotfilesRepo } from "@mend/db";
 import { type SessionRuntime, SessionRuntimeOffer } from "@mend/domain";
-import { hostUserNamespacesRefusal, Project, type SessionDotfiles, Worktree } from "@mend/domain/workbench";
-import { SealantClient, SealantClients, SealantClientsLive, SealantSdkLayer, SealantEnv, SealantIdentityStore, SealantPlatformError, toPlatformError } from "@mend/sealant";
-import { DotfilesCloner, WorkspaceHostUserNamespaces, LaunchActions } from "@mend/sessions";
+import {
+  hostUserNamespacesRefusal,
+  Project,
+  type SessionDotfiles,
+  Worktree,
+} from "@mend/domain/workbench";
+import {
+  SealantClient,
+  SealantClients,
+  SealantClientsLive,
+  SealantSdkLayer,
+  SealantEnv,
+  SealantIdentityStore,
+  SealantPlatformError,
+  toPlatformError,
+} from "@mend/sealant";
+import { DotfilesCloner, WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
 import { type CreateOptions, SealantError } from "@sealant/sdk";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { installScript } from "../src/dependency-cache.ts";
 import { DOTFILES_NOT_ON_BOAT_SHARED } from "../src/person-deliveries.ts";
 import { ResourceRuntime, ResourceRuntimeNone } from "../src/resources/runtime.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { failureText, launchOnce, lifecycleLayer, provisionIn, SNAPSHOT, ubuntu } from "./engine/capture-fixture.ts";
+import {
+  failureText,
+  launchOnce,
+  lifecycleLayer,
+  provisionIn,
+  SNAPSHOT,
+  ubuntu,
+} from "./engine/capture-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import { makeWorld, withEngine } from "./engine/fixture.ts";
 
 describe("the server's session runtime choice", () => {
@@ -27,7 +51,7 @@ describe("the server's session runtime choice", () => {
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
             expect(world.worktrees.get(session.worktreeId)?.sessionRuntime).toBe(runtime);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             expect(created).toHaveLength(1);
             expect(created[0]?.runtime).toBe(runtime);
           }),
@@ -49,7 +73,7 @@ describe("the server's session runtime choice", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
-            const outcome = yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+            const outcome = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.exit);
             if (runtime === "boat") {
               expect(outcome._tag).toBe("Success");
               expect(created.map((request) => request.runtime)).toEqual(["boat"]);
@@ -79,7 +103,7 @@ describe("the server's session runtime choice", () => {
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
             expect(world.worktrees.get(session.worktreeId)?.sessionRuntime).toBe(runtime ?? null);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             expect(created).toHaveLength(1);
             expect(created[0]?.runtime).toBe(runtime ?? undefined);
           }),
@@ -113,8 +137,8 @@ describe("the server's session runtime choice", () => {
                   new Worktree({ ...worktree, sessionRuntime: null }),
                 );
               }
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               return session;
             }),
           { ...options, sessionRuntime: "boat" },
@@ -122,8 +146,8 @@ describe("the server's session runtime choice", () => {
         await withEngine(
           () =>
             Effect.gen(function* () {
-              const launchActions = yield* LaunchActions;
-              yield* launchActions.resumeSession(persistedSession.id, "shell");
+              const engine = yield* engineServices;
+              yield* engine.launches.resumeSession(persistedSession.id, "shell");
               expect(created).toHaveLength(2);
               expect(created.map((request) => request.runtime)).toEqual(
                 legacy ? [undefined, undefined] : ["boat", "boat"],
@@ -150,7 +174,7 @@ describe("the server's session runtime choice", () => {
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
             expect(world.worktrees.get(session.worktreeId)?.sessionRuntime).toBe(runtime);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             expect(created.map((request) => request.runtime)).toEqual([runtime]);
           }),
         {
@@ -169,7 +193,7 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           expect(created.map((request) => request.runtime)).toEqual(["boat"]);
         }),
       {
@@ -188,15 +212,15 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, project, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
-          yield* engine.stop(session.id);
+          yield* engine.launches.launch(session.id, ["codex"]);
+          yield* engine.launches.stop(session.id);
           choices.set("org-test", "boat");
-          yield* engine.resumeSession(session.id, "shell");
+          yield* engine.launches.resumeSession(session.id, "shell");
           expect(world.worktrees.get(session.worktreeId)?.sessionRuntime).toBe("docker");
           const next = yield* provisionIn(project);
           expect(next.session.worktreeId).not.toBe(session.worktreeId);
           expect(world.worktrees.get(next.session.worktreeId)?.sessionRuntime).toBe("boat");
-          yield* engine.launch(next.session.id, ["codex"]);
+          yield* engine.launches.launch(next.session.id, ["codex"]);
           expect(created.map((request) => request.runtime)).toEqual(["docker", "docker", "boat"]);
         }),
       {
@@ -214,7 +238,7 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           expect(created.map((request) => request.runtime)).toEqual(["docker"]);
         }),
       {
@@ -238,10 +262,10 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
-          yield* engine.stop(session.id);
+          yield* engine.launches.launch(session.id, ["codex"]);
+          yield* engine.launches.stop(session.id);
           accounts.delete("org-test");
-          yield* engine.resumeSession(session.id, "shell");
+          yield* engine.launches.resumeSession(session.id, "shell");
           expect(created.map((options) => options.boatAccountId)).toEqual([
             "core-boat-acme",
             undefined,
@@ -268,10 +292,10 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session, project } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           expect(world.sessions.get(session.id)?.boatKey).toBe("person");
           world.members.set("user-colleague", "member");
-          const colleague = yield* engine.provision({
+          const colleague = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "codex",
             label: null,
@@ -279,11 +303,11 @@ describe("the server's session runtime choice", () => {
             ownerUserId: "user-colleague",
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(colleague.id, ["codex"]);
+          yield* engine.launches.launch(colleague.id, ["codex"]);
           expect(world.sessions.get(colleague.id)?.boatKey).toBe("organization");
-          yield* engine.stop(session.id);
+          yield* engine.launches.stop(session.id);
           personAccounts.delete("org-test/user-fixture");
-          yield* engine.resumeSession(session.id, "shell");
+          yield* engine.launches.resumeSession(session.id, "shell");
           expect(world.sessions.get(session.id)?.boatKey).toBe("organization");
           expect(created.map((options) => options.boatAccountId)).toEqual([
             "core-boat-own",
@@ -307,7 +331,7 @@ describe("the server's session runtime choice", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const { engine, session } = yield* launchOnce(world, tmp);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             expect(world.sessions.get(session.id)?.boatKey).toBe(
               runtime === "boat" ? "server" : null,
             );
@@ -323,7 +347,7 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          yield* engine.launch(session.id, ["codex"]);
+          yield* engine.launches.launch(session.id, ["codex"]);
           expect(created.map((options) => options.boatAccountId)).toEqual([undefined]);
         }),
       {
@@ -354,10 +378,10 @@ describe("the server's session runtime choice", () => {
           (world, tmp) =>
             Effect.gen(function* () {
               const { engine, session } = yield* launchOnce(world, tmp);
-              yield* engine.launch(session.id, ["codex"]);
-              yield* engine.stop(session.id);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              yield* engine.launches.stop(session.id);
               bindings.present = true;
-              yield* engine.resumeSession(session.id, "shell");
+              yield* engine.launches.resumeSession(session.id, "shell");
               expect(created.map((options) => options.resources)).toEqual(
                 runtime === "boat" ? ["none", undefined] : [undefined, undefined],
               );
@@ -391,7 +415,7 @@ describe("the server's session runtime choice", () => {
           (world, tmp) =>
             Effect.gen(function* () {
               const { engine, session } = yield* launchOnce(world, tmp);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               recorded = world.sessions.get(session.id)?.dotfiles ?? null;
             }),
           {
@@ -570,7 +594,7 @@ describe("the server's session runtime choice", () => {
           (world, tmp) =>
             Effect.gen(function* () {
               const { engine, session } = yield* launchOnce(world, tmp);
-              const error = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+              const error = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
               expect(error).toBeInstanceOf(SealantPlatformError);
               if (error._tag !== "SealantPlatformError")
                 throw new Error("launch lost its platform refusal");
@@ -623,7 +647,7 @@ describe("the server's session runtime choice", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const { engine, session } = yield* launchOnce(world, tmp);
-          const error = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
+          const error = yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
           if (error._tag !== "SealantPlatformError")
             throw new Error("launch lost its platform refusal");
           expect(error.code).toBe("gateway-unavailable");
@@ -663,7 +687,7 @@ describe("the server's session runtime choice", () => {
         Effect.gen(function* () {
           const { engine, session, project } = yield* launchOnce(world, tmp);
           world.projects.set(project.id, new Project({ ...project, installCommand: command }));
-          yield* engine
+          yield* engine.launches
             .launch(session.id, ["codex"])
             .pipe(
               Effect.provideService(

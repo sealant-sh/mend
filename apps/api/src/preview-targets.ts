@@ -1,10 +1,27 @@
-import * as Context from "effect/Context";
-import { type PreviewIdleCandidate, type PreviewReadError, PreviewsRepo, SessionsRepo, SessionProcessesRepo } from "@mend/db";
+import {
+  type PreviewIdleCandidate,
+  type PreviewReadError,
+  PreviewsRepo,
+  SessionsRepo,
+  SessionProcessesRepo,
+} from "@mend/db";
 import type { PreviewId, SessionProcessId } from "@mend/domain";
-import { type PreviewGatewayResolution, PreviewStartRefusal, ResourceDependencyStopped, type PreviewStartRequest } from "@mend/domain/workbench";
+import {
+  type PreviewGatewayResolution,
+  PreviewStartRefusal,
+  ResourceDependencyStopped,
+  type PreviewStartRequest,
+} from "@mend/domain/workbench";
 import { withSealantRequestPriority } from "@mend/sealant";
-import { type PreviewStartDeclined, type PreviewStartRefused, ResourceRuntime, IdlePreviewStops, ServiceActions } from "@mend/sessions";
+import {
+  type PreviewStartDeclined,
+  type PreviewStartRefused,
+  ResourceRuntime,
+  IdlePreviewStops,
+  ServiceActions,
+} from "@mend/sessions";
 import { Effect, Layer, Schema, type Scope } from "effect";
+import * as Context from "effect/Context";
 
 export class PreviewStartFailed extends Schema.TaggedError<PreviewStartFailed>()(
   "PreviewStartFailed",
@@ -56,7 +73,12 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
 export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
-  PreviewsRepo | IdlePreviewStops | ServiceActions | SessionProcessesRepo | SessionsRepo | ResourceRuntime
+  | PreviewsRepo
+  | IdlePreviewStops
+  | ServiceActions
+  | SessionProcessesRepo
+  | SessionsRepo
+  | ResourceRuntime
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {

@@ -1,15 +1,23 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { SessionProcess } from "@mend/domain/workbench";
 import { SealantClient } from "@mend/sealant";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { signalledFixture } from "./engine/clock-fixture.ts";
-import { recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 describe("SessionEngine", () => {
   it("brings an ask session back asking: resume, follow-up and a relaunch that names no mode", async () => {
@@ -49,7 +57,12 @@ describe("SessionEngine", () => {
           yield* launchActions.resumeSession(session.id, null);
           // A follow-up to the stopped session relaunches it.
           yield* launchActions.stop(session.id);
-          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.launchFollowUp(
+            session.id,
+            "address the review",
+            "follow-up-1",
+            "user-2",
+          );
           // POST /sessions/:id/launch with no permission mode, as the Slack runner sends it.
           yield* launchActions.stop(session.id);
           yield* launchActions.launchProtocol(
@@ -122,7 +135,12 @@ describe("SessionEngine", () => {
           yield* launchActions.stop(session.id);
           yield* launchActions.resumeSession(session.id, null);
           yield* launchActions.stop(session.id);
-          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.launchFollowUp(
+            session.id,
+            "address the review",
+            "follow-up-1",
+            "user-2",
+          );
 
           expect(attached).toHaveLength(3);
           expect(permissionModes).toEqual(["ask", "ask", "ask"]);
@@ -158,11 +176,20 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
           // A first launch that names no mode runs on the default.
-          yield* launchActions.launchProtocol(session.id, { mode: "protocol", prompt: "go" }, "user-1");
+          yield* launchActions.launchProtocol(
+            session.id,
+            { mode: "protocol", prompt: "go" },
+            "user-1",
+          );
           yield* launchActions.stop(session.id);
           yield* launchActions.resumeSession(session.id, null);
           yield* launchActions.stop(session.id);
-          yield* launchActions.launchFollowUp(session.id, "address the review", "follow-up-1", "user-2");
+          yield* launchActions.launchFollowUp(
+            session.id,
+            "address the review",
+            "follow-up-1",
+            "user-2",
+          );
 
           expect(permissionModes).toEqual(["bypass", "bypass", "bypass"]);
           expect(attached.map(({ process }) => process.protocolOptions?.permissionMode)).toEqual([

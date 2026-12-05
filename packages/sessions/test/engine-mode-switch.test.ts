@@ -1,15 +1,29 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import type { SessionId } from "@mend/domain";
 import { type AgentTurn, composeLaunchArgv, Session, SessionProcess } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
-import { completedTurnOf, harvestExecOf, now, recordedTurnsLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, type SwitchHarness, type World, writeHomeTranscript } from "./engine/fixture.ts";
+
+import {
+  completedTurnOf,
+  harvestExecOf,
+  now,
+  recordedTurnsLayer,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  type SwitchHarness,
+  type World,
+  writeHomeTranscript,
+} from "./engine/fixture.ts";
 import { observeOpencodePrompt } from "./engine/opencode-launch.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const BYPASS_FLAGS = [
   "--dangerously-skip-permissions",

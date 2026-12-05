@@ -1,19 +1,63 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { AgentMemoryRepo, type AgentMemoryHomes } from "@mend/db";
-import { SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, SecretFileId, WorktreeId } from "@mend/domain";
+import {
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+  SecretFileId,
+  WorktreeId,
+} from "@mend/domain";
 import { Project, Session, SessionProcess, SecretFile } from "@mend/domain/workbench";
-import { CaptureGitVerifier, type GitVerification, planBlockedWords, planWaitingWords, HARNESS_HOME_MOUNT_PATH, secretFilesRecordExec, SessionCreateActions, LaunchActions, TerminalActions, ChangeActions, CaptureReaper, HotPoolReconciles } from "@mend/sessions";
+import {
+  CaptureGitVerifier,
+  type GitVerification,
+  planBlockedWords,
+  planWaitingWords,
+  HARNESS_HOME_MOUNT_PATH,
+  secretFilesRecordExec,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+  ChangeActions,
+  CaptureReaper,
+  HotPoolReconciles,
+} from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
-import { configuredHarnessHomePath, headFlush, headReport, memoryHotPool, shipCapturedHarnessHome, shipHarnessCapture } from "./engine/capture-fixture.ts";
+import {
+  configuredHarnessHomePath,
+  headFlush,
+  headReport,
+  memoryHotPool,
+  shipCapturedHarnessHome,
+  shipHarnessCapture,
+} from "./engine/capture-fixture.ts";
 import { makeEngineClock, signalled, signallingPool } from "./engine/clock-fixture.ts";
-import { agentMemoryLayerOf, captureAnswer, drawnLine, FIXTURE_ORIGIN, isPickupExec, now, recordingProtocolHostLayer, redeemPickupExec, sealantLaunchLayer, secretFilesLayerOf, servedSocketApis, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import {
+  agentMemoryLayerOf,
+  captureAnswer,
+  drawnLine,
+  FIXTURE_ORIGIN,
+  isPickupExec,
+  now,
+  recordingProtocolHostLayer,
+  redeemPickupExec,
+  sealantLaunchLayer,
+  secretFilesLayerOf,
+  servedSocketApis,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 /**
  * What an executor ships in these worlds: a capture whose workspace class carries the codex
@@ -772,14 +816,18 @@ describe("SessionEngine capture mode", () => {
                 settled: { userId: "user-maria", sessionId: null, workspaceId: "ws-earlier" },
                 pending: null,
               });
-              const launching = yield* launchActions.launch(holder.id, ["claude"]).pipe(Effect.forkChild);
+              const launching = yield* launchActions
+                .launch(holder.id, ["claude"])
+                .pipe(Effect.forkChild);
               yield* Deferred.await(handingOver);
               const joined = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
                 harness: "claude",
                 label: null,
                 ownerUserId: "user-fixture",
               });
-              const joining = yield* launchActions.launch(joined.id, ["claude"]).pipe(Effect.forkChild);
+              const joining = yield* launchActions
+                .launch(joined.id, ["claude"])
+                .pipe(Effect.forkChild);
               // The join looks at the holder every `LEASE_WAIT_INTERVAL` while the home is handed
               // over: 150 ms of looks, as long as the test once slept.
               yield* clock.leaseLooks(Duration.millis(150));
@@ -975,7 +1023,9 @@ describe("SessionEngine capture mode", () => {
                 // The memory cannot be moved aside: the launch fails rather than start Maria's agent
                 // on Anna's memory, and the failed launch hands nothing to Maria.
                 const failed = yield* startMaria;
-                const refused = yield* launchActions.launch(failed.id, ["claude"]).pipe(Effect.flip);
+                const refused = yield* launchActions
+                  .launch(failed.id, ["claude"])
+                  .pipe(Effect.flip);
                 expect(refused).toMatchObject({
                   _tag: "LaunchStepFailedError",
                   reason: "agent-memory-not-handed-over",
@@ -1694,7 +1744,16 @@ describe("SessionEngine capture mode", () => {
       readonly lost: string;
       readonly answers: Map<string, GitVerification>;
       readonly headKey: string;
-    }) => Effect.Effect<void, unknown, SessionCreateActions | LaunchActions | TerminalActions | ChangeActions | CaptureReaper | HotPoolReconciles>,
+    }) => Effect.Effect<
+      void,
+      unknown,
+      | SessionCreateActions
+      | LaunchActions
+      | TerminalActions
+      | ChangeActions
+      | CaptureReaper
+      | HotPoolReconciles
+    >,
   ) => {
     const created: Array<CreateOptions> = [];
     const memory = makeMemoryCaptureStore();

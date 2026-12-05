@@ -1,21 +1,65 @@
-import { type McpServersRepo, type McpSignInObserved, type SealedMcpServer, UserGitAuthorRepo, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
+import {
+  type McpServersRepo,
+  type McpSignInObserved,
+  type SealedMcpServer,
+  UserGitAuthorRepo,
+  linuxLoginNameOf,
+  makeHarnessLayoutsMemoryState,
+} from "@mend/db";
 import { McpServerId, PreviewId, PreviewLabel, SessionId } from "@mend/domain";
-import { isAgentProcessKind, AgentHookReport, type GitAuthMode, type Preview, Project, ResolvedGitAuthor, Session, SessionProcess, currentAgentProcess, LinuxIdentity, McpServerName, McpServerUrl, type HarnessLayout } from "@mend/domain/workbench";
+import {
+  isAgentProcessKind,
+  AgentHookReport,
+  type GitAuthMode,
+  type Preview,
+  Project,
+  ResolvedGitAuthor,
+  Session,
+  SessionProcess,
+  currentAgentProcess,
+  LinuxIdentity,
+  McpServerName,
+  McpServerUrl,
+  type HarnessLayout,
+} from "@mend/domain/workbench";
 import { type PersonSessionOptions, SealantClient } from "@mend/sealant";
-import { WORKSPACE_MEND_TOML_SCRIPT, WorkspaceGitHooks, WorkspaceGitHooksLive, SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  WORKSPACE_MEND_TOML_SCRIPT,
+  WorkspaceGitHooks,
+  WorkspaceGitHooksLive,
+  type SessionEngineServices,
+} from "@mend/sessions";
 import { AgentBridge } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Exit, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
+
 import { CONTAINER_TOKEN_REFUSED } from "../src/channel-identity.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../src/mend-mcp/caller.ts";
 import { type HarvestedSignIns, SIGN_INS_ONLY_IN_OWN_HOME } from "../src/mend-mcp/sign-ins.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { failureText } from "./engine/capture-fixture.ts";
 import { signalled, watched, parkingClock } from "./engine/clock-fixture.ts";
-import { mcpServersLayerOf, now, sealantLaunchLayer, servedSocketApis, setup, type World, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { LAYOUT_READY, MARIA, answerLayout, isPrepare, perAccountKeys, personPlatform, workspacesPerOwner } from "./engine/person-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  mcpServersLayerOf,
+  now,
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  type World,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
+import {
+  LAYOUT_READY,
+  MARIA,
+  answerLayout,
+  isPrepare,
+  perAccountKeys,
+  personPlatform,
+  workspacesPerOwner,
+} from "./engine/person-fixture.ts";
 
 /** Every account's own signer is connected; whose was asked for is recorded. */
 const perAccountBridge = (asked: Array<string>): Layer.Layer<AgentBridge> =>
@@ -233,9 +277,9 @@ interface LivePersonJoinOptions<A> {
    */
   readonly drive?: (pickups: IdentityPickups) => Effect.Effect<void>;
   readonly inspect: (
-    engine: SessionCreateActions | LaunchActions["Service"],
+    engine: EngineServices,
     join: LiveJoin,
-  ) => Effect.Effect<A, unknown, SessionCreateActions | LaunchActions>;
+  ) => Effect.Effect<A, unknown, SessionEngineServices>;
 }
 
 const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effect<A> =>
@@ -276,9 +320,8 @@ const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effe
               new Project({ ...project, gitAuthMode: options.gitAuthMode }),
             );
           }
-          const sessionCreateActions = yield* SessionCreateActions;
-          const launchActions = yield* LaunchActions;
-          const holder = yield* sessionCreateActions.provision({
+          const engine = yield* engineServices;
+          const holder = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -287,13 +330,15 @@ const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effe
             start: { kind: "base", base: null },
           });
           const launches = Effect.gen(function* () {
-            yield* launchActions.launch(holder.id, ["claude"]);
-            const joinedRow = yield* sessionCreateActions.provisionSessionIn(holder.worktreeId, {
+            yield* engine.launches.launch(holder.id, ["claude"]);
+            const joinedRow = yield* engine.sessionCreate.provisionSessionIn(holder.worktreeId, {
               harness: "claude",
               label: null,
               ownerUserId: MARIA,
             });
-            const joinExit = yield* launchActions.launch(joinedRow.id, ["claude"]).pipe(Effect.exit);
+            const joinExit = yield* engine.launches
+              .launch(joinedRow.id, ["claude"])
+              .pipe(Effect.exit);
             return { joinedRow, joinExit };
           });
           const drive = options.drive;
@@ -804,7 +849,7 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
           yield* grant.api.stopService(service.id);
           expect(control(), "the agent's Stop under its person's token").toBeUndefined();
 
-          yield* engine.stopService(service.id, { kind: "person", userId: owner });
+          yield* engine.services.stopService(service.id, { kind: "person", userId: owner });
           const stopped = control();
           expect(stopped, "the person's Stop").toMatchObject({ _tag: "Stopped" });
           yield* grant.api.runService(["pnpm", "dev"], 3000, "web", "tcp", "http");
@@ -1087,7 +1132,7 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
           expect(notHers).toMatchObject({ ok: false, status: 403 });
           // Her own session in another worktree runs in another executor: this launch's token
           // reaches nothing there.
-          const own = yield* engine.provision({
+          const own = yield* engine.sessionCreate.provision({
             projectId: join.holder.projectId,
             harness: "claude",
             label: null,
@@ -1095,7 +1140,7 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
             ownerUserId: MARIA,
             start: { kind: "base", base: null },
           });
-          yield* engine.launch(own.id, ["claude"]);
+          yield* engine.launches.launch(own.id, ["claude"]);
           const elsewhere = yield* grantOf(own, { launchId: join.launchId, accountId: MARIA });
           expect(elsewhere).toMatchObject({ ok: false, status: 409 });
           // A token of a launch Mend never made person is not accepted at all.
@@ -1189,7 +1234,10 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
       inspect: (engine, join) =>
         Effect.gen(function* () {
           const started = join.opened.length;
-          yield* engine.runServiceRecipe(join.joined.id, "web", { kind: "person", userId: MARIA });
+          yield* engine.services.runServiceRecipe(join.joined.id, "web", {
+            kind: "person",
+            userId: MARIA,
+          });
           const service = join.opened.at(started);
           const stepAt = join.execs.findIndex((argv) => argv.includes("mend-setup"));
           const inputsAt = join.execs.findIndex((argv) => argv.includes("mend-setup-inputs"));
@@ -1216,12 +1264,15 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
       inspect: (engine, join) =>
         Effect.gen(function* () {
           const owner = join.holder.ownerUserId ?? "";
-          yield* engine.runServiceRecipe(join.holder.id, "web", { kind: "person", userId: owner });
-          yield* engine.stopServices(join.holder.id, { kind: "workspace" });
+          yield* engine.services.runServiceRecipe(join.holder.id, "web", {
+            kind: "person",
+            userId: owner,
+          });
+          yield* engine.services.stopServices(join.holder.id, { kind: "workspace" });
           toml = toml.replace("pnpm dev", "pnpm dev --edited").replace("first", "edited");
 
           const started = join.opened.length;
-          const view = yield* engine.runServiceRecipe(join.holder.id, "web", {
+          const view = yield* engine.services.runServiceRecipe(join.holder.id, "web", {
             kind: "system",
             runsAs: MARIA,
           });
@@ -1241,7 +1292,7 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
       inspect: (engine, join) =>
         Effect.gen(function* () {
           const before = join.opened.length;
-          const row = yield* engine.openShell(join.holder.id, MARIA);
+          const row = yield* engine.terminals.openShell(join.holder.id, MARIA);
           const shell = join.opened.at(before);
           expect(shell?.user?.name).toBe(JOINER);
           // The row says whom it runs as, as an agent's does (box, next.786: it read null).
@@ -1251,7 +1302,7 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
             MEND_SESSION_TOKEN_FILE: `/home/${JOINER}/.mend/session-token`,
           });
           const started = join.opened.length;
-          const service = yield* engine.runService(
+          const service = yield* engine.services.runService(
             join.holder.id,
             ["pnpm", "dev"],
             3000,
@@ -1262,10 +1313,13 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
           );
           expect(join.opened.at(started)?.user?.name).toBe(JOINER);
           const restarted = join.opened.length;
-          yield* engine.restartService(service.service.id, { kind: "system", runsAs: null });
+          yield* engine.services.restartService(service.service.id, {
+            kind: "system",
+            runsAs: null,
+          });
           expect(join.opened.at(restarted)?.user?.name).toBe(JOINER);
           // Without a starter named, the session's owner, as before.
-          const owners = yield* engine.openShell(join.holder.id);
+          const owners = yield* engine.terminals.openShell(join.holder.id);
           expect(join.opened.at(-1)?.user?.name).toBe(LAUNCHER);
           expect(owners.runsAs).toBe(join.holder.ownerUserId);
         }),

@@ -1,12 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import type { WorktreeId } from "@mend/domain";
 import type { PersonSessionOptions } from "@mend/sealant";
-import { parseMendToml, recipeDigestsOf, resolveDeclarations, type SessionEngineServices } from "@mend/sessions";
+import {
+  parseMendToml,
+  recipeDigestsOf,
+  resolveDeclarations,
+  type SessionEngineServices,
+} from "@mend/sessions";
 import type { CreateOptions, SessionOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { provisionIn } from "./engine/capture-fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import { sealantLaunchLayer, setup, withEngine, type World } from "./engine/fixture.ts";
 
 const steerer = { kind: "person", userId: "maria" } as const;
@@ -36,9 +44,9 @@ const digestsOf = (toml: string) =>
 
 const withRecipes = (
   run: (input: {
-    readonly engine: SessionEngineServices["Service"];
+    readonly engine: EngineServices;
     readonly world: World;
-    readonly sessionId: Parameters<SessionEngineServices["Service"]["runServiceRecipe"]>[0];
+    readonly sessionId: Parameters<EngineServices["services"]["runServiceRecipe"]>[0];
     readonly worktreeId: WorktreeId;
     readonly write: (toml: string) => void;
     readonly spawned: ReadonlyArray<ReadonlyArray<string>>;
@@ -55,7 +63,7 @@ const withRecipes = (
       Effect.gen(function* () {
         const project = yield* setup(tmp, world);
         const { engine, session } = yield* provisionIn(project);
-        yield* engine.launch(session.id, ["codex"]);
+        yield* engine.launches.launch(session.id, ["codex"]);
         const file = path.join(tmp, "store", "fixture", "worktrees", session.worktree, "mend.toml");
         fs.writeFileSync(
           path.join(path.dirname(file), "pnpm-lock.yaml"),
@@ -106,15 +114,15 @@ describe("a recipe runs whoever added or changed it (ADR 0017, decision log 4, r
     withRecipes(({ engine, sessionId, write, spawned, opened }) =>
       Effect.gen(function* () {
         write(RECIPE);
-        yield* engine.runServiceRecipe(sessionId, "web", automaticStart);
+        yield* engine.services.runServiceRecipe(sessionId, "web", automaticStart);
         expect(spawned.slice(-2)).toEqual([
           ["sh", "-c", "postgres"],
           ["sh", "-c", "pnpm dev"],
         ]);
-        yield* engine.stopServices(sessionId, agentStop);
+        yield* engine.services.stopServices(sessionId, agentStop);
         write(EDITED);
         const before = opened.length;
-        yield* engine.runServiceRecipe(sessionId, "web", steerer);
+        yield* engine.services.runServiceRecipe(sessionId, "web", steerer);
         expect(spawned.at(-1)).toEqual(["sh", "-c", "pnpm dev --edited"]);
         expect(opened.slice(before).at(-1)).toMatchObject({
           cwd: "/workspace/repo/apps/web-old",
@@ -127,8 +135,8 @@ describe("a recipe runs whoever added or changed it (ADR 0017, decision log 4, r
     withRecipes(({ engine, sessionId, write, spawned }) =>
       Effect.gen(function* () {
         write(EDITED);
-        const started = yield* engine.runServiceRecipe(sessionId, "web", agentStart);
-        yield* engine.restartService(started.service.id, steerer);
+        const started = yield* engine.services.runServiceRecipe(sessionId, "web", agentStart);
+        yield* engine.services.restartService(started.service.id, steerer);
         expect(spawned.at(-1)).toEqual(["sh", "-c", "pnpm dev --edited"]);
       }),
     ));
@@ -138,7 +146,7 @@ describe("a recipe runs whoever added or changed it (ADR 0017, decision log 4, r
       Effect.gen(function* () {
         write(RECIPE);
         const digests = digestsOf(RECIPE);
-        expect((yield* engine.serviceDeclarations(sessionId)).digests).toEqual([
+        expect((yield* engine.services.serviceDeclarations(sessionId)).digests).toEqual([
           { name: "web", digest: digests.get("web") },
           { name: "db", digest: digests.get("db") },
         ]);

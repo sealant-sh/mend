@@ -1,12 +1,116 @@
-import { whileAdmitted, RemovalFencesRepo, AgentConversationRepo, SessionsRepo, type SessionNotFoundError, type ProjectNotFoundError, type ProjectsRepo, type WorktreesRepo, type SessionRunsRepo, type SessionProcessesRepo, type PreviewsRepo, type HarnessLayoutsRepo, type HotWorkspacesRepo, type AgentMemoryRepo, type ServiceForwardsRepo, type SetupRunsRepo, type CheckpointsRepo, type WorktreeChangesRepo, type InstanceRolesRepo, type ServicesRepo, type OrganizationsRepo, type SessionChannelTokensRepo, type UserAgentLoginsRepo, type SessionHistoryRepo, type UserGitAuthorRepo, type BoatKeysRepo, type UserDotfilesRepo, type SkillsRepo, type PiProfilesRepo, type SecretFilesRepo, type McpServersRepo, type DopplerRepo, type ScreensRepo, type ImportedConversationsRepo, type ReferencesRepo, type ProjectMountsRepo, type ProjectLinksRepo, type SessionRepositoriesRepo, type FoldersRepo, type ProjectEnvironmentRepo, type ProjectSecretsRepo, type ProjectClusterBindingsRepo, type ProjectServiceRecipesRepo, type SessionPagesRepo, type ServiceObservationsRepo, type EventPublisher, type SessionGitOpsRepo, type OrganizationSettingsRepo, type MessageSettingsRepo } from "@mend/db";
-import { WAITING_TURN_IN_TERMINAL, type Session, type LaunchStart, type ProtocolHarnessUnsupportedError, type ServiceStopCause } from "@mend/domain/workbench";
-import { withInteractiveSealant, type SealantPlatformError, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  whileAdmitted,
+  RemovalFencesRepo,
+  AgentConversationRepo,
+  SessionsRepo,
+  type SessionNotFoundError,
+  type ProjectNotFoundError,
+  type ProjectsRepo,
+  type WorktreesRepo,
+  type SessionRunsRepo,
+  type SessionProcessesRepo,
+  type PreviewsRepo,
+  type HarnessLayoutsRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type CheckpointsRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type ServicesRepo,
+  type OrganizationsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type EventPublisher,
+  type SessionGitOpsRepo,
+  type OrganizationSettingsRepo,
+  type MessageSettingsRepo,
+} from "@mend/db";
+import type { SessionId } from "@mend/domain";
+import {
+  WAITING_TURN_IN_TERMINAL,
+  type Session,
+  type LaunchStart,
+  type ProtocolHarnessUnsupportedError,
+  type ServiceStopCause,
+} from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
+import {
+  withInteractiveSealant,
+  type SealantPlatformError,
+  type SealantClient,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
+import type {
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
+  SecretCipher,
+  DeploymentConfig,
+} from "@mend/store";
 import { Effect, Layer, Context } from "effect";
+
+import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
+import type { DotfilesResolveError, DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { HarnessStateError } from "../../harness-state.ts";
+import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
+import type {
+  LaunchAdmission,
+  SessionMovedOnError,
+  SessionAgentLiveError,
+  LaunchSlot,
+} from "../../launch-admission.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { ConversationMessages } from "../conversations/conversation-messages.ts";
 import { WorkspaceWakes } from "../conversations/workspace-wakes.ts";
-import { HoldUnsupportedError, type LegacyBenchReadOnlyError, type SessionLaunchSetupError, type SessionNotLiveError, type SessionResumeRefusedError, type ModeSwitchUnsupportedError, type WorkspaceReplaceRefusedError, type NothingUnsavedError } from "../errors.ts";
+import {
+  HoldUnsupportedError,
+  type LegacyBenchReadOnlyError,
+  type SessionLaunchSetupError,
+  type SessionNotLiveError,
+  type SessionResumeRefusedError,
+  type ModeSwitchUnsupportedError,
+  type WorkspaceReplaceRefusedError,
+  type NothingUnsavedError,
+} from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { FreshLaunches } from "../launches/fresh-launch.ts";
 import { LaunchGating } from "../launches/gate.ts";
@@ -14,35 +118,14 @@ import { ModeSwitches } from "../launches/mode-switch.ts";
 import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { StopRuns } from "../launches/stop-runs.ts";
 import { SessionStops } from "../launches/stop.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { Retirements } from "../recovery/retirements.ts";
 import { SessionDiscards } from "../recovery/session-discards.ts";
-import { interactive, resumeRefusalOf } from "./owner-calls.ts";
-import { memoizedLayer } from "../memoized-layer.ts";
-import type { SessionId } from "@mend/domain";
-import type { LaunchAdmission, SessionMovedOnError, SessionAgentLiveError, LaunchSlot } from "../../launch-admission.ts";
 import type { EngineRefusal } from "../refusals.ts";
-import type { HarnessStateError } from "../../harness-state.ts";
-import type { DotfilesResolveError, DotfilesCloner } from "../../dotfiles.ts";
 import type { StopSessionReach, CaptureDiscardResult } from "../service.ts";
-import type { ResourceRuntime } from "../../resources/runtime.ts";
-import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
-import type { SessionRepository } from "../../session-repository.ts";
-import type { WorktreeReads } from "../../worktree-reads.ts";
-import type { SourcePolicy, MendKeys, AgentBridge, DotfilesStore, SecretCipher, DeploymentConfig } from "@mend/store";
-import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import type { ResourceStatusReads } from "../../resources/status-reads.ts";
-import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
-import type { ServiceHost } from "../../service-host.ts";
-import type { SessionSocketHost } from "../../session-socket.ts";
-import type { WorkspaceCaller } from "../../workspace-caller.ts";
-import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
-import type { ProtocolHost } from "../../protocol-host.ts";
-import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import type { PreviewUrls } from "../../service-launch.ts";
-import type { ForwardAdapter } from "../../forward.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import type { NetworkConfig } from "@mend/network";
+import { interactive, resumeRefusalOf } from "./owner-calls.ts";
 
 /** A session's launches and stops as a person asks for them: one launch at a time, detached from the caller, each run as the session's owner. */
 export interface LaunchActionsShape {
@@ -67,71 +150,71 @@ export interface LaunchActionsShape {
    * start and its process row (alpha 2026-09-30: a session whose agent ran read `starting`).
    */
   readonly launch: (
-      sessionId: SessionId,
-      argv: ReadonlyArray<string>,
-      /**
-       * What it may launch over (SLNT-167), checked once the launch holds the gate. Omitted:
-       * `Restart`, a live agent's workspace stopped and replaced as it always was.
-       */
-      admission?: LaunchAdmission,
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-      | SessionMovedOnError
-      | SessionAgentLiveError
-    >;
+    sessionId: SessionId,
+    argv: ReadonlyArray<string>,
+    /**
+     * What it may launch over (SLNT-167), checked once the launch holds the gate. Omitted:
+     * `Restart`, a live agent's workspace stopped and replaced as it always was.
+     */
+    admission?: LaunchAdmission,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+    | SessionMovedOnError
+    | SessionAgentLiveError
+  >;
   /** Launch a supported harness as a structured byte protocol over a Sealant pipe session. */
   readonly launchProtocol: (
-      sessionId: SessionId,
-      start: LaunchStart,
-      author: string | null,
-      launchCorrelationId?: string | null,
-      forceFreshWorkspace?: boolean,
-      /** As `launch`'s; a live protocol agent is refused even on `Restart` (`session_active`). */
-      admission?: LaunchAdmission,
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-      | ProtocolHarnessUnsupportedError
-      | SessionMovedOnError
-      | SessionAgentLiveError
-    >;
+    sessionId: SessionId,
+    start: LaunchStart,
+    author: string | null,
+    launchCorrelationId?: string | null,
+    forceFreshWorkspace?: boolean,
+    /** As `launch`'s; a live protocol agent is refused even on `Restart` (`session_active`). */
+    admission?: LaunchAdmission,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+    | ProtocolHarnessUnsupportedError
+    | SessionMovedOnError
+    | SessionAgentLiveError
+  >;
   /**
    * Launch the exact approved Review instruction with a durable process correlation. `author`
    * is who sent the review comments: the turn is theirs, so automatic landing (docs/adr/0007)
    * never takes it for the owner's unless it is.
    */
   readonly launchFollowUp: (
-      sessionId: SessionId,
-      instruction: string,
-      launchCorrelationId: string,
-      author: string | null,
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-    >;
+    sessionId: SessionId,
+    instruction: string,
+    launchCorrelationId: string,
+    author: string | null,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+  >;
   /**
    * End every live agent process of the session (close its PTY, settle its run). Shells
    * survive a stop that ended a live agent — you may be sitting in one — and the session
@@ -143,9 +226,9 @@ export interface LaunchActionsShape {
    * `stopSession`, which runs this first.
    */
   readonly stop: (
-      sessionId: SessionId,
-      summary?: string | null,
-    ) => Effect.Effect<void, SessionNotFoundError>;
+    sessionId: SessionId,
+    summary?: string | null,
+  ) => Effect.Effect<void, SessionNotFoundError>;
   /**
    * A person's Stop session (docs/adr/0026, decision 7): `stop`, so the session's work is
    * captured and saved as every stop saves it; then, when no other session in its workspace is
@@ -155,36 +238,36 @@ export interface LaunchActionsShape {
    * Stops at once in one workspace cannot both leave it running. Answers what it found then.
    */
   readonly stopSession: (
-      sessionId: SessionId,
-      cause: ServiceStopCause,
-    ) => Effect.Effect<StopSessionReach, SessionNotFoundError>;
+    sessionId: SessionId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<StopSessionReach, SessionNotFoundError>;
   /** What a Stop session of this session would do now: the read the Stop dialog is built from. */
   readonly stopSessionReach: (
-      sessionId: SessionId,
-    ) => Effect.Effect<StopSessionReach, SessionNotFoundError>;
+    sessionId: SessionId,
+  ) => Effect.Effect<StopSessionReach, SessionNotFoundError>;
   /**
    * Restore a stopped workspace with an attachable wake shell, no agent or turn.
    * A live workspace is reused. Concurrent launches refuse with `session_starting`.
    * Wake shells do not hold the idle stop; `runsAs` defaults to the session owner.
    */
   readonly wakeWorkspace: (
-      sessionId: SessionId,
-      options: {
-        readonly reason: "screen" | "preview" | "rollback" | "files" | "git";
-        readonly runsAs?: string;
-      },
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-    >;
+    sessionId: SessionId,
+    options: {
+      readonly reason: "screen" | "preview" | "rollback" | "files" | "git";
+      readonly runsAs?: string;
+    },
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+  >;
   /**
    * Rejoin a session as a continuous piece of work — harness- and
    * machine-agnostic. Same worktree, same change, same conversation: the
@@ -194,39 +277,39 @@ export interface LaunchActionsShape {
    * interchange format — native state never crosses harnesses).
    */
   readonly resumeSession: (
-      sessionId: SessionId,
-      harness: string | null,
-      fresh?: boolean,
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SessionResumeRefusedError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-    >;
+    sessionId: SessionId,
+    harness: string | null,
+    fresh?: boolean,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SessionResumeRefusedError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+  >;
   /** Hold a never-launched session with its owner's ordinary shell. */
   readonly holdWorkspace: (
-      sessionId: SessionId,
-      slot: LaunchSlot,
-    ) => Effect.Effect<
-      Session,
-      | HoldUnsupportedError
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-    >;
+    sessionId: SessionId,
+    slot: LaunchSlot,
+  ) => Effect.Effect<
+    Session,
+    | HoldUnsupportedError
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+  >;
   /**
    * Mode switch: end the live agent in the OTHER mode, backfill PTY-era history from the native
    * transcript into the durable conversation, and continue the same provider session in the
@@ -234,24 +317,24 @@ export interface LaunchActionsShape {
    * mode-aware resume.
    */
   readonly switchMode: (
-      sessionId: SessionId,
-      to: "protocol" | "pty",
-      start: LaunchStart,
-      author: string | null,
-    ) => Effect.Effect<
-      Session,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | ProjectNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | HarnessStateError
-      | SessionLaunchSetupError
-      | DotfilesResolveError
-      | ProtocolHarnessUnsupportedError
-      | ModeSwitchUnsupportedError
-    >;
+    sessionId: SessionId,
+    to: "protocol" | "pty",
+    start: LaunchStart,
+    author: string | null,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | ProjectNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | HarnessStateError
+    | SessionLaunchSetupError
+    | DotfilesResolveError
+    | ProtocolHarnessUnsupportedError
+    | ModeSwitchUnsupportedError
+  >;
   /**
    * Whether any worktree may run per person (the flag on, or a layout recorded), from memory:
    * false means the API reads sessions without the per-person columns (live people, the
@@ -272,39 +355,41 @@ export interface LaunchActionsShape {
    * turn or background work is in flight. Returns once the replacement is under way.
    */
   readonly replaceWorkspaceNow: (
-      sessionId: SessionId,
-      actor: string,
-      /** The `fingerprint` of the retirement the owner was shown: nothing else is ended. */
-      seen: string,
-    ) => Effect.Effect<void, SessionNotFoundError | WorkspaceReplaceRefusedError>;
+    sessionId: SessionId,
+    actor: string,
+    /** The `fingerprint` of the retirement the owner was shown: nothing else is ended. */
+    seen: string,
+  ) => Effect.Effect<void, SessionNotFoundError | WorkspaceReplaceRefusedError>;
   /**
    * The owner's "discard unsaved and stop" (docs/adr/0002, "Stop drains, then terminates"):
    * the one act that ends a workspace while captures are still pending. Only for a session
    * with a drain under way (`NothingUnsavedError` otherwise); the caller confirms and audits.
    */
   readonly discardUnsavedAndStop: (
-      sessionId: SessionId,
-      /** Who discarded it (the owner's display name), kept on the session's line. */
-      discardedBy?: string | null,
-    ) => Effect.Effect<
-      CaptureDiscardResult,
-      SessionNotFoundError | NothingUnsavedError | SealantPlatformError | EngineRefusal
-    >;
+    sessionId: SessionId,
+    /** Who discarded it (the owner's display name), kept on the session's line. */
+    discardedBy?: string | null,
+  ) => Effect.Effect<
+    CaptureDiscardResult,
+    SessionNotFoundError | NothingUnsavedError | SealantPlatformError | EngineRefusal
+  >;
   /**
    * Remove the session row once its workspace has gone: at once when it has no workspace or
    * the platform already ended it (`removed`); otherwise the request is recorded and the sweep
    * removes the row after the workspace goes — after its drain, in capture mode (`pending`).
    */
   readonly removeWhenStopped: (
-      sessionId: SessionId,
-    ) => Effect.Effect<"removed" | "pending", SessionNotFoundError>;
+    sessionId: SessionId,
+  ) => Effect.Effect<"removed" | "pending", SessionNotFoundError>;
 }
 
 /** A session's launches and stops as a person asks for them: one launch at a time, detached from the caller, each run as the session's owner. */
 export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsShape>()(
   "@mend/sessions/engine/actions/LaunchActions",
 ) {
-  static readonly make: Effect.Effect<LaunchActionsShape, never,
+  static readonly make: Effect.Effect<
+    LaunchActionsShape,
+    never,
     | AgentConversationRepo
     | SessionsRepo
     | RemovalFencesRepo
@@ -382,12 +467,16 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
       launchFollowUp: (sessionId, instruction, launchCorrelationId, author) =>
         detached(
           owned(sessionId)(
-            oneLaunch(sessionId)(launchFollowUp(sessionId, instruction, launchCorrelationId, author)),
+            oneLaunch(sessionId)(
+              launchFollowUp(sessionId, instruction, launchCorrelationId, author),
+            ),
           ),
         ).pipe(withInteractiveSealant),
       stop: (sessionId, summary) =>
         owned(sessionId)(
-          launchGate.cancelWaiting(sessionId).pipe(Effect.andThen(stop(sessionId, summary ?? null))),
+          launchGate
+            .cancelWaiting(sessionId)
+            .pipe(Effect.andThen(stop(sessionId, summary ?? null))),
         ).pipe(withInteractiveSealant),
       stopSession: (sessionId, cause) =>
         owned(sessionId)(
@@ -434,16 +523,21 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
         detached(
           owned(sessionId)(oneLaunch(sessionId)(switchMode(sessionId, to, start, author))),
         ).pipe(withInteractiveSealant),
-      personLayoutPossible: () => Effect.sync(() => capture !== null && layoutSteps.personPossible()),
+      personLayoutPossible: () =>
+        Effect.sync(() => capture !== null && layoutSteps.personPossible()),
       sweepRetirements: () => sweepRetirements(false),
       replaceWorkspaceNow: interactive(replaceWorkspaceNow),
       discardUnsavedAndStop: (sessionId, discardedBy) =>
-        owned(sessionId)(discardUnsavedAndStop(sessionId, discardedBy)).pipe(withInteractiveSealant),
+        owned(sessionId)(discardUnsavedAndStop(sessionId, discardedBy)).pipe(
+          withInteractiveSealant,
+        ),
       removeWhenStopped: (sessionId) =>
         owned(sessionId)(removeWhenStopped(sessionId)).pipe(withInteractiveSealant),
     });
   });
-  static readonly layerNoDeps: Layer.Layer<LaunchActions, never,
+  static readonly layerNoDeps: Layer.Layer<
+    LaunchActions,
+    never,
     | AgentConversationRepo
     | SessionsRepo
     | RemovalFencesRepo
@@ -462,7 +556,9 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | Retirements
     | SessionDiscards
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<LaunchActions, never,
+  static readonly layer: Layer.Layer<
+    LaunchActions,
+    never,
     | ProjectsRepo
     | WorktreesRepo
     | SealantClient
@@ -530,14 +626,35 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | (SessionsRepo
-    | SessionScopeRegistry
-    | DeploymentConfig
-    | OrganizationSettingsRepo
-    | CaptureRuntime
-    | NetworkConfig)
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
     | MessageSettingsRepo
   > = memoizedLayer(() =>
-    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionGates.layer, LaunchGating.layer, SessionPrincipals.layer, FreshLaunches.layer, ProtocolLaunches.layer, ConversationMessages.layer, StopRuns.layer, SessionStops.layer, SessionLiveness.layer, WorkspaceWakes.layer, ModeSwitches.layer, ExecutorLayouts.layer, Retirements.layer, SessionDiscards.layer))),
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionGates.layer,
+          LaunchGating.layer,
+          SessionPrincipals.layer,
+          FreshLaunches.layer,
+          ProtocolLaunches.layer,
+          ConversationMessages.layer,
+          StopRuns.layer,
+          SessionStops.layer,
+          SessionLiveness.layer,
+          WorkspaceWakes.layer,
+          ModeSwitches.layer,
+          ExecutorLayouts.layer,
+          Retirements.layer,
+          SessionDiscards.layer,
+        ),
+      ),
+    ),
   );
 }

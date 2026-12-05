@@ -1,10 +1,17 @@
 import type { SessionId } from "@mend/domain";
 import { AgentHookReport, currentAgentProcess } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { sealantLaunchLayer, servedSocketApis, setup, withEngine, type World } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
+
+import {
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  withEngine,
+  type World,
+} from "./engine/fixture.ts";
 
 // SLNT-1235: one session from its terminal and its conversation. A terminal launch records the
 // session's mode, and a terminal agent's finished turn is read from its own transcript.
@@ -13,7 +20,10 @@ const agentOf = (world: World, sessionId: SessionId) =>
   currentAgentProcess([...world.processes.values()].filter((row) => row.sessionId === sessionId));
 
 const withClaudeTerminal = <A, E>(
-  work: (world: World, sessionId: SessionId) => Effect.Effect<A, E, SessionCreateActions | LaunchActions>,
+  work: (
+    world: World,
+    sessionId: SessionId,
+  ) => Effect.Effect<A, E, SessionCreateActions | LaunchActions>,
   execCalls: Array<ReadonlyArray<string>>,
 ) => {
   const created: Array<CreateOptions> = [];

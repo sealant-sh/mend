@@ -1,25 +1,47 @@
 // What a resume lays down again: setup commands only on a worktree laid down fresh, a saved
 // dependency patch, skill and directory metadata through relocation, and a home's secret files.
 
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+
 import { SessionId } from "@mend/domain";
 import { Project, Session, SkillWithFiles } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import { secretFilesDeliveredExec, HotPoolReconciles, SessionCreateActions, LaunchActions } from "@mend/sessions";
+import { secretFilesDeliveredExec } from "@mend/sessions";
 import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureReplanned } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
 import { makeLaunchClock } from "./engine-launch-recovery-fixtures.ts";
-import { CUSTOM_BASE, lifecycleLayer, memoryHotPool, provisionIn, until } from "./engine/capture-fixture.ts";
+import {
+  CUSTOM_BASE,
+  lifecycleLayer,
+  memoryHotPool,
+  provisionIn,
+  until,
+} from "./engine/capture-fixture.ts";
 import { signallingPool } from "./engine/clock-fixture.ts";
-import { captureAnswer, drawnLine, isPickupExec, launchSkill, now, redeemPickupExec, sealantLaunchLayer, servedSocketApis, setup, skillsForLaunchLayer, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  captureAnswer,
+  drawnLine,
+  isPickupExec,
+  launchSkill,
+  now,
+  redeemPickupExec,
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  skillsForLaunchLayer,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 /** What the pickup writer does with what it redeemed: each file 0644, its directory 0755. */
 const writePickedUp = (
@@ -134,7 +156,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
           (world, tmp, project) =>
             Effect.gen(function* () {
               const { engine, session } = yield* provisionIn(project);
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               // A worktree's first launch lays it down fresh (capture 0): its setup runs.
               expect(memory.chains.get(session.worktreeId)?.headN).toBe(0);
               expect(setups).toBe(1);
@@ -143,7 +165,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
               fs.writeFileSync(path.join(executorRoot, DEP), PATCH);
               const n = yield* registerTurnCapture(memory, tmp, session, executorRoot);
               fs.cpSync(executorRoot, saved, { recursive: true, preserveTimestamps: true });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* until(
                 () =>
                   world.sessions.get(session.id)?.captureDrain === null &&
@@ -154,7 +176,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                 (argv[2] ?? "").includes("/usr/local/bin/mend"),
               ).length;
 
-              const resumed = yield* engine.resumeSession(session.id, "shell");
+              const resumed = yield* engine.launches.resumeSession(session.id, "shell");
               expect(created).toHaveLength(2);
               // The executor restored the patch; no setup command ran over it.
               expect(restoredReads.at(-1)).toBe(PATCH);
@@ -256,10 +278,8 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
             (world, tmp, project) =>
               Effect.gen(function* () {
                 world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-                const hotPoolReconciles = yield* HotPoolReconciles;
-                const sessionCreateActions = yield* SessionCreateActions;
-                const launchActions = yield* LaunchActions;
-                yield* hotPoolReconciles.requestHotReconcile(project.id);
+                const engine = yield* engineServices;
+                yield* engine.hotPool.requestHotReconcile(project.id);
                 yield* clock.untilChanged(
                   () => pool.entries.some((entry) => entry.status === "ready"),
                   "a standby",
@@ -270,7 +290,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                 expect(execCalls).toEqual([]);
                 // The claim waits out one checkpoint for the standby's capture 0 to register.
                 const session = yield* clock.checkpointWait(
-                  sessionCreateActions.provision({
+                  engine.sessionCreate.provision({
                     projectId: project.id,
                     harness: "codex",
                     label: null,
@@ -327,7 +347,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                   });
                   savedN = 1;
                 }
-                yield* launchActions.launch(session.id, ["codex"]);
+                yield* engine.launches.launch(session.id, ["codex"]);
                 expect(order[0]).toBe("replan");
                 const setups = order.filter((entry) => entry === "setup");
                 const helper = order.indexOf("helper");
@@ -408,7 +428,7 @@ for (const fault of [false, true]) {
               const project = world.projects.get(session.projectId);
               if (project === undefined) throw new Error("project missing");
               world.projects.set(project.id, new Project({ ...project, installCommand: NPM_CI }));
-              yield* engine.launch(session.id, ["codex"]);
+              yield* engine.launches.launch(session.id, ["codex"]);
               expect(installs).toBe(1);
               fs.writeFileSync(path.join(executorRoot, DEP), PATCH);
               const epoch = memory.leases.get(session.worktreeId)?.epoch ?? 0;
@@ -457,14 +477,14 @@ for (const fault of [false, true]) {
               expect(registered.head_n).toBe(n);
               manifestKey = built.key;
               fs.cpSync(executorRoot, saved, { recursive: true, preserveTimestamps: true });
-              yield* engine.stop(session.id);
+              yield* engine.launches.stop(session.id);
               yield* clock.untilChanged(
                 () =>
                   world.sessions.get(session.id)?.captureDrain === null &&
                   world.sessions.get(session.id)?.status === "stopped",
                 "saved stop",
               );
-              const resumed = yield* engine.resumeSession(session.id, "shell");
+              const resumed = yield* engine.launches.resumeSession(session.id, "shell");
               expect(created).toHaveLength(2);
               expect(restoredReads.at(-1)).toBe(PATCH);
               expect(resumed.status).toBe("running");
@@ -607,7 +627,7 @@ it.effect(
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             const dir = path.join(executorHome, ".claude/skills/build-helper");
             const script = path.join(dir, "scripts/check.sh");
             fs.chmodSync(script, 0o755);
@@ -653,14 +673,14 @@ it.effect(
               manifest_key: built.key,
               manifest: built.manifest,
             });
-            yield* engine.stop(session.id);
+            yield* engine.launches.stop(session.id);
             yield* clock.untilChanged(
               () =>
                 world.sessions.get(session.id)?.captureDrain === null &&
                 world.sessions.get(session.id)?.status === "stopped",
               "saved stop",
             );
-            const resumed = yield* engine.resumeSession(session.id, "shell");
+            const resumed = yield* engine.launches.resumeSession(session.id, "shell");
             expect(resumed.status).toBe("running");
             expect(before).toMatchObject({ mode: 0o755, empty: true, linked: true });
             expect(facts()).toEqual(before);
@@ -788,7 +808,7 @@ it.effect(
         (world, tmp, project) =>
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
-            yield* engine.launch(session.id, ["codex"]);
+            yield* engine.launches.launch(session.id, ["codex"]);
             fs.chmodSync(path.join(executorHome, ".claude"), 0o750);
             fs.utimesSync(path.join(executorHome, ".claude"), 1700000000.125, 1700000000.125);
             fs.mkdirSync(saved);
@@ -828,14 +848,14 @@ it.effect(
               manifest_key: built.key,
               manifest: built.manifest,
             });
-            yield* engine.stop(session.id);
+            yield* engine.launches.stop(session.id);
             yield* clock.untilChanged(
               () =>
                 world.sessions.get(session.id)?.captureDrain === null &&
                 world.sessions.get(session.id)?.status === "stopped",
               "saved stop",
             );
-            const resumed = yield* engine.resumeSession(session.id, "shell");
+            const resumed = yield* engine.launches.resumeSession(session.id, "shell");
             expect(resumed.status).toBe("running");
             // Both launches relocated; the resume's ran over the restored `.claude`.
             expect(relocations).toHaveLength(2);
@@ -917,9 +937,8 @@ describe("secret files under a directory sessions now save (review 2026-10-04)",
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const sessionCreateActions = yield* SessionCreateActions;
-            const launchActions = yield* LaunchActions;
-            const session = yield* sessionCreateActions.provision({
+            const engine = yield* engineServices;
+            const session = yield* engine.sessionCreate.provision({
               projectId: project.id,
               harness: "opencode",
               label: null,
@@ -927,7 +946,9 @@ describe("secret files under a directory sessions now save (review 2026-10-04)",
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const refusal = yield* launchActions.launch(session.id, ["opencode"]).pipe(Effect.flip);
+            const refusal = yield* engine.launches
+              .launch(session.id, ["opencode"])
+              .pipe(Effect.flip);
             expect(refusal.message, answer).toContain(
               "a secret file under a directory sessions now save could not be taken out of it",
             );

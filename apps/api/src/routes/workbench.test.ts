@@ -1,22 +1,83 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as nodePath from "node:path";
-import { execFileSync } from "node:child_process";
+
 import { projectsGroup, ProjectDetail } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { AuditEventsRepo, HotWorkspacesRepo, ImportedConversationsRepo, InstanceRolesRepo, OrganizationSettingsRepo, OrganizationsRepo, ProjectNotFoundError, ProjectsRepo, ResourcesRepo, ServiceForwardsRepo, ServicesRepo, SessionProcessesRepo, SessionRepositoriesRepo, SessionsRepo, SkillInvalidError, SkillsRepo, type SkillBundleInput, type SkillOwner, UserGitAccessRepo, WorktreeChangesRepo, WorktreesRepo, RemovalFencesRepo, SettingsRepo, makeEventPublisherMemory } from "@mend/db";
-import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
+import {
+  AuditEventsRepo,
+  HotWorkspacesRepo,
+  ImportedConversationsRepo,
+  InstanceRolesRepo,
+  OrganizationSettingsRepo,
+  OrganizationsRepo,
+  ProjectNotFoundError,
+  ProjectsRepo,
+  ResourcesRepo,
+  ServiceForwardsRepo,
+  ServicesRepo,
+  SessionProcessesRepo,
+  SessionRepositoriesRepo,
+  SessionsRepo,
+  SkillInvalidError,
+  SkillsRepo,
+  type SkillBundleInput,
+  type SkillOwner,
+  UserGitAccessRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  RemovalFencesRepo,
+  SettingsRepo,
+  makeEventPublisherMemory,
+} from "@mend/db";
+import {
+  defaultWorkspaceImage,
+  newOrganizationSettings,
+  OrganizationId,
+  ProjectId,
+  SessionId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
-import { Organization, Project, AMBIENT_REMOVED_GUIDANCE, REPOSITORY_CLONE_URL_GUIDANCE, REPOSITORY_URL_CREDENTIAL_GUIDANCE, Session, Worktree, type SessionStatus } from "@mend/domain/workbench";
+import {
+  Organization,
+  Project,
+  AMBIENT_REMOVED_GUIDANCE,
+  REPOSITORY_CLONE_URL_GUIDANCE,
+  REPOSITORY_URL_CREDENTIAL_GUIDANCE,
+  Session,
+  Worktree,
+  type SessionStatus,
+} from "@mend/domain/workbench";
 import { JobEnqueueError, JobRunner } from "@mend/jobs";
 import { SealantClient, workspaceRuntimesReportOf, WorkspaceRuntimesReport } from "@mend/sealant";
-import { ResourceStatusReadsNone, ResourceStatusReads, WorktreeReads, type SessionEngineServices } from "@mend/sessions";
-import { AgentBridge, DeploymentConfig, type FileListing, GitError, MendKeys, refuseRemoteCredentials, Store, SourcePolicy, makeSourcePolicy, StoreConfig } from "@mend/store";
+import {
+  ResourceStatusReadsNone,
+  ResourceStatusReads,
+  WorktreeReads,
+  type SessionEngineServices,
+  LaunchActions,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DeploymentConfig,
+  type FileListing,
+  GitError,
+  MendKeys,
+  refuseRemoteCredentials,
+  Store,
+  SourcePolicy,
+  makeSourcePolicy,
+  StoreConfig,
+} from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
+
 import { ProjectAccess, ProjectAccessLive } from "../access.ts";
 import { Adoptions, AdoptionsLive } from "../adoptions.ts";
 import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
@@ -342,7 +403,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(UserGitAccessRepo, { mode: () => Effect.succeed("mend-key") }),
   Layer.mock(MendKeys, {}),
   Layer.mock(ServiceForwardsRepo, {}),
-  Layer.mock(SessionEngine, {
+  Layer.mock(LaunchActions, {
     launchUnderWay: () => false,
     personLayoutPossible: () => Effect.succeed(false),
   }),

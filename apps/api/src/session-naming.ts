@@ -1,10 +1,15 @@
 import { AgentConversationRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { requestOfTurn, resolveAutomation } from "@mend/domain/workbench";
-import { type NameSessionJob, SessionNamer, type SessionNamingInput, withoutFirstPrompt } from "@mend/inference";
+import {
+  type NameSessionJob,
+  SessionNamer,
+  type SessionNamingInput,
+  withoutFirstPrompt,
+} from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
-import { Cause, Effect } from "effect";
 import { Transcripts } from "@mend/sessions";
+import { Cause, Effect } from "effect";
 
 /** Harnesses whose native transcript the engine can parse for the first prompt. */
 const NAMEABLE_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);
@@ -37,7 +42,8 @@ const openingMessagesFromTranscript = Effect.fnUntraced(function* (
   job: NameSessionJob,
   session: { readonly settledAt: Date | null },
 ) {
-  const transcript = yield* (yield* Transcripts).transcript(job.sessionId)
+  const transcript = yield* (yield* Transcripts)
+    .transcript(job.sessionId)
     .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
   const events = transcript?.events ?? [];
   const firstUserAt = events.findIndex((event) => event.kind === "user");

@@ -1,11 +1,22 @@
 import { PgClient } from "@effect/sql-pg";
-import { AgentConversationRepoLive, CheckpointsRepoLive, MendDBLive, migrations, PreviewPreparationsRepo, PreviewPreparationsRepoLive, SessionsRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive } from "@mend/db";
+import {
+  AgentConversationRepoLive,
+  CheckpointsRepoLive,
+  MendDBLive,
+  migrations,
+  PreviewPreparationsRepo,
+  PreviewPreparationsRepoLive,
+  SessionsRepoLive,
+  WorktreeChangesRepoLive,
+  WorktreesRepoLive,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { AgentTurnId } from "@mend/domain";
-import { WorktreeReads } from "@mend/sessions";
+import { WorktreeReads, ChangeActions, LaunchActions, ServiceActions } from "@mend/sessions";
 import { Duration, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
 import { previewPreparation } from "./preview-preparation.ts";
 
 const postgres = postgresTestConfig();
@@ -27,26 +38,32 @@ const asked: Array<string> = [];
 const started: Array<string> = [];
 
 const fakes = Layer.mergeAll(
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    flushCaptures: () => Effect.succeed("flushed" as const),
-    preparePreview: (_session, turnId, hold) =>
-      Effect.gen(function* () {
-        asked.push(turnId);
-        const held = yield* hold.report({
-          _tag: "Starting",
-          service: "web",
-          previewId: null,
-          phase: "setup",
-          note: null,
-        });
-        if (held) started.push(turnId);
-        yield* Effect.sleep(TWO_WORKERS_OVERLAP);
-        return held
-          ? { _tag: "Started" as const, service: "web", previewId: null, note: null }
-          : { _tag: "Skipped" as const, why: "another start of web holds the preview" };
-      }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(ChangeActions, {
+      flushCaptures: () => Effect.succeed("flushed" as const),
+    }),
+    Layer.mock(ServiceActions, {
+      preparePreview: (_session, turnId, hold) =>
+        Effect.gen(function* () {
+          asked.push(turnId);
+          const held = yield* hold.report({
+            _tag: "Starting",
+            service: "web",
+            previewId: null,
+            phase: "setup",
+            note: null,
+          });
+          if (held) started.push(turnId);
+          yield* Effect.sleep(TWO_WORKERS_OVERLAP);
+          return held
+            ? { _tag: "Started" as const, service: "web", previewId: null, note: null }
+            : { _tag: "Skipped" as const, why: "another start of web holds the preview" };
+        }),
+    }),
+  ),
   Layer.mock(WorktreeReads, {
     changedFiles: () =>
       Effect.succeed({

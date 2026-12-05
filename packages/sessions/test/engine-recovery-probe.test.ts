@@ -1,14 +1,23 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
 import { ProtocolHost, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { ProtocolProcessError } from "../src/engine/refusals.ts";
-import { makeWorld, recordingProtocolHostLayer, sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
+import {
+  makeWorld,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withPreparedEngineEffect,
+  type World,
+} from "./engine/fixture.ts";
 
 /**
  * After a restart Mend probes each protocol agent that was live, then hosts it again. A probe the

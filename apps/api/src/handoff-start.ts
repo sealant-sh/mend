@@ -1,11 +1,42 @@
-import * as Context from "effect/Context";
-import { BudgetExceeded, HandoffReceived, HandoffRefused, HandoffTerms, NotFound, StoreFailure } from "@mend/api-contracts";
+import {
+  BudgetExceeded,
+  HandoffReceived,
+  HandoffRefused,
+  HandoffTerms,
+  NotFound,
+  StoreFailure,
+} from "@mend/api-contracts";
 import { AuditEventsRepo, SessionsRepo, type SignIn, StoreRefsRepo, WorktreesRepo } from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
-import { handoffWorktreeName, type Project, type Session, type Worktree, type WorktreeHandoff } from "@mend/domain/workbench";
-import { type LaunchSlot, SessionPrincipals, LaunchActions, SessionCreateActions } from "@mend/sessions";
-import { AgentBridge, DeploymentConfig, MendKeys, parseBundleHeader, preparedRemoteEnvironment, sha256Hex, skippedFreshen, SourcePolicy, Store, unsupportedRepositoryReason, type AdmittedHandoff } from "@mend/store";
+import {
+  handoffWorktreeName,
+  type Project,
+  type Session,
+  type Worktree,
+  type WorktreeHandoff,
+} from "@mend/domain/workbench";
+import {
+  type LaunchSlot,
+  SessionPrincipals,
+  LaunchActions,
+  SessionCreateActions,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DeploymentConfig,
+  MendKeys,
+  parseBundleHeader,
+  preparedRemoteEnvironment,
+  sha256Hex,
+  skippedFreshen,
+  SourcePolicy,
+  Store,
+  unsupportedRepositoryReason,
+  type AdmittedHandoff,
+} from "@mend/store";
 import { Clock, Deferred, Effect, Fiber, Layer, Option } from "effect";
+import * as Context from "effect/Context";
+
 import { type ProjectRefusal, ProjectAccess } from "./access.ts";
 import { budgetMessage, Budgets } from "./budgets.ts";
 import { budgetExceeded, requireSessionRoom } from "./session-budgets.ts";
@@ -221,7 +252,8 @@ export const makeHandoffStart = Effect.gen(function* () {
       .at(-1);
     return (
       own ??
-      (yield* sessionCreateActions.provisionSessionIn(worktree.id, {
+      (yield* sessionCreateActions
+        .provisionSessionIn(worktree.id, {
           harness: query.harness,
           label: null,
           ownerUserId: userId,
@@ -288,7 +320,8 @@ export const makeHandoffStart = Effect.gen(function* () {
         return passed.has(candidate);
       });
       const previous = previousOf(rows, passed, userId, localBranch);
-      const outcome = yield* sessionCreateActions.provision({
+      const outcome = yield* sessionCreateActions
+        .provision({
           projectId: project.id,
           harness: query.harness,
           label: null,
@@ -438,7 +471,9 @@ export const HandoffStartLive: Layer.Layer<
   | DeploymentConfig
   | MendKeys
   | ProjectAccess
-  | SessionPrincipals | LaunchActions | SessionCreateActions
+  | SessionPrincipals
+  | LaunchActions
+  | SessionCreateActions
   | SessionsRepo
   | SourcePolicy
   | Store

@@ -1,13 +1,30 @@
 import * as http from "node:http";
+
 import { SessionsRepo, SessionProcessesRepo } from "@mend/db";
 import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
-import { ResourceRuntimeNone, SessionCreateActions, LaunchActions, ServiceActions } from "@mend/sessions";
-import { makeMemoryCaptureStore, adapterLayer, echo, fakeForward, previewsRepoOf, refusal, scriptedSealant, sealantLaunchLayer, servedSocketApis, setup, withEngine, type World } from "@mend/sessions/testing";
+import { ResourceRuntimeNone } from "@mend/sessions";
+import {
+  makeMemoryCaptureStore,
+  adapterLayer,
+  echo,
+  fakeForward,
+  previewsRepoOf,
+  refusal,
+  scriptedSealant,
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  withEngine,
+  type World,
+  engineServices,
+  type EngineServices,
+} from "@mend/sessions/testing";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer, Schedule } from "effect";
 import { expect, it } from "vitest";
+
 import { PreviewTargetsLive } from "../src/preview-targets.ts";
 import { localForwards } from "./support/preview-forward.ts";
 import { APP_PORT, gatewayWorld, PREVIEWS, send } from "./support/preview-gateway-world.ts";
@@ -100,10 +117,8 @@ const serveApp = Effect.acquireRelease(
 const stagePreview = (world: World, tmp: string) =>
   Effect.gen(function* () {
     const project = yield* setup(tmp, world);
-    const sessionCreateActions = yield* SessionCreateActions;
-    const launchActions = yield* LaunchActions;
-    const serviceActions = yield* ServiceActions;
-    const session = yield* sessionCreateActions.provision({
+    const engine = yield* engineServices;
+    const session = yield* engine.sessionCreate.provision({
       projectId: project.id,
       harness: "codex",
       label: null,
@@ -111,8 +126,8 @@ const stagePreview = (world: World, tmp: string) =>
       ownerUserId: OWNER,
       start: { kind: "base", base: null },
     });
-    yield* launchActions.launch(session.id, ["codex"]);
-    const web = yield* serviceActions.runService(
+    yield* engine.launches.launch(session.id, ["codex"]);
+    const web = yield* engine.services.runService(
       session.id,
       ["pnpm", "dev"],
       APP_PORT,
@@ -188,7 +203,7 @@ it("a request to a stopped preview starts it through the engine, as its session'
       Effect.gen(function* () {
         known.current = world;
         const { engine, service, request } = yield* stagePreview(world, tmp);
-        yield* engine.stopService(service.id, {
+        yield* engine.services.stopService(service.id, {
           kind: "system",
           reason: "idle",
         });
@@ -211,7 +226,7 @@ it("a person's Stop serves the agent's own run while it lasts, then starts nothi
       Effect.gen(function* () {
         known.current = world;
         const { engine, session, service, request } = yield* stagePreview(world, tmp);
-        yield* engine.stopService(service.id, {
+        yield* engine.services.stopService(service.id, {
           kind: "person",
           userId: OWNER,
         });
@@ -240,11 +255,19 @@ it("a person's Stop serves the agent's own run while it lasts, then starts nothi
         );
         expect(opened.length, "a request starts nothing").toBe(opens);
 
-        yield* engine.runService(session.id, ["pnpm", "dev"], APP_PORT, "web", "tcp", "http", {
-          kind: "person",
-          userId: OWNER,
-        });
-        yield* engine.stopService(service.id, {
+        yield* engine.services.runService(
+          session.id,
+          ["pnpm", "dev"],
+          APP_PORT,
+          "web",
+          "tcp",
+          "http",
+          {
+            kind: "person",
+            userId: OWNER,
+          },
+        );
+        yield* engine.services.stopService(service.id, {
           kind: "system",
           reason: "idle",
         });
@@ -275,7 +298,7 @@ for (const failResume of [false, true]) {
         Effect.gen(function* () {
           known.current = world;
           const { engine, session, service, request } = yield* stagePreview(world, tmp);
-          yield* engine.stopService(service.id, { kind: "system", reason: "idle" });
+          yield* engine.services.stopService(service.id, { kind: "system", reason: "idle" });
           const lease = captured.leases.get(session.worktreeId);
           if (lease === undefined) return yield* Effect.die("no lease");
           lease.expiresAt = 0;

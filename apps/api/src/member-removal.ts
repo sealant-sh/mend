@@ -1,11 +1,25 @@
-import * as Context from "effect/Context";
-import { AuditEventsRepo, type LastOwnerError, type MemberNotFoundError, MemberRevocationsRepo, ProjectsRepo, SessionControlEventsRepo, UserEvents } from "@mend/db";
+import {
+  AuditEventsRepo,
+  type LastOwnerError,
+  type MemberNotFoundError,
+  MemberRevocationsRepo,
+  ProjectsRepo,
+  SessionControlEventsRepo,
+  UserEvents,
+} from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { forkSealantBackground } from "@mend/sealant";
-import { Cause, Duration, Effect, Layer } from "effect";
-import { ConnectionRegistry } from "./connections.ts";
-import { SSH_KEY_REVOCATION_LEASE, SshKeyFirstAttemptLimit, type SshKeyRevocationOutcome, SshKeyRevoker } from "./ssh-key-revocation.ts";
 import { AccessWindDown, HotPoolReconciles } from "@mend/sessions";
+import { Cause, Duration, Effect, Layer } from "effect";
+import * as Context from "effect/Context";
+
+import { ConnectionRegistry } from "./connections.ts";
+import {
+  SSH_KEY_REVOCATION_LEASE,
+  SshKeyFirstAttemptLimit,
+  type SshKeyRevocationOutcome,
+  SshKeyRevoker,
+} from "./ssh-key-revocation.ts";
 
 export interface RemoveMemberInput {
   readonly organizationId: OrganizationId;
@@ -50,7 +64,8 @@ export const MemberRemovalLive: Layer.Layer<
   | MemberRevocationsRepo
   | ProjectsRepo
   | SessionControlEventsRepo
-  | AccessWindDown | HotPoolReconciles
+  | AccessWindDown
+  | HotPoolReconciles
   | SshKeyRevoker
   | UserEvents
 > = Layer.effect(

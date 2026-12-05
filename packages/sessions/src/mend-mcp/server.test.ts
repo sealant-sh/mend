@@ -10,7 +10,7 @@ import {
   AccessPoliciesStandard,
   STANDARD_ACCESS_POLICY,
 } from "../access-policy.ts";
-import type { SessionEngineLive } from "../engine.ts";
+import type { SessionEngineLayer } from "../engine.ts";
 import { OrganizationExecutor } from "../executor/executor.ts";
 import { Screens } from "../screen/screens.ts";
 import { type SessionChannelRegistry, SessionChannelRegistryLive } from "../session-channel.ts";
@@ -240,6 +240,6 @@ describe("Mend's MCP server", () => {
       | AccessPolicies
       | Greetings
     >();
-    expectTypeOf<Extract<Layer.Services<typeof SessionEngineLive>, MendMcp>>().toBeNever();
+    expectTypeOf<Extract<Layer.Services<typeof SessionEngineLayer>, MendMcp>>().toBeNever();
   });
 });

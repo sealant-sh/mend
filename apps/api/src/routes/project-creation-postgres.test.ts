@@ -1,23 +1,66 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+
 import { PgClient } from "@effect/sql-pg";
 import { projectsGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { AuditEventsRepo, HotWorkspacesRepo, InstanceRolesRepoLive, MendDBLive, migrations, OrganizationsRepo, OrganizationSettingsRepoLive, SettingsRepoLive, OrganizationsRepoLive, ProjectsRepo, ProjectsRepoLive, ResourcesRepo, ServiceForwardsRepo, ServicesRepoLive, SessionProcessesRepoLive, SessionRepositoriesRepo, ImportedConversationsRepoLive, SessionsRepoLive, SkillsRepoLive, UserGitAccessRepoLive, UserGitAuthorRepo, UserGitAuthorRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive, EventPublisherLive } from "@mend/db";
+import {
+  AuditEventsRepo,
+  HotWorkspacesRepo,
+  InstanceRolesRepoLive,
+  MendDBLive,
+  migrations,
+  OrganizationsRepo,
+  OrganizationSettingsRepoLive,
+  SettingsRepoLive,
+  OrganizationsRepoLive,
+  ProjectsRepo,
+  ProjectsRepoLive,
+  ResourcesRepo,
+  ServiceForwardsRepo,
+  ServicesRepoLive,
+  SessionProcessesRepoLive,
+  SessionRepositoriesRepo,
+  ImportedConversationsRepoLive,
+  SessionsRepoLive,
+  SkillsRepoLive,
+  UserGitAccessRepoLive,
+  UserGitAuthorRepo,
+  UserGitAuthorRepoLive,
+  WorktreeChangesRepoLive,
+  WorktreesRepoLive,
+  EventPublisherLive,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { ResourceStatusReadsNone, ResourceStatusReads, WorktreeReads } from "@mend/sessions";
-import { AgentBridge, DeploymentConfig, MendKeys, makeSourcePolicy, SourcePolicy, Store, StoreConfig, UNSETTLED_REPOSITORY_MARKER } from "@mend/store";
+import {
+  ResourceStatusReadsNone,
+  ResourceStatusReads,
+  WorktreeReads,
+  HotPoolReconciles,
+  LaunchActions,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DeploymentConfig,
+  MendKeys,
+  makeSourcePolicy,
+  SourcePolicy,
+  Store,
+  StoreConfig,
+  UNSETTLED_REPOSITORY_MARKER,
+} from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import { ProjectAccessLive } from "../access.ts";
 import { AdoptionsLive } from "../adoptions.ts";
 import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
@@ -112,11 +155,15 @@ const unused = Layer.mergeAll(
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
   ResourceStatusReadsNone,
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    personLayoutPossible: () => Effect.succeed(false),
-    reconcileHotSessions: () => Effect.void,
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+      personLayoutPossible: () => Effect.succeed(false),
+    }),
+    Layer.mock(HotPoolReconciles, {
+      requestHotReconcile: () => Effect.void,
+    }),
+  ),
   Layer.mock(HotWorkspacesRepo, {}),
   Layer.mock(SealantClient, {}),
   Layer.mock(JobRunner, {}),

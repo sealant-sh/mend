@@ -1,12 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import type { SessionId } from "@mend/domain";
 import { Session, SessionProcess } from "@mend/domain/workbench";
-import { Expected, NoLiveAgent, SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import {
+  Expected,
+  NoLiveAgent,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+} from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
 import { setup, withEngine, type World } from "./engine/fixture.ts";
 
@@ -154,7 +162,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           expect(liveAgents(world, session.id)).toHaveLength(1);
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(stale), onAdmitted: neverAdmitted })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(stale), onAdmitted: neverAdmitted })
             .pipe(Effect.flip);
 
           expect(refused._tag).toBe("SessionMovedOnError");
@@ -178,7 +187,9 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           yield* launchActions.launch(session.id, ["codex"]).pipe(Effect.exit);
           const seenAt = world.sessions.get(session.id)?.settledAt ?? null;
           yield* Effect.sleep("5 millis");
-          yield* launchActions.launch(session.id, ["codex"], { over: Expected(seenAt) }).pipe(Effect.exit);
+          yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(seenAt) })
+            .pipe(Effect.exit);
           // As Postgres keeps it: the first settle wins, and no agent ran in between.
           expect(world.sessions.get(session.id)?.settledAt?.getTime()).toBe(seenAt?.getTime());
           seen.knobs.openFails = false;
@@ -213,7 +224,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           // The stop's tail still runs: what this launch would have done is create and open.
           const before = { creates: seen.created.length, opens: seen.spawned.length };
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(stale) })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(stale) })
             .pipe(Effect.flip);
 
           expect(refused).toMatchObject({
@@ -247,7 +259,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           expect(world.processes.get(shell?.id ?? "")?.exitedAt).not.toBeNull();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: NoLiveAgent })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: NoLiveAgent })
             .pipe(Effect.flip);
 
           expect(refused._tag).toBe("SessionAgentLiveError");
@@ -269,7 +282,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(null) })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(null) })
             .pipe(Effect.flip);
 
           expect(refused).toMatchObject({ _tag: "SessionMovedOnError", status: "running" });
@@ -307,7 +321,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
             .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => "admitted" }));
 
           expect(refused).toMatchObject({
@@ -336,7 +351,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           expect(world.sessions.get(session.id)?.settledAt).not.toBeNull();
           harvested();
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(null), onAdmitted: neverAdmitted })
             .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => "admitted" }));
 
           expect(refused).toMatchObject({ _tag: "SessionMovedOnError", reason: "agentRan" });
@@ -377,12 +393,15 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           const stale = world.sessions.get(session.id)?.settledAt ?? null;
           harvested();
           const { asked, release } = yield* holdOpens(seen);
-          const resuming = yield* launchActions.resumeSession(session.id, null).pipe(Effect.forkChild);
+          const resuming = yield* launchActions
+            .resumeSession(session.id, null)
+            .pipe(Effect.forkChild);
           yield* Deferred.await(asked);
           expect(launchActions.launchUnderWay(session.id)).toBe(true);
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: Expected(stale) })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: Expected(stale) })
             .pipe(Effect.flip);
 
           expect(refused).toMatchObject({ _tag: "SessionMovedOnError", status: "starting" });
@@ -407,7 +426,8 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
           harvested();
           const before = footprint(world, session.id, seen);
 
-          const refused = yield* launchActions.launch(session.id, ["codex"], { over: NoLiveAgent, onAdmitted: neverAdmitted })
+          const refused = yield* launchActions
+            .launch(session.id, ["codex"], { over: NoLiveAgent, onAdmitted: neverAdmitted })
             .pipe(Effect.flip);
 
           expect(refused._tag).toBe("SessionAgentLiveError");
@@ -491,8 +511,12 @@ describe("SessionEngine launch admission (SLNT-167)", () => {
 
           const [first, second] = yield* Effect.all(
             [
-              launchActions.launch(session.id, ["codex"], { over: Expected(settledAt) }).pipe(Effect.exit),
-              launchActions.launch(session.id, ["codex"], { over: Expected(settledAt) }).pipe(Effect.exit),
+              launchActions
+                .launch(session.id, ["codex"], { over: Expected(settledAt) })
+                .pipe(Effect.exit),
+              launchActions
+                .launch(session.id, ["codex"], { over: Expected(settledAt) })
+                .pipe(Effect.exit),
               Deferred.await(asked).pipe(Effect.andThen(Deferred.succeed(release, undefined))),
             ],
             { concurrency: "unbounded" },

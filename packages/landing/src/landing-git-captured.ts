@@ -1,10 +1,33 @@
 import { CaptureStoreRepo, CheckpointsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import type { Checkpoint } from "@mend/domain/workbench";
-import { derivedPackPrefix, ensureCaptureCache, SessionProvisioning, ChangeActions } from "@mend/sessions";
-import { BlobStore, type BlobStoreError, GitOpsRunner, GIT_OBJECT_ID, holdsCommitOn, PushRefusedError, landedRefOf, packIdxKeyOf, type CaptureManifest } from "@mend/store";
+import {
+  derivedPackPrefix,
+  ensureCaptureCache,
+  SessionProvisioning,
+  ChangeActions,
+} from "@mend/sessions";
+import {
+  BlobStore,
+  type BlobStoreError,
+  GitOpsRunner,
+  GIT_OBJECT_ID,
+  holdsCommitOn,
+  PushRefusedError,
+  landedRefOf,
+  packIdxKeyOf,
+  type CaptureManifest,
+} from "@mend/store";
 import { Effect, Layer } from "effect";
-import { branchWords, CACHE_NOT_READY, COMMIT_NOT_KEPT, gitWords, landingPushWords, missingWords } from "./git-words.ts";
+
+import {
+  branchWords,
+  CACHE_NOT_READY,
+  COMMIT_NOT_KEPT,
+  gitWords,
+  landingPushWords,
+  missingWords,
+} from "./git-words.ts";
 import { LandingGit, LandingStepError, type LandingPlace } from "./landing.ts";
 
 /**
@@ -43,7 +66,13 @@ const HEAD_MOVED_ATTEMPTS = 3;
 export const LandingGitCapturedLive: Layer.Layer<
   LandingGit,
   never,
-  SessionProvisioning | ChangeActions | CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | CheckpointsRepo
+  | SessionProvisioning
+  | ChangeActions
+  | CaptureStoreRepo
+  | BlobStore
+  | GitOpsRunner
+  | StoreRefsRepo
+  | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {

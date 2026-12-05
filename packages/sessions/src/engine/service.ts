@@ -1,7 +1,14 @@
-
 import { type ProjectId, type SessionId } from "@mend/domain";
-import { type SessionOrigin, type SessionPurpose, type HarnessLayout, type Session, type CaptureDiscardFacts, type Service } from "@mend/domain/workbench";
+import {
+  type SessionOrigin,
+  type SessionPurpose,
+  type HarnessLayout,
+  type Session,
+  type CaptureDiscardFacts,
+  type Service,
+} from "@mend/domain/workbench";
 import { type Duration, type Effect } from "effect";
+
 import { MEND_TOML } from "../recipes.ts";
 import { WORKSPACE_REPO } from "../service-launch.ts";
 import { type WorktreeStart } from "../session-repository.ts";
@@ -145,4 +152,3 @@ export interface StopSessionReach {
   /** The workspace's live Services, every session's: they stop only when the workspace does. */
   readonly services: ReadonlyArray<Service>;
 }
-

@@ -1,10 +1,116 @@
-import { whileAdmitted, RemovalFencesRepo, SessionsRepo, type SessionNotFoundError, type ProjectNotFoundError, type ProjectsRepo, type WorktreesRepo, type SessionRunsRepo, type SessionProcessesRepo, type PreviewsRepo, type HarnessLayoutsRepo, type AgentConversationRepo, type HotWorkspacesRepo, type AgentMemoryRepo, type ServiceForwardsRepo, type SetupRunsRepo, type CheckpointsRepo, type WorktreeChangesRepo, type InstanceRolesRepo, type ServicesRepo, type OrganizationsRepo, type SessionChannelTokensRepo, type UserAgentLoginsRepo, type SessionHistoryRepo, type UserGitAuthorRepo, type BoatKeysRepo, type UserDotfilesRepo, type SkillsRepo, type PiProfilesRepo, type SecretFilesRepo, type McpServersRepo, type DopplerRepo, type ScreensRepo, type ImportedConversationsRepo, type ReferencesRepo, type ProjectMountsRepo, type ProjectLinksRepo, type SessionRepositoriesRepo, type FoldersRepo, type ProjectEnvironmentRepo, type ProjectSecretsRepo, type ProjectClusterBindingsRepo, type ProjectServiceRecipesRepo, type SessionPagesRepo, type ServiceObservationsRepo, type EventPublisher, type SessionGitOpsRepo, type OrganizationSettingsRepo, type MessageSettingsRepo } from "@mend/db";
-import { withInteractiveSealant, type SealantPlatformError, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  whileAdmitted,
+  RemovalFencesRepo,
+  SessionsRepo,
+  type SessionNotFoundError,
+  type ProjectNotFoundError,
+  type ProjectsRepo,
+  type WorktreesRepo,
+  type SessionRunsRepo,
+  type SessionProcessesRepo,
+  type PreviewsRepo,
+  type HarnessLayoutsRepo,
+  type AgentConversationRepo,
+  type HotWorkspacesRepo,
+  type AgentMemoryRepo,
+  type ServiceForwardsRepo,
+  type SetupRunsRepo,
+  type CheckpointsRepo,
+  type WorktreeChangesRepo,
+  type InstanceRolesRepo,
+  type ServicesRepo,
+  type OrganizationsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type UserGitAuthorRepo,
+  type BoatKeysRepo,
+  type UserDotfilesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type SecretFilesRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type ScreensRepo,
+  type ImportedConversationsRepo,
+  type ReferencesRepo,
+  type ProjectMountsRepo,
+  type ProjectLinksRepo,
+  type SessionRepositoriesRepo,
+  type FoldersRepo,
+  type ProjectEnvironmentRepo,
+  type ProjectSecretsRepo,
+  type ProjectClusterBindingsRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionPagesRepo,
+  type ServiceObservationsRepo,
+  type EventPublisher,
+  type SessionGitOpsRepo,
+  type OrganizationSettingsRepo,
+  type MessageSettingsRepo,
+} from "@mend/db";
+import type { SessionId, ServiceId, SessionProcessId, AgentTurnId } from "@mend/domain";
+import type {
+  ServiceBrowserScheme,
+  ServiceView,
+  ServiceStartCause,
+  ServiceRecipe,
+  ServiceDeclarations,
+  ServiceStartProgress,
+  ServiceStopCause,
+  PreviewStartRequest,
+  PreviewPreparationHold,
+  PreviewPrepared,
+} from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
+import {
+  withInteractiveSealant,
+  type SealantPlatformError,
+  type SealantClient,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
+import type {
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
+  SecretCipher,
+  DeploymentConfig,
+} from "@mend/store";
 import { Effect, Fiber, Layer, Scope, Context } from "effect";
+
+import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { RecipeFileError } from "../../recipes.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceBindError, ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { SYSTEM_START } from "../deliveries.ts";
+import type {
+  SessionNotLiveError,
+  LegacyBenchReadOnlyError,
+  ServiceStartError,
+  ServiceStartUnderWayError,
+  ServiceNotFoundError,
+  PreviewStartDeclined,
+  PreviewStartRefused,
+} from "../errors.ts";
 import { LaunchGating } from "../launches/gate.ts";
 import { ProcessOwnership } from "../launches/process-ownership.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
+import type { EngineRefusal } from "../refusals.ts";
 import { planKey } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
@@ -12,35 +118,11 @@ import { ServiceStops } from "../service-starts/service-stops.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { PreviewStarts } from "../services-and-previews/preview-starts.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ServicePlanRegistry } from "../workspace-services/service-plan-registry.ts";
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { interactive } from "./owner-calls.ts";
-import { memoizedLayer } from "../memoized-layer.ts";
-import type { SessionId, ServiceId, SessionProcessId, AgentTurnId } from "@mend/domain";
-import type { ServiceBrowserScheme, ServiceView, ServiceStartCause, ServiceRecipe, ServiceDeclarations, ServiceStartProgress, ServiceStopCause, PreviewStartRequest, PreviewPreparationHold, PreviewPrepared } from "@mend/domain/workbench";
-import type { SessionNotLiveError, LegacyBenchReadOnlyError, ServiceStartError, ServiceStartUnderWayError, ServiceNotFoundError, PreviewStartDeclined, PreviewStartRefused } from "../errors.ts";
-import type { EngineRefusal } from "../refusals.ts";
-import type { ServiceBindError, ServiceHost } from "../../service-host.ts";
-import type { RecipeFileError } from "../../recipes.ts";
-import type { ResourceRuntime } from "../../resources/runtime.ts";
-import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
-import type { SessionRepository } from "../../session-repository.ts";
-import type { WorktreeReads } from "../../worktree-reads.ts";
-import type { SourcePolicy, MendKeys, AgentBridge, DotfilesStore, SecretCipher, DeploymentConfig } from "@mend/store";
-import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import type { ResourceStatusReads } from "../../resources/status-reads.ts";
-import type { DotfilesCloner } from "../../dotfiles.ts";
-import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
-import type { SessionSocketHost } from "../../session-socket.ts";
-import type { WorkspaceCaller } from "../../workspace-caller.ts";
-import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
-import type { ProtocolHost } from "../../protocol-host.ts";
-import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import type { PreviewUrls } from "../../service-launch.ts";
-import type { ForwardAdapter } from "../../forward.ts";
-import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import type { NetworkConfig } from "@mend/network";
 
 /** A person's Services and previews in a session's workspace, each start detached from its caller and run as the session's owner. */
 export interface ServiceActionsShape {
@@ -51,20 +133,20 @@ export interface ServiceActionsShape {
    * No supervision, no logs — reachability is the whole observation.
    */
   readonly addService: (
-      sessionId: SessionId,
-      workspacePort: number,
-      name: string | null,
-      protocol?: "tcp" | "udp",
-      browserScheme?: ServiceBrowserScheme,
-    ) => Effect.Effect<
-      ServiceView,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | SealantPlatformError
-      | EngineRefusal
-      | ServiceBindError
-    >;
+    sessionId: SessionId,
+    workspacePort: number,
+    name: string | null,
+    protocol?: "tcp" | "udp",
+    browserScheme?: ServiceBrowserScheme,
+  ) => Effect.Effect<
+    ServiceView,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ServiceBindError
+  >;
   /**
    * Start and supervise a Service (docs/SESSION-SERVICES.md): a PTY-backed
    * command in the session's workspace with its own record (= its logs),
@@ -72,29 +154,29 @@ export interface ServiceActionsShape {
    * Service. Never occupies an agent tool call.
    */
   readonly runService: (
-      sessionId: SessionId,
-      argv: ReadonlyArray<string>,
-      workspacePort: number,
-      name: string | null,
-      protocol?: "tcp" | "udp",
-      browserScheme?: ServiceBrowserScheme,
-      /**
-       * Who asked: a person runs it as them in a person-layout executor, restarts too (docs/adr/
-       * 0016), and their Start lets requests start its preview again (ADR 0017). Mend's when absent.
-       */
-      cause?: ServiceStartCause,
-      /** The client's id for this start; the attempt carries `serviceStartCorrelation(startId)`. */
-      startId?: string,
-    ) => Effect.Effect<
-      ServiceView,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | SealantPlatformError
-      | EngineRefusal
-      | ServiceBindError
-      | ServiceStartError
-    >;
+    sessionId: SessionId,
+    argv: ReadonlyArray<string>,
+    workspacePort: number,
+    name: string | null,
+    protocol?: "tcp" | "udp",
+    browserScheme?: ServiceBrowserScheme,
+    /**
+     * Who asked: a person runs it as them in a person-layout executor, restarts too (docs/adr/
+     * 0016), and their Start lets requests start its preview again (ADR 0017). Mend's when absent.
+     */
+    cause?: ServiceStartCause,
+    /** The client's id for this start; the attempt carries `serviceStartCorrelation(startId)`. */
+    startId?: string,
+  ) => Effect.Effect<
+    ServiceView,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ServiceBindError
+    | ServiceStartError
+  >;
   /**
    * The session's declared Services: its worktree's `mend.toml` plus the project's recipes.
    * The file is read beside the worktree when this deployment co-locates it, else from the
@@ -102,98 +184,98 @@ export interface ServiceActionsShape {
    * observable and only the project's recipes answer.
    */
   readonly listServiceRecipes: (
-      sessionId: SessionId,
-    ) => Effect.Effect<
-      ReadonlyArray<ServiceRecipe>,
-      | SessionNotFoundError
-      | ProjectNotFoundError
-      | RecipeFileError
-      | SealantPlatformError
-      | EngineRefusal
-    >;
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    ReadonlyArray<ServiceRecipe>,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | RecipeFileError
+    | SealantPlatformError
+    | EngineRefusal
+  >;
   /**
    * The same file read whole (ADR 0017, delivery 9): the recipes that list, each refused one
    * with the key it names, the keys this Mend ignores, and `[preview]`.
    */
   readonly serviceDeclarations: (
-      sessionId: SessionId,
-    ) => Effect.Effect<
-      ServiceDeclarations,
-      | SessionNotFoundError
-      | ProjectNotFoundError
-      | RecipeFileError
-      | SealantPlatformError
-      | EngineRefusal
-    >;
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    ServiceDeclarations,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | RecipeFileError
+    | SealantPlatformError
+    | EngineRefusal
+  >;
   /**
    * Resolve and launch a declared recipe on the server so its provenance cannot be forged,
    * after the recipes it `depends` on; a dependency already live in this session is reused. A
    * dependency that fails or never answers stops the plan; the ones already started keep running.
    */
   readonly runServiceRecipe: (
-      sessionId: SessionId,
-      name: string,
-      /**
-       * Who asked: a person runs it as them in a person-layout executor, restarts too (docs/adr/
-       * 0016), and their Start lets requests start its preview again (ADR 0017).
-       */
-      cause: ServiceStartCause,
-      /** The client's id for this start; the attempt carries `serviceStartCorrelation(startId)`. */
-      startId?: string,
-      /** Run `[setup]` even where it already succeeded for its fingerprint. */
-      options?: { readonly setupAgain?: boolean },
-    ) => Effect.Effect<
-      ServiceView,
-      | SessionNotFoundError
-      | SessionNotLiveError
-      | LegacyBenchReadOnlyError
-      | SealantPlatformError
-      | EngineRefusal
-      | ServiceBindError
-      | ServiceStartError
-      | ServiceStartUnderWayError
-    >;
+    sessionId: SessionId,
+    name: string,
+    /**
+     * Who asked: a person runs it as them in a person-layout executor, restarts too (docs/adr/
+     * 0016), and their Start lets requests start its preview again (ADR 0017).
+     */
+    cause: ServiceStartCause,
+    /** The client's id for this start; the attempt carries `serviceStartCorrelation(startId)`. */
+    startId?: string,
+    /** Run `[setup]` even where it already succeeded for its fingerprint. */
+    options?: { readonly setupAgain?: boolean },
+  ) => Effect.Effect<
+    ServiceView,
+    | SessionNotFoundError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError
+    | SealantPlatformError
+    | EngineRefusal
+    | ServiceBindError
+    | ServiceStartError
+    | ServiceStartUnderWayError
+  >;
   /**
    * Where a recipe start stands, by the start id its client sent: each recipe of its plan, and
    * how it ended. Null for an id this server has no start under (an older start, a restart).
    */
   readonly serviceStartProgress: (
-      sessionId: SessionId,
-      startId: string,
-    ) => Effect.Effect<ServiceStartProgress | null, SessionNotFoundError>;
+    sessionId: SessionId,
+    startId: string,
+  ) => Effect.Effect<ServiceStartProgress | null, SessionNotFoundError>;
   /**
    * Append a process attempt while preserving the stable Service and forward. A person's restart
    * lets requests start its preview again.
    */
   readonly restartService: (
-      serviceId: ServiceId,
-      cause: ServiceStartCause,
-    ) => Effect.Effect<
-      ServiceView,
-      | ServiceNotFoundError
-      | SealantPlatformError
-      | EngineRefusal
-      | ServiceStartError
-      | ServiceBindError
-    >;
+    serviceId: ServiceId,
+    cause: ServiceStartCause,
+  ) => Effect.Effect<
+    ServiceView,
+    | ServiceNotFoundError
+    | SealantPlatformError
+    | EngineRefusal
+    | ServiceStartError
+    | ServiceBindError
+  >;
   /**
    * Stop a Service: end its current attempt, close its forward, release its lease. A Stop by a
    * person (`previewControlDecider`) records first that they stopped its preview, whatever the
    * close then observes.
    */
   readonly stopService: (
-      serviceId: ServiceId,
-      cause: ServiceStopCause,
-    ) => Effect.Effect<ServiceView, ServiceNotFoundError>;
+    serviceId: ServiceId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<ServiceView, ServiceNotFoundError>;
   /**
    * Stop every live Service of the session — the action beside a stopped agent whose Services
    * keep the workspace up (docs/SESSION-SERVICES.md). Each goes as `stopService` goes; once
    * nothing is live the workspace ends as after any last lease. Answers how many it stopped.
    */
   readonly stopServices: (
-      sessionId: SessionId,
-      cause: ServiceStopCause,
-    ) => Effect.Effect<number, SessionNotFoundError>;
+    sessionId: SessionId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<number, SessionNotFoundError>;
   /**
    * A Stop by name that finds no live Service: it ends each start under way in the session that
    * would start `name`, its setup or a dependency included, before that Service has a row. A
@@ -201,10 +283,10 @@ export interface ServiceActionsShape {
    * `stopService` does. Answers how many it ended.
    */
   readonly stopServiceStarts: (
-      sessionId: SessionId,
-      name: string,
-      cause: ServiceStopCause,
-    ) => Effect.Effect<number, SessionNotFoundError>;
+    sessionId: SessionId,
+    name: string,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<number, SessionNotFoundError>;
   /**
    * Start a stopped preview's Service for a request to it (ADR 0017): its source attempt's
    * command (or its current recipe through setup and dependencies), as its last starter.
@@ -213,13 +295,13 @@ export interface ServiceActionsShape {
    * `starting`; a start that was accepted keeps going after the caller's deadline.
    */
   readonly ensurePreviewRunning: (
-      request: PreviewStartRequest,
-      /**
-       * Runs only when this request is the one that claims a new launch, inside the permit and the
-       * launch's scope: what it holds lasts the launch, and its failure starts nothing.
-       */
-      claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
-    ) => Effect.Effect<SessionProcessId, PreviewStartRefused | PreviewStartDeclined>;
+    request: PreviewStartRequest,
+    /**
+     * Runs only when this request is the one that claims a new launch, inside the permit and the
+     * launch's scope: what it holds lasts the launch, and its failure starts nothing.
+     */
+    claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
+  ) => Effect.Effect<SessionProcessId, PreviewStartRefused | PreviewStartDeclined>;
   /**
    * After a turn that changed the worktree (ADR 0017, "After the agent is done"): start the
    * worktree's `[preview]` Service from the file if nothing runs it, as the turn's sender (else
@@ -231,20 +313,22 @@ export interface ServiceActionsShape {
    * follows that start, by its start id, to the same end.
    */
   readonly preparePreview: (
-      sessionId: SessionId,
-      turnId: AgentTurnId,
-      hold: PreviewPreparationHold,
-    ) => Effect.Effect<
-      PreviewPrepared,
-      SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | EngineRefusal
-    >;
+    sessionId: SessionId,
+    turnId: AgentTurnId,
+    hold: PreviewPreparationHold,
+  ) => Effect.Effect<
+    PreviewPrepared,
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | EngineRefusal
+  >;
 }
 
 /** A person's Services and previews in a session's workspace, each start detached from its caller and run as the session's owner. */
 export class ServiceActions extends Context.Service<ServiceActions, ServiceActionsShape>()(
   "@mend/sessions/engine/actions/ServiceActions",
 ) {
-  static readonly make: Effect.Effect<ServiceActionsShape, never,
+  static readonly make: Effect.Effect<
+    ServiceActionsShape,
+    never,
     | Scope.Scope
     | SessionsRepo
     | RemovalFencesRepo
@@ -348,7 +432,9 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
         ).pipe(withInteractiveSealant),
     });
   });
-  static readonly layerNoDeps: Layer.Layer<ServiceActions, never,
+  static readonly layerNoDeps: Layer.Layer<
+    ServiceActions,
+    never,
     | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -364,7 +450,9 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | PreviewPreparations
     | PreviewStarts
   > = Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<ServiceActions, never,
+  static readonly layer: Layer.Layer<
+    ServiceActions,
+    never,
     | ProjectsRepo
     | WorktreesRepo
     | SealantClient
@@ -432,14 +520,33 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | (SessionsRepo
-    | SessionScopeRegistry
-    | DeploymentConfig
-    | OrganizationSettingsRepo
-    | CaptureRuntime
-    | NetworkConfig)
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
     | MessageSettingsRepo
   > = memoizedLayer(() =>
-    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionPrincipals.layer, ServiceRecords.layer, LaunchGating.layer, SessionProvisioning.layer, ServiceAttempts.layer, ServiceRecipes.layer, PreviewPreparations.layer, ServicePlanRuns.layer, ServicePlanRegistry.layer, ProcessOwnership.layer, ServiceStops.layer, PreviewStarts.layer))),
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ServiceRecords.layer,
+          LaunchGating.layer,
+          SessionProvisioning.layer,
+          ServiceAttempts.layer,
+          ServiceRecipes.layer,
+          PreviewPreparations.layer,
+          ServicePlanRuns.layer,
+          ServicePlanRegistry.layer,
+          ProcessOwnership.layer,
+          ServiceStops.layer,
+          PreviewStarts.layer,
+        ),
+      ),
+    ),
   );
 }

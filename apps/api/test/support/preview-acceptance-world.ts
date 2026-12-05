@@ -1,19 +1,44 @@
 import * as http from "node:http";
 import { fileURLToPath } from "node:url";
+
 import { PreviewsRepo, EventBusLive } from "@mend/db";
 import { PreviewId, SessionProcessId } from "@mend/domain";
-import { type PreviewStartRequest, PreviewStartRefusal, previewStartId, serviceStartCorrelation } from "@mend/domain/workbench";
-import { ResourceRuntimeNone, type PreviewStartDeclined, PreviewStartRefused, WorkspaceCaller } from "@mend/sessions";
+import {
+  type PreviewStartRequest,
+  PreviewStartRefusal,
+  previewStartId,
+  serviceStartCorrelation,
+} from "@mend/domain/workbench";
+import {
+  ResourceRuntimeNone,
+  type PreviewStartDeclined,
+  PreviewStartRefused,
+  WorkspaceCaller,
+  LaunchActions,
+  ServiceActions,
+} from "@mend/sessions";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, Scope } from "effect";
 import { SqlClient } from "effect/sql";
+
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../../src/budgets.ts";
 import { ConnectionRegistryLive } from "../../src/connections.ts";
-import { PREVIEW_GATEWAY_DEFAULTS, type PreviewGatewaySettings } from "../../src/preview-gateway-settings.ts";
+import {
+  PREVIEW_GATEWAY_DEFAULTS,
+  type PreviewGatewaySettings,
+} from "../../src/preview-gateway-settings.ts";
 import { PreviewConfig, PreviewIdentity, PreviewIdentityLive } from "../../src/preview-identity.ts";
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { servePreviews } from "../../src/preview-serving.ts";
 import { type RunningFixture, spawnFixture } from "../fixtures/preview/apps.ts";
-import { type KeptPreview, PREVIEW_WORKSPACE, previewReposLayer, SERVICE_KEYS, type ServiceKey, SERVICES, signInRow } from "./preview-database.ts";
+import {
+  type KeptPreview,
+  PREVIEW_WORKSPACE,
+  previewReposLayer,
+  SERVICE_KEYS,
+  type ServiceKey,
+  SERVICES,
+  signInRow,
+} from "./preview-database.ts";
 import { localForwards } from "./preview-forward.ts";
 import { type SampledChild, spawnSampled } from "./preview-memory.ts";
 
@@ -174,10 +199,14 @@ export const acceptanceGateway = (
             lendingToEveryone,
             forwards.layer,
             Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-            Layer.mock(SessionEngine, {
-              ensurePreviewRunning: startFor,
-              launchUnderWay: () => false,
-            }),
+            Layer.mergeAll(
+              Layer.mock(ServiceActions, {
+                ensurePreviewRunning: startFor,
+              }),
+              Layer.mock(LaunchActions, {
+                launchUnderWay: () => false,
+              }),
+            ),
           ),
         ),
         Layer.provide(Layer.succeedContext(repos)),

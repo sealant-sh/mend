@@ -165,7 +165,7 @@ describe.skipIf(!dockerReady)("a screen's lost start, against TigerVNC Xvnc in a
             );
             expect(running()).toContain("Xvnc");
             reapFails = false;
-            yield* engine.stopScreen(session.id, "idle");
+            yield* engine.terminals.stopScreen(session.id, "idle");
             expect((yield* world.screens.ofSession(session.id))?.life).toEqual({
               _tag: "Ended",
               reason: "idle",
@@ -227,7 +227,7 @@ describe.skipIf(!dockerReady)("a screen's lost start, against TigerVNC Xvnc in a
               );
             }
             reapFails = false;
-            yield* engine.stopScreen(session.id, "idle");
+            yield* engine.terminals.stopScreen(session.id, "idle");
             expect((yield* world.screens.ofSession(session.id))?.life).toEqual({
               _tag: "Ended",
               reason: "idle",

@@ -1,10 +1,25 @@
-import { CurrentUser, MendApi, NotFound, SkillRejected, SkillStaleWrite, SkillsSyncReport } from "@mend/api-contracts";
-import { ProjectsRepo, SkillsRepo, type SkillDuplicateNameError, type SkillInvalidError, type SkillLimitError, type SkillOwner } from "@mend/db";
+import {
+  CurrentUser,
+  MendApi,
+  NotFound,
+  SkillRejected,
+  SkillStaleWrite,
+  SkillsSyncReport,
+} from "@mend/api-contracts";
+import {
+  ProjectsRepo,
+  SkillsRepo,
+  type SkillDuplicateNameError,
+  type SkillInvalidError,
+  type SkillLimitError,
+  type SkillOwner,
+} from "@mend/db";
 import type { ProjectId, SkillId } from "@mend/domain";
+import { HotPoolReconciles } from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
+
 import { ProjectAccess } from "../access.ts";
-import { HotPoolReconciles } from "@mend/sessions";
 
 /**
  * Skill libraries over `SkillsRepo`. Authorization is by scope: user skills

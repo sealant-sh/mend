@@ -1,17 +1,33 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { AgentConversationRepo } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError } from "@mend/sealant";
-import { NoLiveAgent, ProtocolHost, WorkspaceHostUserNamespaces, SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  NoLiveAgent,
+  ProtocolHost,
+  WorkspaceHostUserNamespaces,
+  SessionCreateActions,
+  LaunchActions,
+} from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { LAUNCH_UNDER_WAY_WORDS } from "../src/launch-gate.ts";
-import { agentConversationStub, makeWorld, recordingProtocolHostLayer, sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./engine/fixture.ts";
+import {
+  agentConversationStub,
+  makeWorld,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withPreparedEngineEffect,
+  type World,
+} from "./engine/fixture.ts";
 
 /**
  * SLNT-167, review 2 of mend#1094: Mend's own recovery of a protocol agent after a restart starts
@@ -163,7 +179,8 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
                 expect(world.processes.get(survivor.id)?.exitedAt).not.toBeNull();
                 expect(liveAgents(world, sessionId)).toEqual([]);
 
-                const refused = yield* launchActions.launch(sessionId, ["claude"], { over: NoLiveAgent })
+                const refused = yield* launchActions
+                  .launch(sessionId, ["claude"], { over: NoLiveAgent })
                   .pipe(Effect.flip);
 
                 expect(refused).toMatchObject({
@@ -261,7 +278,8 @@ describe("SessionEngine launch admission against recovery (SLNT-167)", () => {
                 yield* Deferred.await(probeHeld);
                 // An explicit restart, admitted while the old agent still reads live, held before
                 // it replaces the workspace.
-                const launching = yield* launchActions.launch(sessionId, ["claude"])
+                const launching = yield* launchActions
+                  .launch(sessionId, ["claude"])
                   .pipe(Effect.forkChild);
                 yield* Deferred.await(launchHeld);
                 yield* Deferred.succeed(releaseProbe, undefined);

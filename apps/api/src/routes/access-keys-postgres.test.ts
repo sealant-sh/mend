@@ -1,23 +1,101 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { PgClient } from "@effect/sql-pg";
-import { AuthMiddleware, accessKeysGroup, accountOrganizationsGroup, cliAuthGroup, NotFound, organizationGroup, pairGroup, projectsGroup, RemovalFence, SessionNotSteerable, userDevicesGroup } from "@mend/api-contracts";
+import {
+  AuthMiddleware,
+  accessKeysGroup,
+  accountOrganizationsGroup,
+  cliAuthGroup,
+  NotFound,
+  organizationGroup,
+  pairGroup,
+  projectsGroup,
+  RemovalFence,
+  SessionNotSteerable,
+  userDevicesGroup,
+} from "@mend/api-contracts";
 import { Auth, AuthLive, RegistrationPolicy } from "@mend/auth";
-import { AccessKeysRepoLive, AgentConversationRepoLive, AuditEventsRepo, AuditEventsRepoLive, DevicesRepoLive, HotWorkspacesRepo, InstanceRolesRepoLive, MemberRevocationsRepoLive, MendDBLive, migrations, OrganizationSettingsRepo, OrganizationsRepo, OrganizationsRepoLive, ProjectMountsRepo, ProjectServiceRecipesRepo, ProjectsRepo, ProjectsRepoLive, ResourceArchivesRepo, ResourcesRepo, ServiceForwardsRepo, ServicesRepoLive, SessionControlEventsRepoLive, SessionProcessesRepoLive, SessionRepositoriesRepo, ImportedConversationsRepoLive, SessionsRepoLive, SettingsRepo, SkillsRepoLive, SlackLinksRepoLive, UpgradeTicketsRepo, UpgradeTicketsRepoLive, upgradeTicketScope, UserEventsLive, UserGitAccessRepoLive, UserGitAuthorRepoLive, UsersRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive, EventPublisherLive } from "@mend/db";
+import {
+  AccessKeysRepoLive,
+  AgentConversationRepoLive,
+  AuditEventsRepo,
+  AuditEventsRepoLive,
+  DevicesRepoLive,
+  HotWorkspacesRepo,
+  InstanceRolesRepoLive,
+  MemberRevocationsRepoLive,
+  MendDBLive,
+  migrations,
+  OrganizationSettingsRepo,
+  OrganizationsRepo,
+  OrganizationsRepoLive,
+  ProjectMountsRepo,
+  ProjectServiceRecipesRepo,
+  ProjectsRepo,
+  ProjectsRepoLive,
+  ResourceArchivesRepo,
+  ResourcesRepo,
+  ServiceForwardsRepo,
+  ServicesRepoLive,
+  SessionControlEventsRepoLive,
+  SessionProcessesRepoLive,
+  SessionRepositoriesRepo,
+  ImportedConversationsRepoLive,
+  SessionsRepoLive,
+  SettingsRepo,
+  SkillsRepoLive,
+  SlackLinksRepoLive,
+  UpgradeTicketsRepo,
+  UpgradeTicketsRepoLive,
+  upgradeTicketScope,
+  UserEventsLive,
+  UserGitAccessRepoLive,
+  UserGitAuthorRepoLive,
+  UsersRepoLive,
+  WorktreeChangesRepoLive,
+  WorktreesRepoLive,
+  EventPublisherLive,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
-import { ResourceStatusReadsNone, WorktreeReads } from "@mend/sessions";
-import { AgentBridge, DeploymentConfig, MendKeys, makeSourcePolicy, SourcePolicy, Store, StoreConfig } from "@mend/store";
-import { ConfigProvider, Context, Effect, Layer, ManagedRuntime, Option, Redacted, Schema, String as Str } from "effect";
+import {
+  ResourceStatusReadsNone,
+  WorktreeReads,
+  AccessWindDown,
+  HotPoolReconciles,
+  LaunchActions,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DeploymentConfig,
+  MendKeys,
+  makeSourcePolicy,
+  SourcePolicy,
+  Store,
+  StoreConfig,
+} from "@mend/store";
+import {
+  ConfigProvider,
+  Context,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Redacted,
+  Schema,
+  String as Str,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import { ProjectAccessLive } from "../access.ts";
 import { AdoptionsLive } from "../adoptions.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
@@ -103,12 +181,18 @@ const unused = Layer.mergeAll(
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
   ResourceStatusReadsNone,
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    personLayoutPossible: () => Effect.succeed(false),
-    reconcileHotSessions: () => Effect.void,
-    windDownPerson: () => Effect.succeed({ stopped: 0, retired: [], remaining: 0 }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+      personLayoutPossible: () => Effect.succeed(false),
+    }),
+    Layer.mock(HotPoolReconciles, {
+      requestHotReconcile: () => Effect.void,
+    }),
+    Layer.mock(AccessWindDown, {
+      windDownPerson: () => Effect.succeed({ stopped: 0, retired: [], remaining: 0 }),
+    }),
+  ),
   Layer.mock(ConnectionRegistry, {
     closeForUser: () => Effect.succeed(0),
     closeForMembership: () => Effect.succeed(0),

@@ -1,12 +1,28 @@
-import * as Context from "effect/Context";
-import { AgentConversationRepo, FollowUpsRepo, type FollowUpDeliveryAttempt, ReviewCommentsRepo, ReviewSlicesRepo, WorktreeChangesRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
+import {
+  AgentConversationRepo,
+  FollowUpsRepo,
+  type FollowUpDeliveryAttempt,
+  ReviewCommentsRepo,
+  ReviewSlicesRepo,
+  WorktreeChangesRepo,
+  SessionProcessesRepo,
+  SessionsRepo,
+} from "@mend/db";
 import type { CheckpointId, ReviewCommentId, ReviewSliceId, SessionId } from "@mend/domain";
-import { type DiffDigest, type FollowUp, FOLLOW_UP_INSTRUCTION_MAX, isLiveAgentProcess, noReviewFollowUpLine, takesReviewFollowUp } from "@mend/domain/workbench";
+import {
+  type DiffDigest,
+  type FollowUp,
+  FOLLOW_UP_INSTRUCTION_MAX,
+  isLiveAgentProcess,
+  noReviewFollowUpLine,
+  takesReviewFollowUp,
+} from "@mend/domain/workbench";
 import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
+import * as Context from "effect/Context";
+
+import { LaunchActions, type LaunchActionsShape } from "./engine/actions/launch-actions.ts";
 import { SessionNotLiveError } from "./engine/errors.ts";
 import { isAgentLive } from "./engine/refusals.ts";
-import { LaunchActions } from "./engine/actions/launch-actions.ts";
-
 
 export interface DeliverFollowUpInput {
   readonly sessionId: SessionId;
@@ -32,7 +48,7 @@ export class FollowUpDeliveryInputError extends Schema.TaggedError<FollowUpDeliv
 export class FollowUpLauncher extends Context.Service<
   FollowUpLauncher,
   {
-    readonly launch: typeof SessionEngine.Service.launchFollowUp;
+    readonly launch: LaunchActionsShape["launchFollowUp"];
   }
 >()("@mend/sessions/FollowUpLauncher") {}
 

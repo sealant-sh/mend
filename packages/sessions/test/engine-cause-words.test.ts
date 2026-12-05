@@ -1,18 +1,29 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+
 import { failedQuery } from "@mend/db/testing";
 import { WorktreeId } from "@mend/domain";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Cause, Effect, Exit } from "effect";
 import { SqlError } from "effect/sql";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
-import { configuredHarnessHomePath, headFlush, shipCapturedHarnessHome } from "./engine/capture-fixture.ts";
+import {
+  configuredHarnessHomePath,
+  headFlush,
+  shipCapturedHarnessHome,
+} from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import { agentMemoryLayerOf, sealantLaunchLayer, setup, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  agentMemoryLayerOf,
+  sealantLaunchLayer,
+  setup,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 const ANNAS_WORDS = "Anna is interviewing at Northwind on Friday, keep it quiet 5c2e";
 

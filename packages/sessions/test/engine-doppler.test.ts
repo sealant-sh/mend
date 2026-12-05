@@ -1,16 +1,24 @@
 import { DopplerRepo, linuxLoginNameOf } from "@mend/db";
 import { ProjectId, SessionId } from "@mend/domain";
 import { DOPPLER_CONFIG_PATH, Session } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { commandOf } from "./engine-person-runtime-fixtures.ts";
 import { lifecycleLayer } from "./engine/capture-fixture.ts";
-import { isPickupExec, redeemPickupExec, recordingProtocolHostLayer, servedSocketApis, setup, withEngine } from "./engine/fixture.ts";
+import {
+  isPickupExec,
+  redeemPickupExec,
+  recordingProtocolHostLayer,
+  servedSocketApis,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { answerLayout, LAYOUT_READY, MARIA, personPlatform } from "./engine/person-fixture.ts";
 import { secretForms } from "./pickup-channel.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 const tokens = {
   "user-fixture": "dp.ct.fake-launcher-canary",

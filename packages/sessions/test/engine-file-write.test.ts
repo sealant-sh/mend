@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { isWakeShell } from "@mend/domain/workbench";
+import { SessionCreateActions, ChangeActions } from "@mend/sessions";
 import { worktreePathOf } from "@mend/store";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
-import { SessionCreateActions, ChangeActions } from "@mend/sessions";
 
 it("writes a co-located worktree file before the session has launched", async () => {
   await withEngine((world, tmp) =>
@@ -22,7 +24,12 @@ it("writes a co-located worktree file before the session has launched", async ()
         ownerUserId: "user-fixture",
         start: { kind: "base", base: null },
       });
-      yield* changeActions.writeWorktreeFile(session.id, "docs/plan.md", "# Plan\n", "user-fixture");
+      yield* changeActions.writeWorktreeFile(
+        session.id,
+        "docs/plan.md",
+        "# Plan\n",
+        "user-fixture",
+      );
       expect(
         readFileSync(
           join(worktreePathOf(project.storePath, session.worktree), "docs/plan.md"),

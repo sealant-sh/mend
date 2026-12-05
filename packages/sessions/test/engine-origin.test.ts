@@ -1,12 +1,21 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { startFromBase, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { worktreePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { expect, it } from "vitest";
+
 import { ProtocolHost } from "../src/protocol-host.ts";
-import { makeWorld, protocolHostStubLayer, recordedTurnsLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+import {
+  makeWorld,
+  protocolHostStubLayer,
+  recordedTurnsLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 import { makeHistoryMemory } from "./session-history-memory.ts";
 
 // Ordinary trigger: Undo on a session's first message, including when it joins an older worktree.

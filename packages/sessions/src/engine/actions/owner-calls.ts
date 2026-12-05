@@ -1,7 +1,7 @@
-
 import type { SessionId } from "@mend/domain";
 import { withInteractiveSealant } from "@mend/sealant";
 import { Effect } from "effect";
+
 import { SessionResumeRefusedError } from "../errors.ts";
 import type { SessionBusyError } from "../refusals.ts";
 

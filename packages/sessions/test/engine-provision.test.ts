@@ -1,22 +1,129 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DopplerRepo, MessageSettingsRepo, SessionRepositoriesRepoMemory, InstanceRolesRepo, SessionChannelTokensRepoMemory, harnessLayoutsRepoMemory, ScreensRepo, RemovalFencesRepo, SessionAdmissionId, makeEventPublisherMemory, EngineLease } from "@mend/db";
-import { ProjectId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId, Sha, WorktreeId } from "@mend/domain";
-import { DEFAULT_MESSAGE_SETTINGS, Session, SessionProcess, SessionRun } from "@mend/domain/workbench";
+
+import {
+  DopplerRepo,
+  MessageSettingsRepo,
+  SessionRepositoriesRepoMemory,
+  InstanceRolesRepo,
+  SessionChannelTokensRepoMemory,
+  harnessLayoutsRepoMemory,
+  ScreensRepo,
+  RemovalFencesRepo,
+  SessionAdmissionId,
+  makeEventPublisherMemory,
+  EngineLease,
+} from "@mend/db";
+import {
+  ProjectId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
+import {
+  DEFAULT_MESSAGE_SETTINGS,
+  Session,
+  SessionProcess,
+  SessionRun,
+} from "@mend/domain/workbench";
 import { PersonLayoutPlatformNone, SealantPlatformError } from "@mend/sealant";
-import { AccessPoliciesStandard, CaptureRuntimeOff, HarnessStateNotFoundError, PreviewUrlsNone, SessionEngineLayer, SessionRepositoryLocalLive, WorkspaceGitHooks, WorkspaceGitHooksLive, WorkspaceHostUserNamespacesUnobserved, SessionCreateActions, LaunchActions, TerminalActions, ChangeActions, ExternalAgentObserver } from "@mend/sessions";
-import { Store, StoreConfig, DeploymentConfigColocated, harnessHomePathOf, processStatePathOf } from "@mend/store";
+import {
+  AccessPoliciesStandard,
+  CaptureRuntimeOff,
+  HarnessStateNotFoundError,
+  PreviewUrlsNone,
+  SessionEngineLayer,
+  SessionRepositoryLocalLive,
+  WorkspaceGitHooks,
+  WorkspaceGitHooksLive,
+  WorkspaceHostUserNamespacesUnobserved,
+  SessionCreateActions,
+  LaunchActions,
+  TerminalActions,
+  ChangeActions,
+  ExternalAgentObserver,
+} from "@mend/sessions";
+import {
+  Store,
+  StoreConfig,
+  DeploymentConfigColocated,
+  harnessHomePathOf,
+  processStatePathOf,
+} from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { HarnessLayoutConfigShared } from "../src/harness-layout-steps.ts";
 import { HARNESS_UPDATES_OFF_ENV, NO_PAGER_ENV } from "../src/harness-seeds.ts";
 import { ResourceRuntimeNone } from "../src/resources/runtime.ts";
 import { ResourceStatusReadsNone } from "../src/resources/status-reads.ts";
 import { WorktreeReads } from "../src/worktree-reads.ts";
-import { agentBridgeStubLayer, agentConversationStubLayer, agentMemoryLayerOf, auditLayer, byWorkspaceCreatorIn, changesLayer, checkpointsLayer, dotfilesClonerLayer, dotfilesStoreStubLayer, emptyClusterBindings, emptyEnvironment, emptySecrets, agentLoginsLayerOf, FIXTURE_ORIGIN, foldersEmptyLayer, gitAuthorStubLayer, gitOpsStubLayer, boatKeysLayer, organizationRuntimesLayer, hotWorkspacesEmptyLayer, makeWorld, mendKeysStubLayer, networkConfigLayer, now, organizationsLayer, piProfilesLayerOf, projectClusterBindingsLayer, projectEnvironmentLayer, projectLinksEmptyLayer, projectMountsEmptyLayer, projectRecipesEmptyLayer, projectSecretsLayer, projectsLayer, protocolHostStubLayer, referencesEmptyLayer, sealantDeadLayer, sealantLaunchLayer, secretCipherStubLayer, secretFilesLayerOf, mcpServersLayerOf, sessionPagesLayerOf, serviceHostStubLayer, forwardAdapterReadyLayer, serviceStateLayer, sessionProcessesLayer, sessionRunsLayer, sessionSocketStubLayer, sessionsLayer, settingsLayer, setup, skillsStubLayer, sourcePolicyLayer, testDrainPolicy, userDotfilesStubLayer, withEngine, withPreparedEngineEffect, worktreesLayer } from "./engine/fixture.ts";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  agentBridgeStubLayer,
+  agentConversationStubLayer,
+  agentMemoryLayerOf,
+  auditLayer,
+  byWorkspaceCreatorIn,
+  changesLayer,
+  checkpointsLayer,
+  dotfilesClonerLayer,
+  dotfilesStoreStubLayer,
+  emptyClusterBindings,
+  emptyEnvironment,
+  emptySecrets,
+  agentLoginsLayerOf,
+  FIXTURE_ORIGIN,
+  foldersEmptyLayer,
+  gitAuthorStubLayer,
+  gitOpsStubLayer,
+  boatKeysLayer,
+  organizationRuntimesLayer,
+  hotWorkspacesEmptyLayer,
+  makeWorld,
+  mendKeysStubLayer,
+  networkConfigLayer,
+  now,
+  organizationsLayer,
+  piProfilesLayerOf,
+  projectClusterBindingsLayer,
+  projectEnvironmentLayer,
+  projectLinksEmptyLayer,
+  projectMountsEmptyLayer,
+  projectRecipesEmptyLayer,
+  projectSecretsLayer,
+  projectsLayer,
+  protocolHostStubLayer,
+  referencesEmptyLayer,
+  sealantDeadLayer,
+  sealantLaunchLayer,
+  secretCipherStubLayer,
+  secretFilesLayerOf,
+  mcpServersLayerOf,
+  sessionPagesLayerOf,
+  serviceHostStubLayer,
+  forwardAdapterReadyLayer,
+  serviceStateLayer,
+  sessionProcessesLayer,
+  sessionRunsLayer,
+  sessionSocketStubLayer,
+  sessionsLayer,
+  settingsLayer,
+  setup,
+  skillsStubLayer,
+  sourcePolicyLayer,
+  testDrainPolicy,
+  userDotfilesStubLayer,
+  withEngine,
+  withPreparedEngineEffect,
+  worktreesLayer,
+} from "./engine/fixture.ts";
 import { makeImportedConversationsMemory } from "./imported-conversations-memory.ts";
 import { makeHistoryMemory } from "./session-history-memory.ts";
 
@@ -333,7 +440,11 @@ describe("SessionEngine", () => {
             start: { kind: "base", base: null },
           });
           const runId = SealantRunId.make("sealant-run-attached");
-          yield* sessionCreateActions.attachRun(session.id, runId, SealantWorkspaceId.make("workspace-x"));
+          yield* sessionCreateActions.attachRun(
+            session.id,
+            runId,
+            SealantWorkspaceId.make("workspace-x"),
+          );
           const run = world.sessionRuns.get(runId);
           expect(run?.environmentRevision).toBeNull();
           expect(run?.environmentVariableNames).toBeNull();
@@ -438,7 +549,8 @@ describe("SessionEngine", () => {
         ]);
 
         // A conflicting base refuses loudly — never a silent re-base.
-        const conflict = yield* sessionCreateActions.provision({
+        const conflict = yield* sessionCreateActions
+          .provision({
             name: "fix-auth",
             ownerUserId: "user-fixture",
             projectId: project.id,
@@ -507,7 +619,11 @@ describe("SessionEngine", () => {
         const firstRunId = SealantRunId.make("sealant-run-1");
         const secondRunId = SealantRunId.make("sealant-run-2");
 
-        yield* sessionCreateActions.attachRun(session.id, firstRunId, SealantWorkspaceId.make("workspace-1"));
+        yield* sessionCreateActions.attachRun(
+          session.id,
+          firstRunId,
+          SealantWorkspaceId.make("workspace-1"),
+        );
         const first = world.sessionRuns.get(firstRunId);
         expect(first?.ordinal).toBe(0);
         expect(first?.lastSeenSequence).toBe(0n);
@@ -538,7 +654,11 @@ describe("SessionEngine", () => {
           );
         }
 
-        yield* sessionCreateActions.attachRun(session.id, secondRunId, SealantWorkspaceId.make("workspace-2"));
+        yield* sessionCreateActions.attachRun(
+          session.id,
+          secondRunId,
+          SealantWorkspaceId.make("workspace-2"),
+        );
 
         const runs = [...world.sessionRuns.values()].toSorted(
           (left, right) => left.ordinal - right.ordinal,
@@ -653,7 +773,9 @@ describe("SessionEngine", () => {
           }),
         );
 
-        const error = yield* launchActions.resumeSession(session.id, null).pipe(Effect.flip, Effect.orDie);
+        const error = yield* launchActions
+          .resumeSession(session.id, null)
+          .pipe(Effect.flip, Effect.orDie);
 
         expect(error).toBeInstanceOf(HarnessStateNotFoundError);
         expect(error.message).toContain(String(session.id));
@@ -1075,7 +1197,7 @@ describe("SessionEngine", () => {
     // Constructing the engine runs resume().
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* SessionEngine;
+        yield* engineServices;
       }).pipe(
         Effect.provide(engineLayer),
         Effect.ensuring(Effect.sync(() => fs.rmSync(tmp, { recursive: true, force: true }))),

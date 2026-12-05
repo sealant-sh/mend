@@ -1,14 +1,32 @@
 import { AgentConversationRepo } from "@mend/db";
-import { AgentTurnId, ClientMessageId, SealantRunId, SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
-import { AgentTurn, MessageInput, MessageSettings, Session, type SendMessageInput } from "@mend/domain/workbench";
+import {
+  AgentTurnId,
+  ClientMessageId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionId,
+  SessionProcessId,
+} from "@mend/domain";
+import {
+  AgentTurn,
+  MessageInput,
+  MessageSettings,
+  Session,
+  type SendMessageInput,
+} from "@mend/domain/workbench";
+import { ConversationActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
+
 import { ProtocolHost, ProtocolHostNotLiveError } from "../src/protocol-host.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
-import { agentConversationStub, protocolHostStubLayer, withEngineEffect } from "./engine/fixture.ts";
+import {
+  agentConversationStub,
+  protocolHostStubLayer,
+  withEngineEffect,
+} from "./engine/fixture.ts";
 import { makeSteerStore } from "./support/steer-store.ts";
-import { ConversationActions } from "@mend/sessions";
 
 const sessionId = SessionId.make("session-message");
 const processId = SessionProcessId.make("agent-boot");
@@ -223,7 +241,8 @@ describe("SessionEngine send rule", () => {
           const conversationActions = yield* ConversationActions;
           expect(yield* conversationActions.sendMessage(input)).toEqual(admitted.result);
           expect(
-            yield* conversationActions.sendMessage({ ...input, clientMessageId: ClientMessageId.make(crypto.randomUUID()) })
+            yield* conversationActions
+              .sendMessage({ ...input, clientMessageId: ClientMessageId.make(crypto.randomUUID()) })
               .pipe(Effect.flip),
           ).toMatchObject({ _tag: "SessionTurnRefusedError" });
         }),

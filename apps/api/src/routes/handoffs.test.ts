@@ -1,16 +1,27 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { GIT_BUNDLE_CONTENT_TYPE } from "@mend/api-contracts";
 import type { StoreRef } from "@mend/db";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
-import { HandoffCutAt, HandoffMachine, HandoffBranch, HexSha, Session, Worktree, type WorktreeHandoff } from "@mend/domain/workbench";
+import {
+  HandoffCutAt,
+  HandoffMachine,
+  HandoffBranch,
+  HexSha,
+  Session,
+  Worktree,
+  type WorktreeHandoff,
+} from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import { HandoffReplayedError, WorktreeNameTakenError, type SessionEngineServices } from "@mend/sessions";
+import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
+import { engineServices, type EngineServices } from "@mend/sessions/testing";
 import { skippedFreshen, Store, StoreConfig } from "@mend/store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
 import { ids, makeSession } from "../../test/support/tenancy-harness.ts";
 
@@ -82,7 +93,7 @@ const worldWith = async (
 ) => {
   let count = 0;
   const checkpoints = new Set<string>();
-  const provision: SessionEngineServices["Service"]["provision"] = (input) =>
+  const provision: EngineServices["sessionCreate"]["provision"] = (input) =>
     Effect.gen(function* () {
       count += 1;
       const worktreeId = WorktreeId.make(`worktree-handoff-${count}`);

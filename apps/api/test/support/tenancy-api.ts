@@ -1,25 +1,208 @@
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { createServer } from "node:http";
-import { SessionHistoryRepo, CaptureStoreRepo, type BusSignal, EventBus, makeEventBus, EventPublisher, ExecutorRepo, ProofArtifactsRepo, McpAppsRepo, DopplerRepo, GithubLoginsRepo, ProjectNameTakenError, AccessKeysRepo, AccessPoliciesRepo, AuditEventsRepo, BoatKeysRepo, MemberRevocationsRepo, BriefCommentsRepo, BriefsRepo, ChangePassesRepo, ChangesRepo, ChangeLandingsRepo, ChangeToursRepo, CheckpointsRepo, DevicesRepo, FollowUpsRepo, HotWorkspacesRepo, IssuesRepo, NotificationSettingsRepo, SessionInboxMarksRepo, PersonSettingsRepo, SessionDefaultsRepo, UserAgentLoginsRepo, MessageSettingsRepo, SettleSettingsRepo, OrganizationSettingsRepo, PiProfilesRepo, AgentMemoryRepo, SavedLayoutsRepo, SecretFilesRepo, McpServersRepo, HarnessModelsRepo, ProjectClusterBindingsRepo, ProjectLocalWorktreesRepoMemory, ProjectEnvironmentRepo, ProjectLinksRepo, ProjectMountsRepo, ProjectSecretsRepo, ProjectServiceRecipesRepo, type ProjectsRepo, ResourceArchivesRepo, ResourcesRepo, ResourceLoadsRepo, PreviewPreparationsRepo, PreviewsRepo, PushDevice, PushDevicesRepo, type FencedRow, type FenceTaken, RemovalFenced, RemovalFencedError, RemovalFenceId, RemovalFencesRepo, RemovedProjectRefused, SessionAdmissionId, SetupRunsRepo, ReviewCommentsRepo, ReviewSlicesRepo, RunsRepo, ServiceForwardsRepo, ServiceObservationsRepo, SessionControlEventsRepo, SessionSharedControlRepo, SessionGitOpsRepo, SessionRepositoriesRepo, type SessionsRepo, SettingsRepo, StoreRefsRepo, SlackDefaultsRepo, SlackInstallsRepo, SlackLinksRepo, UserDotfilesRepo, UserEvents, UserGitAccessRepo, UserGitAuthorRepo, UsersRepo, UserFacts, type MendPointer, makeUpgradeTicketsMemory, ScreensRepo, UpgradeTicketsRepo } from "@mend/db";
-import { AuditEventId, type DotfilesRepository, type SessionId, defaultSettings, type SessionRuntime, SessionRuntimeOffer, type WorkspaceRuntimesReading, newOrganizationSettings, defaultWorkspaceImage } from "@mend/domain";
+
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import {
+  SessionHistoryRepo,
+  CaptureStoreRepo,
+  type BusSignal,
+  EventBus,
+  makeEventBus,
+  EventPublisher,
+  ExecutorRepo,
+  ProofArtifactsRepo,
+  McpAppsRepo,
+  DopplerRepo,
+  GithubLoginsRepo,
+  ProjectNameTakenError,
+  AccessKeysRepo,
+  AccessPoliciesRepo,
+  AuditEventsRepo,
+  BoatKeysRepo,
+  MemberRevocationsRepo,
+  BriefCommentsRepo,
+  BriefsRepo,
+  ChangePassesRepo,
+  ChangesRepo,
+  ChangeLandingsRepo,
+  ChangeToursRepo,
+  CheckpointsRepo,
+  DevicesRepo,
+  FollowUpsRepo,
+  HotWorkspacesRepo,
+  IssuesRepo,
+  NotificationSettingsRepo,
+  SessionInboxMarksRepo,
+  PersonSettingsRepo,
+  SessionDefaultsRepo,
+  UserAgentLoginsRepo,
+  MessageSettingsRepo,
+  SettleSettingsRepo,
+  OrganizationSettingsRepo,
+  PiProfilesRepo,
+  AgentMemoryRepo,
+  SavedLayoutsRepo,
+  SecretFilesRepo,
+  McpServersRepo,
+  HarnessModelsRepo,
+  ProjectClusterBindingsRepo,
+  ProjectLocalWorktreesRepoMemory,
+  ProjectEnvironmentRepo,
+  ProjectLinksRepo,
+  ProjectMountsRepo,
+  ProjectSecretsRepo,
+  ProjectServiceRecipesRepo,
+  type ProjectsRepo,
+  ResourceArchivesRepo,
+  ResourcesRepo,
+  ResourceLoadsRepo,
+  PreviewPreparationsRepo,
+  PreviewsRepo,
+  PushDevice,
+  PushDevicesRepo,
+  type FencedRow,
+  type FenceTaken,
+  RemovalFenced,
+  RemovalFencedError,
+  RemovalFenceId,
+  RemovalFencesRepo,
+  RemovedProjectRefused,
+  SessionAdmissionId,
+  SetupRunsRepo,
+  ReviewCommentsRepo,
+  ReviewSlicesRepo,
+  RunsRepo,
+  ServiceForwardsRepo,
+  ServiceObservationsRepo,
+  SessionControlEventsRepo,
+  SessionSharedControlRepo,
+  SessionGitOpsRepo,
+  SessionRepositoriesRepo,
+  type SessionsRepo,
+  SettingsRepo,
+  StoreRefsRepo,
+  SlackDefaultsRepo,
+  SlackInstallsRepo,
+  SlackLinksRepo,
+  UserDotfilesRepo,
+  UserEvents,
+  UserGitAccessRepo,
+  UserGitAuthorRepo,
+  UsersRepo,
+  UserFacts,
+  type MendPointer,
+  makeUpgradeTicketsMemory,
+  ScreensRepo,
+  UpgradeTicketsRepo,
+} from "@mend/db";
+import {
+  AuditEventId,
+  type DotfilesRepository,
+  type SessionId,
+  defaultSettings,
+  type SessionRuntime,
+  SessionRuntimeOffer,
+  type WorkspaceRuntimesReading,
+  newOrganizationSettings,
+  defaultWorkspaceImage,
+} from "@mend/domain";
 import { serverBoatFactsFixture } from "@mend/domain/boat-key-fixtures";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
-import { AuditEvent, canRemoveProject, McpAppError, Project, type ServerBoatFacts, emptyHarnessModelCatalog, type Session, type SessionProcess } from "@mend/domain/workbench";
+import {
+  AuditEvent,
+  canRemoveProject,
+  McpAppError,
+  Project,
+  type ServerBoatFacts,
+  emptyHarnessModelCatalog,
+  type Session,
+  type SessionProcess,
+} from "@mend/domain/workbench";
 import { InferenceProvider, InferenceError } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
 import { Landing, LandingGit, PullRequests, PullRequestWorkspaces } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
 import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
-import { AccessPolicyEnforcement, type ConversationFeed, McpAppConnections, McpAppRequestsLive, OrganizationExecutor, SessionRepository, SessionScopeRegistry, readWorktreeTables, ResourceTableReads, ResourceStatusReads, ResourceStatusReadsLive, CaptureRuntime, DotfilesCloner, FollowUpDelivery, ForwardAdapter, ResourceImageResolver, ResourceRemoval, ResourceRuntime, ResourcesLive, ResourceTableWrites, ResourceLoads, Screens, ServiceHost, ProjectLocalWorktreesLive, WorkspaceCaller, WorktreeReads, WORKTREE_STAMP, MEND_TOML_PATHS, WorktreeServiceRestarts, type SessionEngineServices } from "@mend/sessions";
+import {
+  AccessPolicyEnforcement,
+  type ConversationFeed,
+  McpAppConnections,
+  McpAppRequestsLive,
+  OrganizationExecutor,
+  SessionRepository,
+  SessionScopeRegistry,
+  readWorktreeTables,
+  ResourceTableReads,
+  ResourceStatusReads,
+  ResourceStatusReadsLive,
+  CaptureRuntime,
+  DotfilesCloner,
+  FollowUpDelivery,
+  ForwardAdapter,
+  ResourceImageResolver,
+  ResourceRemoval,
+  ResourceRuntime,
+  ResourcesLive,
+  ResourceTableWrites,
+  ResourceLoads,
+  Screens,
+  ServiceHost,
+  ProjectLocalWorktreesLive,
+  WorkspaceCaller,
+  WorktreeReads,
+  WORKTREE_STAMP,
+  MEND_TOML_PATHS,
+  WorktreeServiceRestarts,
+} from "@mend/sessions";
+import { engineServices, type EngineServices } from "@mend/sessions/testing";
 import { SlackApi } from "@mend/slack/client";
-import { BlobStore, GitOpsRunner, AgentBridge, DeploymentConfig, DotfilesStore, DotfilesStoreLive, FolderStore, MendKeys, SecretCipher, Store, StoreConfig, makeSourcePolicy, SourcePolicy } from "@mend/store";
-import { Clock, Context, Duration, Effect, Exit, Layer, ManagedRuntime, Logger, PubSub, Tracer, Queue, Redacted, Schema, Scope, Stream } from "effect";
+import {
+  BlobStore,
+  GitOpsRunner,
+  AgentBridge,
+  DeploymentConfig,
+  DotfilesStore,
+  DotfilesStoreLive,
+  FolderStore,
+  MendKeys,
+  SecretCipher,
+  Store,
+  StoreConfig,
+  makeSourcePolicy,
+  SourcePolicy,
+} from "@mend/store";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Logger,
+  PubSub,
+  Tracer,
+  Queue,
+  Redacted,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+
 import { ProjectAccessLive } from "../../src/access.ts";
 import { AdoptionsLive } from "../../src/adoptions.ts";
-import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets, type BudgetLimits } from "../../src/budgets.ts";
-import { ConnectionRegistry, makeConnectionRegistry, type ConnectionKind } from "../../src/connections.ts";
+import {
+  Budgets,
+  DEFAULT_BUDGET_LIMITS,
+  makeBudgets,
+  type BudgetLimits,
+} from "../../src/budgets.ts";
+import {
+  ConnectionRegistry,
+  makeConnectionRegistry,
+  type ConnectionKind,
+} from "../../src/connections.ts";
 import { ConversationImportLive } from "../../src/conversation-import.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
@@ -44,7 +227,11 @@ import { EventsRoutes } from "../../src/routes/events.ts";
 import { Gh } from "../../src/routes/github.ts";
 import { ServiceTunnelRoutes } from "../../src/routes/service-tunnel.ts";
 import { TtyRoutes } from "../../src/routes/tty.ts";
-import { TerminalProjects, TerminalProjectsLive, UrlBearers } from "../../src/routes/upgrade-tickets.ts";
+import {
+  TerminalProjects,
+  TerminalProjectsLive,
+  UrlBearers,
+} from "../../src/routes/upgrade-tickets.ts";
 import { CheckpointRequestLimit } from "../../src/routes/workbench.ts";
 import { RawReadStallLimit } from "../../src/routes/worktrees.ts";
 import { ScreenRtc } from "../../src/screen-rtc.ts";
@@ -57,7 +244,12 @@ import { SessionStarts } from "../../src/session-starts.ts";
 import { SessionSteeringLive } from "../../src/session-steering.ts";
 import { SshKeyRevoker } from "../../src/ssh-key-revocation.ts";
 import { TenancyConfig } from "../../src/tenancy.ts";
-import { createTenancyWorld, type HarnessUser, type TenancyWorld, recording } from "./tenancy-harness.ts";
+import {
+  createTenancyWorld,
+  type HarnessUser,
+  type TenancyWorld,
+  recording,
+} from "./tenancy-harness.ts";
 
 export interface TenancyApi {
   readonly world: TenancyWorld;
@@ -286,7 +478,7 @@ export const createTenancyApi = async (
       readonly gitOps?: Layer.PartialEffectful<SessionGitOpsRepo["Service"]>;
       readonly reads?: Layer.PartialEffectful<WorktreeReads["Service"]>;
       readonly checkpoints?: Layer.PartialEffectful<CheckpointsRepo["Service"]>;
-      readonly engine?: Layer.PartialEffectful<SessionEngineServices["Service"]>;
+      readonly engine?: Layer.PartialEffectful<EngineServices>;
       readonly screensRepo?: Layer.PartialEffectful<ScreensRepo["Service"]>;
       readonly controlEvents?: Layer.PartialEffectful<SessionControlEventsRepo["Service"]>;
       readonly sharedControl?: Layer.PartialEffectful<SessionSharedControlRepo["Service"]>;

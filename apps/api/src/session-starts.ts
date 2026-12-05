@@ -1,11 +1,23 @@
-import { type BudgetExceeded, type HarnessLayoutRefused, type NotFound, type RemovalInProgress, type SessionAgentLive, type SessionMovedOn, SessionStartRead, type StartSessionRequest, StoreFailure, WorktreeNotFound } from "@mend/api-contracts";
+import {
+  type BudgetExceeded,
+  type HarnessLayoutRefused,
+  type NotFound,
+  type RemovalInProgress,
+  type SessionAgentLive,
+  type SessionMovedOn,
+  SessionStartRead,
+  type StartSessionRequest,
+  StoreFailure,
+  WorktreeNotFound,
+} from "@mend/api-contracts";
 import { SessionsRepo, SessionStartsRepo } from "@mend/db";
 import type { Session, Worktree } from "@mend/domain/workbench";
+import { SessionPrincipals } from "@mend/sessions";
 import { reportCause } from "@mend/telemetry";
 import { Cause, Context, DateTime, Deferred, Duration, Effect, Layer, Option } from "effect";
+
 import type { Actor } from "./access.ts";
 import { LAUNCH_ANSWER_WINDOW, SessionStart } from "./session-start.ts";
-import { SessionPrincipals } from "@mend/sessions";
 
 /** A start's key is kept this long, so a page that was away a while reads which session it made. */
 export const SESSION_STARTS_KEPT = Duration.days(7);

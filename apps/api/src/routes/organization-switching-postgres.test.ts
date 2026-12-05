@@ -1,16 +1,45 @@
 import { PgClient } from "@effect/sql-pg";
-import { accountOrganizationsGroup, invitationsGroup, operatorGroup, organizationGroup } from "@mend/api-contracts";
+import {
+  accountOrganizationsGroup,
+  invitationsGroup,
+  operatorGroup,
+  organizationGroup,
+} from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { AuditEventsRepoLive, DevicesRepoLive, InstanceRolesRepoLive, MemberRevocationsRepoLive, MendDBLive, migrations, OrganizationSettingsRepo, OrganizationsRepo, OrganizationsRepoLive, ProjectsRepoLive, ResourceArchivesRepo, ServicesRepoLive, SessionControlEventsRepoLive, SessionProcessesRepoLive, SessionsRepoLive, SettingsRepo, SlackLinksRepoLive, UserEventsLive, UsersRepoLive, WorktreeChangesRepoLive, WorktreesRepoLive } from "@mend/db";
+import {
+  AuditEventsRepoLive,
+  DevicesRepoLive,
+  InstanceRolesRepoLive,
+  MemberRevocationsRepoLive,
+  MendDBLive,
+  migrations,
+  OrganizationSettingsRepo,
+  OrganizationsRepo,
+  OrganizationsRepoLive,
+  ProjectsRepoLive,
+  ResourceArchivesRepo,
+  ServicesRepoLive,
+  SessionControlEventsRepoLive,
+  SessionProcessesRepoLive,
+  SessionsRepoLive,
+  SettingsRepo,
+  SlackLinksRepoLive,
+  UserEventsLive,
+  UsersRepoLive,
+  WorktreeChangesRepoLive,
+  WorktreesRepoLive,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
 import { SealantClient } from "@mend/sealant";
+import { AccessWindDown, HotPoolReconciles, LaunchActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
 import { ProjectAccessLive } from "../access.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { MemberRemovalLive } from "../member-removal.ts";
@@ -19,7 +48,11 @@ import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { OperatorGroupLive } from "./operator.ts";
-import { AccountOrganizationsGroupLive, InvitationsGroupLive, OrganizationGroupLive } from "./organization.ts";
+import {
+  AccountOrganizationsGroupLive,
+  InvitationsGroupLive,
+  OrganizationGroupLive,
+} from "./organization.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_organization_switching_${process.pid}_${Date.now()}`;
@@ -85,14 +118,20 @@ const authLayer = Layer.effect(
 );
 
 const recorded = Layer.mergeAll(
-  Layer.mock(SessionEngine, {
-    launchUnderWay: () => false,
-    windDownPerson: (userId, organizationId) =>
-      Effect.sync(() => void effects.push(`windDown:${userId}:${organizationId}`)).pipe(
-        Effect.as({ stopped: 0, retired: [], remaining: 0 }),
-      ),
-    reconcileHotSessions: () => Effect.void,
-  }),
+  Layer.mergeAll(
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
+    Layer.mock(AccessWindDown, {
+      windDownPerson: (userId, organizationId) =>
+        Effect.sync(() => void effects.push(`windDown:${userId}:${organizationId}`)).pipe(
+          Effect.as({ stopped: 0, retired: [], remaining: 0 }),
+        ),
+    }),
+    Layer.mock(HotPoolReconciles, {
+      requestHotReconcile: () => Effect.void,
+    }),
+  ),
   Layer.mock(ConnectionRegistry, {
     closeForUser: (userId) =>
       Effect.sync(() => void effects.push(`closeAll:${userId}`)).pipe(Effect.as(0)),

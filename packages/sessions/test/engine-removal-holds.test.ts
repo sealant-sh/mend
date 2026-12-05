@@ -4,11 +4,17 @@ import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect } from "vitest";
+
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { launchOnce } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import { sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
+import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import {
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 /**
  * What a worktree removal counts as still saving (`SessionEngine.captureHolds`, docs/adr/0007
@@ -26,7 +32,7 @@ describe("capture holds a removal reads", () => {
             epoch: 7,
             expiresAt: Date.now() + 60_000,
           });
-          expect(yield* engine.captureHolds(session.worktreeId)).toContainEqual({
+          expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toContainEqual({
             sessionId: null,
             kind: "lease",
           });
@@ -49,7 +55,7 @@ describe("capture holds a removal reads", () => {
               epoch: 7,
               expiresAt: Date.now() + 60_000,
             });
-            expect(yield* engine.captureHolds(session.worktreeId)).toContainEqual({
+            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toContainEqual({
               sessionId: null,
               kind: "lease",
             });
@@ -70,7 +76,7 @@ describe("capture holds a removal reads", () => {
             epoch: 7,
             expiresAt: Date.now() - 60_000,
           });
-          expect(yield* engine.captureHolds(session.worktreeId)).not.toContainEqual({
+          expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).not.toContainEqual({
             sessionId: null,
             kind: "lease",
           });
@@ -88,10 +94,8 @@ describe("new work in a session a removal has marked", () => {
       (world, tmp) =>
         Effect.gen(function* () {
           const project = yield* setup(tmp, world);
-          const sessionCreateActions = yield* SessionCreateActions;
-          const launchActions = yield* LaunchActions;
-          const terminalActions = yield* TerminalActions;
-          const session = yield* sessionCreateActions.provision({
+          const engine = yield* engineServices;
+          const session = yield* engine.sessionCreate.provision({
             projectId: project.id,
             harness: "claude",
             label: null,
@@ -99,18 +103,18 @@ describe("new work in a session a removal has marked", () => {
             ownerUserId: "user-fixture",
             start: { kind: "base", base: null },
           });
-          yield* launchActions.launch(session.id, ["claude"]);
+          yield* engine.launches.launch(session.id, ["claude"]);
           const opened = spawned.length;
           const running = world.sessions.get(session.id);
           if (running === undefined) return yield* Effect.die("no session row");
           world.sessions.set(session.id, new Session({ ...running, status: "completed" }));
           world.removalMarkedSessions.add(session.id);
-          const refused = yield* terminalActions.openShell(session.id).pipe(Effect.exit);
+          const refused = yield* engine.terminals.openShell(session.id).pipe(Effect.exit);
           expect(Exit.isFailure(refused) && isRemovalFenced(refused.cause)).toBe(true);
           expect(spawned).toHaveLength(opened);
           // A live session's shell goes ahead: the removal reads the session itself, and refuses.
           world.sessions.set(session.id, running);
-          yield* terminalActions.openShell(session.id);
+          yield* engine.terminals.openShell(session.id);
           expect(spawned).toHaveLength(opened + 1);
           expect([...world.admissions.values()]).toEqual([]);
         }),
@@ -136,9 +140,8 @@ describe("a session that ends while a removal marks it", () => {
           (world, tmp) => setup(tmp, world),
           (world, _tmp, project) =>
             Effect.gen(function* () {
-              const sessionCreateActions = yield* SessionCreateActions;
-              const launchActions = yield* LaunchActions;
-              const session = yield* sessionCreateActions.provision({
+              const engine = yield* engineServices;
+              const session = yield* engine.sessionCreate.provision({
                 projectId: project.id,
                 harness: "shell",
                 label: "install · mend",
@@ -146,7 +149,7 @@ describe("a session that ends while a removal marks it", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* launchActions.launch(session.id, ["sh", "-lc", "true"]);
+              yield* engine.launches.launch(session.id, ["sh", "-lc", "true"]);
               const agent = [...world.processes.values()].find(
                 (process) => process.kind === "agent-pty",
               );
@@ -221,9 +224,8 @@ describe("a launch admitted before the platform runs anything", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const sessionCreateActions = yield* SessionCreateActions;
-            const launchActions = yield* LaunchActions;
-            const session = yield* sessionCreateActions.provision({
+            const engine = yield* engineServices;
+            const session = yield* engine.sessionCreate.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -231,7 +233,8 @@ describe("a launch admitted before the platform runs anything", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const launching = yield* launchActions.launch(session.id, ["claude"])
+            const launching = yield* engine.launches
+              .launch(session.id, ["claude"])
               .pipe(Effect.forkChild({ startImmediately: true }));
             yield* Deferred.await(held.reached);
             const whileCreating = {
@@ -259,9 +262,8 @@ describe("a launch admitted before the platform runs anything", () => {
         (world, tmp) =>
           Effect.gen(function* () {
             const project = yield* setup(tmp, world);
-            const sessionCreateActions = yield* SessionCreateActions;
-            const launchActions = yield* LaunchActions;
-            const session = yield* sessionCreateActions.provision({
+            const engine = yield* engineServices;
+            const session = yield* engine.sessionCreate.provision({
               projectId: project.id,
               harness: "claude",
               label: null,
@@ -276,7 +278,7 @@ describe("a launch admitted before the platform runs anything", () => {
               new Session({ ...settled, status: "failed", settledAt: new Date() }),
             );
             world.removalMarkedSessions.add(session.id);
-            const refused = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.exit);
+            const refused = yield* engine.launches.launch(session.id, ["claude"]).pipe(Effect.exit);
             expect(Exit.isFailure(refused) && isRemovalFenced(refused.cause)).toBe(true);
             expect(created).toHaveLength(0);
             expect([...world.admissions.values()]).toEqual([]);

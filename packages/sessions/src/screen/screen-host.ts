@@ -1,10 +1,11 @@
-import * as Context from "effect/Context";
 import { AgentConversationRepo, SessionProcessesRepo, SessionsRepo } from "@mend/db";
 import type { AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
 import type { Screen } from "@mend/domain/workbench";
 import { Effect, Layer, Schema } from "effect";
-import type { ScreenPasswords } from "./passwords.ts";
+import * as Context from "effect/Context";
+
 import { TerminalActions } from "../engine/actions/terminal-actions.ts";
+import type { ScreenPasswords } from "./passwords.ts";
 
 export class ScreenStartError extends Schema.TaggedError<ScreenStartError>()("ScreenStartError", {
   message: Schema.String,
@@ -48,7 +49,8 @@ export const ScreenHostLive: Layer.Layer<
           Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)),
         ),
       start: (sessionId) =>
-        terminalActions.startScreen(sessionId)
+        terminalActions
+          .startScreen(sessionId)
           .pipe(
             Effect.mapError(
               (error) => new ScreenStartError({ message: error.message || error._tag }),

@@ -1,14 +1,83 @@
-import * as Context from "effect/Context";
-import { NotFound, ProjectRemovalReport, ProjectPurgeReport, ProjectNameConflict, ProjectRetentionForbidden, ProjectRestoreUnavailable, PurgeNotConfirmed, ProjectPurgeIncomplete, RemovalForbidden, RemovalRefused, RemovalReport, RemovedProjectsDisk, WorktreeNotFound } from "@mend/api-contracts";
-import { AuditEventsRepo, type FencedRow, type RemovalFenceId, ProjectsRepo, REMOVAL_FENCE_RENEW_EVERY, RemovalFenced, RemovalFencesRepo, ServiceForwardsRepo, ServicesRepo, SessionProcessesRepo, SessionRepositoriesRepo, SessionsRepo, SetupRunsRepo, UsersRepo, WorktreeChangesRepo, WorktreesRepo } from "@mend/db";
+import {
+  NotFound,
+  ProjectRemovalReport,
+  ProjectPurgeReport,
+  ProjectNameConflict,
+  ProjectRetentionForbidden,
+  ProjectRestoreUnavailable,
+  PurgeNotConfirmed,
+  ProjectPurgeIncomplete,
+  RemovalForbidden,
+  RemovalRefused,
+  RemovalReport,
+  RemovedProjectsDisk,
+  WorktreeNotFound,
+} from "@mend/api-contracts";
+import {
+  AuditEventsRepo,
+  type FencedRow,
+  type RemovalFenceId,
+  ProjectsRepo,
+  REMOVAL_FENCE_RENEW_EVERY,
+  RemovalFenced,
+  RemovalFencesRepo,
+  ServiceForwardsRepo,
+  ServicesRepo,
+  SessionProcessesRepo,
+  SessionRepositoriesRepo,
+  SessionsRepo,
+  SetupRunsRepo,
+  UsersRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+} from "@mend/db";
 import type { ProjectId, SessionId, WorktreeId } from "@mend/domain";
-import { proofBlobPrefix, type ChangeStanding, decideRemoval, type HoldFact, type NonEmptyBlockers, notChangeOwnerWords, type Person, type Project, ProjectVisibility, type Viewer, RemovedProject, canSeeProject, canRemoveProject, projectRetentionRights, projectRefusalWords, type Session, type SessionActivity, type SessionFact, type SessionRole, underway, underwayWith, type Worktree, type WorktreeFacts, type WorktreeHolds, worktreeRefusalWords, worktreeRemovalRight } from "@mend/domain/workbench";
-import { CaptureRuntime, ResourceRemoval, CaptureStatusReads, HotPoolReconciles } from "@mend/sessions";
+import {
+  proofBlobPrefix,
+  type ChangeStanding,
+  decideRemoval,
+  type HoldFact,
+  type NonEmptyBlockers,
+  notChangeOwnerWords,
+  type Person,
+  type Project,
+  ProjectVisibility,
+  type Viewer,
+  RemovedProject,
+  canSeeProject,
+  canRemoveProject,
+  projectRetentionRights,
+  projectRefusalWords,
+  type Session,
+  type SessionActivity,
+  type SessionFact,
+  type SessionRole,
+  underway,
+  underwayWith,
+  type Worktree,
+  type WorktreeFacts,
+  type WorktreeHolds,
+  worktreeRefusalWords,
+  worktreeRemovalRight,
+} from "@mend/domain/workbench";
+import {
+  CaptureRuntime,
+  ResourceRemoval,
+  CaptureStatusReads,
+  HotPoolReconciles,
+} from "@mend/sessions";
 import { BlobStore, Store } from "@mend/store";
 import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
+import * as Context from "effect/Context";
+
 import { changeStandingOf } from "./landing-state.ts";
 import { LIVE_STATES } from "./live-states.ts";
-import { keptObjectBytes, purgeProjectBlobs, type UploadAuthorityOpen, uploadsLanded } from "./project-purge-blobs.ts";
+import {
+  keptObjectBytes,
+  purgeProjectBlobs,
+  type UploadAuthorityOpen,
+  uploadsLanded,
+} from "./project-purge-blobs.ts";
 
 /** Who asks for a removal, as the route resolved them. */
 export interface RemovalCaller {
@@ -146,7 +215,8 @@ export const RemovalLive: Layer.Layer<
   | ResourceRemoval
   | ServiceForwardsRepo
   | ServicesRepo
-  | CaptureStatusReads | HotPoolReconciles
+  | CaptureStatusReads
+  | HotPoolReconciles
   | SessionProcessesRepo
   | SessionRepositoriesRepo
   | SessionsRepo

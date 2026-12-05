@@ -1,15 +1,33 @@
-import * as net from "node:net";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import * as net from "node:net";
+
 import { NodeHttpServer } from "@effect/platform-node";
-import { makeUpgradeTicketsMemory, ServiceForwardsRepo, ServiceObservationsRepo, SessionControlEventsRepo, UpgradeTicketsRepo } from "@mend/db";
+import {
+  makeUpgradeTicketsMemory,
+  ServiceForwardsRepo,
+  ServiceObservationsRepo,
+  SessionControlEventsRepo,
+  UpgradeTicketsRepo,
+} from "@mend/db";
 import { tunnelListener } from "@mend/network/tunnel-client";
-import { ServiceHost, ServiceHostLive, WorkspaceCaller } from "@mend/sessions";
-import { adapterLayer, type DialScript, type FakeForward, fakeForward, type FakeWorkspaceSide, refusal, scriptedSealant, takeFirst, untilAborted } from "@mend/sessions/testing";
+import { ServiceHost, ServiceHostLive, WorkspaceCaller, LaunchActions } from "@mend/sessions";
+import {
+  adapterLayer,
+  type DialScript,
+  type FakeForward,
+  fakeForward,
+  type FakeWorkspaceSide,
+  refusal,
+  scriptedSealant,
+  takeFirst,
+  untilAborted,
+} from "@mend/sessions/testing";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
+
 import { createTenancyWorld, ids } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccessLive } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
@@ -72,7 +90,9 @@ const startTunnel = async (script: DialScript) => {
       observeStream: () => (self) => self,
     }),
     Layer.mock(SessionControlEventsRepo, { record: () => Effect.void }),
-    Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
   );
   const authorization = SessionSteeringLive.pipe(
     Layer.provideMerge(ProjectAccessLive),

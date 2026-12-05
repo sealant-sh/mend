@@ -1,11 +1,18 @@
 import { SealantPlatformError } from "@mend/sealant";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { EXECUTOR_SOCKET_CHANNEL_URL, type ExecutorSockets, type ExecutorSocketsBinding, executorScopeOf, WORKSPACE_SESSION_SOCKET } from "../src/executor-sockets.ts";
+
+import {
+  EXECUTOR_SOCKET_CHANNEL_URL,
+  type ExecutorSockets,
+  type ExecutorSocketsBinding,
+  executorScopeOf,
+  WORKSPACE_SESSION_SOCKET,
+} from "../src/executor-sockets.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 
 /**
  * A capture launch where Mend serves the control root (SLNT-1332): the executor's `capture.sock`

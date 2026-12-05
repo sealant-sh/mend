@@ -1,10 +1,25 @@
 import { AgentConversationRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
-import { defaultSettings, MendSettings, OrganizationId, ProjectId, SessionId, WorktreeId } from "@mend/domain";
+import {
+  defaultSettings,
+  MendSettings,
+  OrganizationId,
+  ProjectId,
+  SessionId,
+  WorktreeId,
+} from "@mend/domain";
 import { Project, Session, withLandingGuard } from "@mend/domain/workbench";
-import { InferenceProvider, NameSessionJob, SessionNamer, SessionNamerLive, type SessionNamingInput } from "@mend/inference";
+import {
+  InferenceProvider,
+  NameSessionJob,
+  SessionNamer,
+  SessionNamerLive,
+  type SessionNamingInput,
+} from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
+import { LaunchActions, Transcripts } from "@mend/sessions";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { nameOnMessage, nameSession } from "./session-naming.ts";
 
@@ -58,10 +73,14 @@ const world = (options: {
       openingMessages: (sessionId, count) =>
         Effect.succeed(sessionId === SESSION ? options.recorded.slice(0, count) : []),
     }),
-    Layer.mock(SessionEngine, {
-      launchUnderWay: () => false,
-      transcript: () => Effect.succeed({ sourceHarness: options.session.harness, events: [] }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(Transcripts, {
+        transcript: () => Effect.succeed({ sourceHarness: options.session.harness, events: [] }),
+      }),
+    ),
     options.namer ??
       Layer.mock(SessionNamer, {
         name: (input) =>

@@ -1,29 +1,68 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
+
 import { PgClient } from "@effect/sql-pg";
 import { sealNativeHistory } from "@mend/agent-protocol";
-import { AgentConversationRepoLive, McpAppsRepoLive, MendDBLive, migrations, SessionHistoryRepo, SessionHistoryRepoLive, SessionProcessesRepo, SessionProcessesRepoLive, ServicesRepoLive, SessionsRepoLive, makeHarnessLayoutsMemoryState } from "@mend/db";
+import {
+  AgentConversationRepoLive,
+  McpAppsRepoLive,
+  MendDBLive,
+  migrations,
+  SessionHistoryRepo,
+  SessionHistoryRepoLive,
+  SessionProcessesRepo,
+  SessionProcessesRepoLive,
+  ServicesRepoLive,
+  SessionsRepoLive,
+  makeHarnessLayoutsMemoryState,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
-import { CheckpointId, SealantRunId, SealantWorkspaceId, SessionProcessId, SessionId } from "@mend/domain";
+import {
+  CheckpointId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SessionProcessId,
+  SessionId,
+} from "@mend/domain";
 import { Session, SessionProcess, TurnBoundaryId } from "@mend/domain/workbench";
-import { type OpenedSession, PersonLayoutPlatform, SealantClient, SealantPlatformError } from "@mend/sealant";
-import { startFromBase, SessionCreateActions, LaunchActions, ChangeActions, ServiceActions, ConversationActions } from "@mend/sessions";
+import {
+  type OpenedSession,
+  PersonLayoutPlatform,
+  SealantClient,
+  SealantPlatformError,
+} from "@mend/sealant";
+import {
+  startFromBase,
+  SessionCreateActions,
+  LaunchActions,
+  ChangeActions,
+  ServiceActions,
+  ConversationActions,
+} from "@mend/sessions";
 import { makeFsBlobStore, worktreePathOf } from "@mend/store";
 import { Sealant, type InteractiveSession } from "@sealant/sdk";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
 import { ProtocolHost } from "../../src/protocol-host.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
 import { startPickupChannel } from "../pickup-channel.ts";
 import { makePipe } from "../support/codex-peer.ts";
 import { pipeOf } from "../support/protocol-pipe.ts";
 import { headFlush, shipCaptureFiles } from "./capture-fixture.ts";
-import { fakeExecRun, makeWorld, redeemPickupExec, sealantLaunchLayer, setup, withEngine } from "./fixture.ts";
+import {
+  fakeExecRun,
+  makeWorld,
+  redeemPickupExec,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./fixture.ts";
 import { isPrepare, LAYOUT_READY, personPlatform } from "./person-fixture.ts";
 
 const claudePipe = (onUser: (id: string) => void) => {
@@ -1038,7 +1077,12 @@ export const rollbackCases = (
                     memory.leases.set(session.worktreeId, ownLease);
                   }
                   const service = ownService
-                    ? yield* serviceActions.runService(session.id, ["sh", "-c", "sleep 600"], 5173, "web")
+                    ? yield* serviceActions.runService(
+                        session.id,
+                        ["sh", "-c", "sleep 600"],
+                        5173,
+                        "web",
+                      )
                     : null;
                   if (failSave) {
                     const refused = yield* changeActions.rollbackSession(input);
@@ -1200,7 +1244,8 @@ export const rollbackCases = (
                       opened,
                       credentials: credentialPosts.length,
                     };
-                    const denied = yield* conversationActions.submitTurn(session.id, "must not dispatch", "user-fixture")
+                    const denied = yield* conversationActions
+                      .submitTurn(session.id, "must not dispatch", "user-fixture")
                       .pipe(Effect.result);
                     expect(denied).toMatchObject({ _tag: "Failure" });
                     expect({
@@ -1222,7 +1267,8 @@ export const rollbackCases = (
                     const original = fs.readFileSync(staged);
                     fs.writeFileSync(staged, "modified retained history\n");
                     const before = opened;
-                    const refused = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                    const refused = yield* launchActions
+                      .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.result);
                     expect(refused).toMatchObject({ _tag: "Failure" });
                     expect(opened).toBe(before);
@@ -1403,7 +1449,8 @@ export const rollbackCases = (
                       new Session({ ...stoppedSession, status: "completed" }),
                     );
                     const openedBeforeMissing = opened;
-                    const denied = yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
+                    const denied = yield* launchActions
+                      .launchProtocol(session.id, { mode: "protocol" }, "user-fixture")
                       .pipe(Effect.result);
                     expect(denied).toMatchObject({
                       // Missing at the launch (`LaunchStepFailedError`) or at a hand-over's staging.

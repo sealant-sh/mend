@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { CheckpointsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import { ChangeActions, LaunchActions, SessionProvisioning } from "@mend/sessions";
 import {
   Store,
   StoreConfig,
@@ -113,22 +113,28 @@ describe("landing a co-located session", () => {
     const engine = Layer.unwrap(
       Effect.gen(function* () {
         const git = yield* Store;
-        return Layer.mock(SessionEngine, {
-          withWorktreeGit: (_id, effect) => effect,
-          launchUnderWay: () => false,
-          checkpointNow: (_sessionId, trigger) =>
-            Effect.gen(function* () {
-              ordinal += 1;
-              const snapshot = yield* git.checkpoint(repos.worktree, "wt-1", ordinal, null);
-              // Stamped with the real clock: the agent's commits are compared with it.
-              const taken = new Checkpoint({
-                ...checkpointOf(world, ordinal, snapshot.sha, trigger),
-                createdAt: new Date(),
-              });
-              checkpoints.push(taken);
-              return taken;
-            }),
-        });
+        return Layer.mergeAll(
+          Layer.mock(SessionProvisioning, {
+            withWorktreeGit: (_id, effect) => effect,
+          }),
+          Layer.mock(LaunchActions, {
+            launchUnderWay: () => false,
+          }),
+          Layer.mock(ChangeActions, {
+            checkpointNow: (_sessionId, trigger) =>
+              Effect.gen(function* () {
+                ordinal += 1;
+                const snapshot = yield* git.checkpoint(repos.worktree, "wt-1", ordinal, null);
+                // Stamped with the real clock: the agent's commits are compared with it.
+                const taken = new Checkpoint({
+                  ...checkpointOf(world, ordinal, snapshot.sha, trigger),
+                  createdAt: new Date(),
+                });
+                checkpoints.push(taken);
+                return taken;
+              }),
+          }),
+        );
       }),
     );
     const checkpointRows = Layer.mock(CheckpointsRepo, {

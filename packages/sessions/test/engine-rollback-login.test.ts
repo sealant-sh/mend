@@ -1,10 +1,12 @@
-import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+
 import { CheckpointId } from "@mend/domain";
 import { TurnBoundaryId } from "@mend/domain/workbench";
 import { startFromBase, SessionCreateActions, ChangeActions } from "@mend/sessions";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
+
 import { makeWorld, setup, withEngine } from "./engine/fixture.ts";
 
 it("refuses a fresh rollback before admission when the asker's provider login is unavailable", async () => {
@@ -26,7 +28,8 @@ it("refuses a fresh rollback before admission when the asker's provider login is
             start: startFromBase(null),
             ownerUserId: "user-fixture",
           });
-          const result = yield* changeActions.rollbackSession({
+          const result = yield* changeActions
+            .rollbackSession({
               actor: "user-fixture",
               commandId: "fresh-rollback",
               request: {

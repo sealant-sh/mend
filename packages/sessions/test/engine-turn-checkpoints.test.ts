@@ -1,9 +1,22 @@
 import { AgentTurnId } from "@mend/domain";
 import { AgentTurn, type SessionProcess } from "@mend/domain/workbench";
-import { ProtocolHost, type ProtocolHostHooks, SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  ProtocolHost,
+  type ProtocolHostHooks,
+  SessionCreateActions,
+  LaunchActions,
+} from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
-import { completedTurnOf, recordedTurnsLayer, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine } from "./engine/fixture.ts";
+
+import {
+  completedTurnOf,
+  recordedTurnsLayer,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+} from "./engine/fixture.ts";
 
 /** The recording host, keeping the hooks the engine attached each process with. */
 const hostKeepingHooks = (

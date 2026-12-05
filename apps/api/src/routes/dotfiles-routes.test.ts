@@ -1,18 +1,47 @@
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+
 import { dotfilesGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { type GitAccessMode, InstanceRolesRepo, ProjectsRepo, UserDotfilesRepo, UserGitAccessRepo } from "@mend/db";
+import {
+  type GitAccessMode,
+  InstanceRolesRepo,
+  ProjectsRepo,
+  UserDotfilesRepo,
+  UserGitAccessRepo,
+} from "@mend/db";
 import type { DotfilesRepository } from "@mend/domain";
-import { DotfilesCloner, DotfilesClonerLive, type SessionEngineServices } from "@mend/sessions";
-import { AgentBridge, DotfilesStore, MendKeys, NO_SIGNER_MESSAGE, SourcePolicy, makeSourcePolicy } from "@mend/store";
-import { type Config, ConfigProvider, Deferred, Effect, Fiber, Layer, ManagedRuntime, Option } from "effect";
+import {
+  DotfilesCloner,
+  DotfilesClonerLive,
+  type SessionEngineServices,
+  LaunchActions,
+} from "@mend/sessions";
+import {
+  AgentBridge,
+  DotfilesStore,
+  MendKeys,
+  NO_SIGNER_MESSAGE,
+  SourcePolicy,
+  makeSourcePolicy,
+} from "@mend/store";
+import {
+  type Config,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Option,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterAll, describe, expect, it } from "vitest";
+
 import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
@@ -208,7 +237,9 @@ const putRepository = async (
     ),
     Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
     Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
-    Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+    Layer.mock(LaunchActions, {
+      launchUnderWay: () => false,
+    }),
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
     Layer.provide(DotfilesGroupLive),
@@ -359,7 +390,9 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
       ),
       Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
       Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
-      Layer.mock(SessionEngine, { launchUnderWay: () => false }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
     );
     const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
       Layer.provide(DotfilesGroupLive),

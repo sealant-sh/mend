@@ -1,17 +1,29 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
 import { AgentMemoryRepo, piProfileDigest, agentMemoryDigest } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { PiProfile, Project, SessionProcess } from "@mend/domain/workbench";
+import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { harnessHomePathOf, processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect } from "effect";
 import { describe, expect } from "vitest";
+
 import { signalledFixture } from "./engine/clock-fixture.ts";
-import { agentMemoryLayerOf, launchSkill, now, piProfilesLayerOf, sealantLaunchLayer, setup, skillsForLaunchLayer, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { SessionCreateActions, LaunchActions } from "@mend/sessions";
+import {
+  agentMemoryLayerOf,
+  launchSkill,
+  now,
+  piProfilesLayerOf,
+  sealantLaunchLayer,
+  setup,
+  skillsForLaunchLayer,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 /** The owner's pi profile; none unless a test brings one. */
 /** A live process row in a workspace, as the engine records one. */
@@ -309,7 +321,12 @@ describe("SessionEngine", () => {
               // No pi runs there: the profile the harness home holds is moved aside, as at a launch.
               yield* stopAgent;
               plantForeignPiProfile(home);
-              yield* launchActions.launchFollowUp(session.id, "Carry on.", "follow-up:pi-1", "owner-a");
+              yield* launchActions.launchFollowUp(
+                session.id,
+                "Carry on.",
+                "follow-up:pi-1",
+                "owner-a",
+              );
               expect(fs.existsSync(profile)).toBe(false);
               expect(
                 fs.readdirSync(path.join(home, ".mend/pi-profile-kept")).length,
@@ -322,7 +339,12 @@ describe("SessionEngine", () => {
               const other = yield* provision("owner-b");
               const theirs = liveProcessRow("pi-b", other.id, workspaceId, "agent-pty", "pi");
               world.processes.set(theirs.id, theirs);
-              yield* launchActions.launchFollowUp(session.id, "Carry on.", "follow-up:pi-2", "owner-a");
+              yield* launchActions.launchFollowUp(
+                session.id,
+                "Carry on.",
+                "follow-up:pi-2",
+                "owner-a",
+              );
               expect(fs.existsSync(profile)).toBe(true);
             }),
           { fixture: { world, tmp }, sealantLayer: sealantLaunchLayer(created) },

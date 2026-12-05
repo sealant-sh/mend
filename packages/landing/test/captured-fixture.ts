@@ -15,8 +15,8 @@ import {
   type StoreRef,
 } from "@mend/db";
 import { Sha, type WorktreeId } from "@mend/domain";
-import { type Checkpoint } from "@mend/domain/workbench";
-import { SessionEngine } from "@mend/sessions";
+import type { Checkpoint } from "@mend/domain/workbench";
+import { ChangeActions, LaunchActions, SessionProvisioning } from "@mend/sessions";
 import {
   BlobStore,
   BlobStoreError,
@@ -332,22 +332,28 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       latestForWorktree: (worktreeId) =>
         Effect.sync(() => (worktreeId === world.worktree.id ? latest.checkpoint : null)),
     });
-    const engineLayer: Layer.Layer<SessionEngine> = Layer.mock(SessionEngine, {
-      withWorktreeGit: (_id, effect) => effect,
-      launchUnderWay: () => false,
-      landingCheckpoint: (_sessionId, trigger) =>
-        Effect.sync(() => {
-          requests.push(trigger);
-          const response = sequence[attempt++];
-          if (sequence.length > 0 && response === undefined)
-            throw new Error("unexpected extra checkpoint request");
-          if (response) {
-            latest = response.taken;
-            current = response.head;
-          } else latest = current;
-          return { checkpoint: latest.checkpoint, captureId: latest.row.id };
-        }),
-    });
+    const engineLayer: Layer.Layer<SessionEngine> = Layer.mergeAll(
+      Layer.mock(SessionProvisioning, {
+        withWorktreeGit: (_id, effect) => effect,
+      }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
+      }),
+      Layer.mock(ChangeActions, {
+        landingCheckpoint: (_sessionId, trigger) =>
+          Effect.sync(() => {
+            requests.push(trigger);
+            const response = sequence[attempt++];
+            if (sequence.length > 0 && response === undefined)
+              throw new Error("unexpected extra checkpoint request");
+            if (response) {
+              latest = response.taken;
+              current = response.head;
+            } else latest = current;
+            return { checkpoint: latest.checkpoint, captureId: latest.row.id };
+          }),
+      }),
+    );
     const blobsLayer: Layer.Layer<BlobStore> = Layer.effect(
       BlobStore,
       Effect.gen(function* () {

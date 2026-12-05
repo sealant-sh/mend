@@ -1,21 +1,56 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type HarnessLayoutsMemoryState, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
+
+import {
+  type HarnessLayoutsMemoryState,
+  linuxLoginNameOf,
+  makeHarnessLayoutsMemoryState,
+} from "@mend/db";
 import { LinuxIdentity, type HarnessLayout } from "@mend/domain/workbench";
-import { PersonLayoutPlatform, type PersonSessionOptions, SealantClient, SealantPlatformError, SealantPrincipal, type WorkspaceRef } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type PersonSessionOptions,
+  SealantClient,
+  SealantPlatformError,
+  SealantPrincipal,
+  type WorkspaceRef,
+} from "@mend/sealant";
+import {
+  SessionCreateActions,
+  LaunchActions,
+  ConversationActions,
+  AccessWindDown,
+} from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
+
 import { LEASE_REAPER_INTERVAL_SECONDS } from "../src/capture-runtime.ts";
-import { REMOTE_SSH_RESET_PENDING_WORDS, REMOTE_SSH_ROOT_UNSUPPORTED_WORDS, REMOTE_SSH_ROOT_WORDS } from "../src/harness-layout-steps.ts";
+import {
+  REMOTE_SSH_RESET_PENDING_WORDS,
+  REMOTE_SSH_ROOT_UNSUPPORTED_WORDS,
+  REMOTE_SSH_ROOT_WORDS,
+} from "../src/harness-layout-steps.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { signal, signalWrites, signalled, watched, parkingClock } from "./engine/clock-fixture.ts";
-import { now, recordingProtocolHostLayer, sealantLaunchLayer, setup, withEngine, withPreparedEngineEffect } from "./engine/fixture.ts";
-import { LAYOUT_READY, MARIA, answerLayout, isPrepare, personPlatform } from "./engine/person-fixture.ts";
+import {
+  now,
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  setup,
+  withEngine,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
+import {
+  LAYOUT_READY,
+  MARIA,
+  answerLayout,
+  isPrepare,
+  personPlatform,
+} from "./engine/person-fixture.ts";
 import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
-import { SessionCreateActions, LaunchActions, ConversationActions, AccessWindDown } from "@mend/sessions";
 
 /**
  * The platform as the dispatching client serves it on an install (`SealantClients.forPrincipal`):
@@ -711,7 +746,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const launched = yield* launchActions.launch(session.id, [harness === "shell" ? "bash" : harness])
+            const launched = yield* launchActions
+              .launch(session.id, [harness === "shell" ? "bash" : harness])
               .pipe(Effect.result);
             return {
               outcome: launched._tag === "Success" ? "launched" : launched.failure.message,
@@ -1020,7 +1056,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             });
             worktreeId = session.worktreeId;
             options.before?.(session.worktreeId);
-            const launched = yield* launchActions.launch(session.id, ["claude"]).pipe(Effect.result);
+            const launched = yield* launchActions
+              .launch(session.id, ["claude"])
+              .pipe(Effect.result);
             if (launched._tag === "Failure") failure = launched.failure.message;
             const words = options.summarySaying;
             if (words !== undefined) {
@@ -1294,7 +1332,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               } as const;
-              const interrupted = yield* sessionCreateActions.provision({ ...start, harnessLayout: "person" })
+              const interrupted = yield* sessionCreateActions
+                .provision({ ...start, harnessLayout: "person" })
                 .pipe(Effect.forkChild);
               yield* signalled(requests)(
                 () =>
@@ -1369,7 +1408,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             start: { kind: "base", base: null },
           });
           state.worktrees.set(first.worktreeId, { layout: "person", requested: null });
-          return yield* sessionCreateActions.provision({
+          return yield* sessionCreateActions
+            .provision({
               projectId: project.id,
               harness: "claude",
               label: null,
