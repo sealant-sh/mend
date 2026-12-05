@@ -119,15 +119,14 @@ import {
   chooseProject,
   followUpWhenNotLive,
   intentOfRequest,
-  makeSlackRunner,
   mentionOf,
   ownerOnly,
   parsePickerRequestKey,
   pickerRequestKey,
   refusalDetail,
   refusalWords,
-  type SlackRunner,
-} from "./slack-runner.ts";
+} from "./slack-runner-words.ts";
+import { makeSlackRunner, type SlackRunner } from "./slack-runner.ts";
 
 const ACME = OrganizationId.make("org-acme");
 const NOW = new Date("2026-09-23T10:00:00.000Z");
