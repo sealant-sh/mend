@@ -782,19 +782,22 @@ const build = Effect.gen(function* () {
   const holdWorkspace = Effect.fnUntraced(function* (sessionId: SessionId, slot: LaunchSlot) {
     const session = yield* sessions.byId(sessionId);
     if (!(yield* neverLaunched(session))) return session;
-    const held = yield* slot
-      .take(launchInternal(sessionId, HOLD_LAUNCH))
-      .pipe(
-        Effect.tapCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
-                Effect.ignore,
-              ),
-        ),
-      );
+    const held = yield* slot.take(launchInternal(sessionId, HOLD_LAUNCH)).pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: settle session failed; skipped",
+              }),
+            ),
+      ),
+    );
     if (held !== null) return held;
-    yield* settleSession(sessionId, "failed", `hold failed: ${slot.refused}`).pipe(Effect.ignore);
+    yield* settleSession(sessionId, "failed", `hold failed: ${slot.refused}`).pipe(
+      Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
+    );
     return yield* sessions.byId(sessionId);
   });
 

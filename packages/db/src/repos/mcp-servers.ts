@@ -259,7 +259,7 @@ export const McpServersRepoLive: Layer.Layer<McpServersRepo, never, MendDB> = La
                 .returning()
                 .pipe(Effect.orDie);
               if (created === undefined)
-                return yield* Effect.die("MCP server insert returned no row");
+                return yield* Effect.die(new Error("MCP server insert returned no row"));
               return toServer(created);
             }
             const retargeted = signInTargetOf(savedOfRow(current)) !== signInTargetOf(input);
@@ -274,7 +274,8 @@ export const McpServersRepoLive: Layer.Layer<McpServersRepo, never, MendDB> = La
               .where(eq(mcpServers.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (replaced === undefined) return yield* Effect.die("MCP server update lost the row");
+            if (replaced === undefined)
+              return yield* Effect.die(new Error("MCP server update lost the row"));
             return toServer(replaced);
           }),
         )

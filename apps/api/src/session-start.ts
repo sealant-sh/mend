@@ -323,6 +323,8 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
           Effect.catchTags({
             WorktreeNameTakenError: (error) =>
               Effect.fail(new StoreFailure({ message: error.message })),
+            // A base start makes no handoff.
+            HandoffReplayedError: Effect.die,
             WorktreeStartUnsupportedError: (error) =>
               Effect.fail(new StoreFailure({ message: error.message })),
           }),
@@ -567,12 +569,24 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
           const refusal = Cause.findErrorOption(cause);
           if (Option.isSome(refusal)) {
             return refusal.value._tag === "StoreFailure"
-              ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore)
+              ? settleUnlaunched(session, refusal.value.message).pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "session start: settle unlaunched failed; skipped",
+                  }),
+                )
               : Effect.void;
           }
           return Effect.logError("session start: the launch broke").pipe(
             Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
-            Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore)),
+            Effect.andThen(
+              settleUnlaunched(session, LAUNCH_BROKE).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session start: settle unlaunched failed; skipped",
+                }),
+              ),
+            ),
           );
         }),
       );
@@ -581,21 +595,24 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       const running =
         answer.slot === "when-free"
           ? budgets.withLaunchSlotWhenFree(userId, attempt)
-          : budgets
-              .withLaunchSlot(userId, attempt)
-              .pipe(
-                Effect.tap((launched) =>
-                  launched === null
-                    ? settleUnlaunched(
-                        session,
-                        budgetMessage(
-                          "accountLaunchesInFlight",
-                          budgets.limits.accountLaunchesInFlight,
-                        ),
-                      ).pipe(Effect.ignore)
-                    : Effect.void,
-                ),
-              );
+          : budgets.withLaunchSlot(userId, attempt).pipe(
+              Effect.tap((launched) =>
+                launched === null
+                  ? settleUnlaunched(
+                      session,
+                      budgetMessage(
+                        "accountLaunchesInFlight",
+                        budgets.limits.accountLaunchesInFlight,
+                      ),
+                    ).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session start: settle unlaunched failed; skipped",
+                      }),
+                    )
+                  : Effect.void,
+              ),
+            );
       // Detached from the caller: a client that goes away, or an answer given before the launch
       // ended, never cuts the launch short.
       // Its own span, parented on the caller's explicitly: it outlives the request that started it.

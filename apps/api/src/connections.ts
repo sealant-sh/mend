@@ -116,7 +116,13 @@ export const guardSocket = <E>(
     let revoked = false;
     const close = Effect.sync(() => {
       revoked = true;
-    }).pipe(Effect.andThen(write(new Socket.CloseEvent(1008, "access revoked"))), Effect.ignore);
+    }).pipe(
+      Effect.andThen(write(new Socket.CloseEvent(1008, "access revoked"))),
+      Effect.ignore({
+        log: "Warn",
+        message: "connections: the revoked socket could not be closed",
+      }),
+    );
     yield* connections.register(holder, close, sessionId, kind);
     if (!(yield* stillSignedIn)) yield* close;
     return { revoked: () => revoked };
@@ -153,7 +159,11 @@ export const reserveSocket = (
         stillSignedIn: Effect.Effect<boolean>,
       ) =>
         Effect.gen(function* () {
-          write = (event) => Effect.ignore(writeClose(event));
+          write = (event) =>
+            Effect.ignore(writeClose(event), {
+              log: "Debug",
+              message: "connections: write close failed; skipped",
+            });
           if (revoked || !(yield* stillSignedIn)) yield* close;
         }),
     } as const;

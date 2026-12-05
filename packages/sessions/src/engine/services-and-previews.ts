@@ -465,7 +465,16 @@ const build = Effect.gen(function* () {
         // Recorded as an agent's is (docs/adr/0016, decision 1): the person it runs as.
         runsAs: startAs === null ? null : (openedBy ?? session.ownerUserId),
       })
-      .pipe(Effect.onError(() => closeProcessPty(shellWorkspaceId, pty.id).pipe(Effect.ignore)));
+      .pipe(
+        Effect.onError(() =>
+          closeProcessPty(shellWorkspaceId, pty.id).pipe(
+            Effect.ignore({
+              log: "Debug",
+              message: "session engine: close process pty failed; skipped",
+            }),
+          ),
+        ),
+      );
     yield* renewWorkspaceLease(sessionId, shellProcess.sealantWorkspaceId);
     // A shell rejoining a settled session's retained workspace makes it idle again.
     yield* reconcileSession(sessionId, { sweep: false });
@@ -556,7 +565,8 @@ const build = Effect.gen(function* () {
     }
     const control = previewId === null ? null : yield* previews.controlOf(previewId);
     if (control?._tag === "Stopped") return { _tag: "Stopped" } as const;
-    const snapshot = previewId === null ? null : yield* previews.gatewaySnapshot(previewId);
+    const snapshot =
+      previewId === null ? null : yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
     const sourceId =
       snapshot?.resolution._tag === "Dormant"
         ? snapshot.resolution.source.serviceId
@@ -854,7 +864,7 @@ const build = Effect.gen(function* () {
     ownedByProcess(attemptId)(
       withServiceLifecycle(
         Effect.gen(function* () {
-          const read = yield* previews.gatewaySnapshot(previewId);
+          const read = yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
           if (read?.resolution._tag !== "Bound" || read.resolution.attempt.attemptId !== attemptId)
             return false;
           if ((yield* previews.controlOf(previewId))._tag === "Stopped") return false;
@@ -947,7 +957,7 @@ const build = Effect.gen(function* () {
   });
 
   const previewStartStep = Effect.fnUntraced(function* (request: PreviewStartRequest) {
-    const snapshot = yield* previews.gatewaySnapshot(request.previewId);
+    const snapshot = yield* previews.gatewaySnapshot(request.previewId).pipe(Effect.orDie);
     if (snapshot === null || snapshot.preview.state !== "kept") {
       return yield* previewRefused("preview-gone");
     }
@@ -1190,7 +1200,7 @@ const build = Effect.gen(function* () {
 
   const joinPreviewPreparation = Effect.fnUntraced(function* (request: PreviewStartRequest) {
     for (;;) {
-      const snapshot = yield* previews.gatewaySnapshot(request.previewId);
+      const snapshot = yield* previews.gatewaySnapshot(request.previewId).pipe(Effect.orDie);
       if (snapshot === null) return yield* previewRefused("preview-gone");
       const resolution = snapshot.resolution;
       if (resolution._tag === "Stopped") return yield* previewRefused("stopped");

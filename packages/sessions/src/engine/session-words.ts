@@ -250,7 +250,13 @@ const build = Effect.gen(function* () {
       yield* Effect.logInfo(`session engine: resources · ${lines.join(" · ")}`).pipe(
         Effect.annotateLogs({ sessionId: session.id, workspaceId: workspace.id }),
       );
-      if (say) yield* noteLaunchWords(session.id, lines.join(" · ")).pipe(Effect.ignore);
+      if (say)
+        yield* noteLaunchWords(session.id, lines.join(" · ")).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: note launch words failed; skipped",
+          }),
+        );
     }
     return prepared.env;
   });
@@ -268,7 +274,12 @@ const build = Effect.gen(function* () {
             sessionId,
             REMOTE_SSH_RESET_PENDING_WORDS,
             REMOTE_SSH_RESET_PENDING_WORDS,
-          ).pipe(Effect.ignore);
+          ).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: replace launch words failed; skipped",
+            }),
+          );
 
   /** `words` taken off the session line, wherever they are in it; nothing when absent. */
   const dropLaunchWords = (sessionId: SessionId, words: string): Effect.Effect<void> =>
@@ -283,7 +294,12 @@ const build = Effect.gen(function* () {
         .split(words)
         .join("");
       yield* sessions.setSummary(sessionId, kept.length === 0 ? null : kept);
-    }).pipe(Effect.ignore);
+    }).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: words were not removed from the session summary",
+      }),
+    );
 
   /** `from` on the session line becomes `to`; said at the end when `from` is gone. */
   const replaceLaunchWords = Effect.fnUntraced(function* (

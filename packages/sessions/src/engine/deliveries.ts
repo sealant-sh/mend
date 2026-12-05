@@ -38,7 +38,7 @@ import type {
   MessageSettingsRepo,
 } from "@mend/db";
 import {
-  whileAdmitted,
+  whileAdmittedOrRefused,
   SessionsRepo,
   ProjectsRepo,
   WorktreesRepo,
@@ -66,7 +66,6 @@ import {
   type Worktree,
   type Session,
   WorktreeGitRefused,
-  HistoryAdmissionRefusedError,
   type RollbackOperation,
   type SessionProcess,
   type HistoryNativeBinding,
@@ -496,7 +495,12 @@ const build = Effect.gen(function* () {
         capture !== null,
       ).pipe(Effect.result);
       if (Result.isSuccess(taken)) {
-        yield* refreshChangeHead(session).pipe(Effect.ignore);
+        yield* refreshChangeHead(session).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: refresh change head failed; skipped",
+          }),
+        );
         return taken.success;
       }
       if (taken.failure._tag !== "CapturesBehindError") return yield* taken.failure;
@@ -527,7 +531,12 @@ const build = Effect.gen(function* () {
       sealantRunId: latestRun?.sealantRunId ?? null,
       sequence: latestRun?.lastSeenSequence ?? 0n,
     });
-    yield* refreshChangeHead(session).pipe(Effect.ignore);
+    yield* refreshChangeHead(session).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: refresh change head failed; skipped",
+      }),
+    );
     return checkpoint;
   });
 
@@ -548,7 +557,7 @@ const build = Effect.gen(function* () {
       const session = yield* sessions.byId(sessionId);
       return yield* withWorktreeGit(
         session.worktreeId,
-        whileAdmitted(
+        whileAdmittedOrRefused(
           removalFences,
           sessionId,
           Effect.gen(function* () {
@@ -622,6 +631,13 @@ const build = Effect.gen(function* () {
     }).pipe(
       owned(sessionId),
       withInteractiveSealant,
+      // A rollback holding the worktree is a busy worktree; a removal's mark stays the refusal
+      // every start answers alike.
+      Effect.catchTags({
+        HistoryAdmissionRefusedError: (refusal) =>
+          Effect.fail(new WorktreeGitRefused({ code: "busy", message: refusal.message })),
+        RemovalFencedError: (refusal) => Effect.die(refusal.cause),
+      }),
       Effect.mapError((error) =>
         error._tag === "WorktreeGitRefused"
           ? error
@@ -632,11 +648,6 @@ const build = Effect.gen(function* () {
                   ? error.message
                   : "The workspace is unavailable. Nothing more was started.",
             }),
-      ),
-      Effect.catchDefect((defect) =>
-        Schema.is(HistoryAdmissionRefusedError)(defect)
-          ? Effect.fail(new WorktreeGitRefused({ code: "busy", message: defect.message }))
-          : Effect.die(defect),
       ),
     );
 
@@ -757,7 +768,11 @@ const build = Effect.gen(function* () {
           Effect.ensuring(
             pack === null
               ? Effect.void
-              : sealant.exec(live.workspace.id, ["rm", "-f", pack]).pipe(Effect.ignore),
+              : sealant
+                  .exec(live.workspace.id, ["rm", "-f", pack])
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }),
+                  ),
           ),
         );
         if (ran.exitCode !== 0)
@@ -787,7 +802,12 @@ const build = Effect.gen(function* () {
           result,
           notify: members.map((member) => member.id),
         });
-        yield* refreshChangeHead(live.session).pipe(Effect.ignore);
+        yield* refreshChangeHead(live.session).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: refresh change head failed; skipped",
+          }),
+        );
         yield* Effect.logInfo("session engine: worktree went back to a checkpoint").pipe(
           Effect.annotateLogs({
             sessionId,

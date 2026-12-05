@@ -472,7 +472,9 @@ const build = Effect.gen(function* () {
           : `${EXECUTOR_LOST_SUMMARY}${lease?.expiresAt === null || lease?.expiresAt === undefined ? "" : ` at ${lease.expiresAt.toISOString()}`}`,
       );
     }
-    yield* reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore);
+    yield* reconcileSession(session.id, { sweep: false }).pipe(
+      Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }),
+    );
     return "picked-up" as const;
   });
 
@@ -1293,7 +1295,9 @@ const build = Effect.gen(function* () {
       // in-workspace socket has nobody left to serve.
       yield* reapWorkspaceProcesses(workspaceId);
       yield* socketHost.stop(sessionId);
-      yield* channelTokens.revoke(sessionId).pipe(Effect.ignore);
+      yield* channelTokens
+        .revoke(sessionId)
+        .pipe(Effect.ignore({ log: "Warn", message: "session engine: revoke failed; skipped" }));
       yield* removeIfRequested(sessionId);
       return lookup.kind === "gone" ? ("gone" as const) : ("terminated" as const);
     }).pipe(
@@ -1547,7 +1551,12 @@ const build = Effect.gen(function* () {
     }
     // An agent that ended before it drew is not starting any more.
     if (current.firstOutputAt === null) {
-      yield* clearAgentStartingWords(sessionId).pipe(Effect.ignore);
+      yield* clearAgentStartingWords(sessionId).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: clear agent starting words failed; skipped",
+        }),
+      );
     }
     // The harness is gone and its executor does not answer: the row says so at once, and a
     // session with nothing else live reads `stopping` while Mend finds out how the executor
@@ -1672,7 +1681,12 @@ const build = Effect.gen(function* () {
           Effect.gen(function* () {
             if (trigger !== null) {
               yield* tryCheckpoint(session, trigger, yield* cursor, observedOf(reading));
-              yield* refreshChangeHead(session).pipe(Effect.ignore);
+              yield* refreshChangeHead(session).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: refresh change head failed; skipped",
+                }),
+              );
             }
             const captureReady =
               harvestReadyOf(reading) ??
@@ -1686,7 +1700,12 @@ const build = Effect.gen(function* () {
           // snapshot. Harvest must follow that barrier or it can read the previous chain
           // head forever.
           yield* tryCheckpoint(session, trigger, yield* cursor);
-          yield* refreshChangeHead(session).pipe(Effect.ignore);
+          yield* refreshChangeHead(session).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: refresh change head failed; skipped",
+            }),
+          );
         }
         const captureReady = yield* flushBeforeHarvest(session, workspaceId, "process-end harvest");
         if (captureReady) yield* tryHarvest(agentProcess);
@@ -1694,9 +1713,13 @@ const build = Effect.gen(function* () {
       // The workspace is still up: the last moment `gh` can run in it before the sweep below
       // may stop it (a pull request the agent opened itself is found here). Bounded, and
       // never in the way of the settle.
-      yield* gitHooks
-        .agentEnded({ sessionId: session.id, worktreeId: session.worktreeId })
-        .pipe(Effect.timeout("20 seconds"), Effect.ignore);
+      yield* gitHooks.agentEnded({ sessionId: session.id, worktreeId: session.worktreeId }).pipe(
+        Effect.timeout("20 seconds"),
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: the landing worker's agent-end check failed",
+        }),
+      );
       yield* reconcileSession(agentProcess.sessionId, { sweep });
       if (workspaceId !== null && !queueHeld.has(workspaceId)) {
         yield* runDeferredDetached(workspaceId, "none");

@@ -9,8 +9,9 @@ import {
   type SessionOutcome,
   WRITE_TOKEN_TTL_MS,
   type NewSessionRun,
-  whileAdmitted,
-  isRemovalFenced,
+  whileAdmittedOrRefused,
+  dieOnAdmissionRefusal,
+  type AdmissionRefusal,
   type SessionNotFoundError,
   agentMemoryDigest,
   type PreReleaseMigrationRecord,
@@ -67,7 +68,6 @@ import {
   type CheckpointTrigger,
   type Checkpoint,
   type CheckpointUnconfirmed,
-  HistoryAdmissionRefusedError,
   isAgentProcessKind,
   type Project,
   type SessionProcess,
@@ -127,7 +127,6 @@ import {
   Cause,
   Result,
   Config,
-  Schema,
   Clock,
   Option,
   Context,
@@ -225,9 +224,11 @@ import {
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import { ServiceHost } from "../service-host.ts";
 import {
+  HandoffReplayedError,
   type SessionRepositoryError,
   type WorktreeStart,
   SessionRepository,
+  WorktreeNameTakenError,
 } from "../session-repository.ts";
 import { makeSetupRunner } from "../setup-run.ts";
 import { withPages } from "../transcript-pages.ts";
@@ -459,6 +460,24 @@ type ExecutorsRequirements =
   | ResourceRuntime
   | HotWorkspacesRepo
   | SetupRunsRepo;
+
+/** A checkpoint a removal's mark or a rollback's fence refused: a gap, said in the log. */
+const checkpointRefused = (
+  session: Session,
+  trigger: CheckpointTrigger,
+  refusal: AdmissionRefusal,
+) =>
+  Effect.logWarning(
+    "session engine: checkpoint not taken · a removal or a rollback holds the worktree",
+  ).pipe(
+    Effect.annotateLogs({
+      sessionId: session.id,
+      trigger,
+      error: String(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
+    }),
+    Effect.as(null),
+  );
+
 const build = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -1169,7 +1188,10 @@ const build = Effect.gen(function* () {
               ? Effect.void
               : launchSockets.unbind(reported.controlScope),
           ),
-          Effect.ignore,
+          Effect.ignore({
+            log: "Debug",
+            message: "session engine: the executor's launch socket was not unbound",
+          }),
         );
 
   /**
@@ -1294,7 +1316,7 @@ const build = Effect.gen(function* () {
 
   const readServiceView = Effect.fnUntraced(function* (serviceId: ServiceId) {
     const service = yield* services.byId(serviceId);
-    if (service === null) return yield* Effect.die(`Service ${serviceId} disappeared`);
+    if (service === null) return yield* Effect.die(new Error(`Service ${serviceId} disappeared`));
     const attempts = yield* processes.listForService(service.id);
     const currentForward =
       service.currentForwardId === null
@@ -1454,7 +1476,9 @@ const build = Effect.gen(function* () {
                 }
                 if (!retry) {
                   return yield* Effect.die(
-                    `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                    new Error(
+                      `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                    ),
                   );
                 }
                 yield* Effect.logWarning(
@@ -1471,31 +1495,51 @@ const build = Effect.gen(function* () {
       : withCheckpointWriter(worktree.id, attempt(true));
   });
 
-  const takeWorktreeSnapshot: typeof takeWorktreeSnapshotBody = (
-    worktree,
-    trigger,
-    sessionId,
-    ...rest
-  ) => {
-    const snapshot = takeWorktreeSnapshotBody(worktree, trigger, sessionId, ...rest);
-    return sessionId === null ? snapshot : whileAdmitted(removalFences, sessionId, snapshot);
+  /** A snapshot for a session runs admitted; a refused admission stays typed here. */
+  const takeWorktreeSnapshotOrRefused = (
+    ...args: Parameters<typeof takeWorktreeSnapshotBody>
+  ): Effect.Effect<
+    Effect.Success<ReturnType<typeof takeWorktreeSnapshotBody>>,
+    Effect.Error<ReturnType<typeof takeWorktreeSnapshotBody>> | AdmissionRefusal
+  > => {
+    const sessionId = args[2];
+    const snapshot = takeWorktreeSnapshotBody(...args);
+    return sessionId === null
+      ? snapshot
+      : whileAdmittedOrRefused(removalFences, sessionId, snapshot);
   };
 
-  const takeWorktreeCheckpoint = (
+  const takeWorktreeSnapshot: typeof takeWorktreeSnapshotBody = (...args) =>
+    dieOnAdmissionRefusal(takeWorktreeSnapshotOrRefused(...args));
+
+  const takeWorktreeCheckpointOrRefused = (
     worktree: Worktree,
     trigger: CheckpointTrigger,
     sessionId: SessionId | null,
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
     observed?: CaptureFlushObservation,
     turnEnd?: TurnEnd,
-  ): Effect.Effect<Checkpoint, SessionRepositoryError> =>
-    takeWorktreeSnapshot(worktree, trigger, sessionId, cursor, false, observed, turnEnd).pipe(
+  ): Effect.Effect<Checkpoint, SessionRepositoryError | AdmissionRefusal> =>
+    takeWorktreeSnapshotOrRefused(
+      worktree,
+      trigger,
+      sessionId,
+      cursor,
+      false,
+      observed,
+      turnEnd,
+    ).pipe(
       Effect.map((taken) => taken.checkpoint),
       // Only a landing's snapshot requires the captures caught up.
       Effect.catchTag("CapturesBehindError", (error) => Effect.die(error)),
     );
 
-  const takeCheckpoint = Effect.fn("SessionEngine.takeCheckpoint")(function* (
+  const takeWorktreeCheckpoint = (
+    ...args: Parameters<typeof takeWorktreeCheckpointOrRefused>
+  ): Effect.Effect<Checkpoint, SessionRepositoryError> =>
+    dieOnAdmissionRefusal(takeWorktreeCheckpointOrRefused(...args));
+
+  const takeCheckpointOrRefused = Effect.fn("SessionEngine.takeCheckpoint")(function* (
     session: Session,
     trigger: CheckpointTrigger,
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
@@ -1504,13 +1548,22 @@ const build = Effect.gen(function* () {
   ) {
     // The FK guarantees the row; a miss here is corruption, not a condition.
     const worktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
-    return yield* takeWorktreeCheckpoint(worktree, trigger, session.id, cursor, observed, turnEnd);
+    return yield* takeWorktreeCheckpointOrRefused(
+      worktree,
+      trigger,
+      session.id,
+      cursor,
+      observed,
+      turnEnd,
+    );
   });
+
+  const takeCheckpoint = (...args: Parameters<typeof takeCheckpointOrRefused>) =>
+    dieOnAdmissionRefusal(takeCheckpointOrRefused(...args));
 
   /**
    * A checkpoint that cannot be taken is a gap, carried as content — never a crash. That
-   * includes one whose admission a removal's mark or a rollback's fence refuses (a defect, as
-   * every refused start is): the session is no longer live at an agent's end, so a removal
+   * includes one whose admission a removal's mark or a rollback's fence refuses: the session is no longer live at an agent's end, so a removal
    * that marks its worktree or project right then refuses the end's checkpoint. Whatever asked
    * for it goes on; at an agent's end, that is the harvest and the sweep that ends the
    * workspace, which nothing would come back to do (SLNT-1243).
@@ -1522,22 +1575,16 @@ const build = Effect.gen(function* () {
     observed?: CaptureFlushObservation,
     turnEnd?: TurnEnd,
   ) =>
-    takeCheckpoint(session, trigger, cursor, observed, turnEnd).pipe(
+    takeCheckpointOrRefused(session, trigger, cursor, observed, turnEnd).pipe(
+      Effect.catchTags({
+        RemovalFencedError: (refusal) => checkpointRefused(session, trigger, refusal),
+        HistoryAdmissionRefusedError: (refusal) => checkpointRefused(session, trigger, refusal),
+      }),
       Effect.catch((error) =>
         Effect.logWarning("session engine: checkpoint failed").pipe(
           Effect.annotateLogs({ sessionId: session.id, trigger, error: String(error) }),
           Effect.as(null),
         ),
-      ),
-      Effect.catchDefect((defect) =>
-        isRemovalFenced(defect) || Schema.is(HistoryAdmissionRefusedError)(defect)
-          ? Effect.logWarning(
-              "session engine: checkpoint not taken · a removal or a rollback holds the worktree",
-            ).pipe(
-              Effect.annotateLogs({ sessionId: session.id, trigger, error: String(defect) }),
-              Effect.as(null),
-            )
-          : Effect.die(defect),
       ),
     );
 
@@ -1649,17 +1696,36 @@ const build = Effect.gen(function* () {
         ? { id: worktreeId, directory: `local-${worktreeId}`, branch: project.defaultBranch }
         : worktreeIdentityFor(worktreeId, input.name);
     const created = yield* sessionRepo.createWorktree(project.id, identity, input.start, remoteEnv);
-    const row = yield* worktreesRepo.create({
-      id: worktreeId,
-      projectId: project.id,
-      name: input.name ?? identity.directory,
-      directory: identity.directory,
-      branch: created.branch,
-      baseSha: created.baseSha,
-      baseRef: created.baseRef,
-      handoff: created.handoff,
-      sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
-    });
+    const row = yield* worktreesRepo
+      .create({
+        id: worktreeId,
+        projectId: project.id,
+        name: input.name ?? identity.directory,
+        directory: identity.directory,
+        branch: created.branch,
+        baseSha: created.baseSha,
+        baseRef: created.baseRef,
+        handoff: created.handoff,
+        sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
+      })
+      .pipe(
+        Effect.catchTag(
+          "WorktreeKeyTakenError",
+          (error): Effect.Effect<never, WorktreeNameTakenError | HandoffReplayedError> =>
+            error.key === "name"
+              ? Effect.fail(
+                  new WorktreeNameTakenError({
+                    branch: created.branch,
+                    message: `A worktree named "${input.name ?? identity.directory}" was made in this project meanwhile. Choose another name.`,
+                  }),
+                )
+              : Effect.fail(
+                  new HandoffReplayedError({
+                    message: "This handoff already has its worktree in this project.",
+                  }),
+                ),
+        ),
+      );
     yield* completeWorktreeCreation(project, row);
     return row;
   });
@@ -3103,12 +3169,6 @@ const build = Effect.gen(function* () {
           Effect.timeoutOption(Duration.seconds(10)),
           Effect.map(Option.getOrElse(() => false)),
           Effect.catch(() => Effect.succeed(false)),
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("session engine: ended executor probe died").pipe(
-              Effect.annotateLogs({ sessionId: session.id, workspaceId, defect: String(defect) }),
-              Effect.as(false),
-            ),
-          ),
           asSealantUser(session.ownerUserId),
         );
         if (answers) {
@@ -3171,16 +3231,6 @@ const build = Effect.gen(function* () {
       Effect.timeoutOption(Duration.seconds(5)),
       Effect.map(Option.getOrNull),
       Effect.orElseSucceed(() => null),
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: executor retention read died").pipe(
-          Effect.annotateLogs({
-            sessionId: session.id,
-            workspaceId: workspace.id,
-            defect: String(defect),
-          }),
-          Effect.as(null),
-        ),
-      ),
       asSealantUser(session.ownerUserId),
     );
     return drain?.kind === "drain" && drain.retained;
@@ -3233,16 +3283,6 @@ const build = Effect.gen(function* () {
       Effect.timeoutOption(Duration.seconds(15)),
       Effect.map(Option.getOrElse(() => null)),
       Effect.catch(() => Effect.succeed(null)),
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: memory limit reading died").pipe(
-          Effect.annotateLogs({
-            sessionId: agentProcess.sessionId,
-            workspaceId: agentProcess.sealantWorkspaceId,
-            defect: String(defect),
-          }),
-          Effect.as(null),
-        ),
-      ),
     );
 
   /** Say a memory-limit stop under the agent's latest turn, the one it was on when stopped. */
@@ -3252,7 +3292,12 @@ const build = Effect.gen(function* () {
         .filter((turn) => turn.processId === agentProcess.id && turn.startedAt !== null)
         .at(-1);
       if (last !== undefined) yield* conversations.setTurnMemoryLimit(last.id, hit);
-    }).pipe(Effect.ignore);
+    }).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: the memory-limit stop was not said on the agent's last turn",
+      }),
+    );
 
   /**
    * A Service attempt's end and its forward's close, in one lifecycle transition: a start

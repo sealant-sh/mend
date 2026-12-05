@@ -71,7 +71,12 @@ export const ProjectServiceRecipesRepoLive: Layer.Layer<
     const pg = yield* PgClient.PgClient;
 
     const notify = (projectId: ProjectId) =>
-      notifyEvent(pg, { type: "project", projectId }).pipe(Effect.ignore);
+      notifyEvent(pg, { type: "project", projectId }).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "project service recipes: notify event failed; skipped",
+        }),
+      );
 
     const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
       const rows = yield* db

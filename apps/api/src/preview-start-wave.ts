@@ -171,7 +171,7 @@ export const makeStartWaves = (startHoldMs: number) =>
       const declined: { answer: PreviewAnswer | null } = { answer: null };
       const waiting = Effect.gen(function* () {
         for (;;) {
-          const read = yield* targets.snapshot(preview.id);
+          const read = yield* targets.snapshot(preview.id).pipe(Effect.orDie);
           if (read?._tag !== "Starting") return startedOutcome(preview, read);
           if (read.revision !== from.revision)
             return didNotStart(preview, "preview is unavailable");
@@ -192,7 +192,7 @@ export const makeStartWaves = (startHoldMs: number) =>
                 claimFor(viewerId, declined),
               )
               .pipe(
-                Effect.andThen(targets.snapshot(preview.id)),
+                Effect.andThen(targets.snapshot(preview.id).pipe(Effect.orDie)),
                 Effect.map((read): Settled => startedOutcome(preview, read)),
                 Effect.catchTags({
                   PreviewStartFailed: (failed) =>
@@ -210,7 +210,7 @@ export const makeStartWaves = (startHoldMs: number) =>
                           ),
                         )
                       : failed.reason === "stopped"
-                        ? Effect.map(targets.snapshot(preview.id), (read) =>
+                        ? Effect.map(targets.snapshot(preview.id).pipe(Effect.orDie), (read) =>
                             startedOutcome(preview, read),
                           )
                         : Effect.succeed(didNotStart(preview, previewStartReasonOf(failed.reason))),

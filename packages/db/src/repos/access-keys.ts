@@ -99,7 +99,8 @@ export const AccessKeysRepoLive: Layer.Layer<AccessKeysRepo, never, MendDB | PgC
           })
           .returning(selectedKey)
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("access key insert returned no row");
+        if (row === undefined)
+          return yield* Effect.die(new Error("access key insert returned no row"));
         yield* changed(input.userId);
         return decodeKey(row);
       });

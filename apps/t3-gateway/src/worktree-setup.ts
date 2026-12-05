@@ -585,7 +585,7 @@ export const prepareWorktree = (host: PreparationHost, preparation: Preparation)
           );
       }),
     ),
-    Effect.ignore,
+    Effect.ignore({ log: "Warn", message: "worktree setup: prepare failed; skipped" }),
   );
 };
 

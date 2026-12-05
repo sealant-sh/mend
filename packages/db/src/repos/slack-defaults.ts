@@ -79,7 +79,8 @@ export const SlackDefaultsRepoLive: Layer.Layer<SlackDefaultsRepo, never, MendDB
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("channel default upsert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("channel default upsert returned no row"));
       return row;
     });
 

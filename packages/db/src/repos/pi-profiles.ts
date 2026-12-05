@@ -129,7 +129,8 @@ export const PiProfilesRepoLive: Layer.Layer<PiProfilesRepo, never, MendDB> = La
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("pi profile upsert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("pi profile upsert returned no row"));
       return { profile: toProfile(row), changed: true };
     });
 

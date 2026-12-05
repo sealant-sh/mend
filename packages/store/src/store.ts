@@ -1679,12 +1679,10 @@ export class Store extends Context.Service<
         const unsettled: Array<UnsettledRepository> = [];
         for (const entry of entries) {
           const marker = path.join(config.root, entry, UNSETTLED_REPOSITORY_MARKER);
-          const stat = yield* Effect.sync(() =>
-            fs.statSync(marker, { throwIfNoEntry: false }),
-          ).pipe(
-            Effect.catchDefect((defect) =>
+          const stat = yield* Effect.try(() => fs.statSync(marker, { throwIfNoEntry: false })).pipe(
+            Effect.catch((error) =>
               Effect.logWarning("store: an unsettled marker could not be read").pipe(
-                Effect.annotateLogs({ marker, defect: String(defect) }),
+                Effect.annotateLogs({ marker, error: String(error) }),
                 Effect.as(undefined),
               ),
             ),
@@ -2126,10 +2124,14 @@ export class Store extends Context.Service<
 
       const removeWorktreeForce = Effect.fnUntraced(function* (storePath: string, name: string) {
         const worktreePath = path.join(path.dirname(storePath), "worktrees", name);
-        yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(Effect.ignore);
+        yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(
+          Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
+        );
         const result = yield* Effect.sync(() => rmBestEffort(worktreePath));
         // Drop the stale registration when the directory did go away.
-        yield* git(["worktree", "prune"], storePath).pipe(Effect.ignore);
+        yield* git(["worktree", "prune"], storePath).pipe(
+          Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }),
+        );
         return result;
       });
 

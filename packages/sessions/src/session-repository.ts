@@ -59,6 +59,15 @@ export class WorktreeNameTakenError extends Schema.TaggedError<WorktreeNameTaken
   { branch: Schema.String, message: Schema.String },
 ) {}
 
+/**
+ * A handoff whose checkpoint already has its worktree: the same handoff provisioned again (a
+ * replay), so nothing new is made.
+ */
+export class HandoffReplayedError extends Schema.TaggedError<HandoffReplayedError>()(
+  "HandoffReplayedError",
+  { message: Schema.String },
+) {}
+
 /** This adapter makes no worktree from this kind of start. */
 export class WorktreeStartUnsupportedError extends Schema.TaggedError<WorktreeStartUnsupportedError>()(
   "WorktreeStartUnsupportedError",

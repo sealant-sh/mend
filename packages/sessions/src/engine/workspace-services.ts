@@ -466,20 +466,11 @@ const build = Effect.gen(function* () {
   } = yield* WorkspaceProvisioning;
   const { serviceIsLive } = yield* ConversationState;
 
-  /** The restores whose note rides on this person's turn; none when they can't be read. */
+  /** The restores whose note rides on this person's turn. */
   const restoreNotesOf = (turn: AgentTurn) =>
     turn.author === null || turn.origin !== "request"
       ? Effect.succeed([])
-      : checkpoints
-          .takeRestoreNotes(turn.sessionId, turn.id)
-          .pipe(
-            Effect.catchDefect((defect) =>
-              Effect.logWarning("session engine: restore notes not read").pipe(
-                Effect.annotateLogs({ turnId: turn.id, defect: String(defect) }),
-                Effect.as([]),
-              ),
-            ),
-          );
+      : checkpoints.takeRestoreNotes(turn.sessionId, turn.id);
 
   /**
    * The copy of a session's worktree Mend reads: beside this process when the deployment
@@ -581,7 +572,7 @@ const build = Effect.gen(function* () {
     protocol: "tcp" | "udp",
   ) {
     const service = yield* services.byId(serviceId);
-    if (service === null) return yield* Effect.die(`Service ${serviceId} disappeared`);
+    if (service === null) return yield* Effect.die(new Error(`Service ${serviceId} disappeared`));
     const previous =
       service.currentForwardId === null
         ? null

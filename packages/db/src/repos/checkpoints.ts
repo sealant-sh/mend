@@ -234,7 +234,8 @@ export const CheckpointsRepoLive: Layer.Layer<CheckpointsRepo, never, MendDB> = 
         .pipe(Effect.orDie);
       if (created !== undefined) return toCheckpoint(created);
       const existing = yield* byOrdinal(checkpoint.worktreeId, checkpoint.ordinal);
-      if (existing === null) return yield* Effect.die("checkpoint conflict returned no row");
+      if (existing === null)
+        return yield* Effect.die(new Error("checkpoint conflict returned no row"));
       return yield* new CheckpointOrdinalTakenError({
         worktreeId: checkpoint.worktreeId,
         ordinal: checkpoint.ordinal,
@@ -334,7 +335,7 @@ export const CheckpointsRepoLive: Layer.Layer<CheckpointsRepo, never, MendDB> = 
               })
               .returning();
             if (row === undefined)
-              return yield* Effect.die("checkpoint restore insert returned no row");
+              return yield* Effect.die(new Error("checkpoint restore insert returned no row"));
             if (restore.notify.length > 0)
               yield* tx
                 .insert(checkpointRestoreNotes)

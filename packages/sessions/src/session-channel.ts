@@ -22,6 +22,7 @@ import {
   Exit,
   FiberSet,
   Layer,
+  Option,
   Predicate,
   Redacted,
   Schema,
@@ -240,9 +241,20 @@ const relayMcp = async (
     response.end(JSON.stringify({ message }));
   };
   const caller = await run(
-    Effect.result(api.mcpCaller(agentProcessNamed(request.headers[MEND_MCP_AGENT_PROCESS_HEADER]))),
+    Effect.exit(api.mcpCaller(agentProcessNamed(request.headers[MEND_MCP_AGENT_PROCESS_HEADER]))),
   );
-  if (caller._tag === "Failure") return unavailable(caller.failure.message);
+  if (Exit.isFailure(caller)) {
+    const failure = Cause.findErrorOption(caller.cause);
+    if (Option.isSome(failure)) return unavailable(failure.value.message);
+    // A store that did not answer (a query that died) is this request's edge: said in the log,
+    // answered 503, and the staged helper asks again.
+    await run(
+      Effect.logError("session channel: the MCP caller could not be read").pipe(
+        Effect.annotateLogs({ cause: Cause.pretty(caller.cause) }),
+      ),
+    );
+    return unavailable("session channel: this request could not be answered now");
+  }
   if (server === undefined) return unavailable("Mend's MCP server is not running on this instance");
   const method = request.method ?? "GET";
   const body = method === "POST" ? await readBytes(request, PAGE_REQUEST_MAX_BYTES) : undefined;
@@ -284,7 +296,7 @@ const relayMcp = async (
         signal: left.signal,
         ...(body === undefined ? {} : { body: body.toString("utf8") }),
       }),
-      caller.success,
+      caller.value,
     ),
   );
   response.writeHead(answer.status, Object.fromEntries(answer.headers));
@@ -610,7 +622,12 @@ export const handleSessionRequest = async (
       // Answer before acting: the stop closes this workspace's PTYs, so
       // awaiting completion races the response against the caller's teardown.
       respond(202, { status: "stopping" });
-      void run(Effect.ignore(api.stopSession()));
+      void run(
+        Effect.ignore(api.stopSession(), {
+          log: "Warn",
+          message: "session channel: stop session failed; skipped",
+        }),
+      );
       return;
     }
     return respond(404, { message: `unknown route: ${route}` });

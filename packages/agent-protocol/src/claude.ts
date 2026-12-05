@@ -660,7 +660,7 @@ export const ClaudeAdapter: AgentAdapter = {
                 interrupt: false,
               }),
             ).pipe(
-              Effect.ignore,
+              Effect.ignore({ log: "Warn", message: "claude: send failed; skipped" }),
               Effect.andThen(
                 publish({ _tag: "request.resolved", providerRequestId, disposition: "cancelled" }),
               ),
@@ -1352,7 +1352,7 @@ export const ClaudeAdapter: AgentAdapter = {
               message: "Mend closed the protocol session.",
               interrupt: true,
             }),
-          ).pipe(Effect.ignore);
+          ).pipe(Effect.ignore({ log: "Warn", message: "claude: send failed; skipped" }));
         }
         pending.clear();
         yield* transport.close();
@@ -1368,7 +1368,9 @@ export const ClaudeAdapter: AgentAdapter = {
           request_id: crypto.randomUUID(),
           request: { subtype: "initialize" },
         };
-        yield* send(reinitialize).pipe(Effect.ignore);
+        yield* send(reinitialize).pipe(
+          Effect.ignore({ log: "Warn", message: "claude: send failed; skipped" }),
+        );
       }
 
       return {

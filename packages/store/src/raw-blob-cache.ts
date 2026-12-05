@@ -278,7 +278,12 @@ const sweep = (parent: string, own: string, owner: ReturnType<typeof rawCacheOwn
       yield* Effect.logInfo("raw cache: directories of other processes left in place").pipe(
         Effect.annotateLogs({ count: kept }),
       );
-  }).pipe(Effect.ignore);
+  }).pipe(
+    Effect.ignore({
+      log: "Warn",
+      message: "raw blob cache: stale cache directories were not removed",
+    }),
+  );
 
 const blobKey = (project: string, oid: BlobId) =>
   createHash("sha256").update(`${project}\0${oid}`).digest("hex");

@@ -137,7 +137,8 @@ export const ReviewCommentsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("review comment insert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("review comment insert returned no row"));
       const created = yield* decodeRow(row);
       yield* notify(created.id, comment.changeId);
       return created;
@@ -204,7 +205,8 @@ export const ReviewCommentsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("review reply insert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("review reply insert returned no row"));
       const created = yield* decodeReplyRow(row);
       yield* notify(created.id, parent.changeId);
       return created;

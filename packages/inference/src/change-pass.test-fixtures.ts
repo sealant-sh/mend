@@ -365,7 +365,7 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
       readRun: (id) =>
         Effect.suspend(() => {
           if (!fixtures.some((f) => f.session.sealantRunId === id))
-            return Effect.die("opened foreign platform run");
+            return Effect.die(new Error("opened foreign platform run"));
           recordCalls.push({ kind: "get", runId: id });
           if (state.failRun) {
             return Effect.fail(

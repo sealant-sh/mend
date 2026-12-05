@@ -446,7 +446,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
           onFailureOrDefect((cause) =>
             input
               .onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause)))
-              .pipe(Effect.ignore),
+              .pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: a provisioning failure was not reported",
+                }),
+              ),
           ),
         );
       // Before anything is read for the mounts: what they would hold passes the gate first.
@@ -996,7 +1001,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
         ),
         report,
         Effect.onInterrupt(() =>
-          input.onFailure("workspace provisioning was interrupted").pipe(Effect.ignore),
+          input.onFailure("workspace provisioning was interrupted").pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: a provisioning failure was not reported",
+            }),
+          ),
         ),
       );
       if (input.onCreated !== undefined) yield* input.onCreated(workspace);
@@ -1008,7 +1018,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
       if (carried !== null) {
         const refuseRevocation = (message: string) =>
           (input.abandon === undefined
-            ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore)
+            ? sealant.stopWorkspace(workspace.id).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: stop workspace failed; skipped",
+                }),
+              )
             : input.abandon(workspace, message)
           ).pipe(Effect.andThen(Effect.fail(new DotfilesResolveError({ message }))), report);
         const answer = yield* sealant.revokeAccess(workspace.id, carried).pipe(Effect.result);
@@ -1183,35 +1198,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
       ownerUserId: string | null,
     ) {
       if (captureStoreOn) return;
-      // A read that fails refuses, the way a finding does: a reference or a linked project
-      // this could not list would be mounted unchecked (fail closed). Both reads are typed
-      // infallible, so a database failure arrives as a defect.
-      const readOrRefuse = <A>(what: string, read: Effect.Effect<A>) =>
-        read.pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logWarning(
-              `session engine: could not read the ${what} of project ${project.name}; no workspace is opened`,
-            ).pipe(
-              Effect.annotateLogs({ projectId: project.id, cause: String(defect) }),
-              Effect.andThen(
-                Effect.fail(
-                  new DotfilesResolveError({
-                    message: `Mend could not read this project's ${what}, so it does not open a workspace that would mount them. Try again; if it persists, the server log has the reason.`,
-                  }),
-                ),
-              ),
-            ),
-          ),
-        );
-      const selectedReferences = yield* readOrRefuse(
-        "selected references",
-        references.listForProject(project.id),
-      );
-      yield* readOrRefuse("linked projects", projectLinks.listForProject(project.id));
-      const linkedProjects = yield* readOrRefuse(
-        "linked projects",
-        resolveLinkedProjects(project, ownerUserId),
-      );
+      // A read that fails ends the provision before anything is mounted: a reference or a linked
+      // project this could not list is never mounted unchecked (fail closed). Both reads are typed
+      // infallible, so a database failure arrives as a defect and fails the request.
+      const selectedReferences = yield* references.listForProject(project.id);
+      yield* projectLinks.listForProject(project.id);
+      const linkedProjects = yield* resolveLinkedProjects(project, ownerUserId);
       yield* Effect.forEach(
         [
           { repository: `project ${project.name}`, gitDir: project.storePath },

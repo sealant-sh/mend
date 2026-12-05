@@ -271,7 +271,10 @@ export const makePersonDotfiles = Effect.gen(function* () {
       boundedSet(personBootstraps, key, bootstrap);
       yield* forkSealantBackground(
         bootstrap.ended.pipe(
-          Effect.ignore,
+          Effect.ignore({
+            log: "Debug",
+            message: "session engine: a dotfiles install ended with an error",
+          }),
           Effect.ensuring(
             Effect.sync(() => {
               if (personBootstraps.get(key) === bootstrap) personBootstraps.delete(key);
@@ -346,12 +349,19 @@ export const makePersonDotfiles = Effect.gen(function* () {
           told.sessionId,
           reason === null ? corrected : dotfilesRecordWith(corrected, reason),
         )
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.ignore({ log: "Warn", message: "session engine: set dotfiles failed; skipped" }),
+        );
       yield* replaceLaunchWords(
         told.sessionId,
         DOTFILES_STILL_APPLYING_WORDS,
         reason === null ? DOTFILES_LANDED_LATE_WORDS : dotfilesNotAppliedWords(reason),
-      ).pipe(Effect.ignore);
+      ).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: replace launch words failed; skipped",
+        }),
+      );
       if (bootstrap !== null) {
         yield* watchBootstrap(told.sessionId, {
           words: BOOTSTRAP_RUNNING_WORDS,
@@ -389,7 +399,12 @@ export const makePersonDotfiles = Effect.gen(function* () {
                     "sh",
                     "-c",
                     `mkdir -p "$HOME/.mend" && [ ! -L "$HOME/.mend" ] && printf done > "$HOME/${FIRST_PROCESS_DONE}"`,
-                  ]).pipe(Effect.ignore);
+                  ]).pipe(
+                    Effect.ignore({
+                      log: "Warn",
+                      message: "session engine: exec as person failed; skipped",
+                    }),
+                  );
                 }
               }),
             ),
@@ -504,12 +519,21 @@ export const makePersonDotfiles = Effect.gen(function* () {
         pending = true;
         record = dotfilesRecordWith(record, DOTFILES_STILL_APPLYING);
         entry.told.push({ sessionId: session.id, record });
-        yield* noteLaunchWords(session.id, DOTFILES_STILL_APPLYING_WORDS).pipe(Effect.ignore);
+        yield* noteLaunchWords(session.id, DOTFILES_STILL_APPLYING_WORDS).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: note launch words failed; skipped",
+          }),
+        );
         yield* watchDotfilesLanding(key, entry, workspace, as);
       }
     }
     if (record.repository !== null || record.snapshotSha !== null || record.notApplied.length > 0) {
-      yield* sessions.setDotfiles(session.id, record).pipe(Effect.ignore);
+      yield* sessions
+        .setDotfiles(session.id, record)
+        .pipe(
+          Effect.ignore({ log: "Warn", message: "session engine: set dotfiles failed; skipped" }),
+        );
     }
     return { bootstrap, marked, pending };
   });
@@ -551,7 +575,12 @@ export const makePersonDotfiles = Effect.gen(function* () {
           const words = waited.words;
           const watch = waited.watch;
           if (words === null || watch === null) return;
-          yield* noteLaunchWords(sessionId, words).pipe(Effect.ignore);
+          yield* noteLaunchWords(sessionId, words).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: note launch words failed; skipped",
+            }),
+          );
           yield* forkSealantBackground(
             watch.ended.pipe(
               Effect.map((ended) => ended.exitCode),
@@ -559,7 +588,10 @@ export const makePersonDotfiles = Effect.gen(function* () {
               Effect.flatMap((exitCode) =>
                 replaceLaunchWords(sessionId, words, bootstrapFinishedLateWords(exitCode)),
               ),
-              Effect.ignore,
+              Effect.ignore({
+                log: "Debug",
+                message: "session engine: a dotfiles install ended with an error",
+              }),
             ),
             scope,
           );

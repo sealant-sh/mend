@@ -246,7 +246,7 @@ export const makeWorld = (options: WorldOptions = {}) => {
     Layer.mock(RemovalFencesRepo, {
       admit: (id) =>
         options.historyHeld
-          ? Effect.die(
+          ? Effect.fail(
               new HistoryAdmissionRefusedError({
                 sessionId: id,
                 reason: "history_operation_in_progress",

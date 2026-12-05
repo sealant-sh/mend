@@ -9,11 +9,11 @@ import {
   ProjectFolderView,
 } from "@mend/api-contracts";
 import { AuditEventsRepo, FoldersRepo, ProjectMountsRepo } from "@mend/db";
-import { FolderId, type ProjectId } from "@mend/domain";
+import { FolderId, type OrganizationId, type ProjectId } from "@mend/domain";
 import { FOLDER_MAX_LISTED_FILES, type Folder } from "@mend/domain/workbench";
 import { SessionEngine } from "@mend/sessions";
 import { FolderStore, folderDirectory, StoreConfig } from "@mend/store";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
@@ -41,6 +41,68 @@ const reachableFolder = (id: FolderId, owner: boolean) =>
   });
 
 const directoryOf = (folder: Folder) => folderDirectory(folder.organizationId, folder.id);
+
+/**
+ * Makes the folder's directory, then its row. The directory is this request's until the row
+ * exists: however the request ends before then (a taken name, a query that died, the client
+ * going away while the directory is made), the directory goes. The insert runs to its end, so a
+ * row that committed never loses its directory to a late interrupt.
+ */
+export const createFolderWithDirectory = (input: {
+  readonly id: FolderId;
+  readonly organizationId: OrganizationId;
+  readonly name: string;
+  readonly createdByUserId: string;
+}) =>
+  Effect.gen(function* () {
+    const folders = yield* FoldersRepo;
+    const store = yield* FolderStore;
+    const config = yield* StoreConfig;
+    const directory = folderDirectory(input.organizationId, input.id);
+    let made = false;
+    return yield* Effect.gen(function* () {
+      yield* store
+        .create(directory)
+        .pipe(Effect.mapError((error) => new FolderRejected({ message: error.message })));
+      const created = yield* Effect.uninterruptible(
+        folders
+          .create({
+            id: input.id,
+            organizationId: input.organizationId,
+            name: input.name,
+            path: path.join(config.root, directory),
+            createdByUserId: input.createdByUserId,
+          })
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                made = true;
+              }),
+            ),
+          ),
+      );
+      return created;
+    }).pipe(
+      Effect.onExit(() =>
+        made
+          ? Effect.void
+          : store
+              .remove(directory)
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("folders: an unused folder directory was not removed").pipe(
+                    Effect.annotateLogs({ directory, cause: Cause.pretty(cause) }),
+                  ),
+                ),
+              ),
+      ),
+      Effect.catchTag("FolderNameTakenError", () =>
+        Effect.fail(
+          new FolderRejected({ message: `A folder named "${input.name}" already exists.` }),
+        ),
+      ),
+    );
+  });
 
 const projectFolderViews = (projectId: ProjectId) =>
   Effect.gen(function* () {
@@ -72,35 +134,12 @@ export const FoldersGroupLive = HttpApiBuilder.group(MendApi, "folders", (handle
         const issue = nameIssue(payload.name, "folder");
         if (issue !== null) return yield* issue;
         const caller = yield* CurrentUser;
-        const folders = yield* FoldersRepo;
-        const store = yield* FolderStore;
-        const config = yield* StoreConfig;
-        const id = FolderId.make(crypto.randomUUID());
-        const directory = folderDirectory(viewer.organizationId, id);
-        yield* store
-          .create(directory)
-          .pipe(Effect.mapError((error) => new FolderRejected({ message: error.message })));
-        const created = yield* folders
-          .create({
-            id,
-            organizationId: viewer.organizationId,
-            name: payload.name,
-            path: path.join(config.root, directory),
-            createdByUserId: caller.user.id,
-          })
-          .pipe(
-            Effect.catchTag("FolderNameTakenError", () =>
-              store.remove(directory).pipe(
-                Effect.andThen(
-                  Effect.fail(
-                    new FolderRejected({
-                      message: `A folder named "${payload.name}" already exists.`,
-                    }),
-                  ),
-                ),
-              ),
-            ),
-          );
+        const created = yield* createFolderWithDirectory({
+          id: FolderId.make(crypto.randomUUID()),
+          organizationId: viewer.organizationId,
+          name: payload.name,
+          createdByUserId: caller.user.id,
+        });
         yield* (yield* AuditEventsRepo).record({
           organizationId: viewer.organizationId,
           actorUserId: caller.user.id,

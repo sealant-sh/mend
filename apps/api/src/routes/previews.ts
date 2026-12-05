@@ -70,7 +70,7 @@ export const PreviewsGroupLive = HttpApiBuilder.group(MendApi, "previews", (hand
         if (credential === undefined) {
           return yield* new PreviewNotOpenable({ reason: "no-credential", message: NO_CREDENTIAL });
         }
-        const snapshot = yield* (yield* PreviewsRepo).gatewaySnapshot(params.id);
+        const snapshot = yield* (yield* PreviewsRepo).gatewaySnapshot(params.id).pipe(Effect.orDie);
         const preparation = yield* (yield* PreviewPreparationsRepo).latestForWorktree(
           view.preview.worktreeId,
         );

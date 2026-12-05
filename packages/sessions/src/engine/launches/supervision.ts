@@ -169,7 +169,12 @@ export const makeSupervision = Effect.gen(function* () {
       sealantRunId: sessionRun.sealantRunId,
       sequence: currentRun?.lastSeenSequence ?? sessionRun.lastSeenSequence,
     });
-    yield* refreshChangeHead(current).pipe(Effect.ignore);
+    yield* refreshChangeHead(current).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: refresh change head failed; skipped",
+      }),
+    );
     yield* sweepWorkspace(session.id);
   });
 
@@ -263,8 +268,12 @@ export const makeSupervision = Effect.gen(function* () {
       ),
       Effect.retry({ while: failedForStorage, schedule: SUPERVISE_RETRY }),
       Effect.catch(Effect.failCause),
-      Effect.catchDefect((defect) =>
-        failRun(sessionId, sealantRunId, `supervision died: ${String(defect)}`),
+      // Any other end but an interrupt (a bug, a query that died) still settles the run, so it
+      // never stays live; the cause goes on to the background fork's log.
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : failRun(sessionId, sealantRunId, `supervision died: ${String(Cause.squash(cause))}`),
       ),
     );
 

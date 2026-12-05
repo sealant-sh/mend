@@ -158,7 +158,8 @@ export const BoatKeysRepoLive: Layer.Layer<BoatKeysRepo, never, MendDB> = Layer.
               : Effect.die(error),
           ),
         );
-      if (row === undefined) return yield* Effect.die("boat_keys insert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("boat_keys insert returned no row"));
       return toBoatKey(row);
     });
 

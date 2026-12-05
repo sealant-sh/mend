@@ -390,7 +390,11 @@ export const makeVcsHandlers = (input: {
         const asks = Stream.merge(moved, Stream.tick(VCS_POLL).pipe(Stream.drop(1))).pipe(
           Stream.groupedWithin(Number.MAX_SAFE_INTEGER, VCS_REFRESH_MS),
           // What it reads comes down `read`; one that fails leaves the last status standing.
-          Stream.mapEffect(() => statusAt(operation, request.cwd).pipe(Effect.ignore)),
+          Stream.mapEffect(() =>
+            statusAt(operation, request.cwd).pipe(
+              Effect.ignore({ log: "Warn", message: "vcs: status at failed; skipped" }),
+            ),
+          ),
           Stream.drain,
         );
         const updates = Stream.merge(read, asks).pipe(

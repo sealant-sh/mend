@@ -6,14 +6,7 @@ import {
   NotFound,
   StoreFailure,
 } from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  SessionsRepo,
-  type SignIn,
-  StoreRefsRepo,
-  uniqueViolationConstraint,
-  WorktreesRepo,
-} from "@mend/db";
+import { AuditEventsRepo, SessionsRepo, type SignIn, StoreRefsRepo, WorktreesRepo } from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
 import {
   handoffWorktreeName,
@@ -342,21 +335,15 @@ export const makeHandoffStart = Effect.gen(function* () {
             GitError: (error) => Effect.fail(new StoreFailure({ message: error.stderr })),
             WorktreeNameTakenError: (): Effect.Effect<ProvisionOutcome> =>
               Effect.succeed({ kind: "name-taken", name }),
+            // The same handoff provisioned again: its worktree stands already.
+            HandoffReplayedError: (): Effect.Effect<ProvisionOutcome> =>
+              Effect.succeed({ kind: "replayed" }),
             WorktreeBaseConflictError: (): Effect.Effect<ProvisionOutcome> =>
               Effect.succeed({ kind: "name-taken", name }),
             WorktreeStartUnsupportedError: (error) =>
               Effect.fail(refused("store-co-located", error.message)),
             HarnessLayoutNotAppliedError: (error) =>
               Effect.fail(new StoreFailure({ message: error.message })),
-          }),
-          Effect.catchDefect((defect): Effect.Effect<ProvisionOutcome> => {
-            const constraint = uniqueViolationConstraint(defect);
-            if (constraint === "worktrees_project_name_key") {
-              return Effect.succeed({ kind: "name-taken", name });
-            }
-            return constraint === "worktrees_project_handoff_checkpoint_key"
-              ? Effect.succeed({ kind: "replayed" })
-              : Effect.die(defect);
           }),
         );
       if (outcome.kind === "replayed") return null;

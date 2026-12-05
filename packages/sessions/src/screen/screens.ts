@@ -262,7 +262,8 @@ export const ScreensLive: Layer.Layer<
         });
         const log = yield* screens.log(screen.id);
         const entry = log.find((each) => each.seq === settled.seq);
-        if (entry === undefined) return yield* Effect.die("a settled call without its entry");
+        if (entry === undefined)
+          return yield* Effect.die(new Error("a settled call without its entry"));
         return answeredOf(log, entry, outcome, who.callKey, png);
       });
 
@@ -312,7 +313,8 @@ export const ScreensLive: Layer.Layer<
         if (calls !== undefined && [...calls.values()].some((acceptedAct) => acceptedAct.executing))
           return settle(screen, who, "refused", "busy");
         const accepted = calls?.get(who.callKey);
-        if (accepted === undefined) return Effect.die("an act without its accepted call");
+        if (accepted === undefined)
+          return Effect.die(new Error("an act without its accepted call"));
         accepted.executing = true;
         return runBatch(screen, who, params, steps);
       });

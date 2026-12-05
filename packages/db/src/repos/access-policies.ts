@@ -222,7 +222,8 @@ export const AccessPoliciesRepoLive: Layer.Layer<AccessPoliciesRepo, never, Mend
         })
         .returning()
         .pipe(Effect.catch(nameTaken(name)));
-      if (row === undefined) return yield* Effect.die("access policy insert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("access policy insert returned no row"));
       return toPolicy(row);
     });
 
@@ -330,7 +331,8 @@ export const AccessPoliciesRepoLive: Layer.Layer<AccessPoliciesRepo, never, Mend
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("revocation insert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("revocation insert returned no row"));
       return toRevocation(row);
     });
 

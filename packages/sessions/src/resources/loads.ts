@@ -209,7 +209,7 @@ export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer
     const failBeforeInstall = (scope: ResourceScope, row: StoredResourceLoad, message: string) =>
       Effect.gen(function* () {
         yield* exec(scope, row, discardLoadArgv(loadNames(row.database, row.id))).pipe(
-          Effect.ignore,
+          Effect.ignore({ log: "Warn", message: "loads: exec failed; skipped" }),
         );
         yield* next(row, "failed", { message });
       });
@@ -483,7 +483,12 @@ export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer
                     current,
                     "the upload did not finish",
                   );
-              }).pipe(Effect.ignore),
+              }).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "loads: an interrupted upload was not marked failed",
+                }),
+              ),
             ),
             Effect.ensuring(Effect.sync(() => feeding.delete(id))),
           );

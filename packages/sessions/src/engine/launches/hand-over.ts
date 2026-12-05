@@ -383,7 +383,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
                         words,
                       });
                     }
-                    yield* conversations.failTurn(turnId, words).pipe(Effect.ignore);
+                    yield* conversations.failTurn(turnId, words).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session engine: fail turn failed; skipped",
+                      }),
+                    );
                     const previous = agentProcess.runsAs ?? session.ownerUserId;
                     // No process takes the conversation's queue: the turns behind the waiting one,
                     // never sent, end with the stopped process, as at any stop.
@@ -403,13 +408,21 @@ export const makeHandOvers = (deps: HandOversDeps) =>
                             // session settles before its line says why, and the words stay on it.
                             yield* endOwnership.release(continuation);
                             yield* reconcileSession(session.id, { sweep: false }).pipe(
-                              Effect.ignore,
+                              Effect.ignore({
+                                log: "Warn",
+                                message: "session engine: reconcile session failed; skipped",
+                              }),
                             );
                             // Said on the session line, not only in a log (review 2, P3-2).
                             yield* noteLaunchWords(
                               session.id,
                               `stopped · ${nameOf(sender)}'s turn could not start (${words}), and ${nameOf(previous)}'s agent could not be started again: ${causeWords(cause).replace(/\.+$/, "")}. Resume the session to continue.`,
-                            ).pipe(Effect.ignore);
+                            ).pipe(
+                              Effect.ignore({
+                                log: "Warn",
+                                message: "session engine: note launch words failed; skipped",
+                              }),
+                            );
                             yield* Effect.logWarning(
                               "session engine: the conversation could not be started again after a failed hand-over",
                             ).pipe(
@@ -446,7 +459,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
             yield* noteLaunchWords(
               session.id,
               `${check.endedCrons} scheduled prompt${check.endedCrons === 1 ? "" : "s"} of ${nameOf(agentProcess.runsAs ?? sender)}'s ended with their agent after ${nameOf(sender)}'s turn waited 10 minutes`,
-            ).pipe(Effect.ignore);
+            ).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: note launch words failed; skipped",
+              }),
+            );
           }
         }).pipe(
           Effect.mapError((error) =>
@@ -551,7 +569,9 @@ export const makeHandOvers = (deps: HandOversDeps) =>
               !(yield* history.bindNative(agentProcess.sessionId, providerSessionId))
             )
               yield* Effect.die(
-                "The native fork identity conflicts with its durable receipt. Recovery is required.",
+                new Error(
+                  "The native fork identity conflicts with its durable receipt. Recovery is required.",
+                ),
               );
           }),
         restoreNotes: (turn) => restoreNotesOf(turn),
@@ -594,7 +614,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
               Effect.flatMap((hit) =>
                 hit === null
                   ? Effect.void
-                  : conversations.setTurnMemoryLimit(turn.id, hit).pipe(Effect.ignore),
+                  : conversations.setTurnMemoryLimit(turn.id, hit).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session engine: set turn memory limit failed; skipped",
+                      }),
+                    ),
               ),
               forkSealantBackground(scope),
             );
@@ -607,7 +632,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
               sealantRunId: agentProcess.sealantRunId,
               sequence: run?.lastSeenSequence ?? 0n,
             });
-            yield* refreshChangeHead(currentSession).pipe(Effect.ignore);
+            yield* refreshChangeHead(currentSession).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: refresh change head failed; skipped",
+              }),
+            );
           }).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.void)),
       };
     };

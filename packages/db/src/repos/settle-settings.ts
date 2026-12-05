@@ -36,7 +36,8 @@ const make: Effect.Effect<SettleSettingsRepo["Service"], never, MendDB> = Effect
         })
         .returning(selected)
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("settle settings upsert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("settle settings upsert returned no row"));
       return new SettleSettings(row);
     }),
   };

@@ -5,8 +5,9 @@ import {
   WorktreesRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import type { Worktree } from "@mend/domain/workbench";
-import { Context, Effect, Layer, Semaphore } from "effect";
+import { Context, Effect, Layer } from "effect";
 
 import { SessionEngine } from "./engine/service.ts";
 
@@ -41,7 +42,8 @@ export const ProjectLocalWorktreesLive: Layer.Layer<
     const worktrees = yield* WorktreesRepo;
     const allocations = yield* ProjectLocalWorktreesRepo;
     const engine = yield* SessionEngine;
-    const starts = new Map<ProjectId, Semaphore.Semaphore>();
+    // One start per project at a time; a project nobody starts keeps no permit.
+    const starts = yield* makeKeyedLocks<ProjectId>();
     const find = Effect.fnUntraced(function* (projectId: ProjectId) {
       yield* projects.byId(projectId);
       const allocated = yield* allocations.find(projectId);
@@ -55,9 +57,7 @@ export const ProjectLocalWorktreesLive: Layer.Layer<
       projectId: ProjectId,
       ownerUserId: string,
     ) {
-      const writer = starts.get(projectId) ?? Semaphore.makeUnsafe(1);
-      starts.set(projectId, writer);
-      return yield* writer.withPermit(
+      return yield* starts.withLock(projectId)(
         Effect.gen(function* () {
           yield* projects.byId(projectId);
           const worktreeId = yield* allocations.reserve(projectId);

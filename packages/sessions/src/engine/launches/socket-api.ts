@@ -29,7 +29,7 @@ import {
 } from "../../channel-identity.ts";
 import { decideGitTransport } from "../../git-policy.ts";
 import { parseGitRemoteCommand } from "../../git-transport.ts";
-import { agentProcessRefOf, McpCallerUnavailableError } from "../../mend-mcp/caller.ts";
+import { agentProcessRefOf } from "../../mend-mcp/caller.ts";
 import { mcpPersonOf } from "../../mend-mcp/personal.ts";
 import {
   keepHarvestedSignIns,
@@ -226,13 +226,6 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
                   .pipe(Effect.map((rows) => agentProcessRefOf(rows, named))),
         }).pipe(
           Effect.map((caller) => ({ sessionId, ...caller })),
-          Effect.catchDefect(() =>
-            Effect.fail(
-              new McpCallerUnavailableError({
-                message: "session channel: this request could not be answered now",
-              }),
-            ),
-          ),
           Effect.catchTag("SessionNotFoundError", () =>
             Effect.die(new Error("this session is no longer in Mend")),
           ),
@@ -432,7 +425,12 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
             const session = yield* sessions.byId(sessionId);
             yield* gitHooks.branchesPushed({ sessionId, worktreeId: session.worktreeId });
           }
-        }).pipe(Effect.ignore),
+        }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: a pushed branch was not reported to the landing worker",
+          }),
+        ),
     });
 
     /**

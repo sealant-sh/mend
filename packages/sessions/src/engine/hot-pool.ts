@@ -68,6 +68,7 @@ import {
 } from "@mend/sealant";
 import type { SourcePolicy, MendKeys, AgentBridge, SecretCipher } from "@mend/store";
 import { worktreesRootOf, DotfilesStore, DeploymentConfig } from "@mend/store";
+import { survivePass } from "@mend/telemetry";
 import { type Harness } from "@sealant/sdk";
 import { Effect, Duration, Deferred, Result, Clock, Context, Layer, Scope } from "effect";
 
@@ -631,7 +632,11 @@ const build = Effect.gen(function* () {
     // subsequent cold start still refuses readably, naming the bindings.
     const clusterBindings = yield* projectClusterBindings
       .snapshot(projectId)
-      .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.die("project row vanished")));
+      .pipe(
+        Effect.catchTag("ProjectNotFoundError", () =>
+          Effect.die(new Error("project row vanished")),
+        ),
+      );
     const warmSkipped =
       deployment.mode !== "kubernetes" &&
       (clusterBindings.bindings.length > 0 || clusterBindings.serviceAccount !== null);
@@ -742,19 +747,16 @@ const build = Effect.gen(function* () {
             : yield* sealant.workspaceStatus(workspaceId).pipe(
                 Effect.tap((status) =>
                   workspaceIsLive(status)
-                    ? sealant
-                        .expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS)
-                        .pipe(Effect.ignore)
+                    ? sealant.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
+                        Effect.ignore({
+                          log: "Warn",
+                          message: "session engine: expire workspace failed; skipped",
+                        }),
+                      )
                     : Effect.void,
                 ),
                 Effect.map(workspaceIsLive),
                 Effect.catch(() => Effect.succeed(false)),
-                Effect.catchDefect((defect) =>
-                  Effect.logWarning("session engine: hot workspace probe died").pipe(
-                    Effect.annotateLogs({ workspaceId, defect: String(defect) }),
-                    Effect.as(false),
-                  ),
-                ),
                 asSealantUser(owner),
               );
         if (alive || !(yield* drainHotWorkspace(entry))) count += 1;
@@ -794,11 +796,7 @@ const build = Effect.gen(function* () {
       for (;;) {
         const served = state.waiting.splice(0);
         yield* reconcileHotPoolOnce(projectId).pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("session engine: hot pool reconcile died").pipe(
-              Effect.annotateLogs({ projectId, defect: String(defect) }),
-            ),
-          ),
+          survivePass("session engine: hot pool reconcile failed", { projectId }),
         );
         yield* settleWaiters(served);
         // Read and let go in one step, so a trigger landing now starts a loop of its own.
@@ -1089,7 +1087,10 @@ const build = Effect.gen(function* () {
       [...held.entries()],
       ([workspaceId, ownerUserId]) =>
         bindExecutorScope({ id: workspaceId }, "reported").pipe(
-          Effect.ignore,
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: bind executor scope failed; skipped",
+          }),
           asSealantUser(ownerUserId),
         ),
       { concurrency: 4, discard: true },
@@ -1117,7 +1118,7 @@ const build = Effect.gen(function* () {
         yield* socketHost
           .start(entry.id, socketApiFor(entry.id))
           .pipe(withSealantRequestPriority("normal"))
-          .pipe(Effect.ignore);
+          .pipe(Effect.ignore({ log: "Warn", message: "session engine: start failed; skipped" }));
       }
     }
     const allProjects = yield* projects.listAll();

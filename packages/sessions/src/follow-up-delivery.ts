@@ -428,11 +428,11 @@ export const FollowUpDeliveryLive: Layer.Layer<
                 )
                 .pipe(
                   Effect.map(Option.some),
-                  Effect.catchCause((cause) =>
+                  Effect.catchTag("FollowUpLeaseRenewError", (error) =>
                     Effect.logWarning("follow-up delivery: lease heartbeat failed").pipe(
                       Effect.annotateLogs({
                         followUpId: decision.followUp.id,
-                        cause: String(cause),
+                        cause: String(error.cause),
                       }),
                       Effect.as(Option.none<boolean>()),
                     ),

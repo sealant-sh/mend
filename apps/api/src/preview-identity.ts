@@ -192,16 +192,6 @@ export const makePreviewIdentityLayer = (
 
       const unavailable = () => new PreviewUnavailable({ operation: "admit" });
 
-      const undecidedOnDefect = <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("preview: admission could not be decided").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(Cause.die(defect)) }),
-              Effect.andThen(Effect.fail(unavailable())),
-            ),
-          ),
-        );
-
       const routing = Effect.suspend(() =>
         config.routing === null
           ? Effect.fail(new PreviewUnavailable({ operation: "address" }))
@@ -214,7 +204,10 @@ export const makePreviewIdentityLayer = (
         const at = previewAtOrigin(routed, origin);
         if (at === null) return yield* new PreviewNotFound();
         const held = "label" in at ? null : yield* previews.byTailnetPort(at.tailnetPort);
-        const preview = "label" in at ? yield* previews.byLabel(at.label) : (held?.preview ?? null);
+        const preview =
+          "label" in at
+            ? yield* previews.byLabel(at.label).pipe(Effect.mapError(unavailable))
+            : (held?.preview ?? null);
         if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
         const tailnetPort = "tailnetPort" in at ? at.tailnetPort : null;
         if (previewOriginOf(routed, { label: preview.label, tailnetPort }) !== origin) {
@@ -268,7 +261,7 @@ export const makePreviewIdentityLayer = (
               projectId: preview.projectId,
               organizationId: verdict.viewer.organizationId,
             };
-          }).pipe(undecidedOnDefect),
+          }),
         ).pipe(
           Effect.flatMap(
             Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
@@ -302,7 +295,7 @@ export const makePreviewIdentityLayer = (
         readonly opener: SignedInAccount;
       }) {
         const routed = yield* routing;
-        const preview = yield* previews.byId(request.previewId);
+        const preview = yield* previews.byId(request.previewId).pipe(Effect.mapError(unavailable));
         if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
         yield* canSee(request.opener, preview);
         const tailnetPort =
@@ -316,7 +309,7 @@ export const makePreviewIdentityLayer = (
           scope: previewTicketScope({ previewId: preview.id, origin }),
         });
         return { origin, ticket: Redacted.make(minted.ticket) };
-      }, undecidedOnDefect);
+      });
 
       /**
        * A browser's first open of a preview on a port that held another one: the earlier preview's
@@ -369,7 +362,7 @@ export const makePreviewIdentityLayer = (
           })
           .pipe(Effect.mapError(unavailable));
         return { origin: request.origin, grant, clearSiteData };
-      }, undecidedOnDefect);
+      });
 
       /** A switched target or moved address ends the old stream before any grant is read. */
       const moved = (batch: ReadonlyArray<Admitted>) =>

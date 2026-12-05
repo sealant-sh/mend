@@ -1265,7 +1265,7 @@ export const CodexAdapter: AgentAdapter = {
           yield* sendResponse(
             pending.id,
             pending.kind === "input" ? { answers: {} } : { decision: "cancel" },
-          ).pipe(Effect.ignore);
+          ).pipe(Effect.ignore({ log: "Warn", message: "codex: send response failed; skipped" }));
         }
         pendingServer.clear();
         const closingError = protocolError("close", "Codex adapter closed.", null);

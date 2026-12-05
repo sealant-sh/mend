@@ -100,7 +100,8 @@ export const IssuesRepoLive: Layer.Layer<IssuesRepo, never, MendDB | PgClient.Pg
               }
 
               const [updated] = yield* tx.select().from(issues).where(eq(issues.id, id)).limit(1);
-              if (updated === undefined) return yield* Effect.die("queued issue disappeared");
+              if (updated === undefined)
+                return yield* Effect.die(new Error("queued issue disappeared"));
               return toIssue(updated);
             }),
           )
@@ -120,7 +121,7 @@ export const IssuesRepoLive: Layer.Layer<IssuesRepo, never, MendDB | PgClient.Pg
           .values({ id: IssueId.make(crypto.randomUUID()), ...input })
           .returning()
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("issue insert returned no row");
+        if (row === undefined) return yield* Effect.die(new Error("issue insert returned no row"));
         const issue = toIssue(row);
         yield* notifyEvent(sql, { type: "issue", issueId: issue.id });
         return issue;

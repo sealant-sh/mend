@@ -99,8 +99,8 @@ export class PreviewsRepo extends Context.Service<
     readonly byIds: (
       ids: ReadonlyArray<PreviewId>,
     ) => Effect.Effect<ReadonlyMap<PreviewId, Preview>>;
-    readonly byId: (id: PreviewId) => Effect.Effect<Preview | null>;
-    readonly byLabel: (label: PreviewLabel) => Effect.Effect<Preview | null>;
+    readonly byId: (id: PreviewId) => Effect.Effect<Preview | null, PreviewReadError>;
+    readonly byLabel: (label: PreviewLabel) => Effect.Effect<Preview | null, PreviewReadError>;
     /** The preview's control; a preview with no row is `PREVIEW_CONTROL_INITIAL`. */
     readonly controlOf: (id: PreviewId) => Effect.Effect<PreviewControl>;
     /**
@@ -120,11 +120,13 @@ export class PreviewsRepo extends Context.Service<
      */
     readonly previewOfService: (serviceId: ServiceId) => Effect.Effect<PreviewId | null>;
     /** What the gateway does with a request to the preview, read in one snapshot. */
-    readonly gatewaySnapshot: (id: PreviewId) => Effect.Effect<PreviewGatewaySnapshot | null>;
+    readonly gatewaySnapshot: (
+      id: PreviewId,
+    ) => Effect.Effect<PreviewGatewaySnapshot | null, PreviewReadError>;
     /** The same for many previews, all read in one snapshot; unknown ids are absent. */
     readonly gatewaySnapshots: (
       ids: ReadonlyArray<PreviewId>,
-    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewaySnapshot>>;
+    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewaySnapshot>, PreviewReadError>;
     /**
      * The kept preview's port on the tailnet default: the one it holds if `ports` has it, else the
      * first never used, else the least recently used port whose preview, removed or not, has had
@@ -419,9 +421,21 @@ const takeSeq = (tx: Reader) =>
     .from(sql`(select 1) as one`)
     .pipe(
       Effect.flatMap(([row]) =>
-        row === undefined ? Effect.die("nextval answered no row") : Effect.succeed(row.seq),
+        row === undefined
+          ? Effect.die(new Error("nextval answered no row"))
+          : Effect.succeed(row.seq),
       ),
     );
+
+/** The gateway's read of a preview did not answer (a query failed); its caller decides. */
+export class PreviewReadError extends Schema.TaggedError<PreviewReadError>()("PreviewReadError", {
+  cause: Schema.Defect(),
+}) {}
+
+const queryErrorsFail = {
+  EffectDrizzleQueryError: (cause: unknown) => Effect.fail(new PreviewReadError({ cause })),
+  SqlError: (cause: unknown) => Effect.fail(new PreviewReadError({ cause })),
+};
 
 const queryErrorsDie = {
   EffectDrizzleQueryError: (error: unknown) => Effect.die(error),
@@ -546,7 +560,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
           .where(where)
           .limit(1)
           .pipe(
-            Effect.orDie,
+            Effect.mapError((cause) => new PreviewReadError({ cause })),
             Effect.flatMap(([row]) =>
               row === undefined ? Effect.succeed(null) : decodePreview(row),
             ),
@@ -606,7 +620,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
               })
               .returning();
             if (row === undefined)
-              return yield* Effect.die("project preview insert returned no row");
+              return yield* Effect.die(new Error("project preview insert returned no row"));
             return yield* decodeProjectPreview(row);
           }),
         );
@@ -647,7 +661,9 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
               .where(eq(previews.id, before.id))
               .returning();
             if (row === undefined)
-              return yield* Effect.die("project preview target disappeared under its lock");
+              return yield* Effect.die(
+                new Error("project preview target disappeared under its lock"),
+              );
             yield* tx
               .insert(previewControls)
               .values({ previewId: row.id, state: "automatic", revision: 1 })
@@ -747,7 +763,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
 
       const gatewaySnapshots = Effect.fnUntraced(function* (ids: ReadonlyArray<PreviewId>) {
         return yield* snapshot((tx) => readGatewaySnapshots(tx, ids));
-      }, Effect.catchTags(queryErrorsDie));
+      }, Effect.catchTags(queryErrorsFail));
 
       const gatewaySnapshot = Effect.fnUntraced(function* (id: PreviewId) {
         return (yield* gatewaySnapshots([id])).get(id) ?? null;
@@ -827,7 +843,8 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
                 })
                 .from(previewPorts)
                 .where(and(inSet, reclaimable));
-              if (next === undefined) return yield* Effect.die("an empty preview port set");
+              if (next === undefined)
+                return yield* Effect.die(new Error("an empty preview port set"));
               return {
                 _tag: "PoolFull",
                 size: ports.length,

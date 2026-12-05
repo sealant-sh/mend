@@ -321,6 +321,8 @@ export const makeSessionRepositoryLinks = (deps: SessionRepositoryLinksDeps) =>
               ),
             ),
           WorktreeStartUnsupportedError: Effect.die,
+          // A base start makes no handoff.
+          HandoffReplayedError: Effect.die,
         }),
       );
       const row = yield* sessionRepositories

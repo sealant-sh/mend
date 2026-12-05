@@ -1,5 +1,6 @@
 import {
   type PreviewIdleCandidate,
+  type PreviewReadError,
   PreviewsRepo,
   SessionsRepo,
   SessionProcessesRepo,
@@ -43,11 +44,13 @@ export class PreviewTargets extends Context.Service<
       beforeStop: Effect.Effect<void>,
     ) => Effect.Effect<boolean>;
     /** Null when no kept preview has this id. */
-    readonly snapshot: (id: PreviewId) => Effect.Effect<PreviewGatewayResolution | null>;
+    readonly snapshot: (
+      id: PreviewId,
+    ) => Effect.Effect<PreviewGatewayResolution | null, PreviewReadError>;
     /** One read for many previews; an id with no kept preview is absent from the map. */
     readonly snapshots: (
       ids: ReadonlyArray<PreviewId>,
-    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewayResolution>>;
+    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewayResolution>, PreviewReadError>;
     /**
      * Returns once the attempt is seen to answer on its port, or fails, by `request.deadline`.
      * `claim` runs only if this request claims a new launch (`SessionEngine.ensurePreviewRunning`).

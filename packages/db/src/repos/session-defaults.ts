@@ -64,7 +64,8 @@ const make: Effect.Effect<SessionDefaultsRepo["Service"], never, MendDB> = Effec
       })
       .returning()
       .pipe(Effect.orDie);
-    if (row === undefined) return yield* Effect.die("session defaults upsert returned no row");
+    if (row === undefined)
+      return yield* Effect.die(new Error("session defaults upsert returned no row"));
     return yield* fromRow(row);
   });
 

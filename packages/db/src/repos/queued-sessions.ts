@@ -164,7 +164,8 @@ export const QueuedSessionsRepoLive: Layer.Layer<
         return { row, inserted: true };
       }
       const stored = yield* byId(session.id);
-      if (stored === null) return yield* Effect.die("queued session vanished after its insert");
+      if (stored === null)
+        return yield* Effect.die(new Error("queued session vanished after its insert"));
       return { row: stored, inserted: false };
     });
 

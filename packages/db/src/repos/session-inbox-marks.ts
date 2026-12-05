@@ -88,7 +88,7 @@ export const SessionInboxMarksRepoLive: Layer.Layer<SessionInboxMarksRepo, never
           .returning(selected)
           .pipe(Effect.orDie);
         if (row === undefined)
-          return yield* Effect.die("session inbox mark upsert returned no row");
+          return yield* Effect.die(new Error("session inbox mark upsert returned no row"));
         return row;
       });
 

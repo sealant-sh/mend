@@ -12,7 +12,7 @@ import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { type MendDatabase, MendDB } from "../client.ts";
-import { notifyEvent } from "../events.ts";
+import { notifyEvent, tryNotifyEvent } from "../events.ts";
 import { agentSessions, projects, organizationMembers } from "../schema/workbench.ts";
 import { isUniqueViolation, uniqueViolationConstraint } from "./unique-violation.ts";
 
@@ -298,7 +298,8 @@ export const ProjectsRepoLive: Layer.Layer<ProjectsRepo, never, MendDB | PgClien
                 : Effect.die(error),
             ),
           );
-        if (row === undefined) return yield* Effect.die("project insert returned no row");
+        if (row === undefined)
+          return yield* Effect.die(new Error("project insert returned no row"));
         const created = toProject(row);
         yield* notifyEvent(sql, { type: "project", projectId: created.id });
         return created;
@@ -403,9 +404,10 @@ export const ProjectsRepoLive: Layer.Layer<ProjectsRepo, never, MendDB | PgClien
                   scratchOwnerUserId: purpose === "scratch" ? project.createdByUserId : null,
                 })
                 .returning();
-              if (row === undefined) return yield* Effect.die("project insert returned no row");
+              if (row === undefined)
+                return yield* Effect.die(new Error("project insert returned no row"));
               const created = toProject(row);
-              yield* notifyEvent(sql, { type: "project", projectId: created.id });
+              yield* tryNotifyEvent(sql, { type: "project", projectId: created.id });
               commitRequested = true;
               return created;
             }),
@@ -435,7 +437,6 @@ export const ProjectsRepoLive: Layer.Layer<ProjectsRepo, never, MendDB | PgClien
                 }
               },
             ),
-            Effect.catchDefect(unpublished),
           );
       });
 

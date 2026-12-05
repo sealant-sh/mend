@@ -65,5 +65,7 @@ export const storeError =
   (operation: string, key?: string) =>
   (cause: { readonly _tag: string }): Effect.Effect<never> =>
     Effect.die(
-      `capture channel: ${operation} failed${key === undefined ? "" : ` for ${key}`}: ${cause._tag}`,
+      new Error(
+        `capture channel: ${operation} failed${key === undefined ? "" : ` for ${key}`}: ${cause._tag}`,
+      ),
     );

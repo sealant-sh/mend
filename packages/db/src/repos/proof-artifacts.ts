@@ -185,10 +185,10 @@ export const ProofArtifactsRepoLive: Layer.Layer<
         .pipe(Effect.mapError(storageFailed));
       if (written === null) {
         if (artifact.sessionId === null || callKey === null)
-          return yield* Effect.die("proof insert conflict without call identity");
+          return yield* Effect.die(new Error("proof insert conflict without call identity"));
         const first = yield* byCall(artifact.sessionId, callKey);
         if (first === null)
-          return yield* Effect.die("proof insert conflict without stored artifact");
+          return yield* Effect.die(new Error("proof insert conflict without stored artifact"));
         return first;
       }
       yield* notify(written.artifact, written.itemChanged);

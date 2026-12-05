@@ -7,7 +7,7 @@ import type { SealantWorkspaceId, ServiceForwardId, ServiceId } from "@mend/doma
 import type { ServiceObservationSource } from "@mend/domain/workbench";
 import { asSealantUser, SealantClient, forkSealantBackground } from "@mend/sealant";
 import type { WorkspaceForward } from "@sealant/sdk";
-import { Clock, Duration, Effect, type Fiber, Layer, Schedule, Schema, Scope } from "effect";
+import { Cause, Clock, Duration, Effect, type Fiber, Layer, Schedule, Schema, Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { forwardSockets, relayForwardSocket } from "./forward-node.ts";
@@ -367,7 +367,7 @@ export const ServiceHostLive: Layer.Layer<
             error,
             httpStatus,
           })
-          .pipe(Effect.ignore),
+          .pipe(Effect.ignore({ log: "Warn", message: "service host: record failed; skipped" })),
       );
     };
 
@@ -524,7 +524,13 @@ export const ServiceHostLive: Layer.Layer<
             }
             const verdict = yield* checkReady(adapter, target, input.ready ?? TCP_READY);
             yield* Effect.promise(() => observeVerdict(input, verdict));
-          }).pipe(asSealantUser(input.ownerUserId), Effect.ignore),
+          }).pipe(
+            asSealantUser(input.ownerUserId),
+            Effect.ignore({
+              log: "Warn",
+              message: "service host: a forward's readiness check failed",
+            }),
+          ),
         );
         active.set(input.serviceId, {
           servers,
@@ -557,10 +563,11 @@ export const ServiceHostLive: Layer.Layer<
           asSealantUser(ownerUserId),
           Effect.map((forward): WorkspaceForward | null => forward),
           Effect.catch(() => Effect.succeed(null)),
-          // Its callers chain it unawaited: a defect here would end the process (e2e8 F8).
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("service host: a UDP forward could not be dialled").pipe(
-              Effect.annotateLogs({ workspaceId, workspacePort, defect: String(defect) }),
+          // The edge of a host bridge: its callers chain it unawaited, so a rejection here would
+          // end the process (e2e8 F8). Anything else is said with its cause, then the same null.
+          Effect.catchCause((cause) =>
+            Effect.logError("service host: a UDP forward could not be dialled").pipe(
+              Effect.annotateLogs({ workspaceId, workspacePort, cause: Cause.pretty(cause) }),
               Effect.as(null),
             ),
           ),
@@ -723,7 +730,9 @@ export const ServiceHostLive: Layer.Layer<
                 entry.flows.delete(key);
               }
             }
-          }).pipe(Effect.ignore),
+          }).pipe(
+            Effect.ignore({ log: "Warn", message: "service host: idle UDP flows were not swept" }),
+          ),
         );
         active.set(input.serviceId, {
           servers: [],

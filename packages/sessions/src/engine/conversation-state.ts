@@ -798,19 +798,7 @@ const build = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const status = yield* sealant.workspaceStatus(session.sealantWorkspaceId ?? "");
       return workspaceIsLive(status);
-    }).pipe(
-      Effect.catch(() => Effect.succeed(false)),
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: retained workspace status probe died").pipe(
-          Effect.annotateLogs({
-            sessionId: session.id,
-            workspaceId: session.sealantWorkspaceId,
-            defect: String(defect),
-          }),
-          Effect.as(false),
-        ),
-      ),
-    );
+    }).pipe(Effect.catch(() => Effect.succeed(false)));
   });
 
   /**

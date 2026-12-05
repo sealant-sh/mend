@@ -100,7 +100,7 @@ export const makeSlackSocket = (
         yield* Effect.addFinalizer(() =>
           Effect.tryPromise(() => client.disconnect()).pipe(
             Effect.timeout("5 seconds"),
-            Effect.ignore,
+            Effect.ignore({ log: "Debug", message: "socket: disconnect failed; skipped" }),
           ),
         );
         yield* Effect.tryPromise({

@@ -277,7 +277,9 @@ export const ExecutorTransportLive: Layer.Layer<ExecutorTransport> = Layer.succe
             Effect.ensuring(
               session === null
                 ? Effect.void
-                : request(origin, "/mcp", { method: "DELETE", headers }, 5000).pipe(Effect.ignore),
+                : request(origin, "/mcp", { method: "DELETE", headers }, 5000).pipe(
+                    Effect.ignore({ log: "Warn", message: "transport: request failed; skipped" }),
+                  ),
             ),
           );
         }),

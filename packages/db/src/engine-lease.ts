@@ -130,7 +130,7 @@ const giveBack = (held: Held): Effect.Effect<void> =>
     .query("select pg_advisory_unlock(hashtextextended($1, 0))", [ENGINE_LEASE_KEY])
     .pipe(
       Effect.timeout(Duration.seconds(5)),
-      Effect.ignore,
+      Effect.ignore({ log: "Warn", message: "engine lease: query failed; skipped" }),
       Effect.andThen(Scope.close(held.scope, Exit.void)),
     );
 

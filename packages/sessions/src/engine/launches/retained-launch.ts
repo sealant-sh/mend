@@ -238,7 +238,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
         yield* socketHost
           .start(sessionId, socketApiFor(sessionId))
           .pipe(withSealantRequestPriority("normal"))
-          .pipe(Effect.ignore);
+          .pipe(Effect.ignore({ log: "Warn", message: "session engine: start failed; skipped" }));
         if (capture !== null && !helperStagedIn.has(workspace.id)) {
           const executorLayout = yield* layoutSteps.layoutOfLaunch(
             yield* executorLaunchIdOf(session, SealantWorkspaceId.make(workspace.id)),
@@ -291,7 +291,10 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
             : settleSession(sessionId, "failed", `${words}: ${failureWords(cause)}`).pipe(
-                Effect.ignore,
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: settle session failed; skipped",
+                }),
               );
         // An executor marked to retire takes nobody but its launcher, and nobody while it is
         // being replaced (docs/adr/0016, decision 14).
@@ -328,7 +331,12 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
                     error.reason === "pi-profile-not-delivered"
                   ? `launch failed: ${error.message}`
                   : `resume failed: ${failureWords(cause)}`,
-            ).pipe(Effect.ignore);
+            ).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: settle unless handed over failed; skipped",
+              }),
+            );
           }),
         );
         const startAs = personStart;
@@ -553,7 +561,12 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
                     error instanceof LaunchRefusedError && error.reason === "person-login"
                       ? `launch refused · ${error.message}`
                       : `resume failed: ${failureWords(cause)}`,
-                  ).pipe(Effect.ignore);
+                  ).pipe(
+                    Effect.ignore({
+                      log: "Warn",
+                      message: "session engine: settle unless handed over failed; skipped",
+                    }),
+                  );
                 }),
               );
         const releaseRetainedTake = Effect.suspend(() =>
@@ -672,7 +685,12 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
           ),
           Effect.onError(() => releaseRetainedTake),
           onFailureOrDefect((cause) =>
-            settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`).pipe(Effect.ignore),
+            settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: settle unless handed over failed; skipped",
+              }),
+            ),
           ),
         );
         const sealantRunId = SealantRunId.make(pty.runId);
@@ -685,7 +703,13 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
         // names it: any end before that — a refusal, a write that died, a shutdown — closes it.
         // The workspace stays with what holds it.
         const agentProcess = yield* untilRecorded(
-          () => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(Effect.ignore),
+          () =>
+            closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "session engine: close process pty failed; skipped",
+              }),
+            ),
           (unrecorded) =>
             Effect.gen(function* () {
               if (records.recordsRun) {
@@ -782,7 +806,10 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
                     ? settleUnlessHandedOver(`resume failed: ${failureWords(cause)}`)
                     : Effect.void,
                 ),
-                Effect.ignore,
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: end broken start failed; skipped",
+                }),
               ),
             ),
           );
@@ -845,7 +872,12 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
                     ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                     (ended) => ended,
                   );
-                }).pipe(Effect.ignore),
+                }).pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "session engine: a failed protocol start was not settled",
+                  }),
+                ),
               ),
             );
         }
@@ -860,15 +892,30 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
         // concluded (`executor not answering · …`) no longer holds (review 2026-09-28 (12) #5).
         yield* clearStaleStartSummary(sessionId);
         if (opencodeAtLaunch === null && session.harness === "opencode" && !interactiveShell) {
-          yield* noteLaunchWords(sessionId, OPENCODE_SNAPSHOT_MISSING).pipe(Effect.ignore);
+          yield* noteLaunchWords(sessionId, OPENCODE_SNAPSHOT_MISSING).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: note launch words failed; skipped",
+            }),
+          );
         }
         if (personal.words !== null) {
-          yield* noteLaunchWords(sessionId, personal.words).pipe(Effect.ignore);
+          yield* noteLaunchWords(sessionId, personal.words).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: note launch words failed; skipped",
+            }),
+          );
         }
         yield* watchBootstrap(sessionId, bootstrapWaited);
         // An optional login sealant left out (pi's or opencode's ChatGPT), said once it started.
         for (const words of personStart?.loginsLeftOut ?? []) {
-          yield* noteLaunchWords(sessionId, words).pipe(Effect.ignore);
+          yield* noteLaunchWords(sessionId, words).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: note launch words failed; skipped",
+            }),
+          );
         }
         // After the stale words go, which would take a `secret files · …` line with them.
         if (withheldSecretFiles.length > 0) {
@@ -878,7 +925,12 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
               withheldSecretFiles,
               executorOwner === null ? "unknown" : "another person",
             ),
-          ).pipe(Effect.ignore);
+          ).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: note launch words failed; skipped",
+            }),
+          );
         }
         // As at a cold launch, on the machine that is already up (`agentStartingWords`).
         const startingWords =

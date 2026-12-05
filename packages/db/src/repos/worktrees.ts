@@ -20,6 +20,7 @@ import { notifyEvent } from "../events.ts";
 import { projects, agentSessions, worktrees } from "../schema/workbench.ts";
 import { checkHistoryFence } from "./history-fence.ts";
 import { projectListed } from "./projects.ts";
+import { uniqueViolationConstraint } from "./unique-violation.ts";
 
 export class WorktreeNotFoundError extends Schema.TaggedError<WorktreeNotFoundError>()(
   "WorktreeNotFoundError",
@@ -56,10 +57,31 @@ const LIVE_SESSION_STATUSES = ["starting", "running", "waiting", "idle"] as cons
  * (display name vs immutable directory), the base facts, and the membership key
  * sessions/changes/checkpoints hang off.
  */
+/** A worktree row not made: another row holds its name in the project, or its handoff checkpoint. */
+export class WorktreeKeyTakenError extends Schema.TaggedError<WorktreeKeyTakenError>()(
+  "WorktreeKeyTakenError",
+  { key: Schema.Literals(["name", "handoff-checkpoint"]), cause: Schema.Defect() },
+) {}
+
+const takenKeyOf = (error: unknown): WorktreeKeyTakenError["key"] | null => {
+  switch (uniqueViolationConstraint(error)) {
+    case "worktrees_project_name_key":
+      return "name";
+    case "worktrees_project_handoff_checkpoint_key":
+      return "handoff-checkpoint";
+    default:
+      return null;
+  }
+};
+
 export class WorktreesRepo extends Context.Service<
   WorktreesRepo,
   {
-    readonly create: (worktree: NewWorktreeRow) => Effect.Effect<Worktree>;
+    /**
+     * Fails `WorktreeKeyTakenError` when another row holds the worktree's name in its project, or
+     * (a handoff) its handoff checkpoint.
+     */
+    readonly create: (worktree: NewWorktreeRow) => Effect.Effect<Worktree, WorktreeKeyTakenError>;
     readonly byId: (id: WorktreeId) => Effect.Effect<Worktree, WorktreeNotFoundError>;
     readonly byName: (projectId: ProjectId, name: string) => Effect.Effect<Worktree | null>;
     readonly byHandoffCheckpoint: (
@@ -187,8 +209,16 @@ export const WorktreesRepoLive: Layer.Layer<WorktreesRepo, never, MendDB | PgCli
             usesProjectResources: project?.uses ?? true,
           })
           .returning()
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("worktree insert returned no row");
+          .pipe(
+            Effect.catch((error) => {
+              const key = takenKeyOf(error);
+              return key === null
+                ? Effect.die(error)
+                : Effect.fail(new WorktreeKeyTakenError({ key, cause: error }));
+            }),
+          );
+        if (row === undefined)
+          return yield* Effect.die(new Error("worktree insert returned no row"));
         yield* notifyEvent(pg, {
           type: "worktree",
           worktreeId: row.id,

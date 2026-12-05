@@ -149,7 +149,7 @@ export const SavedLayoutsRepoLive: Layer.Layer<SavedLayoutsRepo, never, MendDB> 
               .returning()
               .pipe(Effect.orDie);
             if (created === undefined)
-              return yield* Effect.die("saved layout insert returned no row");
+              return yield* Effect.die(new Error("saved layout insert returned no row"));
             return new SavedLayout({
               id: created.id,
               name: created.name,

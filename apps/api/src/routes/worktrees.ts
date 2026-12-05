@@ -340,6 +340,8 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
                 Effect.fail(new StoreFailure({ message: error.message })),
               WorktreeStartUnsupportedError: (error) =>
                 Effect.fail(new StoreFailure({ message: error.message })),
+              // A base start makes no handoff.
+              HandoffReplayedError: Effect.die,
             }),
             // Unreachable after the byName check above, but the type is honest.
             Effect.catchTag("WorktreeBaseConflictError", (error) =>

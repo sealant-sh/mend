@@ -329,7 +329,7 @@ const build = Effect.gen(function* () {
         .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)));
       if (existing !== null) {
         if (existing.projectId !== project.id)
-          return yield* Effect.die("Local worktree belongs to another project");
+          return yield* Effect.die(new Error("Local worktree belongs to another project"));
         yield* completeWorktreeCreation(project, existing);
         return existing;
       }
@@ -703,17 +703,20 @@ const build = Effect.gen(function* () {
               { kind: "fork", boundary },
               null,
             );
-            worktree = yield* worktreesRepo.create({
-              id: identity.id,
-              projectId: project.id,
-              name: identity.directory,
-              directory: identity.directory,
-              branch: created.branch,
-              baseSha: created.baseSha,
-              baseRef: created.baseRef,
-              handoff: null,
-              sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
-            });
+            // The child's id is the fork's own: no other row holds its directory as a name.
+            worktree = yield* worktreesRepo
+              .create({
+                id: identity.id,
+                projectId: project.id,
+                name: identity.directory,
+                directory: identity.directory,
+                branch: created.branch,
+                baseSha: created.baseSha,
+                baseRef: created.baseRef,
+                handoff: null,
+                sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
+              })
+              .pipe(Effect.catchTag("WorktreeKeyTakenError", (error) => Effect.die(error)));
           }
           if (capture !== null) {
             layoutSteps.noteRecorded();

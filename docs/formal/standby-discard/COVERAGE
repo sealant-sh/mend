@@ -368,7 +368,17 @@
 # retire, drain, discard, stop or session-process call is added, removed or reordered, so no action
 # changes. Full tlx run at 488604f947, eight workers: every row as expected (`code` 129,386,795
 # states, 118 s).
-sync 488604f94740497292110a6c4882f0a9d7b3db69
+# b858be2def7a3cce6edb4104ce37467fcb1e1132 (SLNT-1525): a defect is no longer read as an answer. standbys.ts's adoption
+# probe and hot-pool.ts's survivor probe stop turning a defect into "dead" (which cold-launched or
+# drained); capture.ts's executor and holder probes stop turning one into "unknown" or "failed".
+# Their typed sealant failures answer as before, and the model's status reads answer only those.
+# hot-pool.ts's reconcile loop and recovery.ts's sweeps log a failed pass through survivePass;
+# supervision.ts settles a run whose supervision dies with tapCause instead of catching the defect;
+# socket-api.ts reads the MCP caller without converting a defect; every Effect.ignore in the covered
+# files logs what it skips, and string defects carry an Error. No hot-pool, claim, retire, drain,
+# discard, stop or session-process call is added, removed or reordered, so no action changes. Full
+# tlx run at b858be2def: every row as expected.
+sync b858be2def7a3cce6edb4104ce37467fcb1e1132
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

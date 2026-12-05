@@ -694,7 +694,9 @@ export const makeRegister = (session: SessionContext) => {
         }),
         Effect.catchTag("GuardMovedError", () =>
           Effect.die(
-            `capture channel: retention kept moving the chains this capture names (${GUARD_ATTEMPTS} attempts)`,
+            new Error(
+              `capture channel: retention kept moving the chains this capture names (${GUARD_ATTEMPTS} attempts)`,
+            ),
           ),
         ),
         withCaptureReadPass,

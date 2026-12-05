@@ -295,6 +295,12 @@ export type RelaunchWrite = "written" | "moved" | "gone";
  * `(sealantRunId, sequence)` through SessionRunsRepo. `lastSeenSequence` is only the latest run's
  * denormalized progress for existing list contracts; it is not a supervision cursor.
  */
+/** A terminal-activity stamp that did not land (a query failed); the next stamp tries again. */
+export class TerminalTouchError extends Schema.TaggedError<TerminalTouchError>()(
+  "TerminalTouchError",
+  { sessionId: SessionId, cause: Schema.Defect() },
+) {}
+
 export class SessionsRepo extends Context.Service<
   SessionsRepo,
   {
@@ -466,7 +472,7 @@ export class SessionsRepo extends Context.Service<
      * (`terminalIdleReading`): stamps `terminalActiveAt` now. The terminal route stamps it every
      * minute while a client stays, so a stamp older than that means nobody is on it.
      */
-    readonly touchTerminal: (id: SessionId) => Effect.Effect<void>;
+    readonly touchTerminal: (id: SessionId) => Effect.Effect<void, TerminalTouchError>;
     /** The last `touchTerminal` of each session asked about; a session never touched is absent. */
     readonly terminalActivity: (
       ids: ReadonlyArray<SessionId>,
@@ -944,7 +950,8 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .values({ ...session, recordHistoryComplete: true })
           .returning()
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("session insert returned no row");
+        if (row === undefined)
+          return yield* Effect.die(new Error("session insert returned no row"));
         // The insert's own trigger (0166) records its owner in `worktree_session_owners`.
         const created = toSession(row);
         yield* notifyEvent(pg, {
@@ -1774,7 +1781,7 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .update(agentSessions)
           .set({ terminalActiveAt: yield* DateTime.nowAsDate })
           .where(eq(agentSessions.id, id))
-          .pipe(Effect.orDie);
+          .pipe(Effect.mapError((cause) => new TerminalTouchError({ sessionId: id, cause })));
       });
 
       const terminalActivity = Effect.fnUntraced(function* (ids: ReadonlyArray<SessionId>) {
@@ -2079,7 +2086,8 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .values({ workspaceId, holder })
           .returning({ ticket: executorEvidenceFences.ticket })
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("evidence fence insert returned no row");
+        if (row === undefined)
+          return yield* Effect.die(new Error("evidence fence insert returned no row"));
         return row.ticket;
       });
 

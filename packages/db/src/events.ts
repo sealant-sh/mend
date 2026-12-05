@@ -23,9 +23,13 @@ const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(MendPointer));
  * out a second pooled connection and send before the caller commits.
  */
 export const notifyEvent = (sql: PgClient.PgClient, event: MendPointer) =>
+  tryNotifyEvent(sql, event).pipe(Effect.orDie);
+
+/** `notifyEvent` with the query's failure typed, for a transaction whose caller decides on it. */
+export const tryNotifyEvent = (sql: PgClient.PgClient, event: MendPointer) =>
   Effect.gen(function* () {
     const payload = yield* encodeEvent(event).pipe(Effect.orDie);
-    yield* sql`SELECT pg_notify(${MEND_EVENTS_CHANNEL}, ${payload})`.pipe(Effect.orDie);
+    yield* sql`SELECT pg_notify(${MEND_EVENTS_CHANNEL}, ${payload})`;
   });
 
 /** The client's own pool size when none is set. */

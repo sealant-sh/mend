@@ -91,7 +91,7 @@ export const FoldersRepoLive: Layer.Layer<FoldersRepo, never, MendDB> = Layer.ef
               : Effect.die(error),
           ),
         );
-      if (row === undefined) return yield* Effect.die("folder insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("folder insert returned no row"));
       return toFolder(row);
     });
 

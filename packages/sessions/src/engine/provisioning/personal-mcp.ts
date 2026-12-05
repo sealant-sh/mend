@@ -58,7 +58,7 @@ const decodeMcpSecrets = Schema.decodeUnknownEffect(
 const mcpUrlOfSealed = (url: string) =>
   mcpServerUrlIssue(url) === null
     ? Effect.succeed(McpServerUrl.make(url))
-    : Effect.die("an MCP server's sealed URL is not a server URL");
+    : Effect.die(new Error("an MCP server's sealed URL is not a server URL"));
 
 export type PersonalMcpDeliveryDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
 

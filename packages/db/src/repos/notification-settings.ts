@@ -90,7 +90,7 @@ export const NotificationSettingsRepoLive: Layer.Layer<NotificationSettingsRepo,
           .returning(selected)
           .pipe(Effect.orDie);
         if (row === undefined)
-          return yield* Effect.die("notification settings upsert returned no row");
+          return yield* Effect.die(new Error("notification settings upsert returned no row"));
         return toSettings(row);
       });
 

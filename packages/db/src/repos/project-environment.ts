@@ -241,7 +241,8 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
       .where(and(projectListed, eq(projects.id, projectId)))
       .returning({ environmentRevision: projects.environmentRevision })
       .pipe(Effect.orDie);
-    if (row === undefined) return yield* Effect.die("aggregate bump lost the project row");
+    if (row === undefined)
+      return yield* Effect.die(new Error("aggregate bump lost the project row"));
     return row.environmentRevision;
   });
 
@@ -304,7 +305,8 @@ export const ProjectEnvironmentRepoLive: Layer.Layer<
               })
               .returning()
               .pipe(Effect.orDie);
-            if (created === undefined) return yield* Effect.die("env insert returned no row");
+            if (created === undefined)
+              return yield* Effect.die(new Error("env insert returned no row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { variable: new ProjectEnvironmentVariable(created), revision };
           }),
@@ -352,7 +354,8 @@ export const ProjectEnvironmentRepoLive: Layer.Layer<
               .where(eq(projectEnvironmentVariables.id, variableId))
               .returning()
               .pipe(Effect.orDie);
-            if (updated === undefined) return yield* Effect.die("env update lost the row");
+            if (updated === undefined)
+              return yield* Effect.die(new Error("env update lost the row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { variable: new ProjectEnvironmentVariable(updated), revision };
           }),
@@ -422,7 +425,8 @@ export const ProjectEnvironmentRepoLive: Layer.Layer<
                 })
                 .returning()
                 .pipe(Effect.orDie);
-              if (created === undefined) return yield* Effect.die("env insert returned no row");
+              if (created === undefined)
+                return yield* Effect.die(new Error("env insert returned no row"));
               const revision = yield* bumpAggregate(tx, projectId);
               return {
                 variable: new ProjectEnvironmentVariable(created),
@@ -440,7 +444,8 @@ export const ProjectEnvironmentRepoLive: Layer.Layer<
               .where(eq(projectEnvironmentVariables.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (updated === undefined) return yield* Effect.die("env update lost the row");
+            if (updated === undefined)
+              return yield* Effect.die(new Error("env update lost the row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return {
               variable: new ProjectEnvironmentVariable(updated),

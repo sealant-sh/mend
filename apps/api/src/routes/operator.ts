@@ -174,7 +174,9 @@ export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (hand
             ),
           ),
           // Promoting can never leave an organization without an owner.
-          Effect.catchTag("LastOwnerError", () => Effect.die("promotion refused as last owner")),
+          Effect.catchTag("LastOwnerError", () =>
+            Effect.die(new Error("promotion refused as last owner")),
+          ),
         );
         yield* (yield* AuditEventsRepo).record({
           organizationId: organization.id,

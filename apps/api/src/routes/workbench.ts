@@ -1148,7 +1148,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
               payload: { projectId: project.id, requestedByUserId: caller.user.id },
               idempotencyKey: `dependency-install:${project.id}:${project.updatedAt.toISOString()}`,
             })
-            .pipe(Effect.ignore);
+            .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
         }
         return project;
       }),
@@ -1197,7 +1197,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
               payload: { projectId: project.id, requestedByUserId: caller.user.id },
               idempotencyKey: `dependency-install:${project.id}:${project.updatedAt.toISOString()}`,
             })
-            .pipe(Effect.ignore);
+            .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
         }
         return project;
       }),
@@ -2069,7 +2069,9 @@ export const ProjectEnvironmentGroupLive = HttpApiBuilder.group(
               if (plaintext !== undefined) {
                 yield* environment
                   .remove(params.id, plaintext.id, plaintext.revision)
-                  .pipe(Effect.ignore);
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "workbench: remove failed; skipped" }),
+                  );
                 plaintextByName.delete(entry.name);
                 action = "moved";
               }
@@ -2154,7 +2156,9 @@ const evictPlaintextCopy = (projectId: ProjectId, name: string) =>
     if (Option.isNone(snapshot)) return;
     const copy = snapshot.value.variables.find((variable) => variable.name === name);
     if (copy === undefined) return;
-    yield* environment.remove(projectId, copy.id, copy.revision).pipe(Effect.ignore);
+    yield* environment
+      .remove(projectId, copy.id, copy.revision)
+      .pipe(Effect.ignore({ log: "Warn", message: "workbench: remove failed; skipped" }));
   });
 
 /** …and a plaintext write may not take a name that is currently a secret (never a silent downgrade). */
@@ -5193,7 +5197,9 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
                     payload: { worktreeId: worktreeRow.id, captureId: head.id },
                     idempotencyKey: `summary-observe:${head.id}`,
                   })
-                  .pipe(Effect.ignore);
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }),
+                  );
               }
               const stamp: ReadStamp = {
                 source: "capture",

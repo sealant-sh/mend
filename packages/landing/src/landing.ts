@@ -1,7 +1,7 @@
 import {
   ChangeLandingsRepo,
   RemovalFencesRepo,
-  whileAdmitted,
+  whileAdmittedOrRefused,
   ChangeToursRepo,
   type LandingResult,
   ProjectsRepo,
@@ -16,7 +16,6 @@ import type { ChangeId, ChangeLandingId, SessionId, Sha, WorktreeId } from "@men
 import type { WorktreeGitRefused } from "@mend/domain/workbench";
 import {
   agentPushedBranches,
-  HistoryAdmissionRefusedError,
   type ChangeLanding,
   type Checkpoint,
   forkPullRequestReason,
@@ -996,7 +995,7 @@ export const LandingLive: Layer.Layer<
 
     return {
       land: (input: LandInput) =>
-        whileAdmitted(
+        whileAdmittedOrRefused(
           admissions,
           input.sessionId,
           Effect.gen(function* () {
@@ -1011,11 +1010,12 @@ export const LandingLive: Layer.Layer<
               );
           }),
         ).pipe(
-          Effect.catchDefect((defect) =>
-            Schema.is(HistoryAdmissionRefusedError)(defect)
-              ? Effect.fail(notStarted("worktree-held", defect.message))
-              : Effect.die(defect),
-          ),
+          Effect.catchTags({
+            HistoryAdmissionRefusedError: (refusal) =>
+              Effect.fail(notStarted("worktree-held", refusal.message)),
+            // A removal's mark is the refusal every start answers alike.
+            RemovalFencedError: (refusal) => Effect.die(refusal.cause),
+          }),
         ),
       bundle,
       refreshPullRequest,

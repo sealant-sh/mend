@@ -36,7 +36,8 @@ const make: Effect.Effect<MessageSettingsRepo["Service"], never, MendDB> = Effec
         })
         .returning(selected)
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("message settings upsert returned no row");
+      if (row === undefined)
+        return yield* Effect.die(new Error("message settings upsert returned no row"));
       return new MessageSettings(row);
     }),
   };

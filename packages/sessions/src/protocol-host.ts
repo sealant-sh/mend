@@ -1014,7 +1014,11 @@ export const ProtocolHostLive: Layer.Layer<
         if (bound !== null || own.length > 0) yield* turnTraces.begin(turn, providerTurnId);
         if ((bound === null || stopped) && own.length === 0) {
           if (bound === null) entry.activeTurns.delete(providerTurnId);
-          yield* entry.adapter.interrupt().pipe(Effect.ignore);
+          yield* entry.adapter
+            .interrupt()
+            .pipe(
+              Effect.ignore({ log: "Debug", message: "protocol host: interrupt failed; skipped" }),
+            );
         }
         for (const ended of own) yield* applyCompletion(entry, ended);
       });
@@ -1450,7 +1454,13 @@ export const ProtocolHostLive: Layer.Layer<
                           turn.id,
                           "Claude cannot restore the default reasoning effort while background work is running. Wait for it to finish or stop it before sending this turn.",
                         )
-                        .pipe(Effect.asVoid, Effect.ignore)
+                        .pipe(
+                          Effect.asVoid,
+                          Effect.ignore({
+                            log: "Warn",
+                            message: "protocol host: fail turn failed; skipped",
+                          }),
+                        )
                     : steering.waiting({
                         sessionId: entry.process.sessionId,
                         processId: entry.process.id,
@@ -1791,7 +1801,9 @@ export const ProtocolHostLive: Layer.Layer<
           );
           // Close the adapter first: it answers held provider requests and stops the output
           // fiber, so no request.opened can land after the cancel sweep below.
-          yield* entry.adapter.close().pipe(Effect.ignore);
+          yield* entry.adapter
+            .close()
+            .pipe(Effect.ignore({ log: "Debug", message: "protocol host: close failed; skipped" }));
           // Nobody else will end these turns: the process is no longer hosted. An output that
           // ended because storage went away (a Postgres restart takes sealant's reads with it)
           // finds storage away here too, so the sweep lands once it is back, never reads

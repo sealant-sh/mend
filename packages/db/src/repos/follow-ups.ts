@@ -79,6 +79,12 @@ class FollowUpLockBodyError<E> {
  * then correlated to the accepted process so a retry can finish either side
  * of a server crash without launching twice.
  */
+/** A delivery lease that was not renewed (a query failed); the heartbeat tries again. */
+export class FollowUpLeaseRenewError extends Schema.TaggedError<FollowUpLeaseRenewError>()(
+  "FollowUpLeaseRenewError",
+  { followUpId: FollowUpId, cause: Schema.Defect() },
+) {}
+
 export class FollowUpsRepo extends Context.Service<
   FollowUpsRepo,
   {
@@ -109,7 +115,7 @@ export class FollowUpsRepo extends Context.Service<
       id: FollowUpId,
       attemptId: string,
       leaseExpiresAt: Date,
-    ) => Effect.Effect<boolean>;
+    ) => Effect.Effect<boolean, FollowUpLeaseRenewError>;
     /** Releases only the attempt identified by its committed token. */
     readonly releaseClaim: (
       id: FollowUpId,
@@ -209,7 +215,8 @@ export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Laye
                 ...input,
               })
               .returning();
-            if (created === undefined) return yield* Effect.die("follow-up insert returned no row");
+            if (created === undefined)
+              return yield* Effect.die(new Error("follow-up insert returned no row"));
             return toFollowUp(created);
           }),
         )
@@ -263,7 +270,8 @@ export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Laye
         .where(eq(followUps.id, id))
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(`follow-up ${id} disappeared during update`);
+      if (row === undefined)
+        return yield* Effect.die(new Error(`follow-up ${id} disappeared during update`));
       return toFollowUp(row);
     });
 
@@ -312,7 +320,7 @@ export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Laye
           ),
         )
         .returning({ id: followUps.id })
-        .pipe(Effect.orDie);
+        .pipe(Effect.mapError((cause) => new FollowUpLeaseRenewError({ followUpId: id, cause })));
       return rows.length === 1;
     });
 

@@ -173,15 +173,7 @@ const build = Effect.gen(function* () {
       const status = yield* sealant.workspaceStatus(workspaceId);
       const workspace: WorkspaceRef = { id: workspaceId };
       return status === "queued" || status === "running" || status === "ready" ? workspace : null;
-    }).pipe(
-      Effect.catch(() => Effect.succeed(null)),
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: claimed hot workspace status probe died").pipe(
-          Effect.annotateLogs({ sessionId: entry.id, workspaceId, defect: String(defect) }),
-          Effect.as(null),
-        ),
-      ),
-    );
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (live === null) {
       yield* Effect.logWarning("session engine: claimed hot workspace was dead — cold launch").pipe(
         Effect.annotateLogs({ sessionId: entry.id, workspaceId }),
@@ -448,22 +440,38 @@ const build = Effect.gen(function* () {
         }
       }
     }
-    yield* channelTokens.revokeLaunch(standbyLaunchIdOf(entry.id)).pipe(Effect.ignore);
-    if (!adopted) yield* channelTokens.revoke(entry.id).pipe(Effect.ignore);
+    yield* channelTokens
+      .revokeLaunch(standbyLaunchIdOf(entry.id))
+      .pipe(
+        Effect.ignore({ log: "Warn", message: "session engine: revoke launch failed; skipped" }),
+      );
+    if (!adopted)
+      yield* channelTokens
+        .revoke(entry.id)
+        .pipe(Effect.ignore({ log: "Warn", message: "session engine: revoke failed; skipped" }));
     if (!adopted) {
-      yield* socketHost.stop(entry.id).pipe(Effect.ignore);
+      yield* socketHost
+        .stop(entry.id)
+        .pipe(Effect.ignore({ log: "Warn", message: "session engine: stop failed; skipped" }));
       // Its executor is gone: the scope its launch named serves nothing more.
       if (launchSockets !== null) {
         yield* launchSockets.unbind(executorScopeOf(standbyLaunchIdOf(entry.id)));
       }
       // Only rows from before standby workspaces carry a pre-created worktree.
       if (entry.worktree !== null) {
-        yield* sessionRepo.removeWorktreeForce(entry.projectId, entry.worktree).pipe(Effect.ignore);
+        yield* sessionRepo.removeWorktreeForce(entry.projectId, entry.worktree).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: remove worktree force failed; skipped",
+          }),
+        );
       }
       // The pooled worktree row goes with its directory; a kept worktree
       // was adopted by a session, which owns the row now.
       if (entry.worktreeId !== null) {
-        yield* worktreesRepo.remove(entry.worktreeId).pipe(Effect.ignore);
+        yield* worktreesRepo
+          .remove(entry.worktreeId)
+          .pipe(Effect.ignore({ log: "Warn", message: "session engine: remove failed; skipped" }));
       }
     }
     yield* hotWorkspaces.remove(entry.id);

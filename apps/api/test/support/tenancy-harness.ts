@@ -990,6 +990,7 @@ export const createTenancyWorld = async (
       "sessions",
       {
         byId: (id) => found(sessions, id, () => new SessionNotFoundError({ sessionId: id })),
+        touchTerminal: () => Effect.void,
         listForWorktree: (worktreeId) =>
           Effect.succeed([...sessions.values()].filter((row) => row.worktreeId === worktreeId)),
         listActive: () => Effect.succeed([...sessions.values()]),

@@ -340,7 +340,11 @@ export const PullRequestsLive: Layer.Layer<
               }),
             (directory) =>
               // The writer never mkdirs: after removal a late open fails, or writes an unlinked fd.
-              workspace.exec(removeDirectoryArgv(directory)).pipe(Effect.ignore),
+              workspace
+                .exec(removeDirectoryArgv(directory))
+                .pipe(
+                  Effect.ignore({ log: "Warn", message: "pull requests: exec failed; skipped" }),
+                ),
           ).pipe(
             Effect.flatMap((published) =>
               Effect.map(

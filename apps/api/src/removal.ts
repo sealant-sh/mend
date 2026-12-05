@@ -565,7 +565,7 @@ export const RemovalLive: Layer.Layer<
       // `deleting` comes only with removed_at (migration 0167), and `take` answers a removed
       // project `gone`: a listed project has no stopped deletion to finish.
       if (taken._tag === "finish")
-        return yield* Effect.die("a listed project had a stopped deletion to finish");
+        return yield* Effect.die(new Error("a listed project had a stopped deletion to finish"));
       const release = fences.release(row, taken.id);
       const decision = yield* renewing(row, taken.id, decide).pipe(Effect.onError(() => release));
       if (decision._tag === "Refuse") {
