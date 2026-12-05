@@ -320,10 +320,10 @@ export default async ({ page, web, capture, note }) => {
   // Starting (image-build-state) and starting failed (Doop 6m1iuNFm9-).
   await fixture("starting", `/sessions/${ids["session-starting"]}`, async () => {
     await visible(
-      page.getByText("Getting the session ready · building the workspace image · step 3/12"),
+      page.getByText("Getting the session ready · building the workspace image, step 3 of 12"),
     ).waitFor();
   });
-  note("fixture starting: Getting the session ready · building the workspace image · step 3/12");
+  note("fixture starting: Getting the session ready · building the workspace image, step 3 of 12");
   await fixture("start-failed", `/sessions/${ids["session-start-failed"]}`, async () => {
     await visible(page.getByText("The session couldn't start.")).waitFor();
   });
