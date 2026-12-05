@@ -36,6 +36,9 @@ import type {
   ProjectClusterBindingsRepo,
   SessionGitOpsRepo,
   MessageSettingsRepo,
+  SessionNotFoundError,
+  ProjectNotFoundError,
+  ScreenDisplaysFullError,
 } from "@mend/db";
 import {
   whileAdmitted,
@@ -80,7 +83,7 @@ import {
   type PreviewStartRefusal,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformError } from "@mend/sealant";
 import { forkSealantBackground, asSealantUser, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -106,16 +109,23 @@ import {
 
 import type { AccessPolicyStore, AccessPolicies } from "../access-policy.ts";
 import type { CaptureRuntime, CaptureDrainPolicy } from "../capture-runtime.ts";
-import type { DotfilesCloner } from "../dotfiles.ts";
+import type { DotfilesCloner, DotfilesResolveError } from "../dotfiles.ts";
 import { portTarget, forwardStartupAction, ForwardAdapter } from "../forward.ts";
 import type { HarnessLayoutConfig } from "../harness-layout-steps.ts";
+import {
+  type HarnessStateIOError,
+  type HarnessStateCommandError,
+  type HarnessStateNotFoundError,
+  type HarnessStateInvalidError,
+} from "../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
 import { ProtocolHost } from "../protocol-host.ts";
 import { recipeDigestsOf } from "../recipe-digest.ts";
 import { sameLaunch, type RecipePlan, type PlanSetup } from "../recipe-plan.ts";
-import { resolveDeclarations } from "../recipes.ts";
+import { resolveDeclarations, type RecipeFileError } from "../recipes.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
+import { type ScreenNeedsPersonError } from "../screen-process.ts";
 import type { ServiceHost } from "../service-host.ts";
 import type { PreviewUrls } from "../service-launch.ts";
 import { type DependencyAddress } from "../service-launch.ts";
@@ -139,6 +149,7 @@ import {
   PreviewStartDeclined,
   SessionNotLiveError,
   ServiceStartError,
+  type SessionLaunchSetupError,
 } from "./errors.ts";
 import { ExecutorLayouts } from "./executors/layouts.ts";
 import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
@@ -147,7 +158,7 @@ import { SessionLaunches } from "./launches.ts";
 import { interactiveShellArgv } from "./launches/launch-plan.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
-import { WorkspaceRetiringError } from "./refusals.ts";
+import { WorkspaceRetiringError, type EngineRefusal } from "./refusals.ts";
 import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP, planKey, ServiceStarts } from "./service-starts.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
@@ -1357,15 +1368,137 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What ServicesAndPreviews offers the rest of the engine. */
+export interface ServicesAndPreviewsShape {
+  readonly restartReplacedServices: (
+    holder: Session,
+    names: readonly string[],
+  ) => Effect.Effect<void, never, never>;
+  readonly openShell: (
+    sessionId: SessionId,
+    openedBy?: string | undefined,
+  ) => Effect.Effect<
+    SessionProcess,
+    | SessionNotFoundError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | EngineRefusal
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly wakeScreen: (
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    void,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | SessionNotLiveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | ScreenDisplaysFullError
+    | LegacyBenchReadOnlyError
+    | ScreenNeedsPersonError,
+    never
+  >;
+  readonly renameShell: (
+    processId: SessionProcessId,
+    requestedLabel: string,
+  ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError | ShellLabelError, never>;
+  readonly terminalClient: (processId: SessionProcessId) => Effect.Effect<void, never, Scope.Scope>;
+  readonly personTyped: (
+    processId: SessionProcessId,
+    typedAt: Date,
+  ) => Effect.Effect<boolean, never, never>;
+  readonly serviceDeclarations: (
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    ServiceDeclarations,
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | RecipeFileError,
+    never
+  >;
+  readonly stopIdlePreview: (
+    previewId: PreviewId,
+    attemptId: SessionProcessId,
+    idleMs: number,
+    beforeStop: Effect.Effect<void>,
+  ) => Effect.Effect<boolean, never, never>;
+  readonly ensurePreviewRunning: (
+    request: PreviewStartRequest,
+    claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
+  ) => Effect.Effect<SessionProcessId, PreviewStartRefused | PreviewStartDeclined, never>;
+  readonly preparePreview: (
+    sessionId: SessionId,
+    turnId: AgentTurnId,
+    hold: PreviewPreparationHold,
+  ) => Effect.Effect<
+    | { readonly _tag: "Stopped"; readonly service: string; readonly previewId: PreviewId | null }
+    | {
+        readonly _tag: "Started";
+        readonly service: string;
+        readonly previewId: PreviewId | null;
+        readonly note: null;
+        readonly why?: never;
+        readonly reason?: never;
+      }
+    | {
+        readonly _tag: "Skipped";
+        readonly why: string;
+        readonly service?: never;
+        readonly previewId?: never;
+        readonly note?: never;
+        readonly reason?: never;
+      }
+    | {
+        readonly _tag: "SessionEnded";
+        readonly service?: never;
+        readonly previewId?: never;
+        readonly note?: never;
+        readonly why?: never;
+        readonly reason?: never;
+      }
+    | {
+        readonly _tag: "Refused";
+        readonly service: string;
+        readonly previewId: PreviewId | null;
+        readonly reason: string;
+        readonly note?: never;
+        readonly why?: never;
+      }
+    | { _tag: "Refused"; service: null; previewId: null; reason: string; readonly note?: never }
+    | {
+        _tag: "NoPreview";
+        readonly service?: never;
+        readonly previewId?: never;
+        readonly reason?: never;
+        readonly note?: never;
+      }
+    | {
+        _tag: "Running";
+        service: string;
+        previewId: PreviewId | null;
+        note: "setup-inputs-changed" | null;
+        readonly reason?: never;
+      },
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError,
+    never
+  >;
+}
+
 /**
  * Services, previews, shells and terminals of a running session.
  */
 export class ServicesAndPreviews extends Context.Service<
   ServicesAndPreviews,
-  Effect.Success<typeof build>
+  ServicesAndPreviewsShape
 >()("@mend/sessions/engine/ServicesAndPreviews") {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    ServicesAndPreviewsShape,
     never,
     ServicesAndPreviewsRequirementsNoDeps | Scope.Scope
   > = build;

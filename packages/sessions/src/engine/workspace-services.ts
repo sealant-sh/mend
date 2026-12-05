@@ -29,6 +29,8 @@ import type {
   ProjectEnvironmentRepo,
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
+  NewSessionControlEvent,
+  ProjectNotFoundError,
 } from "@mend/db";
 import {
   type SetupRunAgain,
@@ -55,6 +57,7 @@ import {
   SealantWorkspaceId,
   type ServiceForwardId,
   type SessionProcessId,
+  type ProjectId,
 } from "@mend/domain";
 import {
   type AgentTurn,
@@ -82,8 +85,12 @@ import {
   canTypeInTerminal,
   type ServiceView,
   type SessionProcessKind,
+  type ServiceDeclarations,
+  type CheckpointRestore,
+  type SessionControlEvent,
+  type ServiceRecipe,
 } from "@mend/domain/workbench";
-import type { NetworkConfig } from "@mend/network";
+import type { NetworkConfig, WindowLimiter } from "@mend/network";
 import { makeWindowLimiter } from "@mend/network";
 import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
 import { SealantPlatformError, forkSealantBackground, SealantClient } from "@mend/sealant";
@@ -122,7 +129,7 @@ import { HARNESS_HOME_MOUNT_PATH } from "../harness-state.ts";
 import { backfillFromNative } from "../native-backfill.ts";
 import { personPlacesOf } from "../person-deliveries.ts";
 import type { ProtocolHost } from "../protocol-host.ts";
-import { planRecipeStart } from "../recipe-plan.ts";
+import { planRecipeStart, type PlannedRecipe, type PlanSetup } from "../recipe-plan.ts";
 import {
   readMendToml,
   EMPTY_MEND_TOML,
@@ -130,6 +137,7 @@ import {
   type MendTomlFile,
   mendTomlName,
   MEND_TOML,
+  type RecipeFileError,
 } from "../recipes.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
@@ -142,6 +150,7 @@ import {
   checkReady,
   type DependencyAddress,
   PreviewUrls,
+  type ReadyCheck,
 } from "../service-launch.ts";
 import { SessionRepository } from "../session-repository.ts";
 import { type AgentHookOutcome } from "../session-socket.ts";
@@ -1468,16 +1477,296 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What WorkspaceServices offers the rest of the engine. */
+export interface WorkspaceServicesShape {
+  readonly closeFailed: Map<SessionProcessId, string>;
+  readonly markProcessExited: (
+    processId: SessionProcessId,
+    how: "exited" | "stopped",
+    exitCode: number | null,
+  ) => Effect.Effect<void, never, never>;
+  readonly closeProcessPty: (
+    workspaceId: SealantWorkspaceId,
+    ptyId: string,
+  ) => Effect.Effect<boolean>;
+  readonly notStopped: (process: SessionProcess) => Effect.Effect<void, never, never>;
+  readonly stoppedAfterAll: (process: SessionProcess) => Effect.Effect<void, never, never>;
+  readonly previewUrlFor: (
+    session: Session,
+    service: Service,
+    filePreview: string | null,
+  ) => Effect.Effect<string | null, never, never>;
+  readonly getOrCreateService: (
+    sessionId: SessionId,
+    name: string,
+    workspacePort: number,
+    transport: "tcp" | "udp",
+    browserScheme: "http" | "https" | null,
+    declarationSource:
+      | "explicit-run"
+      | "explicit-adopt"
+      | "recipe-file"
+      | "recipe-project"
+      | "legacy-unknown",
+    placement?: Pick<LaunchSpec, "address" | "host"> | undefined,
+  ) => Effect.Effect<Service, ServiceBindError, never>;
+  readonly bindServiceForward: (
+    serviceId: ServiceId,
+    workspaceId: SealantWorkspaceId,
+    workspacePort: number,
+    protocol: "tcp" | "udp",
+  ) => Effect.Effect<ServiceForwardId, ServiceBindError, never>;
+  readonly recordReadiness: (
+    serviceId: ServiceId,
+    attemptId: SessionProcessId,
+    forwardId: ServiceForwardId | null,
+    verdict: ReadyVerdict,
+  ) => Effect.Effect<void, never, never>;
+  readonly liveServiceNamed: (
+    sessionId: SessionId,
+    name: string,
+  ) => Effect.Effect<{ service: Service; attempt: SessionProcess | null } | null, never, never>;
+  readonly awaitAdoptedPort: (
+    workspaceId: SealantWorkspaceId,
+    workspacePort: number,
+    timeoutMs: number,
+  ) => Effect.Effect<ReadyVerdict>;
+  readonly recordObservation: (
+    serviceId: ServiceId,
+    forwardId: ServiceForwardId,
+    verdict: ReadyVerdict,
+  ) => Effect.Effect<void, never, never>;
+  readonly attemptReadyOf: (
+    service: Service,
+    attemptId: SessionProcessId | null,
+  ) => Effect.Effect<{ timeoutMs: number; check: ReadyCheck }, never, never>;
+  readonly dependencyAddressesOf: (
+    sessionId: SessionId,
+    names: readonly (
+      | string
+      | {
+          readonly kind: "resource";
+          readonly name: string;
+          readonly env: { readonly [x: string]: string };
+        }
+    )[],
+  ) => Effect.Effect<DependencyAddress[], SessionNotFoundError, never>;
+  readonly beginAdoption: (
+    sessionId: SessionId,
+    workspacePort: number,
+    name: string | null,
+    protocol: "tcp" | "udp",
+    browserScheme: "http" | "https" | null,
+    declarationSource:
+      | "explicit-run"
+      | "explicit-adopt"
+      | "recipe-file"
+      | "recipe-project"
+      | "legacy-unknown",
+    placement: Pick<LaunchSpec, "address" | "host">,
+  ) => Effect.Effect<
+    { service: Service; workspaceId: SealantWorkspaceId; forwardId: ServiceForwardId },
+    | SessionNotFoundError
+    | ServiceBindError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly dependencyLaunches: Map<string, Deferred.Deferred<ServiceId, PlanFailure>>;
+  readonly runPlanSetup: (
+    plan: ServicePlan,
+    setup: SetupDeclaration,
+    cause: AcceptedStart,
+    runAgain: SetupRunAgain,
+  ) => Effect.Effect<undefined, ServiceStartError, Scope.Scope>;
+  readonly recipePlanFrom: (
+    session: Session,
+    file: MendTomlFile,
+    name: string,
+  ) => Effect.Effect<
+    {
+      declared: ServiceDeclarations;
+      recipePlan: {
+        readonly _tag: "Planned";
+        readonly steps: ReadonlyArray<PlannedRecipe>;
+        readonly setup: PlanSetup;
+      };
+      fileName: string;
+    },
+    ServiceStartError,
+    never
+  >;
+  readonly servicePlans: Map<string, ServicePlan>;
+  readonly recipePlanOf: (
+    session: Session,
+    name: string,
+  ) => Effect.Effect<
+    {
+      declared: ServiceDeclarations;
+      recipePlan: {
+        readonly _tag: "Planned";
+        readonly steps: ReadonlyArray<PlannedRecipe>;
+        readonly setup: PlanSetup;
+      };
+      fileName: string;
+    },
+    SealantPlatformError | ServiceStartError,
+    never
+  >;
+  readonly filePreviewOf: (session: Session) => Effect.Effect<string | null, never, never>;
+  readonly stopPlans: (
+    sessionId: SessionId,
+    name: string | null,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<number, SessionNotFoundError, never>;
+  readonly restoreNotesOf: (
+    turn: AgentTurn,
+  ) => Effect.Effect<readonly CheckpointRestore[], never, never>;
+  readonly terminalClients: Map<string, number>;
+  readonly returnsPending: Set<string>;
+  readonly terminalClosedAt: Map<string, number>;
+  readonly terminalTypedAt: Map<string, Date>;
+  readonly ingestTerminalTurns: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<number, SessionNotFoundError | SealantPlatformError, never>;
+  readonly controlEventsRepo:
+    | {
+        readonly record: (event: NewSessionControlEvent) => Effect.Effect<void>;
+        readonly listForSession: (
+          sessionId: SessionId,
+        ) => Effect.Effect<ReadonlyArray<SessionControlEvent>>;
+      }
+    | undefined;
+  readonly deliverTerminalTurns: (processId: SessionProcessId) => Effect.Effect<void, never, never>;
+  readonly noOp: (
+    sessionId: SessionId,
+    outcome: "unchanged" | "ignored" | "no-live-agent" | "other-process" | "unidentified",
+  ) => AgentHookOutcome;
+  readonly agentWaitChanges: WindowLimiter;
+  readonly sessionDoppler: (
+    sessionId: SessionId,
+    actor: string | null,
+    input: unknown,
+  ) => Effect.Effect<
+    | {
+        projects: { id: ProjectId; name: string; originUrl: string | null }[];
+        connected?: never;
+        removed?: never;
+        name?: never;
+        updatedAt?: never;
+        mappings?: never;
+      }
+    | {
+        connected: boolean;
+        projects?: never;
+        removed?: never;
+        name?: never;
+        updatedAt?: never;
+        mappings?: never;
+      }
+    | {
+        removed: boolean;
+        projects?: never;
+        connected?: never;
+        name?: never;
+        updatedAt?: never;
+        mappings?: never;
+      }
+    | {
+        projectName: string;
+        current: boolean;
+        dopplerProject: string;
+        config: string;
+        projects?: never;
+        connected?: never;
+        removed?: never;
+        name?: never;
+        updatedAt?: never;
+        mappings?: never;
+      }
+    | {
+        connected: boolean;
+        name: null;
+        updatedAt: Date | null;
+        mappings: {
+          projectName: string;
+          dopplerProject: string;
+          config: string;
+          projectId: ProjectId;
+        }[];
+        projects?: never;
+        removed?: never;
+      },
+    Error,
+    never
+  >;
+  readonly listServiceRecipes: (
+    sessionId: SessionId,
+  ) => Effect.Effect<
+    readonly ServiceRecipe[],
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | RecipeFileError,
+    never
+  >;
+  readonly mayRunCommand: (
+    sessionId: SessionId,
+    actor: string | null,
+  ) => Effect.Effect<void, SessionNotFoundError | Error, never>;
+  readonly addService: (
+    sessionId: SessionId,
+    workspacePort: number,
+    name: string | null,
+    protocol?: "tcp" | "udp",
+    browserScheme?: ServiceBrowserScheme,
+    declarationSource?: ServiceDeclarationSource,
+  ) => Effect.Effect<
+    ServiceView,
+    | SessionNotFoundError
+    | ServiceBindError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly launchLoginOfProcess: (
+    protocolProcess: SessionProcess,
+  ) => Effect.Effect<string | null, never, never>;
+  readonly holdingLaunch: (
+    sessionId: SessionId,
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly declarationsOf: (
+    session: Session,
+  ) => Effect.Effect<
+    ServiceDeclarations,
+    ProjectNotFoundError | SealantPlatformError | RecipeFileError,
+    never
+  >;
+  readonly mendTomlOf: (
+    session: Session,
+  ) => Effect.Effect<
+    MendTomlFile,
+    ProjectNotFoundError | SealantPlatformError | SessionNotLiveError | RecipeFileError,
+    never
+  >;
+  readonly worktreeCopyOf: (
+    session: Session,
+  ) => Effect.Effect<
+    | { readonly _tag: "Host"; readonly path: string; readonly workspace?: never }
+    | { readonly _tag: "Workspace"; readonly workspace: WorkspaceRef; readonly path?: never },
+    ProjectNotFoundError | SealantPlatformError | SessionNotLiveError,
+    never
+  >;
+}
+
 /**
  * Services, ptys and the processes beside an agent: service rows, forwards, readiness, plans and
  * terminal turns.
  */
-export class WorkspaceServices extends Context.Service<
-  WorkspaceServices,
-  Effect.Success<typeof build>
->()("@mend/sessions/engine/WorkspaceServices") {
+export class WorkspaceServices extends Context.Service<WorkspaceServices, WorkspaceServicesShape>()(
+  "@mend/sessions/engine/WorkspaceServices",
+) {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    WorkspaceServicesShape,
     never,
     WorkspaceServicesRequirementsNoDeps | Scope.Scope
   > = build;

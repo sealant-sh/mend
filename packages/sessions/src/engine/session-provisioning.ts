@@ -34,6 +34,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionNotFoundError,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -49,7 +50,16 @@ import {
   SessionProcessesRepo,
   type EventPublisher,
 } from "@mend/db";
-import { SessionId, WorktreeId, type SealantRunId, type SealantWorkspaceId } from "@mend/domain";
+import {
+  SessionId,
+  WorktreeId,
+  type SealantRunId,
+  type SealantWorkspaceId,
+  type OrganizationId,
+  type AgentTurnId,
+  type CheckpointId,
+  type ProjectId,
+} from "@mend/domain";
 import {
   type ServiceStartCause,
   type Worktree,
@@ -62,6 +72,8 @@ import {
   InheritedHistory,
   HistoryOperationId,
   SessionHistoryRefusedError,
+  type TurnBoundaryId,
+  type Session,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -96,11 +108,14 @@ import {
   type WorktreeStart,
   WorktreeNameTakenError,
   SessionRepository,
+  type SessionRepositoryError,
+  type WorktreeStartUnsupportedError,
+  type HandoffReplayedError,
 } from "../session-repository.ts";
 import type { SessionSocketHost } from "../session-socket.ts";
 import type { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
-import { makeWorktreeGitGate } from "../worktree-git.ts";
+import { makeWorktreeGitGate, type WorktreeGitGate } from "../worktree-git.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
 import { WorktreeBaseConflictError, HarnessLayoutNotAppliedError } from "./errors.ts";
 import { type AcceptedStart, worktreeIdentityFor } from "./executors.ts";
@@ -893,15 +908,106 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What SessionProvisioning offers the rest of the engine. */
+export interface SessionProvisioningShape {
+  readonly withWorktreeGit: WorktreeGitGate;
+  readonly reconcileStaleRuns: () => Effect.Effect<void, never, never>;
+  readonly reconcileLoginsAtStartup: () => Effect.Effect<void>;
+  readonly forkSession: (input: {
+    readonly actor: string;
+    readonly commandId: string;
+    readonly request: ForkRequest;
+  }) => Effect.Effect<
+    {
+      readonly id: HistoryOperationId;
+      readonly organizationId: OrganizationId;
+      readonly actorId: string;
+      readonly commandId: string;
+      readonly intentDigest: string;
+      readonly request: {
+        readonly at:
+          | { readonly kind: "turn"; readonly turnId: AgentTurnId }
+          | { readonly kind: "checkpoint"; readonly checkpointId: CheckpointId }
+          | { readonly kind: "latestStable" };
+        readonly title: string | null;
+        readonly sourceSessionId: SessionId;
+        readonly clientTarget?: string | undefined;
+        readonly clientSource?: string | undefined;
+      };
+      readonly intent: {
+        readonly kind: "fork";
+        readonly projectId: ProjectId;
+        readonly title: string;
+        readonly sourceBoundaryId: TurnBoundaryId;
+        readonly childSessionId: SessionId;
+        readonly childWorktreeId: WorktreeId;
+      };
+      readonly progress:
+        | { readonly kind: "preparing" }
+        | { readonly kind: "awaitingNative" }
+        | { readonly kind: "complete"; readonly providerSessionId: string }
+        | { readonly kind: "failed"; readonly reason: string; readonly retryable: boolean }
+        | { readonly kind: "recoveryRequired"; readonly reason: string };
+      readonly createdAt: Date;
+      readonly updatedAt: Date;
+    },
+    SessionHistoryRefusedError,
+    never
+  >;
+  readonly provision: (
+    input: ProvisionInput,
+  ) => Effect.Effect<
+    Session,
+    | HarnessLayoutNotAppliedError
+    | SessionRepositoryError
+    | WorktreeNameTakenError
+    | WorktreeStartUnsupportedError
+    | HandoffReplayedError
+    | WorktreeBaseConflictError,
+    never
+  >;
+  readonly ensureWorktreeIn: (
+    project: Project,
+    input: { readonly name: string | null; readonly start: WorktreeStart },
+    ownerUserId: string | null,
+  ) => Effect.Effect<
+    Worktree,
+    | SessionRepositoryError
+    | WorktreeNameTakenError
+    | WorktreeStartUnsupportedError
+    | HandoffReplayedError
+    | WorktreeBaseConflictError,
+    never
+  >;
+  readonly provisionInWorktree: (
+    project: Project,
+    worktree: Worktree,
+    input: {
+      readonly harness: string;
+      readonly label: string | null;
+      readonly ownerUserId: string | null;
+      readonly origin?: SessionOrigin;
+      readonly autoLand?: boolean | null;
+      readonly purpose?: SessionPurpose | null;
+    },
+  ) => Effect.Effect<Session, never, never>;
+  readonly attachRun: (
+    sessionId: SessionId,
+    sealantRunId: SealantRunId,
+    workspaceId: SealantWorkspaceId,
+  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  readonly acceptStart: (cause: ServiceStartCause) => Effect.Effect<AcceptedStart>;
+}
+
 /**
  * A session's worktree and row: provisioning, forks and run attachment.
  */
 export class SessionProvisioning extends Context.Service<
   SessionProvisioning,
-  Effect.Success<typeof build>
+  SessionProvisioningShape
 >()("@mend/sessions/engine/SessionProvisioning") {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    SessionProvisioningShape,
     never,
     SessionProvisioningRequirementsNoDeps
   > = build;

@@ -1,13 +1,19 @@
-import { SessionsRepo, OrganizationSettingsRepo } from "@mend/db";
-import { type SessionId, type OrganizationId, sessionRuntimeFor } from "@mend/domain";
-import { NetworkConfig } from "@mend/network";
+import { SessionsRepo, OrganizationSettingsRepo, type CaptureStoreRepo } from "@mend/db";
+import {
+  type SessionId,
+  type OrganizationId,
+  sessionRuntimeFor,
+  type WorktreeId,
+} from "@mend/domain";
+import { NetworkConfig, type PublicOrigin } from "@mend/network";
 import { withSealantRequestPriority, asSealantUser, forkSealantBackground } from "@mend/sealant";
-import { sessionRuntimeOfferOf, DeploymentConfig } from "@mend/store";
+import { sessionRuntimeOfferOf, DeploymentConfig, type BlobStore } from "@mend/store";
 import { detachTrace, logFailureByName } from "@mend/telemetry";
-import { Effect, Option, Context, Layer, Scope } from "effect";
+import { Effect, Option, Context, Layer, Scope, type Fiber } from "effect";
 
+import { type CaptureChannel } from "../capture-channel.ts";
 import { CaptureRuntime } from "../capture-runtime.ts";
-import { CaptureSeals } from "../capture-seals.ts";
+import { CaptureSeals, type CaptureCompletionSeal } from "../capture-seals.ts";
 import { type SessionSocketApi } from "../session-socket.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -177,17 +183,51 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What SessionPrincipals offers the rest of the engine. */
+export interface SessionPrincipalsShape {
+  readonly capture: {
+    readonly enabled: true;
+    readonly channel: CaptureChannel["Service"];
+    readonly repo: CaptureStoreRepo["Service"];
+    readonly blobs: BlobStore["Service"];
+  } | null;
+  readonly seals: {
+    readonly sealedCompletion: (
+      worktreeId: WorktreeId,
+      executorId: string,
+      epoch?: number,
+    ) => Effect.Effect<CaptureCompletionSeal | null>;
+  };
+  readonly mendOrigin: PublicOrigin;
+  readonly newWorktreeRuntime: (
+    organizationId: OrganizationId,
+  ) => Effect.Effect<"docker" | "host-vm" | "boat" | null, never, never>;
+  readonly helperStagedIn: Set<string>;
+  readonly captureStoreOn: boolean;
+  readonly detach: <A, E>(
+    effect: Effect.Effect<A, E>,
+  ) => Effect.Effect<Fiber.Fiber<A, E>, never, never>;
+  readonly owned: (
+    sessionId: SessionId,
+  ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly forkSessionBackground: <A, E, R>(
+    sessionId: SessionId,
+    name: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<Option.Option<Fiber.Fiber<A, E>>, never, R>;
+  readonly ownedSocketApi: (sessionId: SessionId, api: SessionSocketApi) => SessionSocketApi;
+}
+
 /**
  * Whose platform identity each call about a session runs as, and how this engine runs: whether in
  * capture mode (ADR-0002), the runtime new worktrees get, and the background work that lives as
  * long as the engine.
  */
-export class SessionPrincipals extends Context.Service<
-  SessionPrincipals,
-  Effect.Success<typeof build>
->()("@mend/sessions/engine/SessionPrincipals") {
+export class SessionPrincipals extends Context.Service<SessionPrincipals, SessionPrincipalsShape>()(
+  "@mend/sessions/engine/SessionPrincipals",
+) {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    SessionPrincipalsShape,
     never,
     SessionPrincipalsRequirements | Scope.Scope
   > = build;

@@ -37,6 +37,7 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionNotFoundError,
 } from "@mend/db";
 import {
   whileAdmitted,
@@ -73,9 +74,15 @@ import {
   type SessionProcess,
   DEFAULT_SERVICE_LAUNCH,
   type ServiceStopCause,
+  type ServiceDeclarations,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
+import type {
+  PersonLayoutPlatform,
+  WorkspaceRef,
+  SealantPlatformError,
+  OpenedSession,
+} from "@mend/sealant";
 import { forkSealantBackground, withSealantRequestPriority, SealantClient } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -134,6 +141,7 @@ import {
   LegacyBenchReadOnlyError,
   ServiceStartUnderWayError,
   ServiceNotFoundError,
+  type SessionNotLiveError,
 } from "./errors.ts";
 import { type AcceptedStart } from "./executors.ts";
 import { ExecutorLayouts } from "./executors/layouts.ts";
@@ -141,7 +149,7 @@ import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
 import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
-import { WorkspaceRetiringError, StopNotObservedError } from "./refusals.ts";
+import { WorkspaceRetiringError, StopNotObservedError, type EngineRefusal } from "./refusals.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 import { failureWords, onFailureOrDefect, untilRecorded } from "./unrecorded.ts";
@@ -1430,15 +1438,135 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What ServiceStarts offers the rest of the engine. */
+export interface ServiceStartsShape {
+  readonly stopServices: (
+    sessionId: SessionId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<number, SessionNotFoundError, never>;
+  readonly runServiceRecipe: (
+    sessionId: SessionId,
+    name: string,
+    cause: AcceptedStart,
+    startId: string | null,
+    setupAgain?: boolean,
+  ) => Effect.Effect<ServiceView, PlanFailure | ServiceStartUnderWayError, never>;
+  readonly runService: (
+    sessionId: SessionId,
+    argv: ReadonlyArray<string>,
+    workspacePort: number,
+    name: string | null,
+    protocol: "tcp" | "udp",
+    browserScheme: ServiceBrowserScheme,
+    declarationSource: ServiceDeclarationSource,
+    cause: AcceptedStart,
+    startId: string | null,
+  ) => Effect.Effect<
+    ServiceView,
+    | SessionNotFoundError
+    | ServiceBindError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | EngineRefusal
+    | LegacyBenchReadOnlyError
+    | ServiceStartError,
+    never
+  >;
+  readonly stopService: (
+    serviceId: ServiceId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<ServiceView, ServiceNotFoundError, never>;
+  readonly restartService: (
+    serviceId: ServiceId,
+    cause: AcceptedStart,
+    pausedAttempt?: SessionProcess,
+  ) => Effect.Effect<
+    ServiceView,
+    | ServiceBindError
+    | SealantPlatformError
+    | EngineRefusal
+    | ServiceStartError
+    | ServiceNotFoundError,
+    never
+  >;
+  readonly beginRecipePlan: (
+    session: Session,
+    name: string,
+    cause: AcceptedStart,
+    startId: string | null,
+    planned: {
+      declared: ServiceDeclarations;
+      recipePlan: {
+        readonly _tag: "Planned";
+        readonly steps: ReadonlyArray<PlannedRecipe>;
+        readonly setup: PlanSetup;
+      };
+      fileName: string;
+    },
+    setupAgain: boolean,
+    follower: PlanFollower | null,
+  ) => Effect.Effect<ServicePlan, ServiceBindError | ServiceStartError, never>;
+  readonly stopServiceUnlocked: (
+    serviceId: ServiceId,
+  ) => Effect.Effect<ServiceView, ServiceNotFoundError, never>;
+  readonly openServiceAttemptAsOwner: (
+    start: Parameters<
+      (start: {
+        readonly session: Session;
+        readonly workspace: WorkspaceRef;
+        readonly service: Service;
+        readonly argv: ReadonlyArray<string>;
+        readonly launch: ServiceLaunch;
+        readonly filePreview: string | null;
+        readonly dependencies: ReadonlyArray<DependencyAddress>;
+        readonly runsAs: string | null;
+        readonly launchCorrelationId: string | null;
+        readonly beforeOpen?: Effect.Effect<void, ServiceStartError>;
+      }) => Effect.Effect<
+        {
+          attempt: SessionProcess;
+          pty: OpenedSession;
+          workspaceId: SealantWorkspaceId;
+          ready: { timeoutMs: number; check: ReadyCheck };
+        },
+        SealantPlatformError | EngineRefusal | ServiceStartError,
+        never
+      >
+    >[0],
+  ) => Effect.Effect<
+    {
+      attempt: SessionProcess;
+      pty: OpenedSession;
+      workspaceId: SealantWorkspaceId;
+      ready: { timeoutMs: number; check: ReadyCheck };
+    },
+    SealantPlatformError | EngineRefusal | ServiceStartError,
+    never
+  >;
+  readonly attemptDependencyAddressesOf: (
+    attemptId: SessionProcessId | null,
+    sessionId: SessionId,
+  ) => Effect.Effect<DependencyAddress[], ServiceStartError, never>;
+  readonly awaitServicePort: (
+    ptyId: string,
+    workspaceId: SealantWorkspaceId,
+    workspacePort: number,
+    processId: SessionProcessId,
+    sessionId: SessionId,
+    deadline: number,
+    check: ReadyCheck,
+  ) => Effect.Effect<ReadyVerdict, ServiceStartError>;
+}
+
 /**
  * Starting a workspace's services and their recipes' plans, one attempt at a time, and stopping
  * them.
  */
-export class ServiceStarts extends Context.Service<ServiceStarts, Effect.Success<typeof build>>()(
+export class ServiceStarts extends Context.Service<ServiceStarts, ServiceStartsShape>()(
   "@mend/sessions/engine/ServiceStarts",
 ) {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    ServiceStartsShape,
     never,
     ServiceStartsRequirementsNoDeps | Scope.Scope
   > = build;

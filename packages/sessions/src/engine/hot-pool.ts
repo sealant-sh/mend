@@ -28,6 +28,8 @@ import type {
   FoldersRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  ProjectNotFoundError,
+  ProjectEnvironmentCorruptRecordError,
 } from "@mend/db";
 import {
   UserDotfilesRepo,
@@ -57,6 +59,7 @@ import {
   type Worktree,
   type SessionOrigin,
   type SessionPurpose,
+  type Session,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform } from "@mend/sealant";
@@ -1148,14 +1151,41 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What HotPool offers the rest of the engine. */
+export interface HotPoolShape {
+  readonly claimHotSession: (
+    project: Project,
+    worktree: Worktree,
+    input: {
+      readonly harness: string;
+      readonly label: string | null;
+      readonly ownerUserId: string | null;
+      readonly origin?: SessionOrigin;
+      readonly autoLand?: boolean | null;
+      readonly purpose?: SessionPurpose | null;
+    },
+  ) => Effect.Effect<
+    Session | null,
+    ProjectNotFoundError | ProjectEnvironmentCorruptRecordError,
+    never
+  >;
+  readonly requestHotReconcile: (projectId: ProjectId) => Effect.Effect<void, never, never>;
+  readonly rebindExecutorScopes: () => Effect.Effect<void, never, never>;
+  readonly hotPoolSweep: () => Effect.Effect<void, never, never>;
+  readonly changingBoatKey: <A, E, R>(
+    organizationId: OrganizationId,
+    use: (standbys: BoatAccountStandbys) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+}
+
 /**
  * Warm workspaces kept ready per project, their claims, and Boat key changes.
  */
-export class HotPool extends Context.Service<HotPool, Effect.Success<typeof build>>()(
+export class HotPool extends Context.Service<HotPool, HotPoolShape>()(
   "@mend/sessions/engine/HotPool",
 ) {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    HotPoolShape,
     never,
     HotPoolRequirementsNoDeps | Scope.Scope
   > = build;

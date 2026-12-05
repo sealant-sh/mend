@@ -48,7 +48,7 @@ import type { FreshLaunches } from "./fresh-launch.ts";
 import { agentLaunch, promptArgv, savedConversationArgv } from "./launch-plan.ts";
 import type { RetainedLaunches } from "./retained-launch.ts";
 
-interface TerminalSwitch {
+export interface TerminalSwitch {
   readonly saved:
     | { readonly kind: "harvested"; readonly state: LocatedHarnessState }
     | { readonly kind: "latest" };

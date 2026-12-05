@@ -25,6 +25,8 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  SessionNotFoundError,
+  ProjectNotFoundError,
 } from "@mend/db";
 import {
   SessionProcessesRepo,
@@ -47,22 +49,53 @@ import {
   SessionGitOpsRepo,
   type EventPublisher,
 } from "@mend/db";
-import { SessionProcessId, type ServiceId } from "@mend/domain";
+import {
+  SessionProcessId,
+  type ServiceId,
+  type SessionId,
+  type SealantRunId,
+  type WorktreeId,
+  type SealantWorkspaceId,
+} from "@mend/domain";
+import {
+  type LaunchStart,
+  type Session,
+  type ProtocolHarnessUnsupportedError,
+  type SessionProcess,
+  type ServiceStopCause,
+  type Service,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { asSealantUser, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  asSealantUser,
+  SealantClient,
+  PersonLayoutPlatform,
+  type SealantPlatformError,
+} from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, DotfilesStore } from "@mend/store";
 import { SecretCipher, MendKeys, AgentBridge } from "@mend/store";
-import { Effect, Context, Layer, Scope } from "effect";
+import { Effect, Context, Layer, Scope, type Fiber, type Duration, type Option } from "effect";
 
 import type { AccessPolicyStore } from "../access-policy.ts";
 import { AccessPolicies } from "../access-policy.ts";
 import type { CaptureRuntime } from "../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../capture-runtime.ts";
-import type { DotfilesCloner } from "../dotfiles.ts";
+import type { DotfilesCloner, DotfilesResolveError } from "../dotfiles.ts";
 import type { ForwardAdapter } from "../forward.ts";
 import type { HarnessLayoutConfig } from "../harness-layout-steps.ts";
+import {
+  type HarnessStateIOError,
+  type HarnessStateCommandError,
+  type HarnessStateNotFoundError,
+  type HarnessStateInvalidError,
+} from "../harness-state.ts";
 import { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
-import { type ProtocolHostHooks, ProtocolHost } from "../protocol-host.ts";
+import {
+  type LaunchAdmission,
+  type SessionMovedOnError,
+  type SessionAgentLiveError,
+} from "../launch-admission.ts";
+import { type ProtocolHostHooks, ProtocolHost, type ProtocolPipe } from "../protocol-host.ts";
 import { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
 import type { ServiceHost } from "../service-host.ts";
@@ -72,6 +105,7 @@ import { type SessionSocketApi, SessionSocketHost } from "../session-socket.ts";
 import { WorkspaceCaller } from "../workspace-caller.ts";
 import { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
+import { type DrainOutcome } from "./capture.ts";
 import { CaptureApis } from "./capture/capture-apis.ts";
 import { DeferredWork } from "./capture/deferred-work.ts";
 import { DrainRegistry } from "./capture/drain-registry.ts";
@@ -87,6 +121,12 @@ import { AgentEnds } from "./drains/agent-ends.ts";
 import { ProcessWatch } from "./drains/process-watch.ts";
 import { SessionReconciles } from "./drains/session-reconciles.ts";
 import { WorkspaceTermination } from "./drains/workspace-termination.ts";
+import {
+  type SessionLaunchSetupError,
+  type LegacyBenchReadOnlyError,
+  type SessionNotLiveError,
+  type ModeSwitchUnsupportedError,
+} from "./errors.ts";
 import { AgentMemoryReads } from "./executors/agent-memory-reads.ts";
 import { CaptureHarvests } from "./executors/capture-harvests.ts";
 import { CapturedHomes } from "./executors/captured-homes.ts";
@@ -102,14 +142,21 @@ import { makeExecutorCreates } from "./launches/executor-create.ts";
 import { makeFreshLaunches } from "./launches/fresh-launch.ts";
 import { makeGating } from "./launches/gate.ts";
 import { makeHandOvers } from "./launches/hand-over.ts";
+import { type LaunchPlan, type RetainedLaunch } from "./launches/launch-plan.ts";
 import { makeModeSwitches } from "./launches/mode-switch.ts";
-import { makeProtocolLaunches } from "./launches/protocol-launch.ts";
+import { makeProtocolLaunches, type TerminalSwitch } from "./launches/protocol-launch.ts";
 import { makeRetainedLaunches } from "./launches/retained-launch.ts";
 import { makeSocketApis } from "./launches/socket-api.ts";
 import { makeStops } from "./launches/stop.ts";
 import { makeSupervision } from "./launches/supervision.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
+import {
+  type EngineRefusal,
+  type SessionBusyError,
+  type LaunchCancelledError,
+  type LaunchRefusedError,
+} from "./refusals.ts";
 import { ServiceStarts } from "./service-starts.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
@@ -368,16 +415,269 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What SessionLaunches offers the rest of the engine. */
+export interface SessionLaunchesShape {
+  readonly socketApiFor: (sessionId: SessionId) => SessionSocketApi;
+  readonly detached: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E, never>;
+  readonly forkSupervision: (
+    sessionId: SessionId,
+    sealantRunId: SealantRunId,
+  ) => Effect.Effect<Option.Option<Fiber.Fiber<void, never>>, never, never>;
+  readonly launchProtocol: (
+    sessionId: SessionId,
+    requested: LaunchStart,
+    author: string | null,
+    launchCorrelationId?: string | null | undefined,
+    forceFreshWorkspace?: boolean,
+    handedOver?: boolean,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError
+    | ProtocolHarnessUnsupportedError,
+    never
+  >;
+  readonly launchInRetainedWorkspace: (
+    sessionId: SessionId,
+    plan: LaunchPlan,
+    retained?: RetainedLaunch | undefined,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | HarnessStateCommandError
+    | EngineRefusal,
+    never
+  >;
+  readonly launchInternal: (
+    sessionId: SessionId,
+    requested: LaunchPlan,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly oneLaunch: (
+    sessionId: SessionId,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, SessionBusyError | LaunchCancelledError | E, R>;
+  readonly awaitStopSettled: (
+    worktreeId: WorktreeId,
+    wait: Duration.Duration,
+  ) => Effect.Effect<boolean, never, never>;
+  readonly executorStopping: (
+    worktreeId: WorktreeId,
+  ) => Effect.Effect<SealantWorkspaceId | null, never, never>;
+  readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>;
+  readonly ownedByProcess: (
+    processId: SessionProcessId,
+  ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly stop: (
+    sessionId: SessionId,
+    summary?: string | null,
+  ) => Effect.Effect<void, SessionNotFoundError>;
+  readonly resolveExecutorCreate: (
+    sessionId: SessionId,
+    key: string,
+    options?: { readonly drain?: boolean },
+  ) => Effect.Effect<
+    "gone" | "reserved" | "cancelled" | "unsupported" | "unknown" | "adopted",
+    never,
+    never
+  >;
+  readonly resumeSession: (
+    sessionId: SessionId,
+    harness: string | null,
+    fresh?: boolean,
+    switched?: TerminalSwitch | null | undefined,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | SessionNotLiveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly launchInternalBody: (
+    sessionId: SessionId,
+    requested: LaunchPlan,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly settleInterruptedLaunch: (
+    sessionId: SessionId,
+    workspaceId: SealantWorkspaceId,
+    outcome: DrainOutcome | "none",
+  ) => Effect.Effect<void, never, never>;
+  readonly queuedLaunch: (
+    sessionId: SessionId,
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, LaunchCancelledError | E, R>;
+  readonly rehydrateInputOf: (
+    protocolProcess: SessionProcess,
+    pipe: ProtocolPipe,
+  ) => Effect.Effect<
+    {
+      process: SessionProcess;
+      pipe: ProtocolPipe;
+      cwd: string;
+      claudePlanFile:
+        | ((filePath: string, blockedPath: string) => Effect.Effect<boolean>)
+        | undefined;
+      model: string | undefined;
+      effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+      permissionMode: "bypass" | "ask";
+      hooks: ProtocolHostHooks;
+      launchedWithLoginOf: string | null;
+      runsAs: string | null;
+    },
+    SessionNotFoundError | LaunchRefusedError,
+    never
+  >;
+  readonly screenBesideAgent: (sessionId: SessionId) => Effect.Effect<void, never, never>;
+  readonly ownedByService: (
+    serviceId: ServiceId,
+  ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly returnToConversation: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<
+    void,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | SessionNotLiveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError
+    | ProtocolHarnessUnsupportedError
+    | ModeSwitchUnsupportedError,
+    never
+  >;
+  readonly admittedLaunch: (
+    sessionId: SessionId,
+    { over, onAdmitted }?: LaunchAdmission,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<
+    A,
+    SessionNotFoundError | LaunchCancelledError | E | SessionMovedOnError | SessionAgentLiveError,
+    R
+  >;
+  readonly launch: (
+    sessionId: SessionId,
+    argv: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly stopSession: (
+    sessionId: SessionId,
+    cause: ServiceStopCause,
+  ) => Effect.Effect<
+    | { workspace: "none"; runningSessions: never[]; services: never[] }
+    | { workspace: "keeps-running"; runningSessions: SessionId[]; services: Service[] }
+    | { workspace: "stops"; runningSessions: never[]; services: Service[] },
+    SessionNotFoundError,
+    never
+  >;
+  readonly gatedLaunch: <A2, E2, R2>(
+    sessionId: SessionId,
+    refused: Effect.Effect<A2, E2, R2>,
+  ) => <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A2 | A, LaunchCancelledError | E2 | E, R2 | R>;
+  readonly switchMode: (
+    sessionId: SessionId,
+    to: "protocol" | "pty",
+    start: LaunchStart,
+    author: string | null,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | HarnessStateIOError
+    | SealantPlatformError
+    | DotfilesResolveError
+    | SessionNotLiveError
+    | HarnessStateCommandError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError
+    | ProtocolHarnessUnsupportedError
+    | ModeSwitchUnsupportedError,
+    never
+  >;
+}
+
 /**
  * Starting, resuming, stopping and draining sessions, and handing a session between its terminal
  * and its conversation: one launch at a time per session (`SessionScopeRegistry`).
  */
-export class SessionLaunches extends Context.Service<
-  SessionLaunches,
-  Effect.Success<typeof build>
->()("@mend/sessions/engine/SessionLaunches") {
+export class SessionLaunches extends Context.Service<SessionLaunches, SessionLaunchesShape>()(
+  "@mend/sessions/engine/SessionLaunches",
+) {
   static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
+    SessionLaunchesShape,
     never,
     SessionLaunchesRequirementsNoDeps | Scope.Scope
   > = build;

@@ -39,6 +39,9 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionGitOpsRepo,
+  SessionNotFoundError,
+  ProjectNotFoundError,
+  AgentRequestAlreadyResolvedError,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -55,6 +58,7 @@ import {
   SealantWorkspaceId,
   type AgentTurnId,
   type AgentRequestId,
+  type SessionMessageId,
 } from "@mend/domain";
 import {
   type Session,
@@ -71,9 +75,14 @@ import {
   isLiveProcess,
   nextTerminalLaunch,
   workspaceWakeLaunchId,
+  type HistoryAdmissionRefusedError,
+  type AgentTurnSteer,
+  type MessageTargetAmbiguousError,
+  type AgentRequest,
+  type ConversationWait,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { SealantClient, PersonLayoutPlatform, SealantPlatformError } from "@mend/sealant";
 import { asSealantUser } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -88,10 +97,16 @@ import { Effect, Duration, Cause, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../access-policy.ts";
 import type { CaptureRuntime, CaptureDrainPolicy } from "../capture-runtime.ts";
-import type { DotfilesCloner } from "../dotfiles.ts";
+import type { DotfilesCloner, DotfilesResolveError } from "../dotfiles.ts";
 import type { ForwardAdapter } from "../forward.ts";
 import { HarnessLayoutConfig } from "../harness-layout-steps.ts";
-import { HARNESS_HOME_MOUNT_PATH } from "../harness-state.ts";
+import {
+  HARNESS_HOME_MOUNT_PATH,
+  type HarnessStateIOError,
+  type HarnessStateCommandError,
+  type HarnessStateNotFoundError,
+  type HarnessStateInvalidError,
+} from "../harness-state.ts";
 import type { WorkspaceHostUserNamespaces } from "../host-user-namespaces.ts";
 import { type LaunchSlot } from "../launch-admission.ts";
 import { chooseMessageDelivery } from "../message-delivery.ts";
@@ -103,7 +118,12 @@ import {
   PastedImageError,
 } from "../pasted-images.ts";
 import { personPlacesOf } from "../person-deliveries.ts";
-import { ProtocolHostNotLiveError, ProtocolHost } from "../protocol-host.ts";
+import {
+  ProtocolHostNotLiveError,
+  ProtocolHost,
+  type MessageSendError,
+  type TurnSteerError,
+} from "../protocol-host.ts";
 import { type SteerTurnInput } from "../protocol-steer.ts";
 import type { ResourceRuntime } from "../resources/runtime.ts";
 import type { ResourceStatusReads } from "../resources/status-reads.ts";
@@ -120,7 +140,13 @@ import { SessionGates } from "./capture/session-gates.ts";
 import { ConversationState } from "./conversation-state.ts";
 import { ProcessWatch } from "./drains/process-watch.ts";
 import { SessionReconciles } from "./drains/session-reconciles.ts";
-import { SteererLogin, SessionTurnRefusedError, LegacyBenchReadOnlyError } from "./errors.ts";
+import {
+  SteererLogin,
+  SessionTurnRefusedError,
+  LegacyBenchReadOnlyError,
+  type SessionLaunchSetupError,
+  type SessionNotLiveError,
+} from "./errors.ts";
 import { type PersonExec } from "./executors.ts";
 import { ExecutorLayouts } from "./executors/layouts.ts";
 import { SessionLaunches } from "./launches.ts";
@@ -135,6 +161,8 @@ import {
   LaunchRefusedError,
   ProtocolProcessError,
   HarnessUnsupportedError,
+  type EngineRefusal,
+  type LaunchStepFailedError,
 } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { isLegacyBench, WorkspaceServices } from "./workspace-services.ts";
@@ -890,18 +918,163 @@ const build = Effect.gen(function* () {
   };
 });
 
+/** What Conversations offers the rest of the engine. */
+export interface ConversationsShape {
+  readonly wakeWorkspace: (
+    sessionId: SessionId,
+    options: {
+      readonly reason: "screen" | "preview" | "rollback" | "files" | "git";
+      readonly runsAs?: string;
+    },
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | DotfilesResolveError
+    | SealantPlatformError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+    | ProjectNotFoundError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly submitTurn: (
+    sessionId: SessionId,
+    input: string,
+    author: string | null,
+    selection?: TurnSelection,
+  ) => Effect.Effect<
+    AgentTurn,
+    HistoryAdmissionRefusedError | ProtocolHostNotLiveError | SessionTurnRefusedError,
+    never
+  >;
+  readonly sendMessage: (
+    input: SendMessageInput,
+  ) => Effect.Effect<
+    | {
+        readonly _tag: "Steer";
+        readonly messageId: SessionMessageId;
+        readonly steer: AgentTurnSteer;
+        readonly explanation: string;
+      }
+    | {
+        readonly _tag: "Turn";
+        readonly messageId: SessionMessageId;
+        readonly turn: AgentTurn;
+        readonly explanation: string;
+      },
+    SessionNotFoundError | SessionTurnRefusedError | MessageTargetAmbiguousError | MessageSendError,
+    never
+  >;
+  readonly steerTurn: (
+    input: SteerTurnInput,
+  ) => Effect.Effect<AgentTurnSteer, SessionTurnRefusedError | TurnSteerError, never>;
+  readonly interruptTurn: (
+    turnId: AgentTurnId,
+  ) => Effect.Effect<void, ProtocolHostNotLiveError, never>;
+  readonly respondRequest: (
+    requestId: AgentRequestId,
+    response:
+      | { readonly decision: AgentApprovalDecision; readonly answers?: never }
+      | { readonly answers: AgentInputAnswers; readonly decision?: never },
+    decidedBy: string,
+  ) => Effect.Effect<
+    AgentRequest,
+    | AgentRequestNotFoundError
+    | AgentRequestAlreadyResolvedError
+    | ProtocolHostNotLiveError
+    | SessionTurnRefusedError,
+    never
+  >;
+  readonly conversationWait: (
+    sessionId: SessionId,
+  ) => Effect.Effect<ConversationWait | null, never, never>;
+  readonly endBackgroundWork: (
+    sessionId: SessionId,
+    actor: string,
+    work: { readonly kind: ConversationWaitWork["kind"]; readonly id: string },
+  ) => Effect.Effect<
+    undefined,
+    SessionNotFoundError | ProtocolHostNotLiveError | SessionTurnRefusedError,
+    never
+  >;
+  readonly cancelSteeredTurns: (sessionId: SessionId) => Effect.Effect<number, never, never>;
+  readonly cancelQueuedTurnsBy: (
+    userId: string,
+    sessionIds: ReadonlyArray<SessionId>,
+  ) => Effect.Effect<number, never, never>;
+  readonly launchFollowUp: (
+    sessionId: SessionId,
+    instruction: string,
+    launchCorrelationId: string,
+    author: string | null,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | DotfilesResolveError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+    | ProjectNotFoundError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+  readonly storePastedImage: (
+    sessionId: SessionId,
+    bytes: Uint8Array<ArrayBufferLike>,
+    sender: string,
+  ) => Effect.Effect<
+    {
+      path: string;
+      mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+      bytes: number;
+    },
+    | SessionNotFoundError
+    | SealantPlatformError
+    | SessionNotLiveError
+    | LaunchStepFailedError
+    | ProjectNotFoundError
+    | LaunchRefusedError
+    | PastedImageError,
+    never
+  >;
+  readonly holdWorkspace: (
+    sessionId: SessionId,
+    slot: LaunchSlot,
+  ) => Effect.Effect<
+    Session,
+    | SessionNotFoundError
+    | DotfilesResolveError
+    | SealantPlatformError
+    | HarnessStateIOError
+    | HarnessStateCommandError
+    | ProjectNotFoundError
+    | HarnessStateNotFoundError
+    | HarnessStateInvalidError
+    | EngineRefusal
+    | SessionLaunchSetupError
+    | LegacyBenchReadOnlyError,
+    never
+  >;
+}
+
 /**
  * A session's conversation: turns, messages, steering and interrupts, and the launches a message or
  * a follow-up asks for (a wake, a hold, a follow-up).
  */
-export class Conversations extends Context.Service<Conversations, Effect.Success<typeof build>>()(
+export class Conversations extends Context.Service<Conversations, ConversationsShape>()(
   "@mend/sessions/engine/Conversations",
 ) {
-  static readonly make: Effect.Effect<
-    Effect.Success<typeof build>,
-    never,
-    ConversationsRequirementsNoDeps
-  > = build;
+  static readonly make: Effect.Effect<ConversationsShape, never, ConversationsRequirementsNoDeps> =
+    build;
   static readonly layerNoDeps: Layer.Layer<Conversations, never, ConversationsRequirementsNoDeps> =
     Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<Conversations, never, ConversationsRequirements> =
