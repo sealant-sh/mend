@@ -242,7 +242,9 @@ const putRepository = async (
       }),
     ),
     Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
-    Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
+    Layer.mock(ProjectsRepo, {
+      listAll: () => Effect.succeed([]),
+    }),
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
     }),
@@ -401,7 +403,9 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
         }),
       ),
       Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
-      Layer.mock(ProjectsRepo, { listAll: () => Effect.succeed([]) }),
+      Layer.mock(ProjectsRepo, {
+        listAll: () => Effect.succeed([]),
+      }),
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
       }),

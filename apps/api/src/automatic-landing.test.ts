@@ -354,7 +354,9 @@ const layer = Layer.mergeAll(
     listActive: () => Effect.sync(() => [session()]),
     listForWorktree: () => Effect.sync(() => [session(), ...world.siblings]),
   }),
-  Layer.mock(ProjectsRepo, { byId: () => Effect.sync(project) }),
+  Layer.mock(ProjectsRepo, {
+    byId: () => Effect.sync(project),
+  }),
   Layer.mock(SettingsRepo, {
     // What one person's sessions resolve to: their own switch over their organization's defaults.
     forPerson: (_organizationId, userId) =>

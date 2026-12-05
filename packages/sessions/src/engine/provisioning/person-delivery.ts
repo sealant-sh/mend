@@ -1,6 +1,6 @@
 import {
   SessionsRepo,
-  ProjectsRepo,
+  type ProjectsRepo,
   SessionProcessesRepo,
   ServicesRepo,
   type OrganizationSettingsRepo,

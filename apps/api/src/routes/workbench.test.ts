@@ -15,6 +15,7 @@ import {
   OrganizationsRepo,
   ProjectNotFoundError,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ResourcesRepo,
   ServiceForwardsRepo,
   ServicesRepo,
@@ -205,49 +206,53 @@ interface TestWorld {
   readonly liveServices?: ReadonlyMap<SessionId, number>;
 }
 
-const projectsLayer = (world: TestWorld): Layer.Layer<ProjectsRepo> =>
-  Layer.mock(ProjectsRepo, {
-    byId: (id) => {
-      const found = world.projects.find((candidate) => candidate.id === id);
-      return found === undefined
-        ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
-        : Effect.succeed(found);
-    },
-    byName: (organizationId, name) =>
-      Effect.succeed(
-        world.projects.find(
-          (candidate) => candidate.organizationId === organizationId && candidate.name === name,
-        ) ?? null,
-      ),
-    listAll: () => Effect.succeed(world.projects),
-    create: (input) =>
-      Effect.succeed(
-        new Project({
-          ...project(input.id, input.name),
-          organizationId: input.organizationId,
-          visibility: input.visibility,
-          createdByUserId: input.createdByUserId,
-          originUrl: input.originUrl,
-          storePath: input.storePath,
-          defaultBranch: input.defaultBranch,
-          adoptedSha: input.adoptedSha,
-          gitAuthMode: input.gitAuthMode,
-          workspaceImage: input.workspaceImage,
-        }),
-      ),
-    setInstallEnabled: (id, installEnabled) => {
-      const found = world.projects.find((candidate) => candidate.id === id);
-      return found === undefined
-        ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
-        : Effect.succeed(new Project({ ...found, installEnabled, updatedAt: NOW }));
-    },
-    setInstallCommand: (id, installCommand) => {
-      const found = world.projects.find((candidate) => candidate.id === id);
-      return found === undefined
-        ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
-        : Effect.succeed(new Project({ ...found, installCommand, updatedAt: NOW }));
-    },
-  });
+const projectsLayer = (world: TestWorld): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
+  Layer.mergeAll(
+    Layer.mock(ProjectsRepo, {
+      byId: (id) => {
+        const found = world.projects.find((candidate) => candidate.id === id);
+        return found === undefined
+          ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
+          : Effect.succeed(found);
+      },
+      byName: (organizationId, name) =>
+        Effect.succeed(
+          world.projects.find(
+            (candidate) => candidate.organizationId === organizationId && candidate.name === name,
+          ) ?? null,
+        ),
+      listAll: () => Effect.succeed(world.projects),
+      create: (input) =>
+        Effect.succeed(
+          new Project({
+            ...project(input.id, input.name),
+            organizationId: input.organizationId,
+            visibility: input.visibility,
+            createdByUserId: input.createdByUserId,
+            originUrl: input.originUrl,
+            storePath: input.storePath,
+            defaultBranch: input.defaultBranch,
+            adoptedSha: input.adoptedSha,
+            gitAuthMode: input.gitAuthMode,
+            workspaceImage: input.workspaceImage,
+          }),
+        ),
+    }),
+    Layer.mock(ProjectSettingsRepo, {
+      setInstallEnabled: (id, installEnabled) => {
+        const found = world.projects.find((candidate) => candidate.id === id);
+        return found === undefined
+          ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
+          : Effect.succeed(new Project({ ...found, installEnabled, updatedAt: NOW }));
+      },
+      setInstallCommand: (id, installCommand) => {
+        const found = world.projects.find((candidate) => candidate.id === id);
+        return found === undefined
+          ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
+          : Effect.succeed(new Project({ ...found, installCommand, updatedAt: NOW }));
+      },
+    }),
+  );
 
 const sessionsLayer = (world: TestWorld): Layer.Layer<SessionsRepo> =>
   Layer.mock(SessionsRepo, {
@@ -339,6 +344,7 @@ type ProjectRouteServices =
   | AuditEventsRepo
   | SourcePolicy
   | ProjectsRepo
+  | ProjectSettingsRepo
   | AgentBridge
   | Store
   | UserGitAccessRepo
@@ -375,6 +381,7 @@ type ProjectRouteServices =
 type UnusedProjectRouteServices = Exclude<
   ProjectRouteServices,
   | ProjectsRepo
+  | ProjectSettingsRepo
   | SessionsRepo
   | WorktreeChangesRepo
   | SessionProcessesRepo

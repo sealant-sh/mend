@@ -3,7 +3,7 @@ import {
   MendDBLive,
   migrations,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   RemovalFencesRepo,
   RemovalFencesRepoLive,
   ResourcesRepo,
@@ -145,7 +145,7 @@ const scratchDatabase = async () => {
   };
   const repos = Layer.mergeAll(
     ResourcesRepoLive,
-    ProjectsRepoLive,
+    ProjectReposLayer,
     RemovalFencesRepoLive,
     ResourceArchivesRepoLive,
   ).pipe(Layer.provideMerge(MendDBLive), Layer.provideMerge(pgLayer(url.toString())));

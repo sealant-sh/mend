@@ -28,6 +28,7 @@ import {
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ReferenceNotFoundError,
   ReferencesRepo,
   ServiceForwardsRepo,
@@ -2889,49 +2890,55 @@ export const referencesEmptyLayer = Layer.succeed(ReferencesRepo, {
 
 /** Shared projectsLayer fixture for engine scenarios. */
 export const projectsLayer = (world: World) =>
-  Layer.succeed(ProjectsRepo, {
-    removedById: () => Effect.succeed(null),
-    removedForOrganization: () => Effect.succeed([]),
-    storeClaimed: () => Effect.succeed(true),
-    byScratchOwner: () => Effect.succeed(null),
-    publishInitialized: () => Effect.die("not in test"),
-    create: () => Effect.die("not in test"),
-    setGitAuthMode: () => Effect.die("not in test"),
-    listForOrganization: (organizationId) =>
-      Effect.sync(() =>
-        [...world.projects.values()].filter((project) => project.organizationId === organizationId),
-      ),
-    setName: () => Effect.die("not in test"),
-    setVisibility: () => Effect.die("not in test"),
-    setCreatedBy: () => Effect.die("not in test"),
-    setWorkspaceImage: () => Effect.die("not in test"),
-    setApplyDotfiles: () => Effect.die("not in test"),
-    setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
-    setDefaultShellProfile: () => Effect.die("not in test"),
-    setInheritUserSkills: () => Effect.die("not in test"),
-    setHotSessions: () => Effect.die("not in test"),
-    setInstallCommand: () => Effect.die("not in test"),
-    setInstallEnabled: () => Effect.die("not in test"),
-    byId: (id) => {
-      const found = world.projects.get(id);
-      return found === undefined || world.removedProjects.has(id)
-        ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
-        : Effect.succeed(found);
-    },
-    byName: (organizationId, name) =>
-      Effect.sync(
-        () =>
-          [...world.projects.values()].find(
-            (project) => project.organizationId === organizationId && project.name === name,
-          ) ?? null,
-      ),
-    listAll: () =>
-      Effect.succeed(
-        [...world.projects.values()].filter((project) => !world.removedProjects.has(project.id)),
-      ),
-    setAutomation: () => Effect.die("not in test"),
-    setAutoLand: () => Effect.die("not in test"),
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProjectsRepo, {
+      removedById: () => Effect.succeed(null),
+      removedForOrganization: () => Effect.succeed([]),
+      storeClaimed: () => Effect.succeed(true),
+      byScratchOwner: () => Effect.succeed(null),
+      publishInitialized: () => Effect.die("not in test"),
+      create: () => Effect.die("not in test"),
+      listForOrganization: (organizationId) =>
+        Effect.sync(() =>
+          [...world.projects.values()].filter(
+            (project) => project.organizationId === organizationId,
+          ),
+        ),
+      setName: () => Effect.die("not in test"),
+      setVisibility: () => Effect.die("not in test"),
+      setCreatedBy: () => Effect.die("not in test"),
+      byId: (id) => {
+        const found = world.projects.get(id);
+        return found === undefined || world.removedProjects.has(id)
+          ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
+          : Effect.succeed(found);
+      },
+      byName: (organizationId, name) =>
+        Effect.sync(
+          () =>
+            [...world.projects.values()].find(
+              (project) => project.organizationId === organizationId && project.name === name,
+            ) ?? null,
+        ),
+      listAll: () =>
+        Effect.succeed(
+          [...world.projects.values()].filter((project) => !world.removedProjects.has(project.id)),
+        ),
+    }),
+    Layer.succeed(ProjectSettingsRepo, {
+      setGitAuthMode: () => Effect.die("not in test"),
+      setWorkspaceImage: () => Effect.die("not in test"),
+      setApplyDotfiles: () => Effect.die("not in test"),
+      setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
+      setDefaultShellProfile: () => Effect.die("not in test"),
+      setInheritUserSkills: () => Effect.die("not in test"),
+      setHotSessions: () => Effect.die("not in test"),
+      setInstallCommand: () => Effect.die("not in test"),
+      setInstallEnabled: () => Effect.die("not in test"),
+      setAutomation: () => Effect.die("not in test"),
+      setAutoLand: () => Effect.die("not in test"),
+    }),
+  );
 
 /**
  * Review 2026-09-28 (7) #3: fail the one write that publishes an answer's executor evidence, as a

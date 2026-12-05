@@ -119,6 +119,7 @@ import {
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ProjectEnvironmentDuplicateNameError,
   ProjectEnvironmentInvalidInputError,
   ProjectEnvironmentLimitError,
@@ -1001,7 +1002,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("automation", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         return yield* projects
           .setAutomation(params.id, {
             autoTour: payload.autoTour,
@@ -1020,7 +1021,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           return yield* new StoreFailure({ message: AMBIENT_REMOVED_GUIDANCE });
         }
         const mode = payload.gitAuthMode;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Resolving the env generates the key on first mend-key use, so the
         // settings card can show a public key the moment the mode lands.
         // Bridge is NOT resolved here: switching to it must work before the
@@ -1044,8 +1045,9 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("workspaceImage", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
-        const current = yield* projects
+        const projectsRepo2 = yield* ProjectsRepo;
+        const projectSettings = yield* ProjectSettingsRepo;
+        const current = yield* projectsRepo2
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         if (payload.workspaceImage === null) {
@@ -1053,7 +1055,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           // organization's starting image now, which later changes to that image don't follow.
           const starting = (yield* (yield* OrganizationSettingsRepo).get(current.organizationId))
             .workspaceImage;
-          const project = yield* projects
+          const project = yield* projectSettings
             .setWorkspaceImage(params.id, starting)
             .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
           yield* rewarmHotSessions(params.id);
@@ -1068,7 +1070,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         if (resolved.workspaceImage === null) {
           return new ProjectWorkspaceImageSaveResult({ saved: false, project: null, resolutions });
         }
-        const project = yield* projects
+        const project = yield* projectSettings
           .setWorkspaceImage(params.id, resolved.workspaceImage)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         yield* rewarmHotSessions(params.id);
@@ -1078,7 +1080,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("applyDotfiles", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setApplyDotfiles(params.id, payload.applyDotfiles)
@@ -1091,7 +1093,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("defaultShellProfile", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Written at launch, not at workspace creation: a ready standby picks it up at claim, so
         // the pool keeps its workspaces.
         return yield* projects
@@ -1102,7 +1104,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("newWorktreesUseProjectResources", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         // Written at launch, not at workspace creation: a ready standby picks it up at claim, so
         // the pool keeps its workspaces.
         return yield* projects
@@ -1113,7 +1115,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("inheritUserSkills", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setInheritUserSkills(params.id, payload.inheritUserSkills)
@@ -1126,7 +1128,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("hotSessions", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setHotSessions(params.id, payload.hotSessions)
@@ -1139,7 +1141,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const caller = yield* CurrentUser;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallCommand(params.id, payload.installCommand?.trim() ?? null)
@@ -1188,7 +1190,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         const before = yield* (yield* ProjectAccess).manageProject(params.id);
         const caller = yield* CurrentUser;
-        const projects = yield* ProjectsRepo;
+        const projects = yield* ProjectSettingsRepo;
         const jobs = yield* JobRunner;
         const project = yield* projects
           .setInstallEnabled(params.id, payload.installEnabled)

@@ -698,7 +698,11 @@ describe("raw reads of co-located checkpoints", () => {
             Layer.provide(StoreConfig.layerFor(root)),
           ),
         ),
-        Layer.provide(Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(projectRow) })),
+        Layer.provide(
+          Layer.mock(ProjectsRepo, {
+            byId: () => Effect.succeed(projectRow),
+          }),
+        ),
         Layer.provide(
           Layer.mock(WorktreesRepo, {
             byId: (id) => {

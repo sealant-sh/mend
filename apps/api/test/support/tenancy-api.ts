@@ -54,6 +54,7 @@ import {
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   type ProjectsRepo,
+  type ProjectSettingsRepo,
   ResourceArchivesRepo,
   ResourcesRepo,
   ResourceLoadsRepo,
@@ -574,6 +575,7 @@ export const createTenancyApi = async (
       /** What restarts a worktree's Services after a switch; none run here. */
       readonly serviceRestarts?: Layer.PartialEffectful<WorktreeServiceRestarts["Service"]>;
       readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
+      readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
       readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
       readonly hotWorkspaces?: Layer.PartialEffectful<HotWorkspacesRepo["Service"]>;
       readonly harnessModels?: Layer.PartialEffectful<HarnessModelsRepo["Service"]>;
@@ -593,6 +595,9 @@ export const createTenancyApi = async (
       ...(options.implement?.projects === undefined
         ? {}
         : { projects: options.implement.projects }),
+      ...(options.implement?.projectSettings === undefined
+        ? {}
+        : { projectSettings: options.implement.projectSettings }),
       ...(options.implement?.sessions === undefined
         ? {}
         : { sessions: options.implement.sessions }),

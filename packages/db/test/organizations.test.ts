@@ -23,7 +23,9 @@ import { FoldersRepo, FoldersRepoLive } from "../src/repos/folders.ts";
 import { HotWorkspacesRepo, HotWorkspacesRepoLive } from "../src/repos/hot-workspaces.ts";
 import { InstanceRolesRepo, InstanceRolesRepoLive } from "../src/repos/instance-roles.ts";
 import { OrganizationsRepo, OrganizationsRepoLive } from "../src/repos/organizations.ts";
-import { ProjectsRepo, ProjectsRepoLive } from "../src/repos/projects.ts";
+import { ProjectReposLayer } from "../src/repos/projects/index.ts";
+import { ProjectSettingsRepo } from "../src/repos/projects/project-settings.ts";
+import { ProjectsRepo } from "../src/repos/projects/projects.ts";
 import { PushDevicesRepo, PushDevicesRepoLive } from "../src/repos/push-devices.ts";
 import {
   SshKeyRevocationsRepo,
@@ -51,7 +53,7 @@ const scratchDatabaseLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
 const reposLayer = Layer.mergeAll(
   OrganizationsRepoLive,
   InstanceRolesRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   PushDevicesRepoLive,
   FoldersRepoLive,
   SessionsRepoLive,
@@ -64,6 +66,7 @@ type Services =
   | OrganizationsRepo
   | InstanceRolesRepo
   | ProjectsRepo
+  | ProjectSettingsRepo
   | PushDevicesRepo
   | FoldersRepo
   | SessionsRepo
@@ -570,8 +573,9 @@ describe.skipIf(postgres.skip)("organizations", () => {
   it("a project starts with the default shell profile on, and the switch turns it off", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const projects = yield* ProjectsRepo;
-        const created = yield* projects.create({
+        const projectsRepo = yield* ProjectsRepo;
+        const projectSettings = yield* ProjectSettingsRepo;
+        const created = yield* projectsRepo.create({
           id: ProjectId.make("p-acme-shell"),
           organizationId: acme,
           visibility: "private",
@@ -584,9 +588,9 @@ describe.skipIf(postgres.skip)("organizations", () => {
           adoptedSha: null,
           gitAuthMode: "mend-key",
         });
-        const turnedOff = yield* projects.setDefaultShellProfile(created.id, false);
-        const reread = yield* projects.byId(created.id);
-        const missing = yield* projects
+        const turnedOff = yield* projectSettings.setDefaultShellProfile(created.id, false);
+        const reread = yield* projectsRepo.byId(created.id);
+        const missing = yield* projectSettings
           .setDefaultShellProfile(ProjectId.make("p-none"), true)
           .pipe(Effect.flip);
         return {

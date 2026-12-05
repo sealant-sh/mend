@@ -15,6 +15,7 @@ import {
   ProjectMountsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
+  ProjectSettingsRepo,
   SettingsRepo,
   type OrganizationMembership,
 } from "@mend/db";
@@ -314,7 +315,7 @@ const moveEnvironments = (
       moved = true;
     }
     const chosen = new Set<string>(moves.projects);
-    const projects = yield* ProjectsRepo;
+    const projects = yield* ProjectSettingsRepo;
     for (const project of impact.projects) {
       const move = project.environment;
       if (!chosen.has(project.id) || move === null || move.to === null) continue;

@@ -38,7 +38,7 @@ import type {
 import {
   SessionsRepo,
   type SessionProcessesRepo,
-  ProjectsRepo,
+  type ProjectsRepo,
   OrganizationsRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,

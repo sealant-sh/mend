@@ -65,7 +65,9 @@ const world = (options: {
       byId: () => Effect.succeed(options.session),
       setLabelIfUnset: (_id, label) => Effect.sync(() => labels.push(label)).pipe(Effect.as(true)),
     }),
-    Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) }),
+    Layer.mock(ProjectsRepo, {
+      byId: () => Effect.succeed(project),
+    }),
     Layer.mock(SettingsRepo, {
       forPerson: () => Effect.succeed(new MendSettings(defaultSettings)),
     }),

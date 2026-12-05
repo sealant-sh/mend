@@ -9,6 +9,7 @@ import {
   FoldersRepo,
   ProjectNotFoundError,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ReferencesRepo,
   StoreRefConflictError,
   StoreRefsRepo,
@@ -203,35 +204,39 @@ export const projectFor = (storePath: string, baseSha: string) =>
   });
 
 export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
-  Layer.succeed(ProjectsRepo, {
-    removedById: () => Effect.succeed(null),
-    removedForOrganization: () => Effect.succeed([]),
-    storeClaimed: () => Effect.succeed(true),
-    byScratchOwner: () => Effect.succeed(null),
-    publishInitialized: () => Effect.die("not in test"),
-    create: () => Effect.die("not in test"),
-    setGitAuthMode: () => Effect.die("not in test"),
-    listForOrganization: () => Effect.die("not in test"),
-    setName: () => Effect.die("not in test"),
-    setVisibility: () => Effect.die("not in test"),
-    setCreatedBy: () => Effect.die("not in test"),
-    setWorkspaceImage: () => Effect.die("not in test"),
-    setApplyDotfiles: () => Effect.die("not in test"),
-    setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
-    setDefaultShellProfile: () => Effect.die("not in test"),
-    setInheritUserSkills: () => Effect.die("not in test"),
-    setHotSessions: () => Effect.die("not in test"),
-    setInstallCommand: () => Effect.die("not in test"),
-    setInstallEnabled: () => Effect.die("not in test"),
-    byId: (id) =>
-      id === project.id
-        ? Effect.succeed(project)
-        : Effect.fail(new ProjectNotFoundError({ projectId: id })),
-    byName: () => Effect.succeed(null),
-    listAll: () => Effect.succeed([project]),
-    setAutomation: () => Effect.die("not in test"),
-    setAutoLand: () => Effect.die("not in test"),
-  });
+  Layer.mergeAll(
+    Layer.succeed(ProjectsRepo, {
+      removedById: () => Effect.succeed(null),
+      removedForOrganization: () => Effect.succeed([]),
+      storeClaimed: () => Effect.succeed(true),
+      byScratchOwner: () => Effect.succeed(null),
+      publishInitialized: () => Effect.die("not in test"),
+      create: () => Effect.die("not in test"),
+      listForOrganization: () => Effect.die("not in test"),
+      setName: () => Effect.die("not in test"),
+      setVisibility: () => Effect.die("not in test"),
+      setCreatedBy: () => Effect.die("not in test"),
+      byId: (id) =>
+        id === project.id
+          ? Effect.succeed(project)
+          : Effect.fail(new ProjectNotFoundError({ projectId: id })),
+      byName: () => Effect.succeed(null),
+      listAll: () => Effect.succeed([project]),
+    }),
+    Layer.succeed(ProjectSettingsRepo, {
+      setGitAuthMode: () => Effect.die("not in test"),
+      setWorkspaceImage: () => Effect.die("not in test"),
+      setApplyDotfiles: () => Effect.die("not in test"),
+      setNewWorktreesUseProjectResources: () => Effect.die("not in test"),
+      setDefaultShellProfile: () => Effect.die("not in test"),
+      setInheritUserSkills: () => Effect.die("not in test"),
+      setHotSessions: () => Effect.die("not in test"),
+      setInstallCommand: () => Effect.die("not in test"),
+      setInstallEnabled: () => Effect.die("not in test"),
+      setAutomation: () => Effect.die("not in test"),
+      setAutoLand: () => Effect.die("not in test"),
+    }),
+  );
 
 export const worktreesFor = (rows: Map<string, Worktree>): Layer.Layer<WorktreesRepo> =>
   Layer.succeed(WorktreesRepo, {

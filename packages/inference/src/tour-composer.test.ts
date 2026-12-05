@@ -119,7 +119,9 @@ const composeOver = (tourDiff: string | null) => {
         }),
         Layer.mock(WorktreeChangesRepo, { byId: () => Effect.succeed(change) }),
         Layer.mock(SessionsRepo, { byId: () => Effect.succeed(session) }),
-        Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) }),
+        Layer.mock(ProjectsRepo, {
+          byId: () => Effect.succeed(project),
+        }),
         Layer.mock(ChangeToursRepo, {
           byChange: () =>
             Effect.succeed(

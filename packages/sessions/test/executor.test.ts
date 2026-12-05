@@ -12,7 +12,7 @@ import {
   ExecutorReposLayer,
   MendDBLive,
   OrganizationsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   SessionsRepoLive,
   migrations,
   MEND_EVENTS_CHANNEL,
@@ -53,7 +53,7 @@ const databaseLayer = MendDBLive.pipe(
 const repos = Layer.mergeAll(
   ExecutorReposLayer,
   SessionsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   OrganizationsRepoLive,
   AgentConversationRepoLive,
 ).pipe(Layer.provideMerge(databaseLayer));

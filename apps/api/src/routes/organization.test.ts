@@ -13,6 +13,7 @@ import {
   ProjectNotFoundError,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
+  ProjectSettingsRepo,
   SettingsRepo,
   UserFacts,
   UsersRepo,
@@ -283,6 +284,7 @@ const dependencies = Layer.mergeAll(
             return { sshKeys: { removed: 2, outstanding: 1 } };
           }),
   }),
+  Layer.mock(ProjectSettingsRepo, {}),
   Layer.mock(ProjectsRepo, {
     listForOrganization: (organizationId) =>
       Effect.succeed(

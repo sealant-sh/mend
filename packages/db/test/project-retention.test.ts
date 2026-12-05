@@ -16,7 +16,8 @@ import {
   ProjectServiceRecipesRepo,
   ProjectServiceRecipesRepoLive,
 } from "../src/repos/project-service-recipes.ts";
-import { ProjectsRepo, ProjectsRepoLive } from "../src/repos/projects.ts";
+import { ProjectReposLayer } from "../src/repos/projects/index.ts";
+import { ProjectsRepo } from "../src/repos/projects/projects.ts";
 import {
   RemovalFencesRepo,
   RemovalFencesRepoLive,
@@ -46,7 +47,7 @@ const pool = PgClient.layer({
 });
 const repos = Layer.mergeAll(
   AuditEventsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   RemovalFencesRepoLive,
   CaptureStoreRepoLive,
   ProjectServiceRecipesRepoLive,

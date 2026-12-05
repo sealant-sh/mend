@@ -8,7 +8,7 @@ import {
   InferenceCallsRepoLive,
   MendDBLive,
   migrations,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   SessionsRepoLive,
   WorktreeChangesRepoLive,
 } from "@mend/db";
@@ -36,7 +36,7 @@ const repos = Layer.mergeAll(
   ChangePassesRepoLive,
   ChangeToursRepoLive,
   InferenceCallsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   SessionsRepoLive,
   WorktreeChangesRepoLive,
 ).pipe(Layer.provideMerge(dataLayer));

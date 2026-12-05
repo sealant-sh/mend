@@ -2,7 +2,7 @@ import {
   SessionProcessesRepo,
   HarnessLayoutsRepo,
   type SessionNotFoundError,
-  ProjectsRepo,
+  type ProjectsRepo,
   type HotWorkspacesRepo,
   type AgentMemoryRepo,
   type ServiceForwardsRepo,

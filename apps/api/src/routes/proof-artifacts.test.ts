@@ -13,7 +13,7 @@ import {
   InstanceRolesRepoLive,
   MendDBLive,
   OrganizationsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ServicesRepoLive,
   ProofArtifactsRepo,
   ProofArtifactsRepoLive,
@@ -57,7 +57,7 @@ const db = MendDBLive.pipe(
 const repos = Layer.mergeAll(
   InstanceRolesRepoLive,
   OrganizationsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ServicesRepoLive,
   ProofArtifactsRepoLive,
   SessionProcessReposLayer,

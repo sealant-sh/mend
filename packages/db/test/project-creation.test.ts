@@ -8,7 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { ProjectsRepo, ProjectsRepoLive, type InitializedProject } from "../src/repos/projects.ts";
+import { type InitializedProject } from "../src/repos/projects.ts";
+import { ProjectReposLayer } from "../src/repos/projects/index.ts";
+import { ProjectsRepo } from "../src/repos/projects/projects.ts";
 import { uniqueViolationConstraint } from "../src/repos/unique-violation.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -23,7 +25,7 @@ const pool = PgClient.layer({
   transformQueryNames: Str.camelToSnake,
   maxConnections: 8,
 });
-const repos = ProjectsRepoLive.pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pool))));
+const repos = ProjectReposLayer.pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pool))));
 const run = <A, E>(effect: Effect.Effect<A, E, ProjectsRepo | SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(repos), Effect.scoped));
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

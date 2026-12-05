@@ -26,7 +26,9 @@ import {
   ChangeLandingsRepoLive,
   type NewChangeLanding,
 } from "../src/repos/change-landings.ts";
-import { ProjectsRepo, ProjectsRepoLive } from "../src/repos/projects.ts";
+import { ProjectReposLayer } from "../src/repos/projects/index.ts";
+import { ProjectSettingsRepo } from "../src/repos/projects/project-settings.ts";
+import { ProjectsRepo } from "../src/repos/projects/projects.ts";
 import { WorktreeChangesRepo, WorktreeChangesRepoLive } from "../src/repos/worktree-changes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -44,7 +46,7 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
   ChangeLandingsRepoLive,
   SessionsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   AgentConversationRepoLive,
   WorktreeChangesRepoLive,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
@@ -53,6 +55,7 @@ type Repos =
   | ChangeLandingsRepo
   | SessionsRepo
   | ProjectsRepo
+  | ProjectSettingsRepo
   | AgentConversationRepo
   | WorktreeChangesRepo
   | SqlClient.SqlClient;
@@ -124,12 +127,13 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
   it("keeps the project's setting and a session's own override", async () => {
     await run(
       Effect.gen(function* () {
-        const projects = yield* ProjectsRepo;
+        const projectsRepo = yield* ProjectsRepo;
+        const projectSettings = yield* ProjectSettingsRepo;
         const sessions = yield* SessionsRepo;
-        expect((yield* projects.byId(PROJECT)).autoLand).toBe("inherit");
-        expect((yield* projects.setAutoLand(PROJECT, "off")).autoLand).toBe("off");
-        expect((yield* projects.byId(PROJECT)).autoLand).toBe("off");
-        yield* projects.setAutoLand(PROJECT, "inherit");
+        expect((yield* projectsRepo.byId(PROJECT)).autoLand).toBe("inherit");
+        expect((yield* projectSettings.setAutoLand(PROJECT, "off")).autoLand).toBe("off");
+        expect((yield* projectsRepo.byId(PROJECT)).autoLand).toBe("off");
+        yield* projectSettings.setAutoLand(PROJECT, "inherit");
         const cascade = {
           autoTour: "inherit",
           autoSuggest: "inherit",
@@ -138,10 +142,10 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
         } as const;
         // The automation route writes it with the cascade, and leaves it when a client omits it.
         expect(
-          (yield* projects.setAutomation(PROJECT, { ...cascade, autoLand: "on" })).autoLand,
+          (yield* projectSettings.setAutomation(PROJECT, { ...cascade, autoLand: "on" })).autoLand,
         ).toBe("on");
-        expect((yield* projects.setAutomation(PROJECT, cascade)).autoLand).toBe("on");
-        yield* projects.setAutoLand(PROJECT, "inherit");
+        expect((yield* projectSettings.setAutomation(PROJECT, cascade)).autoLand).toBe("on");
+        yield* projectSettings.setAutoLand(PROJECT, "inherit");
 
         const base = {
           projectId: PROJECT,

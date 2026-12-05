@@ -7,7 +7,7 @@ import {
   migrations,
   ProofArtifactsRepo,
   ProofArtifactsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   SlackInstallsRepoLive,
   SlackProofDeliveriesRepo,
   SlackProofDeliveriesRepoLive,
@@ -46,7 +46,7 @@ databaseUrl.pathname = `/${database}`;
 const pg = PgClient.layer({ url: Redacted.make(databaseUrl.toString()), maxConnections: 4 });
 const repositories = Layer.mergeAll(
   ProofArtifactsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   SlackInstallsRepoLive,
   SlackProofDeliveriesRepoLive,
   SlackThreadsRepoLive,

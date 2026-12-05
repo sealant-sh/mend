@@ -637,7 +637,9 @@ const world = (options: WorldOptions = {}) => {
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => state.processes),
     }),
-    Layer.mock(ProjectsRepo, { byId: () => Effect.sync(() => state.project) }),
+    Layer.mock(ProjectsRepo, {
+      byId: () => Effect.sync(() => state.project),
+    }),
     Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: state.executorCalls, olderCursor: null })),
     }),

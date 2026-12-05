@@ -16,6 +16,7 @@ import {
   OrganizationsRepo,
   ProjectNotFoundError,
   ProjectsRepo,
+  ProjectSettingsRepo,
   ReferenceNotFoundError,
   ReferencesRepo,
   ServicesRepo,
@@ -320,6 +321,7 @@ export interface TenancyWorld {
     | OrganizationsRepo
     | InstanceRolesRepo
     | ProjectsRepo
+    | ProjectSettingsRepo
     | SessionsRepo
     | WorktreesRepo
     | WorktreeChangesRepo
@@ -421,6 +423,7 @@ export const createTenancyWorld = async (
   /** What the world's projects and sessions answer beyond its own reads, such as a removal. */
   implement: {
     readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
+    readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
     readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
   } = {},
   profiles: Partial<Record<HarnessUser, { readonly name: string; readonly email: string }>> = {},
@@ -985,6 +988,7 @@ export const createTenancyWorld = async (
       },
       calls,
     ),
+    recording(ProjectSettingsRepo, "projectSettings", { ...implement.projectSettings }, calls),
     recording(
       SessionsRepo,
       "sessions",

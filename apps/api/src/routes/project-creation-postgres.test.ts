@@ -17,7 +17,7 @@ import {
   SettingsRepoLive,
   OrganizationsRepoLive,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ResourcesRepo,
   ServiceForwardsRepo,
   ServicesRepoLive,
@@ -128,7 +128,7 @@ const databaseLayer = (startupParameters?: Readonly<Record<string, string>>) =>
     ),
   );
 const repos = Layer.mergeAll(
-  ProjectsRepoLive,
+  ProjectReposLayer,
   OrganizationSettingsRepoLive,
   SettingsRepoLive,
   workspaceRuntimesReportOf(DOCKER_AND_BOAT),

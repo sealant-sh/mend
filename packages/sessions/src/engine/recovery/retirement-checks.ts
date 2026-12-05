@@ -36,7 +36,7 @@ import {
   type RetirementStopRecord,
   SessionsRepo,
   SessionProcessesRepo,
-  ProjectsRepo,
+  type ProjectsRepo,
   OrganizationsRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,

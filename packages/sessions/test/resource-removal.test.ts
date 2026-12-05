@@ -3,7 +3,7 @@ import {
   MendDBLive,
   migrations,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ResourceArchivesRepo,
   ResourceArchivesRepoLive,
   ResourcesRepo,
@@ -126,7 +126,7 @@ const scope: ResourceScope = {
     }),
 };
 const scopes = Layer.succeed(ResourceScopes, { of: () => Effect.succeed(scope) });
-const repos = Layer.mergeAll(ResourcesRepoLive, ProjectsRepoLive, ResourceArchivesRepoLive).pipe(
+const repos = Layer.mergeAll(ResourcesRepoLive, ProjectReposLayer, ResourceArchivesRepoLive).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))),
 );
 const runtime = ManagedRuntime.make(

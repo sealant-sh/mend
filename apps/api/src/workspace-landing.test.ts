@@ -123,7 +123,9 @@ const layer = Layer.mergeAll(
     listForWorktree: () =>
       Effect.sync(() => (world.first === null ? [session()] : [world.first, session()])),
   }),
-  Layer.mock(ProjectsRepo, { byId: () => Effect.sync(project) }),
+  Layer.mock(ProjectsRepo, {
+    byId: () => Effect.sync(project),
+  }),
   // The change's owner, as the first session's insert stored it.
   Layer.mock(WorktreesRepo, {
     changeOwnerOf: () => Effect.sync(() => (world.first ?? session()).ownerUserId),

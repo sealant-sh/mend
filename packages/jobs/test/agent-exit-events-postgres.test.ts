@@ -11,7 +11,7 @@ import {
   NotificationSettingsRepoLive,
   notifyEvent,
   OrganizationsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   PushDevicesRepo,
   PushDevicesRepoLive,
   SessionProcessesRepo,
@@ -69,7 +69,7 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
   SessionsRepoLive,
   SessionProcessReposLayer,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   AgentConversationRepoLive,
   ExecutorReposLayer,
   OrganizationsRepoLive,

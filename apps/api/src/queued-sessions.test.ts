@@ -10,7 +10,7 @@ import {
   MendDBLive,
   OrganizationsRepoLive,
   ProjectsRepo,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   QueuedSessionsRepo,
   QueuedSessionsRepoLive,
   ServicesRepoLive,
@@ -72,7 +72,7 @@ const pg = PgClient.layer({
 const repos = Layer.mergeAll(
   InstanceRolesRepoLive,
   OrganizationsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   QueuedSessionsRepoLive,
   ServicesRepoLive,
   SessionProcessReposLayer,

@@ -10,7 +10,7 @@ import {
   PreviewGrantsRepoLive,
   PreviewsRepo,
   PreviewsRepoLive,
-  ProjectsRepoLive,
+  ProjectReposLayer,
   ServicesRepoLive,
   SessionProcessReposLayer,
   SessionsRepo,
@@ -68,7 +68,7 @@ export const previewReposLayer = (url: string) =>
         Layer.mergeAll(
           InstanceRolesRepoLive,
           OrganizationsRepoLive,
-          ProjectsRepoLive,
+          ProjectReposLayer,
           ServicesRepoLive,
           SessionProcessReposLayer,
           SessionsRepoLive,

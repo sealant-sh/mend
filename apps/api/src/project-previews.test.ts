@@ -151,7 +151,9 @@ const world = () => {
               }),
           }),
           Layer.mock(WorktreeReads, { readDefaultBranchFile: file, readFile: file }),
-          Layer.mock(ProjectsRepo, { byId: () => Effect.succeed(project) }),
+          Layer.mock(ProjectsRepo, {
+            byId: () => Effect.succeed(project),
+          }),
           Layer.mock(ProjectServiceRecipesRepo, { listForProject: () => Effect.succeed([]) }),
           Layer.mock(WorktreesRepo, {
             byId: (id) =>

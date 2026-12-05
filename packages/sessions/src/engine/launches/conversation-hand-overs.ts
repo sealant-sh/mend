@@ -5,7 +5,7 @@ import {
   type SessionNotFoundError,
   type ProjectNotFoundError,
   SessionRunsRepo,
-  ProjectsRepo,
+  type ProjectsRepo,
   SessionHistoryRepo,
   OrganizationsRepo,
   HarnessLayoutsRepo,
