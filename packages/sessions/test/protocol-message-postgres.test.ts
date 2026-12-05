@@ -19,7 +19,7 @@ import { SqlClient } from "effect/sql";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ProtocolHost, ProtocolHostLive } from "../src/protocol-host.ts";
+import { ProtocolHost } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
 
@@ -64,7 +64,7 @@ const repos = Layer.mergeAll(
   SessionsRepoLive,
   SessionProcessesRepoLive,
 );
-const testLayer = Layer.mergeAll(ProtocolHostLive.pipe(Layer.provide(repos)), repos).pipe(
+const testLayer = Layer.mergeAll(ProtocolHost.layer.pipe(Layer.provide(repos)), repos).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
   ),

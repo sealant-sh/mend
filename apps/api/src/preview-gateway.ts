@@ -22,7 +22,11 @@ import {
 import { budgetMessage, Budgets, ceilingMessage, overCeiling } from "./budgets.ts";
 import { ConnectionRegistry } from "./connections.ts";
 import { makePreviewActivity } from "./preview-activity.ts";
-import type { PreviewGatewayLimits, PreviewGatewaySettings } from "./preview-gateway-settings.ts";
+import {
+  type PreviewGatewayLimits,
+  PreviewGatewayOptions,
+  type PreviewGatewaySettings,
+} from "./preview-gateway-settings.ts";
 import {
   budgetPage,
   CEILING_RETRY_SECONDS,
@@ -178,11 +182,10 @@ const makeOccupancy = () => {
   };
 };
 
-export const makePreviewGatewayLayer = (
-  settings: PreviewGatewaySettings,
-): Layer.Layer<
+export const PreviewGatewayLive: Layer.Layer<
   never,
   PreviewListenFailed,
+  | PreviewGatewayOptions
   | PreviewIdentity
   | PreviewConfig
   | PreviewTargets
@@ -191,397 +194,386 @@ export const makePreviewGatewayLayer = (
   | EventBus
   | Budgets
   | ConnectionRegistry
-> =>
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const targets = yield* PreviewTargets;
-      const caller = yield* WorkspaceCaller;
-      const budgets = yield* Budgets;
-      const connections = yield* ConnectionRegistry;
-      const bus = yield* EventBus;
-      const clock = yield* Clock.Clock;
-      const run = Effect.runCallbackWith(yield* Effect.context<PreviewIdentity | PreviewConfig>());
-      const { appUrl } = yield* PreviewConfig;
-      const backOf = (preview: PreviewViewer["preview"]) =>
-        `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;
-      const pools = yield* makePreviewPools(settings.limits.forwards);
-      const waves = yield* makeStartWaves(settings.startHoldMs);
-      const activity = yield* makePreviewActivity(settings.idleMs, pools.closePreview);
-      const { limits } = settings;
-      const occupancy = makeOccupancy();
+> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const settings = yield* PreviewGatewayOptions;
+    const targets = yield* PreviewTargets;
+    const caller = yield* WorkspaceCaller;
+    const budgets = yield* Budgets;
+    const connections = yield* ConnectionRegistry;
+    const bus = yield* EventBus;
+    const clock = yield* Clock.Clock;
+    const run = Effect.runCallbackWith(yield* Effect.context<PreviewIdentity | PreviewConfig>());
+    const { appUrl } = yield* PreviewConfig;
+    const backOf = (preview: PreviewViewer["preview"]) =>
+      `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;
+    const pools = yield* makePreviewPools(settings.limits.forwards);
+    const waves = yield* makeStartWaves(settings.startHoldMs);
+    const activity = yield* makePreviewActivity(settings.idleMs, pools.closePreview);
+    const { limits } = settings;
+    const occupancy = makeOccupancy();
 
-      /** Sockets Node stops tracking once it hands them over: upgrades and CONNECTs. */
-      const rawSockets = new Set<Duplex>();
-      const busy = new WeakSet<object>();
-      let admitting = 0;
-      let admitted = 0;
-      let closing = false;
+    /** Sockets Node stops tracking once it hands them over: upgrades and CONNECTs. */
+    const rawSockets = new Set<Duplex>();
+    const busy = new WeakSet<object>();
+    let admitting = 0;
+    let admitted = 0;
+    let closing = false;
 
-      const ceilingFor = (previewId: PreviewId, viewerId: string): PreviewAnswer | null => {
-        const account = budgets.limits.accountPreviewConnections;
-        if (overCeiling(occupancy.ofViewer(viewerId), account)) {
-          return budgetPage(
-            budgetMessage("accountPreviewConnections", account),
-            CEILING_RETRY_SECONDS,
-          );
-        }
-        if (overCeiling(occupancy.ofPreview(previewId), limits.perPreview)) {
-          return ceilingPage(limits, "perPreview");
-        }
-        if (overCeiling(occupancy.total(), limits.gateway)) return ceilingPage(limits, "gateway");
-        if (overCeiling(admitted - occupancy.total(), limits.waiting)) {
-          return ceilingPage(limits, "waiting");
-        }
-        return null;
-      };
-
-      const lent = (viewerId: string, workspaceId: SealantWorkspaceId) =>
-        Effect.exit(asSealantUser(viewerId)(caller.mayAct(workspaceId)));
-
-      const readResolution = (id: PreviewId) =>
-        targets.snapshot(id).pipe(
-          Effect.map(Option.some),
-          Effect.catchTag("PreviewReadError", (error) =>
-            logged("preview gateway: a binding could not be read", Cause.fail(error)).pipe(
-              Effect.as(Option.none()),
-            ),
-          ),
+    const ceilingFor = (previewId: PreviewId, viewerId: string): PreviewAnswer | null => {
+      const account = budgets.limits.accountPreviewConnections;
+      if (overCeiling(occupancy.ofViewer(viewerId), account)) {
+        return budgetPage(
+          budgetMessage("accountPreviewConnections", account),
+          CEILING_RETRY_SECONDS,
         );
+      }
+      if (overCeiling(occupancy.ofPreview(previewId), limits.perPreview)) {
+        return ceilingPage(limits, "perPreview");
+      }
+      if (overCeiling(occupancy.total(), limits.gateway)) return ceilingPage(limits, "gateway");
+      if (overCeiling(admitted - occupancy.total(), limits.waiting)) {
+        return ceilingPage(limits, "waiting");
+      }
+      return null;
+    };
 
-      const boundOrStarted = (
-        entry: PreviewEntry,
-        preview: PreviewViewer["preview"],
-        viewerId: string,
-        response: "wait" | "page" | "status",
-      ): Effect.Effect<WaveOutcome> =>
-        Effect.gen(function* () {
-          const cached = entry.resolution();
-          if (cached?._tag === "Bound") {
-            const stopped = yield* targets.resourceStopOf(cached.attempt.attemptId);
-            if (stopped !== null)
-              return {
-                _tag: "Refused",
-                answer: gatewayPage(
-                  503,
-                  notDelivered(preview.serviceName, `@${stopped.name} stopped by ${stopped.by}`),
-                  backOf(preview),
-                ),
-              };
-            return { _tag: "Bound", resolution: cached };
-          }
-          const read = yield* readResolution(preview.id);
-          if (Option.isNone(read)) return { _tag: "Refused", answer: UNAVAILABLE };
-          entry.remember(read.value);
-          const route = routeOf(preview.serviceName, read.value, backOf(preview));
-          if (route._tag === "Bound") {
-            const stopped = yield* targets.resourceStopOf(route.resolution.attempt.attemptId);
-            if (stopped !== null)
-              return {
-                _tag: "Refused",
-                answer: gatewayPage(
-                  503,
-                  notDelivered(preview.serviceName, `@${stopped.name} stopped by ${stopped.by}`),
-                  backOf(preview),
-                ),
-              };
-          }
-          if (route._tag !== "Start") return route;
-          if (
-            route.workspaceId !== null &&
-            Exit.isFailure(yield* lent(viewerId, route.workspaceId))
-          ) {
-            return { _tag: "Refused", answer: NOT_FOUND };
-          }
-          const release = occupancy.occupy(preview.id, viewerId);
-          const outcome = yield* waves[response === "wait" ? "join" : "poll"](
-            { id: preview.id, serviceName: preview.serviceName, back: backOf(preview) },
-            route.from,
-            viewerId,
-          ).pipe(Effect.ensuring(Effect.sync(release)));
-          if (outcome === null) {
-            const phase =
-              read.value?._tag === "Starting"
-                ? read.value.attemptId === null
-                  ? "setup"
-                  : "server"
-                : "starting";
-            const line = `preview · ${preview.serviceName} · ${phase}`;
+    const lent = (viewerId: string, workspaceId: SealantWorkspaceId) =>
+      Effect.exit(asSealantUser(viewerId)(caller.mayAct(workspaceId)));
+
+    const readResolution = (id: PreviewId) =>
+      targets.snapshot(id).pipe(
+        Effect.map(Option.some),
+        Effect.catchTag("PreviewReadError", (error) =>
+          logged("preview gateway: a binding could not be read", Cause.fail(error)).pipe(
+            Effect.as(Option.none()),
+          ),
+        ),
+      );
+
+    const boundOrStarted = (
+      entry: PreviewEntry,
+      preview: PreviewViewer["preview"],
+      viewerId: string,
+      response: "wait" | "page" | "status",
+    ): Effect.Effect<WaveOutcome> =>
+      Effect.gen(function* () {
+        const cached = entry.resolution();
+        if (cached?._tag === "Bound") {
+          const stopped = yield* targets.resourceStopOf(cached.attempt.attemptId);
+          if (stopped !== null)
             return {
               _tag: "Refused",
-              answer:
-                response === "status"
-                  ? statusAnswer("starting", line)
-                  : startingPage(line, backOf(preview)),
+              answer: gatewayPage(
+                503,
+                notDelivered(preview.serviceName, `@${stopped.name} stopped by ${stopped.by}`),
+                backOf(preview),
+              ),
             };
-          }
-          if (outcome._tag === "Bound") entry.remember(outcome.resolution);
-          return outcome;
-        });
-
-      const serveAdmitted = (
-        exchange: Exchange,
-        admittedViewer: PreviewViewer,
-        routing: PreviewRouting,
-        endAdmission: () => void,
-      ): Effect.Effect<undefined, never, Scope.Scope> =>
-        Effect.gen(function* () {
-          endAdmission();
-          const { viewer, preview, origin } = admittedViewer;
-          const viewerId = viewer.userId;
-          const cap = settings.bodyCap;
-          const declared = declaredLength(exchange.head);
-          if (cap._tag === "Capped" && declared !== null && declared > cap.bytes) {
-            const fact = `the request body is over ${cap.bytes} bytes`;
-            return yield* reply(
-              exchange,
-              gatewayPage(413, notDelivered(preview.serviceName, fact)),
-            );
-          }
-          const ceiling = ceilingFor(preview.id, viewerId);
-          if (ceiling !== null) return yield* reply(exchange, ceiling);
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              admitted += 1;
-            }),
-            () =>
-              Effect.sync(() => {
-                admitted -= 1;
-              }),
-          );
-          yield* connections.register(
-            {
-              userId: viewerId,
-              credential: admittedViewer.credential,
-              organizationId: viewer.organizationId,
-            },
-            Effect.sync(() => destroyDownstream(exchange.downstream)),
-            undefined,
-            "preview",
-          );
-          const releaseActivity = yield* activity.enter(preview.id);
-          const entry = yield* pools.enter(preview);
-          const status = URL.parse(exchange.head.target, origin)?.pathname === "/__mend/status";
-          const outcome = yield* boundOrStarted(
-            entry,
-            preview,
-            viewerId,
-            status ? "status" : opensStartingPage(browserOf(exchange.head)) ? "page" : "wait",
-          );
-          if (
-            status &&
-            outcome._tag === "Bound" &&
-            Exit.isFailure(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
-          )
-            return yield* reply(exchange, NOT_FOUND);
-          if (status)
-            return yield* reply(
-              exchange,
-              outcome._tag === "Bound"
-                ? statusAnswer("ready", `preview · ${preview.serviceName} · ready`)
-                : outcome.answer.headers["content-type"] === "application/json; charset=utf-8"
-                  ? outcome.answer
-                  : statusAnswer("failed", outcome.answer.message ?? "Preview is unavailable."),
-            );
-          if (outcome._tag === "Refused") return yield* reply(exchange, outcome.answer);
-          const generation = generationOf(outcome.resolution);
-          if (Exit.isFailure(yield* lent(viewerId, generation.attempt.workspaceId))) {
-            entry.closeViewerPool(generation, viewerId);
-            return yield* reply(exchange, NOT_FOUND);
-          }
-          // Readiness probes use the adapter directly; unfurlers never count as people visiting.
-          const userAgent = exchange.downstream.request.headers["user-agent"] ?? "";
-          const recordActivity = once(() => {
-            if (exchange.downstream.kind === "http" && !/Slackbot|Slack-ImgProxy/i.test(userAgent))
-              activity.admitted(preview.id);
-          });
-          const lease = yield* entry.lease(generation, viewerId);
-          const forward: ForwardRequest = {
-            origin,
-            port: generation.attempt.port,
-            host: generation.attempt.host,
-            cookies: cookiePolicyOf(routing, preview),
-            upgrade: exchange.downstream.kind === "raw",
+          return { _tag: "Bound", resolution: cached };
+        }
+        const read = yield* readResolution(preview.id);
+        if (Option.isNone(read)) return { _tag: "Refused", answer: UNAVAILABLE };
+        entry.remember(read.value);
+        const route = routeOf(preview.serviceName, read.value, backOf(preview));
+        if (route._tag === "Bound") {
+          const stopped = yield* targets.resourceStopOf(route.resolution.attempt.attemptId);
+          if (stopped !== null)
+            return {
+              _tag: "Refused",
+              answer: gatewayPage(
+                503,
+                notDelivered(preview.serviceName, `@${stopped.name} stopped by ${stopped.by}`),
+                backOf(preview),
+              ),
+            };
+        }
+        if (route._tag !== "Start") return route;
+        if (
+          route.workspaceId !== null &&
+          Exit.isFailure(yield* lent(viewerId, route.workspaceId))
+        ) {
+          return { _tag: "Refused", answer: NOT_FOUND };
+        }
+        const release = occupancy.occupy(preview.id, viewerId);
+        const outcome = yield* waves[response === "wait" ? "join" : "poll"](
+          { id: preview.id, serviceName: preview.serviceName, back: backOf(preview) },
+          route.from,
+          viewerId,
+        ).pipe(Effect.ensuring(Effect.sync(release)));
+        if (outcome === null) {
+          const phase =
+            read.value?._tag === "Starting"
+              ? read.value.attemptId === null
+                ? "setup"
+                : "server"
+              : "starting";
+          const line = `preview · ${preview.serviceName} · ${phase}`;
+          return {
+            _tag: "Refused",
+            answer:
+              response === "status"
+                ? statusAnswer("starting", line)
+                : startingPage(line, backOf(preview)),
           };
-          if (exchange.downstream.kind === "raw") releaseActivity();
-          return yield* relay(
-            exchange,
-            {
-              serviceName: preview.serviceName,
-              forward,
-              lease,
-              holdsForward: () => occupancy.occupy(preview.id, viewerId),
-              admitted: recordActivity,
-            },
-            settings,
-          );
-        });
+        }
+        if (outcome._tag === "Bound") entry.remember(outcome.resolution);
+        return outcome;
+      });
 
-      const settle = (
-        exchange: Exchange,
-        exit: Exit.Exit<PreviewAnswer | null, PreviewAccessEnded>,
-      ): void => {
-        if (Exit.isSuccess(exit)) {
-          if (exit.value !== null) respond(exchange, exit.value);
-          else if (!exchange.committed) destroyDownstream(exchange.downstream);
+    const serveAdmitted = (
+      exchange: Exchange,
+      admittedViewer: PreviewViewer,
+      routing: PreviewRouting,
+      endAdmission: () => void,
+    ): Effect.Effect<undefined, never, Scope.Scope> =>
+      Effect.gen(function* () {
+        endAdmission();
+        const { viewer, preview, origin } = admittedViewer;
+        const viewerId = viewer.userId;
+        const cap = settings.bodyCap;
+        const declared = declaredLength(exchange.head);
+        if (cap._tag === "Capped" && declared !== null && declared > cap.bytes) {
+          const fact = `the request body is over ${cap.bytes} bytes`;
+          return yield* reply(exchange, gatewayPage(413, notDelivered(preview.serviceName, fact)));
+        }
+        const ceiling = ceilingFor(preview.id, viewerId);
+        if (ceiling !== null) return yield* reply(exchange, ceiling);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            admitted += 1;
+          }),
+          () =>
+            Effect.sync(() => {
+              admitted -= 1;
+            }),
+        );
+        yield* connections.register(
+          {
+            userId: viewerId,
+            credential: admittedViewer.credential,
+            organizationId: viewer.organizationId,
+          },
+          Effect.sync(() => destroyDownstream(exchange.downstream)),
+          undefined,
+          "preview",
+        );
+        const releaseActivity = yield* activity.enter(preview.id);
+        const entry = yield* pools.enter(preview);
+        const status = URL.parse(exchange.head.target, origin)?.pathname === "/__mend/status";
+        const outcome = yield* boundOrStarted(
+          entry,
+          preview,
+          viewerId,
+          status ? "status" : opensStartingPage(browserOf(exchange.head)) ? "page" : "wait",
+        );
+        if (
+          status &&
+          outcome._tag === "Bound" &&
+          Exit.isFailure(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
+        )
+          return yield* reply(exchange, NOT_FOUND);
+        if (status)
+          return yield* reply(
+            exchange,
+            outcome._tag === "Bound"
+              ? statusAnswer("ready", `preview · ${preview.serviceName} · ready`)
+              : outcome.answer.headers["content-type"] === "application/json; charset=utf-8"
+                ? outcome.answer
+                : statusAnswer("failed", outcome.answer.message ?? "Preview is unavailable."),
+          );
+        if (outcome._tag === "Refused") return yield* reply(exchange, outcome.answer);
+        const generation = generationOf(outcome.resolution);
+        if (Exit.isFailure(yield* lent(viewerId, generation.attempt.workspaceId))) {
+          entry.closeViewerPool(generation, viewerId);
+          return yield* reply(exchange, NOT_FOUND);
+        }
+        // Readiness probes use the adapter directly; unfurlers never count as people visiting.
+        const userAgent = exchange.downstream.request.headers["user-agent"] ?? "";
+        const recordActivity = once(() => {
+          if (exchange.downstream.kind === "http" && !/Slackbot|Slack-ImgProxy/i.test(userAgent))
+            activity.admitted(preview.id);
+        });
+        const lease = yield* entry.lease(generation, viewerId);
+        const forward: ForwardRequest = {
+          origin,
+          port: generation.attempt.port,
+          host: generation.attempt.host,
+          cookies: cookiePolicyOf(routing, preview),
+          upgrade: exchange.downstream.kind === "raw",
+        };
+        if (exchange.downstream.kind === "raw") releaseActivity();
+        return yield* relay(
+          exchange,
+          {
+            serviceName: preview.serviceName,
+            forward,
+            lease,
+            holdsForward: () => occupancy.occupy(preview.id, viewerId),
+            admitted: recordActivity,
+          },
+          settings,
+        );
+      });
+
+    const settle = (
+      exchange: Exchange,
+      exit: Exit.Exit<PreviewAnswer | null, PreviewAccessEnded>,
+    ): void => {
+      if (Exit.isSuccess(exit)) {
+        if (exit.value !== null) respond(exchange, exit.value);
+        else if (!exchange.committed) destroyDownstream(exchange.downstream);
+        return;
+      }
+      if (exchange.committed || Cause.hasInterruptsOnly(exit.cause)) {
+        return destroyDownstream(exchange.downstream);
+      }
+      const ended = Exit.findErrorOption(exit);
+      if (Option.isNone(ended)) return respond(exchange, FAILED);
+      respond(exchange, ended.value.reason === "access-ended" ? ACCESS_ENDED : UNAVAILABLE);
+    };
+
+    const refusedAtTheDoor = (downstream: Downstream): PreviewAnswer | null => {
+      const forwarded = downstream.request.headers["x-forwarded-for"];
+      const wait = addressWindowWait(
+        budgets.previewAddresses,
+        budgets.limits.addressPreviewRequestsPerMinute,
+        {
+          socket: downstream.request.socket.remoteAddress,
+          forwardedFor: Array.isArray(forwarded) ? forwarded.join(", ") : forwarded,
+          trustedProxies: settings.trustedProxies,
+        },
+        clock.currentTimeMillisUnsafe(),
+      );
+      if (wait !== null) {
+        const limit = budgets.limits.addressPreviewRequestsPerMinute;
+        return budgetPage(budgetMessage("addressPreviewRequestsPerMinute", limit), wait);
+      }
+      return overCeiling(admitting, limits.admitting) ? ceilingPage(limits, "admitting") : null;
+    };
+
+    const accept = (downstream: Downstream): void => {
+      if (closing) return destroyDownstream(downstream);
+      if (downstream.kind === "http") {
+        const socket = downstream.request.socket;
+        if (busy.has(socket)) {
+          downstream.response.writeHead(PIPELINED.status, PIPELINED.headers);
+          downstream.response.end(PIPELINED.body);
           return;
         }
-        if (exchange.committed || Cause.hasInterruptsOnly(exit.cause)) {
-          return destroyDownstream(exchange.downstream);
-        }
-        const ended = Exit.findErrorOption(exit);
-        if (Option.isNone(ended)) return respond(exchange, FAILED);
-        respond(exchange, ended.value.reason === "access-ended" ? ACCESS_ENDED : UNAVAILABLE);
-      };
-
-      const refusedAtTheDoor = (downstream: Downstream): PreviewAnswer | null => {
-        const forwarded = downstream.request.headers["x-forwarded-for"];
-        const wait = addressWindowWait(
-          budgets.previewAddresses,
-          budgets.limits.addressPreviewRequestsPerMinute,
-          {
-            socket: downstream.request.socket.remoteAddress,
-            forwardedFor: Array.isArray(forwarded) ? forwarded.join(", ") : forwarded,
-            trustedProxies: settings.trustedProxies,
-          },
-          clock.currentTimeMillisUnsafe(),
-        );
-        if (wait !== null) {
-          const limit = budgets.limits.addressPreviewRequestsPerMinute;
-          return budgetPage(budgetMessage("addressPreviewRequestsPerMinute", limit), wait);
-        }
-        return overCeiling(admitting, limits.admitting) ? ceilingPage(limits, "admitting") : null;
-      };
-
-      const accept = (downstream: Downstream): void => {
-        if (closing) return destroyDownstream(downstream);
-        if (downstream.kind === "http") {
-          const socket = downstream.request.socket;
-          if (busy.has(socket)) {
-            downstream.response.writeHead(PIPELINED.status, PIPELINED.headers);
-            downstream.response.end(PIPELINED.body);
-            return;
-          }
-          busy.add(socket);
-          downstream.response.once("close", () => busy.delete(socket));
-        } else {
-          rawSockets.add(downstream.socket);
-          downstream.socket.on("error", () => downstream.socket.destroy());
-          downstream.socket.once("close", () => rawSockets.delete(downstream.socket));
-        }
-        const exchange = exchangeOf(downstream, settings.frameAncestors);
-        const refused = refusedAtTheDoor(downstream);
-        if (refused !== null) return respond(exchange, refused);
-        admitting += 1;
-        const endAdmission = once(() => {
-          admitting -= 1;
-        });
-        let settled = false;
-        const interrupt = run(
-          servePreviewRequest(exchange.head, (viewer, routing) =>
-            serveAdmitted(exchange, viewer, routing, endAdmission),
-          ).pipe(
-            Effect.tapCause((cause) =>
-              Cause.hasDies(cause)
-                ? logged("preview gateway: a request failed", cause)
-                : Effect.void,
-            ),
-          ),
-          {
-            onExit: (exit) => {
-              settled = true;
-              endAdmission();
-              settle(exchange, exit);
-            },
-          },
-        );
-        const closed = downstream.kind === "http" ? downstream.response : downstream.socket;
-        closed.once("close", () => {
-          if (!settled) interrupt();
-        });
-      };
-
-      const supervised = (what: string, effect: Effect.Effect<void>) =>
-        effect.pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : logged(what, cause),
-          ),
-        );
-
-      const server = createServer({
-        // A held upload, then its delivery, outlives Node's default of 300 s.
-        requestTimeout: 0,
-        headersTimeout: 10_000,
-        keepAliveTimeout: 5_000,
-        maxHeaderSize: 16 * 1024,
-        highWaterMark: 64 * 1024,
+        busy.add(socket);
+        downstream.response.once("close", () => busy.delete(socket));
+      } else {
+        rawSockets.add(downstream.socket);
+        downstream.socket.on("error", () => downstream.socket.destroy());
+        downstream.socket.once("close", () => rawSockets.delete(downstream.socket));
+      }
+      const exchange = exchangeOf(downstream, settings.frameAncestors);
+      const refused = refusedAtTheDoor(downstream);
+      if (refused !== null) return respond(exchange, refused);
+      admitting += 1;
+      const endAdmission = once(() => {
+        admitting -= 1;
       });
-      server.timeout = 0;
-      server.maxHeadersCount = 64;
-      server.on("request", (request, response) =>
-        accept({ kind: "http", request, response, expectsContinue: false }),
-      );
-      server.on("checkContinue", (request, response) =>
-        accept({ kind: "http", request, response, expectsContinue: true }),
-      );
-      server.on("upgrade", (request, socket, head) =>
-        accept({ kind: "raw", request, socket, head }),
-      );
-      // Node emits CONNECT apart from `request`.
-      server.on("connect", (request, socket, head) =>
-        accept({ kind: "raw", request, socket, head }),
-      );
-      server.on("clientError", (_error, socket) => {
-        if (socket.writable && !busy.has(socket)) {
-          socket.write(
-            "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-          );
-        }
-        socket.destroy();
-      });
-
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          closing = true;
-          server.closeAllConnections();
-          pools.closeAll();
-          for (const socket of rawSockets) socket.destroy();
-        }),
-      );
-      yield* listening(server, settings);
-      server.on("error", (error) =>
-        run(
-          Effect.logError("preview gateway: the listener failed").pipe(
-            Effect.annotateLogs({ error: error.message }),
+      let settled = false;
+      const interrupt = run(
+        servePreviewRequest(exchange.head, (viewer, routing) =>
+          serveAdmitted(exchange, viewer, routing, endAdmission),
+        ).pipe(
+          Effect.tapCause((cause) =>
+            Cause.hasDies(cause) ? logged("preview gateway: a request failed", cause) : Effect.void,
           ),
+        ),
+        {
+          onExit: (exit) => {
+            settled = true;
+            endAdmission();
+            settle(exchange, exit);
+          },
+        },
+      );
+      const closed = downstream.kind === "http" ? downstream.response : downstream.socket;
+      closed.once("close", () => {
+        if (!settled) interrupt();
+      });
+    };
+
+    const supervised = (what: string, effect: Effect.Effect<void>) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : logged(what, cause),
         ),
       );
 
-      yield* supervised("preview gateway: idle sweep failed", activity.sweep).pipe(
-        Effect.repeat(Schedule.spaced("10 seconds")),
-        // A pass that changes nothing leaves no trace (SLNT-1404).
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-      const subscription = yield* bus.subscribe;
-      yield* Stream.fromSubscription(subscription).pipe(
-        Stream.runForEach((signal) =>
-          supervised("preview gateway: a refresh failed", pools.onSignal(signal)),
+    const server = createServer({
+      // A held upload, then its delivery, outlives Node's default of 300 s.
+      requestTimeout: 0,
+      headersTimeout: 10_000,
+      keepAliveTimeout: 5_000,
+      maxHeaderSize: 16 * 1024,
+      highWaterMark: 64 * 1024,
+    });
+    server.timeout = 0;
+    server.maxHeadersCount = 64;
+    server.on("request", (request, response) =>
+      accept({ kind: "http", request, response, expectsContinue: false }),
+    );
+    server.on("checkContinue", (request, response) =>
+      accept({ kind: "http", request, response, expectsContinue: true }),
+    );
+    server.on("upgrade", (request, socket, head) => accept({ kind: "raw", request, socket, head }));
+    // Node emits CONNECT apart from `request`.
+    server.on("connect", (request, socket, head) => accept({ kind: "raw", request, socket, head }));
+    server.on("clientError", (_error, socket) => {
+      if (socket.writable && !busy.has(socket)) {
+        socket.write("HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+      }
+      socket.destroy();
+    });
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        closing = true;
+        server.closeAllConnections();
+        pools.closeAll();
+        for (const socket of rawSockets) socket.destroy();
+      }),
+    );
+    yield* listening(server, settings);
+    server.on("error", (error) =>
+      run(
+        Effect.logError("preview gateway: the listener failed").pipe(
+          Effect.annotateLogs({ error: error.message }),
         ),
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-      yield* supervised("preview gateway: a refresh failed", pools.refreshAll).pipe(
-        Effect.repeat(Schedule.spaced(REFRESH_EVERY)),
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-      yield* supervised("preview gateway: a lending sweep failed", pools.recheckAllLending).pipe(
-        Effect.repeat(Schedule.spaced(LENDING_SWEEP_EVERY)),
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-      yield* Effect.logInfo("preview gateway listening").pipe(
-        Effect.annotateLogs({ bind: settings.bind, port: settings.port }),
-      );
-    }),
-  );
+      ),
+    );
+
+    yield* supervised("preview gateway: idle sweep failed", activity.sweep).pipe(
+      Effect.repeat(Schedule.spaced("10 seconds")),
+      // A pass that changes nothing leaves no trace (SLNT-1404).
+      quietWhenIdle,
+      Effect.forkScoped,
+    );
+    const subscription = yield* bus.subscribe;
+    yield* Stream.fromSubscription(subscription).pipe(
+      Stream.runForEach((signal) =>
+        supervised("preview gateway: a refresh failed", pools.onSignal(signal)),
+      ),
+      quietWhenIdle,
+      Effect.forkScoped,
+    );
+    yield* supervised("preview gateway: a refresh failed", pools.refreshAll).pipe(
+      Effect.repeat(Schedule.spaced(REFRESH_EVERY)),
+      quietWhenIdle,
+      Effect.forkScoped,
+    );
+    yield* supervised("preview gateway: a lending sweep failed", pools.recheckAllLending).pipe(
+      Effect.repeat(Schedule.spaced(LENDING_SWEEP_EVERY)),
+      quietWhenIdle,
+      Effect.forkScoped,
+    );
+    yield* Effect.logInfo("preview gateway listening").pipe(
+      Effect.annotateLogs({ bind: settings.bind, port: settings.port }),
+    );
+  }),
+);

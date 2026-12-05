@@ -14,7 +14,7 @@ import {
   UserGitAccessRepo,
 } from "@mend/db";
 import type { DotfilesRepository } from "@mend/domain";
-import { DotfilesCloner, makeDotfilesClonerLayer, SessionEngine } from "@mend/sessions";
+import { DotfilesCloner, DotfilesClonerLive, SessionEngine } from "@mend/sessions";
 import {
   AgentBridge,
   DotfilesStore,
@@ -23,7 +23,16 @@ import {
   SourcePolicy,
   makeSourcePolicy,
 } from "@mend/store";
-import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option } from "effect";
+import {
+  type Config,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Option,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterAll, describe, expect, it } from "vitest";
@@ -156,8 +165,14 @@ interface ClonerWorld {
 
 const HOST_OPERATOR: ClonerWorld = { tenancy: "single", ownerIsOperator: true, gitAccess: null };
 
-const clonerLayer = (world: ClonerWorld): Layer.Layer<DotfilesCloner> =>
-  makeDotfilesClonerLayer(world.tenancy).pipe(
+const clonerLayer = (world: ClonerWorld): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
+  DotfilesClonerLive.pipe(
+    // The tenancy is `MEND_TENANCY`, as the server reads it.
+    Layer.provide(
+      ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ MEND_TENANCY: world.tenancy }), {
+        asPrimary: true,
+      }),
+    ),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(MendKeys, {

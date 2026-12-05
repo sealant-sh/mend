@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { it } from "@mend/test-ci/effect-vitest";
-import { Deferred, Effect, Exit } from "effect";
+import { Deferred, Effect, Exit, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { decodePng } from "../../test/png.ts";
@@ -12,7 +12,8 @@ import {
   SCREEN_WORKER,
   ScreenWorkers,
   WorkerStopped,
-  screenWorkersLayer,
+  ScreenWorkerModule,
+  ScreenWorkersLive,
 } from "./screen-workers.ts";
 
 const SLOW_STARTING_WORKER = new URL("../../test/screen-worker-slow-start.ts", import.meta.url);
@@ -41,7 +42,7 @@ describe("screen frames off the server's thread", () => {
       const rgb = RELAYED_CANVAS.filter((_, index) => index % 4 !== 3);
       expect([png.width, png.height]).toEqual([1280, 800]);
       expect(digest(png.rgb)).toBe(digest(rgb));
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
   );
 
   it.live(
@@ -53,7 +54,14 @@ describe("screen frames off the server's thread", () => {
         expect((yield* decoder.decode(afterSignIn))._tag).toBe("Read");
         const png = decodePng(yield* workers.encodePng(yield* decoder.copy));
         expect([png.width, png.height]).toEqual([1280, 800]);
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SLOW_STARTING_WORKER))),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ScreenWorkersLive.pipe(
+            Layer.provide(Layer.succeed(ScreenWorkerModule, SLOW_STARTING_WORKER)),
+          ),
+        ),
+      ),
     { timeout: 30_000 },
   );
 
@@ -64,7 +72,7 @@ describe("screen frames off the server's thread", () => {
       tooWide.writeUInt16BE(1281, 0);
       tooWide.writeUInt16BE(800, 2);
       expect(yield* decoder.decode(tooWide)).toEqual({ _tag: "Refused", reason: "screen-size" });
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
   );
 
   it.live(
@@ -79,7 +87,14 @@ describe("screen frames off the server's thread", () => {
         const decoded = yield* Effect.exit(decoder.decode(afterSignIn));
         expect(decoded).toEqual(Exit.fail(new WorkerStopped({ reason: "deadline" })));
         yield* Deferred.await(finished).pipe(Effect.timeout("5 seconds"));
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SLOW_DECODING_WORKER))),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ScreenWorkersLive.pipe(
+            Layer.provide(Layer.succeed(ScreenWorkerModule, SLOW_DECODING_WORKER)),
+          ),
+        ),
+      ),
     { timeout: 30_000 },
   );
 });

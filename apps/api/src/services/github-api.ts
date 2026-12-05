@@ -276,16 +276,16 @@ export const makeGithubApi = (baseUrl: URL): GithubApi["Service"] => {
   });
 };
 
-/** GitHub's API at a given address: a stand-in in tests, GitHub Enterprise, or GitHub itself. */
-export const githubApiLayer = (baseUrl: URL): Layer.Layer<GithubApi> =>
-  Layer.succeed(GithubApi, makeGithubApi(baseUrl));
-
-/** GitHub's API at `MEND_GITHUB_API_URL`, `https://api.github.com` unless it says otherwise. */
-export const GithubApiLive: Layer.Layer<GithubApi, Config.ConfigError> = Layer.unwrap(
+/**
+ * GitHub's API at `MEND_GITHUB_API_URL`, `https://api.github.com` unless it says otherwise: a
+ * stand-in in tests, GitHub Enterprise, or GitHub itself.
+ */
+export const GithubApiLive: Layer.Layer<GithubApi, Config.ConfigError> = Layer.effect(
+  GithubApi,
   Effect.gen(function* () {
     const baseUrl = yield* Config.URL("MEND_GITHUB_API_URL").pipe(
       Config.withDefault(new URL("https://api.github.com")),
     );
-    return githubApiLayer(baseUrl);
+    return makeGithubApi(baseUrl);
   }),
 );

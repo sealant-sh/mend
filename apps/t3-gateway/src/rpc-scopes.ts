@@ -40,6 +40,7 @@ import * as Schema from "effect/Schema";
 
 import { modelPreferencesUpdateOf } from "./model-preferences.ts";
 import { parseProofMediaPath } from "./proof-media.ts";
+import { SocketBearer } from "./socket-bearer.ts";
 
 /**
  * The scope each RPC requires, as t3code's own server declares it at the pinned tag
@@ -347,10 +348,11 @@ export const missingScope = (requiredScope: AuthEnvironmentScope) =>
   });
 
 /** Authorizes every RPC on one socket against the scopes its bearer was granted. */
-export const rpcScopeAuthorizationLayer = (
-  scopes: ReadonlyArray<AuthEnvironmentScope>,
-): Layer.Layer<RpcScopeAuthorization> =>
-  Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
-    const lacking = requiredScopesFor(rpc._tag, payload).find((scope) => !scopes.includes(scope));
-    return lacking === undefined ? effect : Effect.fail(missingScope(lacking));
-  });
+export const RpcScopeAuthorizationLive: Layer.Layer<RpcScopeAuthorization, never, SocketBearer> =
+  Layer.effect(
+    RpcScopeAuthorization,
+    Effect.map(SocketBearer, ({ session: { scopes } }) => (effect, { rpc, payload }) => {
+      const lacking = requiredScopesFor(rpc._tag, payload).find((scope) => !scopes.includes(scope));
+      return lacking === undefined ? effect : Effect.fail(missingScope(lacking));
+    }),
+  );

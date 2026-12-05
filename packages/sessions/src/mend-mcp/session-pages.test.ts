@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { checkPage } from "./page-check.ts";
-import { SessionPages, sessionPagesLayer } from "./session-pages.ts";
+import { PageCheckWorker, SessionPages, SessionPagesLive } from "./session-pages.ts";
 
 const refusalOf = (html: string) => checkPage({ html, title: "Page" })?.reason ?? null;
 
@@ -235,8 +235,11 @@ describe("SessionPages", () => {
       }).pipe(
         Effect.flip,
         Effect.provide(
-          sessionPagesLayer(new URL(`data:text/javascript,${program}`)).pipe(
+          SessionPagesLive.pipe(
             Layer.provide(unreachable),
+            Layer.provide(
+              Layer.succeed(PageCheckWorker, new URL(`data:text/javascript,${program}`)),
+            ),
           ),
         ),
       ),

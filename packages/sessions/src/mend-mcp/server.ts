@@ -1,7 +1,7 @@
 import type { SessionId } from "@mend/domain";
 import { MEND_MCP_SERVER } from "@mend/domain/workbench";
 import { survivePass } from "@mend/telemetry";
-import { Duration, Effect, Layer, Schedule } from "effect";
+import { Config, Duration, Effect, Layer, Schedule } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
 import { HttpRouter } from "effect/http";
@@ -31,20 +31,32 @@ export const MCP_SESSION_IDLE = Duration.minutes(30);
 
 const MCP_SESSION_HEADER = "mcp-session-id";
 
-export const mendMcpLayer = <R>(
+/** How long an MCP session may go unheard before Mend ends it: `MEND_MCP_SESSION_IDLE`. */
+const SessionIdleConfig = Config.Duration("MEND_MCP_SESSION_IDLE").pipe(
+  Config.withDefault(MCP_SESSION_IDLE),
+);
+
+/**
+ * Mend's MCP server over one set of toolkits. Which toolkits it serves is the implementation's
+ * choice, not configuration: production has two, {@link MendMcpLive} and
+ * {@link MendMcpWithoutScreensLive}, and a test may serve its own beside them.
+ */
+export const mendMcpServing = <R>(
   toolkits: Layer.Layer<never, never, R>,
-  options: { readonly idle?: Duration.Input } = {},
-): Layer.Layer<MendMcp, never, SessionChannelRegistry | R> =>
+): Layer.Layer<MendMcp, Config.ConfigError, SessionChannelRegistry | R> =>
   Layer.effect(
     MendMcp,
     Effect.gen(function* () {
       const registry = yield* SessionChannelRegistry;
+      const idle = yield* SessionIdleConfig;
       const provided: Layer.Layer<never> = Layer.provide(
         toolkits,
         Layer.succeedContext(yield* Effect.context<R>()),
       );
+      // The server registers its route on the handler's router and forks its runtime as it
+      // builds; nothing a request runs yields it, so it stays inside.
       const app = provided.pipe(
-        Layer.provideMerge(
+        Layer.provide(
           McpServer.layerHttp({
             name: MEND_MCP_SERVER,
             version: "1.0.0",
@@ -114,7 +126,6 @@ export const mendMcpLayer = <R>(
           { discard: true },
         );
 
-      const idle = Duration.fromInputUnsafe(options.idle ?? MCP_SESSION_IDLE);
       const sweep = Effect.suspend(() => {
         const before = Date.now() - Duration.toMillis(idle);
         return Effect.forEach(
@@ -140,12 +151,15 @@ export const mendMcpLayer = <R>(
     }),
   );
 
-export const MendMcpLive: Layer.Layer<MendMcp, never, SessionChannelRegistry | MendMcpServices> =
-  mendMcpLayer(MEND_TOOLKITS);
+export const MendMcpLive: Layer.Layer<
+  MendMcp,
+  Config.ConfigError,
+  SessionChannelRegistry | MendMcpServices
+> = mendMcpServing(MEND_TOOLKITS);
 
 /** Mend's MCP server in a process that builds no `Screens` (MEND_MODE=worker). */
 export const MendMcpWithoutScreensLive: Layer.Layer<
   MendMcp,
-  never,
+  Config.ConfigError,
   SessionChannelRegistry | SessionPages | OrganizationExecutor | AccessPolicies
-> = mendMcpLayer(MEND_TOOLKITS_WITHOUT_SCREENS);
+> = mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS);

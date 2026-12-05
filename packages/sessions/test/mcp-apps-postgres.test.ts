@@ -17,7 +17,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { McpAppRequests, McpAppRequestsLive } from "../src/mcp-app-requests.ts";
-import { ProtocolHost, ProtocolHostLive } from "../src/protocol-host.ts";
+import { ProtocolHost } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
 import { pipeOf } from "./support/protocol-pipe.ts";
 
@@ -32,7 +32,7 @@ const repos = Layer.mergeAll(
   SessionProcessesRepoLive,
   SessionsRepoLive,
 );
-const hostLayer = ProtocolHostLive.pipe(Layer.provide(repos));
+const hostLayer = ProtocolHost.layer.pipe(Layer.provide(repos));
 const layer = Layer.mergeAll(
   repos,
   hostLayer,

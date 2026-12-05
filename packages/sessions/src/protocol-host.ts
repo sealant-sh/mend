@@ -587,111 +587,105 @@ const turnEnded = (processId: SessionProcessId, ended: TurnCompleted): Conversat
   }
 };
 
-/**
- * Process-local ownership of live protocol adapters. Durable turns, items, requests, and replay
- * identities stay in AgentConversationRepo; this service owns only byte streams and pending calls.
- */
-export class ProtocolHost extends Context.Service<
-  ProtocolHost,
-  {
-    readonly prepareHistoryReplacement?: (
-      input: AttachProtocolProcessInput,
-    ) => Effect.Effect<string, SealantPlatformError | ProtocolProcessError>;
-    /** Stop and observe every candidate writer before files can change. */
-    readonly stopHistoryReplacement?: (
-      processId: SessionProcessId,
-      stop: Effect.Effect<boolean, SealantPlatformError | RollbackRefusedError>,
-    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError | RollbackRefusedError>;
-    /** Only a stopped, verified candidate can publish the atomic history commit. */
-    readonly publishHistoryReplacement?: (
-      processId: SessionProcessId,
-      candidate: HistoryCandidatePublication,
-      commit: Effect.Effect<RollbackOperation, RollbackRefusedError>,
-    ) => Effect.Effect<RollbackOperation, RollbackRefusedError>;
-    readonly attach: (
-      input: AttachProtocolProcessInput,
-    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
-    /** Boot-time re-attachment to a surviving pipe; a no-op when the process is already hosted. */
-    readonly rehydrate: (
-      input: RehydrateProtocolProcessInput,
-    ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
-    readonly submitTurn: (
-      sessionId: SessionId,
-      input: string,
-      author: string | null,
-      launchCorrelationId?: string | null,
-      selection?: TurnSelection,
-    ) => Effect.Effect<AgentTurn, ProtocolHostNotLiveError | HistoryAdmissionRefusedError>;
-    /**
-     * `starting`: the session's conversation is starting (SLNT-1237). With no process of it hosted
-     * yet, the message waits on the server as a waiting turn for the process that comes up, in
-     * place of a refusal.
-     */
-    readonly sendMessage: (
-      input: SendMessageInput,
-      choice: MessageChoice,
-      starting?: boolean,
-    ) => Effect.Effect<SessionMessageResult, MessageSendError>;
-    readonly steerTurn: (input: SteerTurnInput) => Effect.Effect<AgentTurnSteer, TurnSteerError>;
-    readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, ProtocolHostNotLiveError>;
-    readonly respondRequest: (
-      request: AgentRequest,
-      response:
-        | { readonly decision: AgentApprovalDecision; readonly answers?: never }
-        | { readonly answers: AgentInputAnswers; readonly decision?: never },
-      decidedBy: string,
-    ) => Effect.Effect<
-      AgentRequest,
-      ProtocolHostNotLiveError | AgentRequestNotFoundError | AgentRequestAlreadyResolvedError
-    >;
-    readonly detach: (processId: SessionProcessId) => Effect.Effect<void>;
-    /**
-     * Stops a hosted process with `stop` and detaches it only once `stopped` says the stop ended
-     * it. Until then the host keeps it, told it is stopping: nothing more is dispatched to it, and
-     * an output the stop ends is not settled as its own end. A stop that fails, or that did not end
-     * it (a close the platform refused), leaves it hosted as it was, never running with nothing
-     * managing it. A process this host does not hold is only stopped.
-     */
-    readonly detachAfter: <A, E, R>(
-      processId: SessionProcessId,
-      stop: Effect.Effect<A, E, R>,
-      stopped: (result: A) => boolean,
-    ) => Effect.Effect<A, E, R>;
-    readonly has: (processId: SessionProcessId) => Effect.Effect<boolean>;
-    /** Read at dispatch so a retained stream follows completion, Stop and the next turn. */
-    readonly requestPriority: (processId: SessionProcessId) => SealantRequestPriority;
-    /**
-     * What a hosted process has in flight now (docs/adr/0016, decision 6); null when this Mend
-     * does not host it.
-     */
-    readonly quiescence: (processId: SessionProcessId) => Effect.Effect<AgentQuiescence | null>;
-    /**
-     * Wait until a hosted process is quiescent (decided, then re-checked after the settle), saying
-     * what it waits for as it goes; nothing is killed. A process this Mend does not host, or one
-     * that ended, waits for nothing.
-     */
-    readonly awaitQuiescent: (
-      processId: SessionProcessId,
-      waiting?: (quiescence: AgentQuiescence) => Effect.Effect<void>,
-    ) => Effect.Effect<void>;
-    /** End one piece of background work from the waiting line (Claude's task stop, Codex's terminate and goal clear). */
-    readonly endWork: (
-      processId: SessionProcessId,
-      work: Pick<AgentBackgroundWork, "kind" | "id">,
-    ) => Effect.Effect<void, ProtocolHostNotLiveError>;
-    /**
-     * The process stops for the conversation's next one (decision 6, "The stop"): a turn its
-     * harness started on its own is recorded as interrupted by the hand-over, under its person, a
-     * turn claimed but never sent goes back to the queue, and the queued turns stay for the next
-     * process. Then it is detached.
-     */
-    readonly detachForHandOver: (
-      processId: SessionProcessId,
-      /** Turns submitted until the next process starts queue on the conversation (the default). */
-      queueOnConversation?: boolean,
-    ) => Effect.Effect<void>;
-  }
->()("@mend/sessions/ProtocolHost") {}
+/** What the protocol host offers: see {@link ProtocolHost}. */
+export interface ProtocolHostShape {
+  readonly prepareHistoryReplacement?: (
+    input: AttachProtocolProcessInput,
+  ) => Effect.Effect<string, SealantPlatformError | ProtocolProcessError>;
+  /** Stop and observe every candidate writer before files can change. */
+  readonly stopHistoryReplacement?: (
+    processId: SessionProcessId,
+    stop: Effect.Effect<boolean, SealantPlatformError | RollbackRefusedError>,
+  ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError | RollbackRefusedError>;
+  /** Only a stopped, verified candidate can publish the atomic history commit. */
+  readonly publishHistoryReplacement?: (
+    processId: SessionProcessId,
+    candidate: HistoryCandidatePublication,
+    commit: Effect.Effect<RollbackOperation, RollbackRefusedError>,
+  ) => Effect.Effect<RollbackOperation, RollbackRefusedError>;
+  readonly attach: (
+    input: AttachProtocolProcessInput,
+  ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
+  /** Boot-time re-attachment to a surviving pipe; a no-op when the process is already hosted. */
+  readonly rehydrate: (
+    input: RehydrateProtocolProcessInput,
+  ) => Effect.Effect<void, SealantPlatformError | ProtocolProcessError>;
+  readonly submitTurn: (
+    sessionId: SessionId,
+    input: string,
+    author: string | null,
+    launchCorrelationId?: string | null,
+    selection?: TurnSelection,
+  ) => Effect.Effect<AgentTurn, ProtocolHostNotLiveError | HistoryAdmissionRefusedError>;
+  /**
+   * `starting`: the session's conversation is starting (SLNT-1237). With no process of it hosted
+   * yet, the message waits on the server as a waiting turn for the process that comes up, in
+   * place of a refusal.
+   */
+  readonly sendMessage: (
+    input: SendMessageInput,
+    choice: MessageChoice,
+    starting?: boolean,
+  ) => Effect.Effect<SessionMessageResult, MessageSendError>;
+  readonly steerTurn: (input: SteerTurnInput) => Effect.Effect<AgentTurnSteer, TurnSteerError>;
+  readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, ProtocolHostNotLiveError>;
+  readonly respondRequest: (
+    request: AgentRequest,
+    response:
+      | { readonly decision: AgentApprovalDecision; readonly answers?: never }
+      | { readonly answers: AgentInputAnswers; readonly decision?: never },
+    decidedBy: string,
+  ) => Effect.Effect<
+    AgentRequest,
+    ProtocolHostNotLiveError | AgentRequestNotFoundError | AgentRequestAlreadyResolvedError
+  >;
+  readonly detach: (processId: SessionProcessId) => Effect.Effect<void>;
+  /**
+   * Stops a hosted process with `stop` and detaches it only once `stopped` says the stop ended
+   * it. Until then the host keeps it, told it is stopping: nothing more is dispatched to it, and
+   * an output the stop ends is not settled as its own end. A stop that fails, or that did not end
+   * it (a close the platform refused), leaves it hosted as it was, never running with nothing
+   * managing it. A process this host does not hold is only stopped.
+   */
+  readonly detachAfter: <A, E, R>(
+    processId: SessionProcessId,
+    stop: Effect.Effect<A, E, R>,
+    stopped: (result: A) => boolean,
+  ) => Effect.Effect<A, E, R>;
+  readonly has: (processId: SessionProcessId) => Effect.Effect<boolean>;
+  /** Read at dispatch so a retained stream follows completion, Stop and the next turn. */
+  readonly requestPriority: (processId: SessionProcessId) => SealantRequestPriority;
+  /**
+   * What a hosted process has in flight now (docs/adr/0016, decision 6); null when this Mend
+   * does not host it.
+   */
+  readonly quiescence: (processId: SessionProcessId) => Effect.Effect<AgentQuiescence | null>;
+  /**
+   * Wait until a hosted process is quiescent (decided, then re-checked after the settle), saying
+   * what it waits for as it goes; nothing is killed. A process this Mend does not host, or one
+   * that ended, waits for nothing.
+   */
+  readonly awaitQuiescent: (
+    processId: SessionProcessId,
+    waiting?: (quiescence: AgentQuiescence) => Effect.Effect<void>,
+  ) => Effect.Effect<void>;
+  /** End one piece of background work from the waiting line (Claude's task stop, Codex's terminate and goal clear). */
+  readonly endWork: (
+    processId: SessionProcessId,
+    work: Pick<AgentBackgroundWork, "kind" | "id">,
+  ) => Effect.Effect<void, ProtocolHostNotLiveError>;
+  /**
+   * The process stops for the conversation's next one (decision 6, "The stop"): a turn its
+   * harness started on its own is recorded as interrupted by the hand-over, under its person, a
+   * turn claimed but never sent goes back to the queue, and the queued turns stay for the next
+   * process. Then it is detached.
+   */
+  readonly detachForHandOver: (
+    processId: SessionProcessId,
+    /** Turns submitted until the next process starts queue on the conversation (the default). */
+    queueOnConversation?: boolean,
+  ) => Effect.Effect<void>;
+}
 
 const adapterNameOf = (harness: string | null): AgentAdapterName =>
   harness === "claude" ? "claude" : harness === "antigravity" ? "antigravity" : "codex";
@@ -787,10 +781,18 @@ const untilItLands = (
     about,
   );
 
-export const ProtocolHostLive: Layer.Layer<
+/** What the host reads and writes through: the conversation, its processes and sessions, MCP apps. */
+type ProtocolHostRequirements =
+  | AgentConversationRepo
+  | SessionProcessesRepo
+  | SessionsRepo
+  | McpAppsRepo;
+
+/** The host with its session scope registry left open: `ProtocolHost.layerNoDeps`. */
+const layerNoDeps: Layer.Layer<
   ProtocolHost | McpAppConnections,
   never,
-  AgentConversationRepo | SessionProcessesRepo | SessionsRepo | McpAppsRepo
+  ProtocolHostRequirements | SessionScopeRegistry
 > = Layer.effectContext(
   Effect.gen(function* () {
     const conversations = yield* AgentConversationRepo;
@@ -2990,5 +2992,26 @@ export const ProtocolHostLive: Layer.Layer<
     });
     return Context.make(ProtocolHost, host).pipe(Context.add(McpAppConnections, connections));
   }),
-  // The registry is the engine's too: within one graph both provide this const, and share it.
-).pipe(Layer.provide(SessionScopeRegistry.layer));
+);
+
+/**
+ * Process-local ownership of live protocol adapters. Durable turns, items, requests, and replay
+ * identities stay in AgentConversationRepo; this service owns only byte streams and pending calls.
+ */
+export class ProtocolHost extends Context.Service<ProtocolHost, ProtocolHostShape>()(
+  "@mend/sessions/ProtocolHost",
+) {
+  /** The host with its session scope registry left open, for tests that bring their own. */
+  static readonly layerNoDeps: Layer.Layer<
+    ProtocolHost | McpAppConnections,
+    never,
+    ProtocolHostRequirements | SessionScopeRegistry
+  > = layerNoDeps;
+
+  /** The registry is the engine's too: within one graph both provide this const, and share it. */
+  static readonly layer: Layer.Layer<
+    ProtocolHost | McpAppConnections,
+    never,
+    ProtocolHostRequirements
+  > = this.layerNoDeps.pipe(Layer.provide(SessionScopeRegistry.layer));
+}

@@ -7,7 +7,7 @@ import * as path from "node:path";
 
 import { type GitAccessMode, InstanceRolesRepo, UserGitAccessRepo } from "@mend/db";
 import { AgentBridge, makeSourcePolicy, MendKeys, NO_SIGNER_MESSAGE } from "@mend/store";
-import { Effect, Layer, Result } from "effect";
+import { type Config, ConfigProvider, Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -20,7 +20,7 @@ import {
   dotfilesCloneAccess,
   dotfilesCloneEnv,
   dotfilesCloneIdentity,
-  makeDotfilesClonerLayer,
+  DotfilesClonerLive,
   resolveRepositoryArchive,
   snapshotArchive,
 } from "../src/dotfiles.ts";
@@ -775,8 +775,14 @@ const clonerLayer = (options: {
   readonly gitAccess?: GitAccessMode | null;
   readonly bridge?: Layer.Layer<AgentBridge>;
   readonly asked?: Array<string>;
-}): Layer.Layer<DotfilesCloner> =>
-  makeDotfilesClonerLayer(options.tenancy).pipe(
+}): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
+  DotfilesClonerLive.pipe(
+    // The tenancy is `MEND_TENANCY`, as the server reads it.
+    Layer.provide(
+      ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ MEND_TENANCY: options.tenancy }), {
+        asPrimary: true,
+      }),
+    ),
     Layer.provide(
       Layer.mergeAll(
         mendKeysLayer(),
@@ -800,7 +806,7 @@ const clonerLayer = (options: {
   );
 
 const cloneAs = (
-  layer: Layer.Layer<DotfilesCloner>,
+  layer: Layer.Layer<DotfilesCloner, Config.ConfigError>,
   url: string,
   pinCloneEnv?: (env: Readonly<Record<string, string>>) => Record<string, string>,
 ) =>

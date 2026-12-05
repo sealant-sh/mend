@@ -1,3 +1,5 @@
+import * as Context from "effect/Context";
+
 export interface PreviewGatewayLimits {
   readonly perPreview: number;
   readonly gateway: number;
@@ -22,6 +24,16 @@ export interface PreviewGatewaySettings {
   /** The policy on every answer, naming who may frame a preview (`previewFrameAncestors`). */
   readonly frameAncestors: string;
 }
+
+/**
+ * This process's preview gateway settings: the deployment's (`MEND_PREVIEW_*`, `PreviewSetup`)
+ * with the trusted proxies and the frame policy beside them. The root provides them with
+ * `Layer.succeed` once it has read them.
+ */
+export class PreviewGatewayOptions extends Context.Service<
+  PreviewGatewayOptions,
+  PreviewGatewaySettings
+>()("@mend/api/PreviewGatewayOptions") {}
 
 export const PREVIEW_GATEWAY_DEFAULTS = {
   idleMs: 1_800_000,

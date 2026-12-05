@@ -24,15 +24,17 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 
 import { AssetUrls } from "../src/assets.ts";
+import { AttachmentUploads } from "../src/attachment-uploads.ts";
 import { GRANTED_SCOPES } from "../src/auth.ts";
 import { GatewayConfig } from "../src/config.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../src/environment.ts";
-import { FindParser, findParserLayer, PARSED_TEXT_LIMIT } from "../src/find-parser.ts";
+import { FindParser, FindParserLive, PARSED_TEXT_LIMIT } from "../src/find-parser.ts";
 import { Projections, ProjectionsLive, type PersonHub, type ThreadSnapshot } from "../src/hub.ts";
-import { rpcScopeAuthorizationLayer } from "../src/rpc-scopes.ts";
-import { gatewayRpcHandlersLayer } from "../src/rpc.ts";
+import { RpcScopeAuthorizationLive } from "../src/rpc-scopes.ts";
+import { GatewayRpcHandlers } from "../src/rpc.ts";
 import { findsInThread } from "../src/server-config.ts";
 import { MendClientFetchLive } from "../src/server.ts";
+import { SocketBearer } from "../src/socket-bearer.ts";
 import { GatewayStateLive, type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
 import { afterAll, assert, describe, it, vi } from "./support/effect-vitest.ts";
@@ -44,7 +46,7 @@ import { testBearerSession } from "./support/stubs.ts";
 
 // One pool for the file: a pool's first parse boots a worker that loads the parser's whole module
 // graph, which costs more than most of these tests.
-const parsers = ManagedRuntime.make(findParserLayer());
+const parsers = ManagedRuntime.make(FindParserLive);
 afterAll(() => parsers.dispose());
 const findParser = await parsers.runPromise(FindParser);
 const sharedParser = Layer.succeed(FindParser, findParser);
@@ -684,14 +686,19 @@ const projectionsOver = (mendUrl: URL) =>
 const deviceClient = (session: BearerSession, hub: PersonHub) =>
   RpcTest.makeClient(WsRpcGroup).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        gatewayRpcHandlersLayer(session, hub, "0.1.0"),
-        rpcScopeAuthorizationLayer(GRANTED_SCOPES),
-      ).pipe(
+      Layer.mergeAll(GatewayRpcHandlers, RpcScopeAuthorizationLive).pipe(
         Layer.provide(
           Layer.mergeAll(
+            // A device the gateway granted every scope it grants.
+            Layer.succeed(SocketBearer, {
+              session: { ...session, scopes: GRANTED_SCOPES },
+              hub,
+              clientAppVersion: "0.1.0",
+            }),
             Layer.succeed(GatewayEnvironment)(environment),
             Layer.succeed(AssetUrls)(assetUrls),
+            // No attachments in this fixture.
+            Layer.mock(AttachmentUploads)({}),
           ),
         ),
       ),

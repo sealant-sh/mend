@@ -42,7 +42,7 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ProtocolHostLive } from "../../src/protocol-host.ts";
+import { ProtocolHost } from "../../src/protocol-host.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
 import { startPickupChannel } from "../pickup-channel.ts";
 import { makePipe } from "../support/codex-peer.ts";
@@ -109,7 +109,7 @@ const repos = Layer.mergeAll(
   McpAppsRepoLive,
 );
 const historyLayer = SessionHistoryRepoLive.pipe(Layer.provide(infrastructure), Layer.orDie);
-const hostLayer = ProtocolHostLive.pipe(
+const hostLayer = ProtocolHost.layer.pipe(
   Layer.provide(repos),
   Layer.provide(infrastructure),
   Layer.orDie,

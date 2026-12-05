@@ -50,6 +50,15 @@ export const PAGE_CHECK_DEADLINE = Duration.seconds(2);
 /** `page-check-worker.ts` beside this module, as tests and `node` running the source load it. */
 export const PAGE_CHECK_WORKER = new URL("./page-check-worker.ts", import.meta.url);
 
+/**
+ * The module the page check runs in a worker: this package's own, unless the process ships its
+ * own build of it (the API's bundle does) and says so with `Layer.succeed`.
+ */
+export const PageCheckWorker: Context.Reference<URL> = Context.Reference<URL>(
+  "@mend/sessions/mend-mcp/PageCheckWorker",
+  { defaultValue: () => PAGE_CHECK_WORKER },
+);
+
 const SIMPLER_MARKUP =
   "Simpler or flatter markup will pass: fewer nested elements, and fewer attributes on one element.";
 
@@ -95,32 +104,27 @@ const checkPageOnWorker = (worker: URL, page: PageInput): Effect.Effect<void, Pa
     }),
   );
 
-export const sessionPagesLayer = (
-  checkWorker: URL,
-): Layer.Layer<SessionPages, never, SessionPagesRepo> =>
-  Layer.effect(
-    SessionPages,
-    Effect.gen(function* () {
-      const repo = yield* SessionPagesRepo;
+export const SessionPagesLive: Layer.Layer<SessionPages, never, SessionPagesRepo> = Layer.effect(
+  SessionPages,
+  Effect.gen(function* () {
+    const repo = yield* SessionPagesRepo;
+    const checkWorker = yield* PageCheckWorker;
 
-      const publish = Effect.fn("SessionPages.publish")(function* (
-        caller: Caller,
-        page: PageInput,
-      ) {
-        yield* checkPageOnWorker(checkWorker, page);
-        const callKey = caller.callKey ?? `unkeyed:${crypto.randomUUID()}`;
-        const row = yield* repo.publish({
-          sessionId: caller.sessionId,
-          callKey,
-          accountId: caller.accountId,
-          agentProcessId: caller.agentProcess?.id ?? null,
-          html: page.html,
-          title: page.title.trim() || "Page",
-          height: clampPageHeight(page.height),
-        });
-        return pageRefOf(row);
+    const publish = Effect.fn("SessionPages.publish")(function* (caller: Caller, page: PageInput) {
+      yield* checkPageOnWorker(checkWorker, page);
+      const callKey = caller.callKey ?? `unkeyed:${crypto.randomUUID()}`;
+      const row = yield* repo.publish({
+        sessionId: caller.sessionId,
+        callKey,
+        accountId: caller.accountId,
+        agentProcessId: caller.agentProcess?.id ?? null,
+        html: page.html,
+        title: page.title.trim() || "Page",
+        height: clampPageHeight(page.height),
       });
+      return pageRefOf(row);
+    });
 
-      return { publish };
-    }),
-  );
+    return { publish };
+  }),
+);

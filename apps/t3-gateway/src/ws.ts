@@ -26,8 +26,9 @@ import { GatewayAuth, type AuthenticatedBearer } from "./auth.ts";
 import { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
-import { rpcScopeAuthorizationLayer } from "./rpc-scopes.ts";
-import { gatewayRpcHandlersLayer } from "./rpc.ts";
+import { RpcScopeAuthorizationLive } from "./rpc-scopes.ts";
+import { GatewayRpcHandlers } from "./rpc.ts";
+import { SocketBearer } from "./socket-bearer.ts";
 import { WebSocketTickets } from "./tickets.ts";
 
 /**
@@ -90,6 +91,16 @@ const trackInFlight = (protocol: RpcServer.Protocol["Service"]) => {
 export const hasCompatibleOrchestrationProtocol = (url: URL): boolean =>
   url.searchParams.get(ORCHESTRATION_PROTOCOL_QUERY_PARAM) ===
   String(ORCHESTRATION_PROTOCOL_VERSION);
+
+/**
+ * One socket's RPC services: its person's handlers, and the scope check every call passes first.
+ * Built once per socket, over the `SocketBearer` the route provides.
+ */
+const SocketRpcLayer: Layer.Layer<
+  Layer.Success<typeof GatewayRpcHandlers> | Layer.Success<typeof RpcScopeAuthorizationLive>,
+  never,
+  GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
+> = Layer.merge(GatewayRpcHandlers, RpcScopeAuthorizationLive);
 
 /** t3code's answer to a client without the protocol parameter: 426 and what it needs. */
 const protocolIncompatible = () =>
@@ -181,15 +192,15 @@ export const WebSocketRouteLive: Layer.Layer<
         // that came with no trace starts its own.
         yield* RpcServer.make(WsRpcGroup, { spanPrefix: "mend.gateway.rpc" }).pipe(
           Effect.provideService(RpcServer.Protocol, tracked),
-          Effect.provide(
-            gatewayRpcHandlersLayer(
-              bearer.session,
-              hub,
+          // This person's handlers, and every call's scope checked against this bearer's before
+          // its handler runs.
+          Effect.provide(SocketRpcLayer),
+          Effect.provideService(SocketBearer, {
+            session: bearer.session,
+            hub,
+            clientAppVersion:
               url.value.searchParams.get(CLIENT_APP_VERSION_QUERY_PARAM)?.trim() || undefined,
-            ),
-          ),
-          // Every call's scope, checked against this bearer's before its handler runs.
-          Effect.provide(rpcScopeAuthorizationLayer(bearer.session.scopes)),
+          }),
           Effect.provideService(GatewayEnvironment, environment),
           Effect.provideService(AssetUrls, assetUrls),
           Effect.provideService(AttachmentUploads, attachmentUploads),

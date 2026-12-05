@@ -57,6 +57,7 @@ const testClockLayer: typeof RawTestClock.layer = (options) => {
     Clock.Clock,
     Clock.clockWith((clock) => Effect.succeed(guardClock(clock))),
   );
+  // Merged, not hidden: every test that adjusts time yields this `TestClock` itself.
   return decorator.pipe(Layer.provideMerge(RawTestClock.layer(options)));
 };
 

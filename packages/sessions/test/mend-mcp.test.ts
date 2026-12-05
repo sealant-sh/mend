@@ -19,7 +19,7 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { PAGE_LIMITS, PAGE_REQUEST_MAX_BYTES } from "@mend/domain/workbench";
 import { DeploymentConfig, StoreConfig } from "@mend/store";
-import { type Duration, Effect, Layer, Redacted, Schema } from "effect";
+import { ConfigProvider, Duration, Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -32,9 +32,8 @@ import {
   McpCallerUnavailableError,
 } from "../src/mend-mcp/caller.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
-import { MendMcp, MendMcpLive, mendMcpLayer } from "../src/mend-mcp/server.ts";
-import { PAGE_CHECK_WORKER, sessionPagesLayer } from "../src/mend-mcp/session-pages.ts";
-import { MEND_TOOLKITS } from "../src/mend-mcp/toolkits.ts";
+import { MendMcp, MendMcpLive } from "../src/mend-mcp/server.ts";
+import { SessionPagesLive } from "../src/mend-mcp/session-pages.ts";
 import { Screens } from "../src/screen/screens.ts";
 import {
   SessionChannelNetworkHost,
@@ -86,8 +85,8 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
     ),
     SessionChannelTokensRepoMemory,
     SessionProcessesRepoLive,
-    (options.idle === undefined ? MendMcpLive : mendMcpLayer(MEND_TOOLKITS, options)).pipe(
-      Layer.provide(sessionPagesLayer(PAGE_CHECK_WORKER)),
+    MendMcpLive.pipe(
+      Layer.provide(SessionPagesLive),
       Layer.provide(SessionPagesRepoLive),
       Layer.provide(registry),
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
@@ -98,7 +97,20 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
       Layer.provide(Layer.mock(UsersRepo)({})),
     ),
     registry,
-  ).pipe(Layer.provideMerge(dbLayer));
+  ).pipe(
+    Layer.provideMerge(dbLayer),
+    // The idle bound is `MEND_MCP_SESSION_IDLE`; a test that waits it out shortens it.
+    Layer.provide(
+      options.idle === undefined
+        ? Layer.empty
+        : ConfigProvider.layerAdd(
+            ConfigProvider.fromUnknown({
+              MEND_MCP_SESSION_IDLE: `${Duration.toMillis(Duration.fromInputUnsafe(options.idle))} millis`,
+            }),
+            { asPrimary: true },
+          ),
+    ),
+  );
 
 const refused = () => Effect.die(new Error("not in this test"));
 

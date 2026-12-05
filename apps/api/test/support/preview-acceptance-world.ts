@@ -26,7 +26,6 @@ import {
   type PreviewGatewaySettings,
 } from "../../src/preview-gateway-settings.ts";
 import {
-  makePreviewIdentityLayer,
   PREVIEW_TIMING,
   PreviewConfig,
   PreviewIdentity,
@@ -232,7 +231,7 @@ export const previewSignIn = (
   previews: Readonly<Record<ServiceKey, KeptPreview>>,
 ): PreviewSignIn => {
   const runtime = ManagedRuntime.make(
-    makePreviewIdentityLayer(PREVIEW_TIMING).pipe(
+    PreviewIdentityLive.pipe(
       Layer.provideMerge(Layer.succeed(PreviewConfig, { appUrl: APP_URL, routing })),
       Layer.provide(EventBusLive),
       Layer.provideMerge(previewReposLayer(databaseUrl)),

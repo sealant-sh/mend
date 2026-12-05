@@ -30,7 +30,6 @@ import {
   type ConversationWait,
   INTERRUPTED_BY_HAND_OVER,
   ProtocolHost,
-  ProtocolHostLive,
   type ProtocolHostHooks,
   type SharedControlDecision,
   waitedOut,
@@ -402,7 +401,7 @@ const steeredWorld = (harness: "claude" | "codex") => {
     setProviderSessionId: () => Effect.void,
   });
   const sessions = Layer.mock(SessionsRepo, { setProviderSessionId: () => Effect.void });
-  const host = ProtocolHostLive.pipe(
+  const host = ProtocolHost.layer.pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {
         contextForSession: () => Effect.succeed([]),

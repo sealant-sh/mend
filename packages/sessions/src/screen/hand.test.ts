@@ -1,7 +1,7 @@
 import { SCREEN_LIMITS } from "@mend/domain/workbench";
 import type { ForwardBytes, ForwardRead } from "@mend/sealant";
 import { TestClock, it } from "@mend/test-ci/effect-vitest";
-import { Clock, Deferred, Effect, Fiber, Queue, Redacted, Ref } from "effect";
+import { Clock, Deferred, Effect, Fiber, Layer, Queue, Redacted, Ref } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { decodePng } from "../../test/png.ts";
@@ -16,7 +16,7 @@ import {
 import { planActions } from "./hand-steps.ts";
 import { type Hand, openHand } from "./hand.ts";
 import type { Input } from "./rfb-client.ts";
-import { SCREEN_WORKER, screenWorkersLayer } from "./screen-workers.ts";
+import { SCREEN_WORKER, ScreenWorkerModule, ScreenWorkersLive } from "./screen-workers.ts";
 
 const EXITING_WORKER = new URL("../../test/screen-worker-exits.ts", import.meta.url);
 const QUITTING_WORKER = new URL("../../test/screen-worker-quits.ts", import.meta.url);
@@ -145,7 +145,7 @@ describe("a hand whose display misbehaves", () => {
       Effect.flip,
       Effect.map((error) => error.reason),
       Effect.scoped,
-      Effect.provide(screenWorkersLayer(SCREEN_WORKER)),
+      Effect.provide(ScreenWorkersLive),
     );
 
   it.live("ends with a typed reason: a screen of another size, a refused password, a hang-up", () =>
@@ -220,7 +220,7 @@ describe("a hand whose batch or stream runs long", () => {
           ],
         });
       }).pipe(Effect.provideService(Clock.Clock, clock));
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
   );
 
   it.effect(
@@ -250,7 +250,7 @@ describe("a hand whose batch or stream runs long", () => {
         yield* display.asked;
         yield* TestClock.adjust("10 seconds");
         expect((yield* Fiber.join(ending)).reason).toBe("stream-stalled");
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+      }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
   );
 
   it.live(
@@ -283,7 +283,7 @@ describe("a hand whose batch or stream runs long", () => {
           key(false, SHIFT),
           { _tag: "Pointer", buttons: 0, x: 40, y: 30 },
         ]);
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER))),
+      }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
   );
 
   it.live("ends when its decoder's thread has gone, once a look finds it", () =>
@@ -297,7 +297,12 @@ describe("a hand whose batch or stream runs long", () => {
       yield* hand.look;
       expect((yield* Effect.flip(hand.look)).reason).toBe("decoder-failed");
       expect((yield* Effect.flip(hand.ended)).reason).toBe("decoder-failed");
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(EXITING_WORKER))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ScreenWorkersLive.pipe(Layer.provide(Layer.succeed(ScreenWorkerModule, EXITING_WORKER))),
+      ),
+    ),
   );
 
   it.live("ends when its decoder's thread goes while nothing is asked of it", () =>
@@ -311,7 +316,12 @@ describe("a hand whose batch or stream runs long", () => {
       yield* hand.look;
       const ending = yield* Effect.flip(hand.ended).pipe(Effect.timeout("5 seconds"));
       expect(ending.reason).toBe("decoder-failed");
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(QUITTING_WORKER))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ScreenWorkersLive.pipe(Layer.provide(Layer.succeed(ScreenWorkerModule, QUITTING_WORKER))),
+      ),
+    ),
   );
 });
 
@@ -344,7 +354,7 @@ describe.skipIf(!dockerReady)("the hand, against TigerVNC Xvnc in a container", 
         currentEpoch: Ref.get(epoch),
       });
       return yield* use(hand, epoch, connection);
-    }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(SCREEN_WORKER)));
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive));
 
   it.live(
     "answers the screen as Xvnc draws it, and follows it as it changes",
@@ -503,7 +513,12 @@ describe.skipIf(!dockerReady)("the hand, against TigerVNC Xvnc in a container", 
         yield* Effect.sleep(1_500);
         expect(connection.written.slice(sent)).toEqual([]);
         expect(pointer()).toEqual(before);
-      }).pipe(Effect.scoped, Effect.provide(screenWorkersLayer(EXITING_WORKER))),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ScreenWorkersLive.pipe(Layer.provide(Layer.succeed(ScreenWorkerModule, EXITING_WORKER))),
+        ),
+      ),
     { timeout: 30_000 },
   );
 

@@ -7,6 +7,7 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Config, Layer, Redacted, String as Str } from "effect";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type { SqlClient, SqlError } from "effect/sql";
 
 import { guardListens } from "./events.ts";
 import { relations } from "./schema/relations.ts";
@@ -38,7 +39,14 @@ const PgPoolLive = PgClient.layerConfig({
   transformQueryNames: Config.succeed(Str.camelToSnake),
 });
 
-export const PgLive = ListenGuardLive.pipe(Layer.provideMerge(PgPoolLive));
+/**
+ * Mend's pool, with its LISTEN guard installed on it. Consumers yield the pool's clients; the guard
+ * is given the same pool const, so both hold one pool.
+ */
+export const PgLive: Layer.Layer<
+  PgClient.PgClient | SqlClient.SqlClient,
+  Config.ConfigError | SqlError.SqlError
+> = Layer.mergeAll(PgPoolLive, ListenGuardLive.pipe(Layer.provide(PgPoolLive)));
 
 const databaseEffect = PgDrizzle.makeWithDefaults({ relations });
 

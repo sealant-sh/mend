@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { ForwardAdapterLive } from "../src/forward.ts";
 import { makeHands } from "../src/screen/hands.ts";
-import { SCREEN_WORKER, screenWorkersLayer } from "../src/screen/screen-workers.ts";
+import { SCREEN_WORKER, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
 import { dialLog } from "./forward-fixture.ts";
 import { decodePng } from "./png.ts";
 import {
@@ -29,7 +29,7 @@ const dials = dialLog();
 const layer = Layer.mergeAll(
   screenHostLayer(world),
   ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world))),
-  screenWorkersLayer(SCREEN_WORKER),
+  ScreenWorkersLive,
 ).pipe(Layer.provideMerge(ScreensRepoMemory));
 
 /** A screen of its own session, Live on a process of its own unless `life` says otherwise. */

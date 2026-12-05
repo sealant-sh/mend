@@ -57,11 +57,7 @@ import { expect, vi } from "vitest";
 import { ProjectAccess, ProjectAccessLive } from "../../src/access.ts";
 import { PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "../../src/preview-gateway-settings.ts";
-import {
-  makePreviewIdentityLayer,
-  PreviewConfig,
-  PreviewIdentity,
-} from "../../src/preview-identity.ts";
+import { PreviewIdentityLive, PreviewConfig, PreviewIdentity } from "../../src/preview-identity.ts";
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { publicNetworkPolicy } from "../../src/public-network-policy.ts";
@@ -86,6 +82,19 @@ export const TIMING = {
   closeGrace: "100 millis",
   cleanupEvery: "1 hour",
 } as const;
+
+/** `timing` as the preview identity reads it, through `Config`, ahead of the environment. */
+export const previewTimingConfig = (timing: typeof TIMING) =>
+  ConfigProvider.layerAdd(
+    ConfigProvider.fromUnknown({
+      MEND_PREVIEW_RECHECK_SWEEP_EVERY: timing.sweepEvery,
+      MEND_PREVIEW_RECHECK_PASS_DEADLINE: timing.passDeadline,
+      MEND_PREVIEW_RECHECK_CLOSE_GRACE: timing.closeGrace,
+      MEND_PREVIEW_ADMISSION_DEADLINE: timing.admissionDeadline,
+      MEND_PREVIEW_GRANT_CLEANUP_EVERY: timing.cleanupEvery,
+    }),
+    { asPrimary: true },
+  );
 
 export const ORG_A = OrganizationId.make("org-a");
 export const label = (first: string) => PreviewLabel.make(`${first}${"a".repeat(25)}`);
@@ -180,7 +189,10 @@ export const countingTracer = Layer.succeed(
 );
 export const runtime = ManagedRuntime.make(
   Layer.mergeAll(
-    makePreviewIdentityLayer(TIMING).pipe(Layer.provideMerge(previewConfig)),
+    PreviewIdentityLive.pipe(
+      Layer.provideMerge(previewConfig),
+      Layer.provide(previewTimingConfig(TIMING)),
+    ),
     previewSetup,
     Layer.mock(ProjectPreviews, {}),
     AuthLive.pipe(

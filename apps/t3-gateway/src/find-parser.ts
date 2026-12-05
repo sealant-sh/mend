@@ -69,6 +69,12 @@ export const DEFAULT_FIND_PARSER_POOL: FindParserPool = {
   ),
 };
 
+/** The pool find parses on: {@link DEFAULT_FIND_PARSER_POOL} unless a test gives its own. */
+export const FindParserPoolSettings: Context.Reference<FindParserPool> =
+  Context.Reference<FindParserPool>("@mend/t3-gateway/FindParserPoolSettings", {
+    defaultValue: () => DEFAULT_FIND_PARSER_POOL,
+  });
+
 const asWritten = ({ text }: ParseRequest): ReadonlyArray<string> => [text];
 
 type Answer = (exit: Exit.Exit<ReadonlyArray<string>, unknown>) => void;
@@ -87,128 +93,126 @@ interface PooledWorker extends GatewayWorker {
 const taken: PooledState = { _tag: "taken" };
 const gone: PooledState = { _tag: "gone" };
 
-export const findParserLayer = (
-  pool: FindParserPool = DEFAULT_FIND_PARSER_POOL,
-): Layer.Layer<FindParser> =>
-  Layer.effect(
-    FindParser,
-    Effect.gen(function* () {
-      const permits = yield* Semaphore.make(pool.workers);
-      const idle: Array<PooledWorker> = [];
-      const running = new Set<PooledWorker>();
-      // A worker's exit and its idle timer retire it from Node callbacks: with this layer's
-      // context, and ended with its scope.
-      const runFork = yield* FiberSet.makeRuntime();
-      /** The only way to `gone`: it leaves the pool, fails a waiting parse, and stops once. */
-      const retire = (pooled: PooledWorker, cause: unknown): Effect.Effect<void> =>
-        Effect.suspend(() => {
-          const was = pooled.state;
-          pooled.state = gone;
-          if (was._tag === "idle") {
-            clearTimeout(was.timer);
-            const at = idle.indexOf(pooled);
-            if (at !== -1) idle.splice(at, 1);
-          } else if (was._tag === "waiting") {
-            was.answer(Exit.fail(cause));
-          }
-          return pooled.stop.pipe(Effect.andThen(Effect.sync(() => running.delete(pooled))));
-        });
-      const answer = (pooled: PooledWorker, exit: Exit.Exit<ReadonlyArray<string>, unknown>) => {
-        const state = pooled.state;
-        if (state._tag !== "waiting") return;
-        pooled.state = taken;
-        state.answer(exit);
+export const FindParserLive: Layer.Layer<FindParser> = Layer.effect(
+  FindParser,
+  Effect.gen(function* () {
+    const pool = yield* FindParserPoolSettings;
+    const permits = yield* Semaphore.make(pool.workers);
+    const idle: Array<PooledWorker> = [];
+    const running = new Set<PooledWorker>();
+    // A worker's exit and its idle timer retire it from Node callbacks: with this layer's
+    // context, and ended with its scope.
+    const runFork = yield* FiberSet.makeRuntime();
+    /** The only way to `gone`: it leaves the pool, fails a waiting parse, and stops once. */
+    const retire = (pooled: PooledWorker, cause: unknown): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const was = pooled.state;
+        pooled.state = gone;
+        if (was._tag === "idle") {
+          clearTimeout(was.timer);
+          const at = idle.indexOf(pooled);
+          if (at !== -1) idle.splice(at, 1);
+        } else if (was._tag === "waiting") {
+          was.answer(Exit.fail(cause));
+        }
+        return pooled.stop.pipe(Effect.andThen(Effect.sync(() => running.delete(pooled))));
+      });
+    const answer = (pooled: PooledWorker, exit: Exit.Exit<ReadonlyArray<string>, unknown>) => {
+      const state = pooled.state;
+      if (state._tag !== "waiting") return;
+      pooled.state = taken;
+      state.answer(exit);
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(running, (pooled) => retire(pooled, new Error("find closed")), {
+        concurrency: "unbounded",
+        discard: true,
+      }),
+    );
+    const start = Effect.suspend((): Effect.Effect<PooledWorker> => {
+      // Node emits a worker's events from its event loop, so listeners attached beside the
+      // constructor miss none. An exit before the lease is handed out is kept until it is.
+      let pooled: PooledWorker | undefined;
+      let endedEarly: { readonly cause: unknown } | undefined;
+      const ended = (cause: unknown) => {
+        if (pooled === undefined) endedEarly ??= { cause };
+        else runFork(retire(pooled, cause));
       };
-      yield* Effect.addFinalizer(() =>
-        Effect.forEach(running, (pooled) => retire(pooled, new Error("find closed")), {
-          concurrency: "unbounded",
-          discard: true,
+      return startGatewayWorker(() => {
+        const worker = new Worker(pool.entry, {
+          resourceLimits: { maxOldGenerationSizeMb: pool.heapMiB, codeRangeSizeMb: 64 },
+        });
+        worker.unref();
+        worker.on("message", (segments: ReadonlyArray<string>) => {
+          if (pooled !== undefined) answer(pooled, Exit.succeed(segments));
+        });
+        worker.on("error", ended);
+        worker.on("exit", (code) => ended(new Error(`find's parse worker exited (${code})`)));
+        return worker;
+      }).pipe(
+        Effect.flatMap((lease) => {
+          const leased: PooledWorker = { ...lease, state: taken };
+          pooled = leased;
+          running.add(leased);
+          return endedEarly === undefined
+            ? Effect.succeed(leased)
+            : retire(leased, endedEarly.cause).pipe(Effect.as(leased));
         }),
       );
-      const start = Effect.suspend((): Effect.Effect<PooledWorker> => {
-        // Node emits a worker's events from its event loop, so listeners attached beside the
-        // constructor miss none. An exit before the lease is handed out is kept until it is.
-        let pooled: PooledWorker | undefined;
-        let endedEarly: { readonly cause: unknown } | undefined;
-        const ended = (cause: unknown) => {
-          if (pooled === undefined) endedEarly ??= { cause };
-          else runFork(retire(pooled, cause));
-        };
-        return startGatewayWorker(() => {
-          const worker = new Worker(pool.entry, {
-            resourceLimits: { maxOldGenerationSizeMb: pool.heapMiB, codeRangeSizeMb: 64 },
-          });
-          worker.unref();
-          worker.on("message", (segments: ReadonlyArray<string>) => {
-            if (pooled !== undefined) answer(pooled, Exit.succeed(segments));
-          });
-          worker.on("error", ended);
-          worker.on("exit", (code) => ended(new Error(`find's parse worker exited (${code})`)));
-          return worker;
-        }).pipe(
-          Effect.flatMap((lease) => {
-            const leased: PooledWorker = { ...lease, state: taken };
-            pooled = leased;
-            running.add(leased);
-            return endedEarly === undefined
-              ? Effect.succeed(leased)
-              : retire(leased, endedEarly.cause).pipe(Effect.as(leased));
+    });
+    const take = Effect.suspend((): Effect.Effect<PooledWorker> => {
+      const available = idle.pop();
+      if (available?.state._tag !== "idle") return start;
+      clearTimeout(available.state.timer);
+      available.state = taken;
+      return Effect.succeed(available);
+    });
+    const putBack = (pooled: PooledWorker) =>
+      Effect.sync(() => {
+        if (pooled.state._tag !== "taken") return;
+        const timer = setTimeout(() => {
+          runFork(retire(pooled, new Error("find's parse worker idled out")));
+        }, pool.idleMs);
+        timer.unref();
+        pooled.state = { _tag: "idle", timer };
+        idle.push(pooled);
+      });
+
+    const parse = (request: ParseRequest) =>
+      Effect.acquireUseRelease(
+        take,
+        (pooled) =>
+          Effect.callback<ReadonlyArray<string>, unknown>((resume) => {
+            if (pooled.state._tag !== "taken") {
+              resume(Effect.fail(new Error("find's parse worker exited")));
+              return;
+            }
+            pooled.state = { _tag: "waiting", answer: resume };
+            try {
+              // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's port, which has no origin.
+              pooled.worker.postMessage(request);
+            } catch (cause) {
+              answer(pooled, Exit.fail(cause));
+            }
+            return Effect.sync(() => {
+              if (pooled.state._tag === "waiting") pooled.state = taken;
+            });
           }),
-        );
-      });
-      const take = Effect.suspend((): Effect.Effect<PooledWorker> => {
-        const available = idle.pop();
-        if (available?.state._tag !== "idle") return start;
-        clearTimeout(available.state.timer);
-        available.state = taken;
-        return Effect.succeed(available);
-      });
-      const putBack = (pooled: PooledWorker) =>
-        Effect.sync(() => {
-          if (pooled.state._tag !== "taken") return;
-          const timer = setTimeout(() => {
-            runFork(retire(pooled, new Error("find's parse worker idled out")));
-          }, pool.idleMs);
-          timer.unref();
-          pooled.state = { _tag: "idle", timer };
-          idle.push(pooled);
-        });
-
-      const parse = (request: ParseRequest) =>
-        Effect.acquireUseRelease(
-          take,
-          (pooled) =>
-            Effect.callback<ReadonlyArray<string>, unknown>((resume) => {
-              if (pooled.state._tag !== "taken") {
-                resume(Effect.fail(new Error("find's parse worker exited")));
-                return;
-              }
-              pooled.state = { _tag: "waiting", answer: resume };
-              try {
-                // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's port, which has no origin.
-                pooled.worker.postMessage(request);
-              } catch (cause) {
-                answer(pooled, Exit.fail(cause));
-              }
-              return Effect.sync(() => {
-                if (pooled.state._tag === "waiting") pooled.state = taken;
-              });
-            }),
-          (pooled, exit) =>
-            Exit.isSuccess(exit) ? putBack(pooled) : retire(pooled, Cause.squash(exit.cause)),
-        ).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("find read a message as written: its parse failed", { cause }).pipe(
-              Effect.as(asWritten(request)),
-            ),
+        (pooled, exit) =>
+          Exit.isSuccess(exit) ? putBack(pooled) : retire(pooled, Cause.squash(exit.cause)),
+      ).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("find read a message as written: its parse failed", { cause }).pipe(
+            Effect.as(asWritten(request)),
           ),
-        );
+        ),
+      );
 
-      return {
-        segments: (request) =>
-          request.text.length > PARSED_TEXT_LIMIT || nestingDepth(request.text) > NESTING_LIMIT
-            ? Effect.succeed(asWritten(request))
-            : permits.withPermits(1)(parse(request)),
-      };
-    }),
-  );
+    return {
+      segments: (request) =>
+        request.text.length > PARSED_TEXT_LIMIT || nestingDepth(request.text) > NESTING_LIMIT
+          ? Effect.succeed(asWritten(request))
+          : permits.withPermits(1)(parse(request)),
+    };
+  }),
+);
