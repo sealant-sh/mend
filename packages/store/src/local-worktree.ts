@@ -10,7 +10,7 @@ import type { SessionWorktree } from "./store.ts";
  * Check out the existing default branch without moving its ref. Retrying after creation keeps
  * the same checkout and its edits. A different checkout holding the branch is always refused.
  */
-export const createLocalWorktree = Effect.fn("Store.createLocalWorktree")(function* (
+export const createLocalWorktree = Effect.fn("StoreWorktrees.createLocalWorktree")(function* (
   storePath: string,
   directory: string,
   branch: string,

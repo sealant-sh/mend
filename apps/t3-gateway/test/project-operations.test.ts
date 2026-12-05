@@ -1,3 +1,5 @@
+import { mendPiecesOf } from "./support/mend-clients.ts";
+import { mendClient } from "./support/mend-clients.ts";
 import {
   CommandId,
   EnvironmentId,
@@ -14,7 +16,7 @@ import { GatewayConfig } from "../src/config.ts";
 import { gateDeviceCalls } from "../src/device-gate.ts";
 import { makeGatewayEnvironment } from "../src/environment.ts";
 import { makePersonHub } from "../src/hub.ts";
-import { MendClient, MendClientLive } from "../src/mend-client.ts";
+import { MendClientsLive } from "../src/mend-clients.ts";
 import type { MendProject } from "../src/mend-workbench.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
 import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
@@ -94,9 +96,9 @@ const fixture = Effect.gen(function* () {
       return HttpClientResponse.fromWeb(request, Response.json(current));
     }),
   );
-  const live = yield* MendClient.pipe(
+  const live = yield* mendClient.pipe(
     Effect.provide(
-      MendClientLive.pipe(
+      MendClientsLive.pipe(
         Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         Layer.provide(
           Layer.succeed(GatewayConfig, {
@@ -111,7 +113,7 @@ const fixture = Effect.gen(function* () {
     ),
   );
   const mend = gateDeviceCalls(
-    {
+    mendPiecesOf({
       ...unreachableMend,
       ...live,
       listProjects: () => Effect.succeed(current ? [current] : []),
@@ -124,7 +126,7 @@ const fixture = Effect.gen(function* () {
         current
           ? Effect.succeed({ project: current, sessions: [], annotations: [] })
           : unreachableMend.projectDetail("", ""),
-    },
+    }),
     () => Effect.void,
   );
   const state = yield* openGatewayState(":memory:");

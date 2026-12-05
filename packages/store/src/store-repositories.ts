@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
@@ -31,6 +30,14 @@ import {
   sha,
 } from "./store.ts";
 import { makeStoreGit } from "./store-git.ts";
+
+/** `for-each-ref` line → parts; the formats below join with a tab (refnames cannot hold one). */
+const branchLine = (line: string): { name: string; sha: Sha; committedAt: string } | null => {
+  const [name, refSha, committedAt] = line.split("\t");
+  if (name === undefined || name === "" || refSha === undefined || committedAt === undefined)
+    return null;
+  return { name, sha: sha(refSha), committedAt };
+};
 
 /** A project's repository in the store: made, adopted, settled, freshened and listed, and its disk measured, kept or removed. */
 export interface StoreRepositoriesShape {
@@ -105,15 +112,8 @@ export interface StoreRepositoriesShape {
 export class StoreRepositories extends Context.Service<StoreRepositories, StoreRepositoriesShape>()("@mend/store/StoreRepositories") {
   static readonly make: Effect.Effect<StoreRepositoriesShape, never, StoreConfig> = Effect.gen(function* () {
     const config = yield* StoreConfig;
-    const { ensureExcludes, ensureSharedGroup, headSha, freshenBase } = makeStoreGit(config);
+    const { ensureExcludes, ensureSharedGroup, freshenBase } = makeStoreGit();
 
-    /** `for-each-ref` line → parts; the formats below join with a tab (refnames cannot hold one). */
-    const branchLine = (line: string): { name: string; sha: Sha; committedAt: string } | null => {
-      const [name, refSha, committedAt] = line.split("\t");
-      if (name === undefined || name === "" || refSha === undefined || committedAt === undefined)
-        return null;
-      return { name, sha: sha(refSha), committedAt };
-    };
 
     const withinStore = (directory: string) => {
       const relative = path.relative(path.resolve(config.root), path.resolve(directory));
@@ -133,7 +133,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
         path.relative(path.resolve(config.root), path.resolve(entry)),
       );
 
-    const createRepository = Effect.fn("Store.createRepository")(function* (
+    const createRepository = Effect.fn("StoreRepositories.createRepository")(function* (
       directory: string,
       firstCommit: FirstCommit,
     ) {
@@ -278,7 +278,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       return unsettled.toSorted((a, b) => a.markedAtMs - b.markedAtMs);
     });
 
-    const adopt = Effect.fn("Store.adopt")(function* (
+    const adopt = Effect.fn("StoreRepositories.adopt")(function* (
       directory: string,
       source: RepositoryCloneUrl,
       remoteEnv: GitRemoteEnvironment,
@@ -337,7 +337,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       );
     }, Effect.scoped);
 
-    const refreshFromOrigin = Effect.fn("Store.refreshFromOrigin")(function* (
+    const refreshFromOrigin = Effect.fn("StoreRepositories.refreshFromOrigin")(function* (
       storePath: string,
       remoteEnv: GitRemoteEnvironment,
     ) {
@@ -478,7 +478,7 @@ export class StoreRepositories extends Context.Service<StoreRepositories, StoreR
       });
     });
 
-    const removeProjectStore = Effect.fn("Store.removeProjectStore")(function* (
+    const removeProjectStore = Effect.fn("StoreRepositories.removeProjectStore")(function* (
       storePath: string,
     ) {
       return yield* Effect.sync(() => {

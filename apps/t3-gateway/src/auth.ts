@@ -36,7 +36,8 @@ import * as Schema from "effect/Schema";
 
 import { GatewayEnvironment } from "./environment.ts";
 import { Projections } from "./hub.ts";
-import { MendClient, type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
+import { type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
+import { MendAccounts } from "./mend-accounts.ts";
 import { type BearerSession, type GatewayStateError } from "./state.ts";
 
 /**
@@ -310,12 +311,12 @@ export const mendDeviceNameFor = (client: TokenExchangeInput["client"]): string 
 export const GatewayAuthLive: Layer.Layer<
   GatewayAuth,
   never,
-  GatewayStateServices | MendClient | GatewayEnvironment | Projections
+  GatewayStateServices | MendAccounts | GatewayEnvironment | Projections
 > = Layer.effect(
   GatewayAuth,
   Effect.gen(function* () {
     const stateAuth = yield* GatewayAuthState;
-    const mend = yield* MendClient;
+    const mend = yield* MendAccounts;
     const environment = yield* GatewayEnvironment;
     const projections = yield* Projections;
 

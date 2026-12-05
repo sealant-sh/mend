@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { redactRepositoryUrl } from "@mend/domain/workbench";
@@ -44,7 +43,6 @@ import {
   knownBaseSha,
   sha,
 } from "./store.ts";
-import { makeStoreGit } from "./store-git.ts";
 
 /** What the store exchanges with remotes: reference clones, pushes, probes, bundles, landing commits and handed-off bundles. */
 export interface StoreRemotesShape {
@@ -115,13 +113,12 @@ export interface StoreRemotesShape {
 export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShape>()("@mend/store/StoreRemotes") {
   static readonly make: Effect.Effect<StoreRemotesShape, never, StoreConfig> = Effect.gen(function* () {
     const config = yield* StoreConfig;
-    const { headSha } = makeStoreGit(config);
 
     const quarantineRoot = path.join(config.root, "tmp");
 
     // `_organizations/` cannot collide with a project dir: project stores are ids or names
     // that went through the API's name check, which rejects a leading underscore.
-    const cloneReference = Effect.fn("Store.cloneReference")(function* (
+    const cloneReference = Effect.fn("StoreRemotes.cloneReference")(function* (
       directory: string,
       source: string,
       ref: string | null,
@@ -170,7 +167,7 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
       );
     }, Effect.scoped);
 
-    const refreshReference = Effect.fn("Store.refreshReference")(function* (
+    const refreshReference = Effect.fn("StoreRemotes.refreshReference")(function* (
       clonePath: string,
       ref: string | null,
       remoteEnv: GitRemoteEnvironment,
@@ -196,11 +193,11 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
       return { path: clonePath, headSha: sha(head) };
     }, Effect.scoped);
 
-    const removeReference = Effect.fn("Store.removeReference")(function* (clonePath: string) {
+    const removeReference = Effect.fn("StoreRemotes.removeReference")(function* (clonePath: string) {
       yield* Effect.sync(() => fs.rmSync(clonePath, { recursive: true, force: true }));
     });
 
-    const landingCommit = Effect.fn("Store.landingCommit")(function* (
+    const landingCommit = Effect.fn("StoreRemotes.landingCommit")(function* (
       storePath: string,
       input: StoreLandingCommitInput,
     ) {
@@ -215,12 +212,12 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
       return landed;
     });
 
-    const push = Effect.fn("Store.push")(function* (storePath: string, input: PushInput) {
+    const push = Effect.fn("StoreRemotes.push")(function* (storePath: string, input: PushInput) {
       yield* refuseRemoteCredentials(storePath);
       return yield* pushBranch(storePath, input);
     });
 
-    const probeRemote = Effect.fn("Store.probeRemote")(function* (
+    const probeRemote = Effect.fn("StoreRemotes.probeRemote")(function* (
       storePath: string,
       input: ProbeInput,
     ) {
@@ -228,20 +225,20 @@ export class StoreRemotes extends Context.Service<StoreRemotes, StoreRemotesShap
       return yield* probeRemoteBranch(storePath, input);
     });
 
-    const bundle = Effect.fn("Store.bundle")(function* (storePath: string, input: BundleInput) {
+    const bundle = Effect.fn("StoreRemotes.bundle")(function* (storePath: string, input: BundleInput) {
       return yield* createChangeBundle(storePath, input);
     });
 
     const admitHandoff: StoreRemotesShape["admitHandoff"] = (
       storePath,
       defaultBranch,
-      bundle,
+      upload,
       options,
     ) =>
       admitHandoffIn({
         storePath,
         defaultBranch,
-        bundle,
+        bundle: upload,
         quarantineRoot,
         fileBytes: options.fileBytes,
         defaultTip: knownBaseSha(storePath, defaultBranch).pipe(

@@ -1,6 +1,10 @@
 import {
-  gatewayStateLayerOf,
-} from "./gateway-state.ts";
+  MendClientsLive,
+  mendClientPieces,
+  type MendClientShape,
+} from "../../src/mend-clients.ts";
+import { mendClient } from "./mend-clients.ts";
+import { gatewayStateLayerOf } from "./gateway-state.ts";
 import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -23,10 +27,9 @@ import { gateDeviceCalls } from "../../src/device-gate.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../../src/environment.ts";
 import { GatewayCorsLive } from "../../src/http.ts";
 import { Projections, type PersonHub } from "../../src/hub.ts";
-import { MendClient, MendClientLive } from "../../src/mend-client.ts";
 import { makeGatewayRpcHandlers } from "../../src/rpc.ts";
 import { type GatewayStateError, type StoredImage } from "../../src/state.ts";
-import {  openGatewayState } from "./gateway-state.ts";
+import { openGatewayState } from "./gateway-state.ts";
 import { emptyHub, testBearerSession } from "./stubs.ts";
 
 export const ROOT = "/var/lib/mend/store/project-1/worktrees/wt-session-1";
@@ -333,7 +336,7 @@ export const withAssetHarness = <A, E, R>(
           });
         }),
       );
-      const mend = MendClientLive.pipe(
+      const mend = MendClientsLive.pipe(
         Layer.provide(Layer.succeed(HttpClient.HttpClient, transport)),
         Layer.provide(
           Layer.succeed(GatewayConfig, {
@@ -366,7 +369,8 @@ export const withAssetHarness = <A, E, R>(
         ),
       );
       const urls = Context.get(services, AssetUrls);
-      const client = Context.get(services, MendClient);
+      const pieces = yield* mendClientPieces.pipe(Effect.provideContext(services));
+      const client = yield* mendClient.pipe(Effect.provideContext(services));
       const routes = Layer.mergeAll(AssetRouteLive, GatewayCorsLive).pipe(
         Layer.provide(Layer.succeedContext(services)),
         Layer.provideMerge(Layer.succeed(Tracer.Tracer, tracer)),
@@ -426,7 +430,7 @@ export const withAssetHarness = <A, E, R>(
             yield* state.insertSession(session);
             const hub: PersonHub = {
               ...emptyHub,
-              mend: gateDeviceCalls(client, (token) =>
+              mend: gateDeviceCalls(pieces, (token) =>
                 Effect.sync(() => {
                   refused.add(token);
                 }),
@@ -542,7 +546,7 @@ export interface AssetHarness {
   }[];
   readonly pageRequests: { path: string; authorization: string | undefined }[];
   /** The gateway's own Mend client, over the in-memory Mend. */
-  readonly client: MendClient["Service"];
+  readonly client: MendClientShape;
   readonly claims: { token: string }[];
   readonly requests: { method: string; path: string; range: string | undefined }[];
   readonly revoke: (token: string) => void;

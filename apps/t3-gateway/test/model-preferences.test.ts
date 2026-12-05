@@ -1,3 +1,4 @@
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -543,7 +544,7 @@ describe("a person hub's settings feed", () => {
           ),
       };
       hub = yield* makePersonHub({
-        mend: gateDeviceCalls(unreachableMend, () => Effect.void),
+        mend: gateDeviceCalls(mendPiecesOf(unreachableMend), () => Effect.void),
         viewer: null,
         ...hubStateOf(state),
         tokens: noTokens,

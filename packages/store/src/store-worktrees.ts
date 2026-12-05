@@ -8,12 +8,11 @@ import { Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
 import { noSignerGitEnv } from "./git-auth.ts";
-import { git, gitCommitOf, GitError, gitHead } from "./git.ts";
+import { git, gitCommitOf, GitError,} from "./git.ts";
 import { createLocalWorktree as createLocalWorktreeIn } from "./local-worktree.ts";
 import { refuseRemoteCredentials } from "./remote-credentials.ts";
 import { gitRemoteEnvironment, type GitRemoteEnvironment } from "./remote-operation-env.ts";
 import { resolveWorktreeBranchTarget } from "./worktree-branch-target.ts";
-import { StoreConfig } from "./store.ts";
 import {
   type CheckpointSnapshot,
   type SessionWorktree,
@@ -24,6 +23,49 @@ import {
   worktreePathOf,
 } from "./store.ts";
 import { makeStoreGit } from "./store-git.ts";
+
+const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, source) =>
+  Effect.gen(function* () {
+    yield* git(
+      ["merge-base", "--is-ancestor", source.reviewBase.sha, source.gitHead],
+      storePath,
+    );
+    yield* git(["cat-file", "-e", `${source.checkpointSha}^{tree}`], storePath);
+    const target = worktreePathOf(storePath, identity.directory);
+    const retainedRef = `refs/mend/forks/${identity.directory}`;
+    const exists = fs.existsSync(path.join(target, ".git"));
+    if (!exists) {
+      yield* git(
+        ["worktree", "add", "--no-track", "-b", identity.branch, target, source.gitHead],
+        storePath,
+      );
+    } else {
+      const head = yield* git(["rev-parse", "HEAD"], target);
+      const branch = yield* git(["symbolic-ref", "--short", "HEAD"], target);
+      if (head !== source.gitHead || branch !== identity.branch)
+        return yield* new GitError({
+          args: ["fork"],
+          cwd: target,
+          exitCode: null,
+          stderr: "The reserved fork worktree has changed. Recovery is required.",
+        });
+    }
+    // Only the new, not-yet-published child is touched. A retry after preparation uses its
+    // durable receipt and never calls this again after child turns can be admitted.
+    yield* git(["read-tree", "--reset", "-u", source.checkpointSha], target);
+    yield* git(["reset", "--mixed", source.gitHead], target);
+    yield* git(["update-ref", retainedRef, source.checkpointSha], storePath);
+    yield* Effect.sync(() =>
+      shareTree(path.join(storePath, "worktrees", identity.directory)),
+    );
+    return {
+      path: target,
+      name: identity.directory,
+      branch: identity.branch,
+      baseSha: source.reviewBase.sha,
+      baseRef: source.reviewBase.ref,
+    };
+  });
 
 /** A project's worktrees: made, forked, reset, renamed and removed, and checkpointed. */
 export interface StoreWorktreesShape {
@@ -120,9 +162,8 @@ export interface StoreWorktreesShape {
 
 /** A project's worktrees: made, forked, reset, renamed and removed, and checkpointed. */
 export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktreesShape>()("@mend/store/StoreWorktrees") {
-  static readonly make: Effect.Effect<StoreWorktreesShape, never, StoreConfig> = Effect.gen(function* () {
-    const config = yield* StoreConfig;
-    const { ensureExcludes, ensureSharedGroup, headSha, freshenBase } = makeStoreGit(config);
+  static readonly make: Effect.Effect<StoreWorktreesShape, never, never> = Effect.sync(() => {
+    const { ensureExcludes, ensureSharedGroup, headSha, freshenBase } = makeStoreGit();
 
     /**
      * Resolve a requested base to a commit, preferring what origin says over the store's own
@@ -180,7 +221,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       );
     }, Effect.scoped);
 
-    const createWorktree = Effect.fn("Store.createWorktree")(function* (
+    const createWorktree = Effect.fn("StoreWorktrees.createWorktree")(function* (
       storePath: string,
       identity: { readonly directory: string; readonly branch: string },
       base: string | null,
@@ -262,48 +303,6 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       return { path: worktreePath, name: directory, branch, baseSha: sha(baseSha), baseRef };
     });
 
-    const forkWorktree: StoreWorktreesShape["forkWorktree"] = (storePath, identity, source) =>
-      Effect.gen(function* () {
-        yield* git(
-          ["merge-base", "--is-ancestor", source.reviewBase.sha, source.gitHead],
-          storePath,
-        );
-        yield* git(["cat-file", "-e", `${source.checkpointSha}^{tree}`], storePath);
-        const target = worktreePathOf(storePath, identity.directory);
-        const retainedRef = `refs/mend/forks/${identity.directory}`;
-        const exists = fs.existsSync(path.join(target, ".git"));
-        if (!exists) {
-          yield* git(
-            ["worktree", "add", "--no-track", "-b", identity.branch, target, source.gitHead],
-            storePath,
-          );
-        } else {
-          const head = yield* git(["rev-parse", "HEAD"], target);
-          const branch = yield* git(["symbolic-ref", "--short", "HEAD"], target);
-          if (head !== source.gitHead || branch !== identity.branch)
-            return yield* new GitError({
-              args: ["fork"],
-              cwd: target,
-              exitCode: null,
-              stderr: "The reserved fork worktree has changed. Recovery is required.",
-            });
-        }
-        // Only the new, not-yet-published child is touched. A retry after preparation uses its
-        // durable receipt and never calls this again after child turns can be admitted.
-        yield* git(["read-tree", "--reset", "-u", source.checkpointSha], target);
-        yield* git(["reset", "--mixed", source.gitHead], target);
-        yield* git(["update-ref", retainedRef, source.checkpointSha], storePath);
-        yield* Effect.sync(() =>
-          shareTree(path.join(storePath, "worktrees", identity.directory)),
-        );
-        return {
-          path: target,
-          name: identity.directory,
-          branch: identity.branch,
-          baseSha: source.reviewBase.sha,
-          baseRef: source.reviewBase.ref,
-        };
-      });
 
     const createLocalWorktree = Effect.fnUntraced(function* (
       storePath: string,
@@ -318,7 +317,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       return created;
     });
 
-    const resolveBase = Effect.fn("Store.resolveBase")(function* (
+    const resolveBase = Effect.fn("StoreWorktrees.resolveBase")(function* (
       storePath: string,
       base: string | null,
       remoteEnv: GitRemoteEnvironment | null,
@@ -333,7 +332,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       yield* git(["branch", "-m", newBranch], worktreePath);
     });
 
-    const resetWorktree = Effect.fn("Store.resetWorktree")(function* (
+    const resetWorktree = Effect.fn("StoreWorktrees.resetWorktree")(function* (
       storePath: string,
       name: string,
       base: string | null,
@@ -349,7 +348,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       return { path: worktreePath, baseSha: sha(baseSha), baseRef };
     });
 
-    const removeWorktree = Effect.fn("Store.removeWorktree")(function* (
+    const removeWorktree = Effect.fn("StoreWorktrees.removeWorktree")(function* (
       storePath: string,
       name: string,
     ) {
@@ -370,7 +369,7 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
       return result;
     });
 
-    const checkpoint = Effect.fn("Store.checkpoint")(function* (
+    const checkpoint = Effect.fn("StoreWorktrees.checkpoint")(function* (
       worktreePath: string,
       scope: string,
       index: number,
@@ -411,5 +410,5 @@ export class StoreWorktrees extends Context.Service<StoreWorktrees, StoreWorktre
     });
   });
 
-  static readonly layer: Layer.Layer<StoreWorktrees, never, StoreConfig> = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<StoreWorktrees, never, never> = Layer.effect(this, this.make);
 }

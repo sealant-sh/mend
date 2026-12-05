@@ -24,12 +24,13 @@ import { type FindParser, FindParserLive } from "./find-parser.ts";
 import { GatewayRoutesLive } from "./http.ts";
 import { ProjectionsLive } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
-import { MendClient, MendClientLive } from "./mend-client.ts";
+import { type MendClients, MendClientsLive } from "./mend-clients.ts";
 import type { GatewayStateError } from "./state.ts";
 import { WebSocketTickets, WebSocketTicketsLive } from "./tickets.ts";
 
 /** Mend over fetch. Its own client, so nothing else's `HttpClient` can redirect Mend calls. */
-export const MendClientFetchLive = MendClientLive.pipe(Layer.provide(FetchHttpClient.layer));
+export const MendClientFetchLive: Layer.Layer<MendClients, never, GatewayConfig> =
+  MendClientsLive.pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
  * The platform services every socket shares, provided once at the root: RPC's JSON framing, and
@@ -85,7 +86,7 @@ type GatewayServerServices =
 type GatewayRootServices =
   | WebSocketTickets
   | GatewayEnvironment
-  | MendClient
+  | MendClients
   | GatewayStateServices
   | RpcSerialization.RpcSerialization
   | Socket.WebSocketConstructor;

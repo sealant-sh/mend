@@ -7,7 +7,6 @@ import * as Context from "effect/Context";
 
 import { git, gitCapped, gitCappedBytes, GitError, gitHead } from "./git.ts";
 import { RawReadError, type OpenRawFile } from "./raw-file.ts";
-import { StoreConfig } from "./store.ts";
 import {
   type CappedRun,
   type ChangedFile,
@@ -158,8 +157,7 @@ export interface StoreReadsShape {
 
 /** What a worktree or a range of commits holds: diffs, changed files, file facts, trees, blobs and grep. */
 export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("@mend/store/StoreReads") {
-  static readonly make: Effect.Effect<StoreReadsShape, never, StoreConfig> = Effect.gen(function* () {
-    const config = yield* StoreConfig;
+  static readonly make: Effect.Effect<StoreReadsShape, never, never> = Effect.sync(() => {
     
     /**
      * Rendering an untracked file costs one `git diff --no-index` spawn, so
@@ -190,7 +188,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("
       return last <= 0 ? "" : out.stdout.slice(0, last);
     });
 
-    const diffWorktree = Effect.fn("Store.diffWorktree")(function* (
+    const diffWorktree = Effect.fn("StoreReads.diffWorktree")(function* (
       worktreePath: string,
       base: string,
     ) {
@@ -511,7 +509,7 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("
       });
     });
 
-    const grep = Effect.fn("Store.grep")(function* (
+    const grep = Effect.fn("StoreReads.grep")(function* (
       dir: string,
       rev: string | null,
       query: GrepQuery,
@@ -587,5 +585,5 @@ export class StoreReads extends Context.Service<StoreReads, StoreReadsShape>()("
     });
   });
 
-  static readonly layer: Layer.Layer<StoreReads, never, StoreConfig> = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<StoreReads, never, never> = Layer.effect(this, this.make);
 }

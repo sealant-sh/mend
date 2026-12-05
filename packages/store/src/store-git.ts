@@ -1,22 +1,19 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { Effect, Result } from "effect";
-import * as Context from "effect/Context";
 
 import { git } from "./git.ts";
 import { failedFreshen, fetchedFreshen, skippedFreshen } from "./handoff.ts";
 import { refuseRemoteCredentials } from "./remote-credentials.ts";
 import { gitRemoteEnvironment, type GitRemoteEnvironment } from "./remote-operation-env.ts";
-import { type StoreConfig } from "./store.ts";
 import { sha, shareTree } from "./store.ts";
 
 /**
  * The git and disk steps more than one store service takes, over one store root. Built per service
  * with the service's `StoreConfig`: a handful of closures, nothing opened.
  */
-export const makeStoreGit = (config: StoreConfig["Service"]) => {
+export const makeStoreGit = () => {
     /**
      * Dependency and artifact stores are never review content. This is
      * git-level policy — `$GIT_COMMON_DIR/info/exclude`, which every linked
@@ -73,7 +70,7 @@ export const makeStoreGit = (config: StoreConfig["Service"]) => {
      * remote, just on the base the store already has. `remoteEnv` null means the caller could
      * not resolve credentials (and said why); no fetch is attempted at all.
      */
-    const freshenBase = Effect.fn("Store.freshenBase")(function* (
+    const freshenBase = Effect.fn("StoreRepositories.freshenBase")(function* (
       storePath: string,
       baseRef: string,
       remoteEnv: GitRemoteEnvironment | null,

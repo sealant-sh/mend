@@ -1,3 +1,6 @@
+import { mendPiecesOf } from "./support/mend-clients.ts";
+import { mendClient } from "./support/mend-clients.ts";
+import { type MendClientShape, MendClientsLive } from "../src/mend-clients.ts";
 import {
   CommandId,
   EnvironmentId,
@@ -17,7 +20,7 @@ import { GatewayConfig } from "../src/config.ts";
 import { gateDeviceCalls } from "../src/device-gate.ts";
 import { makeGatewayEnvironment } from "../src/environment.ts";
 import { makePersonHub, ThreadCommandRefused, type PersonHub } from "../src/hub.ts";
-import { MendClient, MendClientLive, MendNotFound, MendUnavailable } from "../src/mend-client.ts";
+import { MendNotFound, MendUnavailable } from "../src/mend-client.ts";
 import type { MendProject, MendSession } from "../src/mend-workbench.ts";
 import { personProjectPaths } from "../src/project-paths.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
@@ -71,7 +74,7 @@ const fixture = () =>
       [];
     let unreadableReads = 0;
     let refusal = false;
-    const calls: MendClient["Service"] = {
+    const calls: MendClientShape = {
       ...unreachableMend,
       listProjects: () => Effect.succeed([...projects.values()]),
       listActiveSessions: () => Effect.succeed([]),
@@ -157,7 +160,7 @@ const fixture = () =>
       Effect.gen(function* () {
         const state = yield* openGatewayState(":memory:");
         return yield* makePersonHub({
-          mend: gateDeviceCalls(calls, () => Effect.void),
+          mend: gateDeviceCalls(mendPiecesOf(calls), () => Effect.void),
           viewer: person,
           ...hubStateOf(state),
           parser: inlineFindParser,
@@ -230,7 +233,7 @@ describe("project creation through the gateway", () => {
         );
       }),
     );
-    const live = MendClientLive.pipe(
+    const live = MendClientsLive.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, transport),
@@ -246,7 +249,7 @@ describe("project creation through the gateway", () => {
     );
     await Effect.runPromise(
       Effect.gen(function* () {
-        const mend = yield* MendClient;
+        const mend = yield* mendClient;
         expect((yield* mend.createProject("device-person", "notes")).name).toBe("notes");
         yield* mend.ensureScratchProject("device-person");
         status = 422;

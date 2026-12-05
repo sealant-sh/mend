@@ -1,3 +1,4 @@
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -947,7 +948,7 @@ describe("the hand-off", () => {
       Effect.gen(function* () {
         const scope = yield* Scope.Scope;
         const mend = gateDeviceCalls(
-          {
+          mendPiecesOf({
             ...unreachableMend,
             launchProtocol: () =>
               Effect.fail(
@@ -958,7 +959,7 @@ describe("the hand-off", () => {
                   detail: null,
                 }),
               ),
-          },
+          }),
           () => Effect.void,
         );
         const real = makeTerminals({

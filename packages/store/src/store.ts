@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
@@ -9,7 +8,7 @@ import { Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import type { GitProgress } from "./git-progress.ts";
-import { type CappedBytes, git, GitError, gitHead } from "./git.ts";
+import { type CappedBytes, git, GitError,} from "./git.ts";
 import { type LandingCommitInput } from "./landing.ts";
 import { mendHome } from "./paths.ts";
 import {

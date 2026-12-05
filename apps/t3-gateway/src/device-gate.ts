@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 
-import { MendDeviceRefused, type MendClient } from "./mend-client.ts";
+import { MendDeviceRefused } from "./mend-client.ts";
+import type { MendClientPieces, MendClientShape } from "./mend-clients.ts";
 
 /**
  * The one way a person's hub, their sockets and their asset reads reach Mend with a device token. Every call that
@@ -16,7 +17,7 @@ import { MendDeviceRefused, type MendClient } from "./mend-client.ts";
  */
 
 /** Mend's client minus pairing, which carries no device token. */
-export type DeviceCalls = Omit<MendClient["Service"], "claimPairing">;
+export type DeviceCalls = Omit<MendClientShape, "claimPairing">;
 
 class GatedMendClient {
   readonly #gated = true;
@@ -204,7 +205,7 @@ export type GatedMend = GatedMendClient;
 
 /** Wraps every token-carrying call of Mend's client so a refused token is reported once seen. */
 export const gateDeviceCalls = (
-  mend: MendClient["Service"],
+  mend: MendClientPieces,
   onRefused: (token: string) => Effect.Effect<void>,
 ): GatedMend => {
   const guard = <A, E, R>(token: string, call: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -217,123 +218,123 @@ export const gateDeviceCalls = (
   return new GatedMendClient({
     checkDevice: (token) =>
       mend
-        .checkDevice(token)
+        .accounts.checkDevice(token)
         .pipe(Effect.tap((verdict) => (verdict === "refused" ? onRefused(token) : Effect.void))),
-    connectedAccounts: (token) => guard(token, mend.connectedAccounts(token)),
-    settleSettings: (token) => guard(token, mend.settleSettings(token)),
-    disconnectAccount: (token, id) => guard(token, mend.disconnectAccount(token, id)),
-    listHarnessModels: (token) => guard(token, mend.listHarnessModels(token)),
-    adoptProject: (token, name, source) => guard(token, mend.adoptProject(token, name, source)),
-    renameProject: (token, id, name) => guard(token, mend.renameProject(token, id, name)),
-    lookupRepository: (token, repository) => guard(token, mend.lookupRepository(token, repository)),
-    createProject: (token, name) => guard(token, mend.createProject(token, name)),
-    ensureScratchProject: (token) => guard(token, mend.ensureScratchProject(token)),
-    listProjects: (token) => guard(token, mend.listProjects(token)),
-    projectDetail: (token, projectId) => guard(token, mend.projectDetail(token, projectId)),
-    listMcpApps: (token, sessionId) => guard(token, mend.listMcpApps(token, sessionId)),
-    mcpAppSnapshot: (token, target) => guard(token, mend.mcpAppSnapshot(token, target)),
-    mcpAppToolInfo: (token, target, name) => guard(token, mend.mcpAppToolInfo(token, target, name)),
+    connectedAccounts: (token) => guard(token, mend.accounts.connectedAccounts(token)),
+    settleSettings: (token) => guard(token, mend.accounts.settleSettings(token)),
+    disconnectAccount: (token, id) => guard(token, mend.accounts.disconnectAccount(token, id)),
+    listHarnessModels: (token) => guard(token, mend.accounts.listHarnessModels(token)),
+    adoptProject: (token, name, source) => guard(token, mend.projects.adoptProject(token, name, source)),
+    renameProject: (token, id, name) => guard(token, mend.projects.renameProject(token, id, name)),
+    lookupRepository: (token, repository) => guard(token, mend.projects.lookupRepository(token, repository)),
+    createProject: (token, name) => guard(token, mend.projects.createProject(token, name)),
+    ensureScratchProject: (token) => guard(token, mend.projects.ensureScratchProject(token)),
+    listProjects: (token) => guard(token, mend.projects.listProjects(token)),
+    projectDetail: (token, projectId) => guard(token, mend.projects.projectDetail(token, projectId)),
+    listMcpApps: (token, sessionId) => guard(token, mend.mcpApps.listMcpApps(token, sessionId)),
+    mcpAppSnapshot: (token, target) => guard(token, mend.mcpApps.mcpAppSnapshot(token, target)),
+    mcpAppToolInfo: (token, target, name) => guard(token, mend.mcpApps.mcpAppToolInfo(token, target, name)),
     mcpAppCallTool: (token, target, input) =>
-      guard(token, mend.mcpAppCallTool(token, target, input)),
+      guard(token, mend.mcpApps.mcpAppCallTool(token, target, input)),
     mcpAppReadResource: (token, target, uri) =>
-      guard(token, mend.mcpAppReadResource(token, target, uri)),
+      guard(token, mend.mcpApps.mcpAppReadResource(token, target, uri)),
     mcpAppUpdateContext: (token, target, input) =>
-      guard(token, mend.mcpAppUpdateContext(token, target, input)),
-    nativeHistory: (token, sessionId) => guard(token, mend.nativeHistory(token, sessionId)),
-    mergeBack: (token, sessionId, input) => guard(token, mend.mergeBack(token, sessionId, input)),
+      guard(token, mend.mcpApps.mcpAppUpdateContext(token, target, input)),
+    nativeHistory: (token, sessionId) => guard(token, mend.sessions.nativeHistory(token, sessionId)),
+    mergeBack: (token, sessionId, input) => guard(token, mend.sessions.mergeBack(token, sessionId, input)),
     rollbackSession: (token, sessionId, input) =>
-      guard(token, mend.rollbackSession(token, sessionId, input)),
+      guard(token, mend.sessions.rollbackSession(token, sessionId, input)),
     forkSession: (token, sessionId, input) =>
-      guard(token, mend.forkSession(token, sessionId, input)),
-    listTurns: (token, sessionId) => guard(token, mend.listTurns(token, sessionId)),
+      guard(token, mend.sessions.forkSession(token, sessionId, input)),
+    listTurns: (token, sessionId) => guard(token, mend.sessions.listTurns(token, sessionId)),
     listItems: (token, sessionId, after, limit) =>
-      guard(token, mend.listItems(token, sessionId, after, limit)),
-    listRequests: (token, sessionId) => guard(token, mend.listRequests(token, sessionId)),
-    sessionDetail: (token, sessionId) => guard(token, mend.sessionDetail(token, sessionId)),
-    listActiveSessions: (token) => guard(token, mend.listActiveSessions(token)),
+      guard(token, mend.sessions.listItems(token, sessionId, after, limit)),
+    listRequests: (token, sessionId) => guard(token, mend.sessions.listRequests(token, sessionId)),
+    sessionDetail: (token, sessionId) => guard(token, mend.sessions.sessionDetail(token, sessionId)),
+    listActiveSessions: (token) => guard(token, mend.sessions.listActiveSessions(token)),
     endBackgroundWork: (token, sessionId, work) =>
-      guard(token, mend.endBackgroundWork(token, sessionId, work)),
-    conversationWait: (token, sessionId) => guard(token, mend.conversationWait(token, sessionId)),
+      guard(token, mend.sessions.endBackgroundWork(token, sessionId, work)),
+    conversationWait: (token, sessionId) => guard(token, mend.sessions.conversationWait(token, sessionId)),
     workspaceRetirement: (token, sessionId) =>
-      guard(token, mend.workspaceRetirement(token, sessionId)),
-    changeDiff: (token, changeId) => guard(token, mend.changeDiff(token, changeId)),
-    projectBranches: (token, projectId) => guard(token, mend.projectBranches(token, projectId)),
-    refreshProject: (token, projectId) => guard(token, mend.refreshProject(token, projectId)),
-    listWorktrees: (token, projectId) => guard(token, mend.listWorktrees(token, projectId)),
-    worktreeBranches: (token, id) => guard(token, mend.worktreeBranches(token, id)),
+      guard(token, mend.sessions.workspaceRetirement(token, sessionId)),
+    changeDiff: (token, changeId) => guard(token, mend.changes.changeDiff(token, changeId)),
+    projectBranches: (token, projectId) => guard(token, mend.projects.projectBranches(token, projectId)),
+    refreshProject: (token, projectId) => guard(token, mend.projects.refreshProject(token, projectId)),
+    listWorktrees: (token, projectId) => guard(token, mend.worktrees.listWorktrees(token, projectId)),
+    worktreeBranches: (token, id) => guard(token, mend.worktrees.worktreeBranches(token, id)),
     changeWorktreeBranch: (token, id, action) =>
-      guard(token, mend.changeWorktreeBranch(token, id, action)),
-    commitWorktree: (token, id, input) => guard(token, mend.commitWorktree(token, id, input)),
-    pullWorktree: (token, id) => guard(token, mend.pullWorktree(token, id)),
-    worktreeGitStatus: (token, id) => guard(token, mend.worktreeGitStatus(token, id)),
-    removeWorktree: (token, worktreeId) => guard(token, mend.removeWorktree(token, worktreeId)),
-    removeProject: (token, projectId) => guard(token, mend.removeProject(token, projectId)),
-    changeStats: (token, changeId) => guard(token, mend.changeStats(token, changeId)),
-    changeTour: (token, changeId) => guard(token, mend.changeTour(token, changeId)),
-    changePasses: (token, changeId) => guard(token, mend.changePasses(token, changeId)),
-    composeChangeTour: (token, changeId) => guard(token, mend.composeChangeTour(token, changeId)),
-    pullRequestIdentity: (token) => guard(token, mend.pullRequestIdentity(token)),
+      guard(token, mend.worktrees.changeWorktreeBranch(token, id, action)),
+    commitWorktree: (token, id, input) => guard(token, mend.worktrees.commitWorktree(token, id, input)),
+    pullWorktree: (token, id) => guard(token, mend.worktrees.pullWorktree(token, id)),
+    worktreeGitStatus: (token, id) => guard(token, mend.worktrees.worktreeGitStatus(token, id)),
+    removeWorktree: (token, worktreeId) => guard(token, mend.worktrees.removeWorktree(token, worktreeId)),
+    removeProject: (token, projectId) => guard(token, mend.projects.removeProject(token, projectId)),
+    changeStats: (token, changeId) => guard(token, mend.changes.changeStats(token, changeId)),
+    changeTour: (token, changeId) => guard(token, mend.changes.changeTour(token, changeId)),
+    changePasses: (token, changeId) => guard(token, mend.changes.changePasses(token, changeId)),
+    composeChangeTour: (token, changeId) => guard(token, mend.changes.composeChangeTour(token, changeId)),
+    pullRequestIdentity: (token) => guard(token, mend.changes.pullRequestIdentity(token)),
     pullRequestList: (token, projectId, input) =>
-      guard(token, mend.pullRequestList(token, projectId, input)),
+      guard(token, mend.changes.pullRequestList(token, projectId, input)),
     pullRequestDetail: (token, projectId, repository, number) =>
-      guard(token, mend.pullRequestDetail(token, projectId, repository, number)),
-    changeLandings: (token, changeId) => guard(token, mend.changeLandings(token, changeId)),
-    land: (token, sessionId, input) => guard(token, mend.land(token, sessionId, input)),
+      guard(token, mend.changes.pullRequestDetail(token, projectId, repository, number)),
+    changeLandings: (token, changeId) => guard(token, mend.changes.changeLandings(token, changeId)),
+    land: (token, sessionId, input) => guard(token, mend.changes.land(token, sessionId, input)),
     pullRequestMergeAccess: (token, projectId, repository, number) =>
-      guard(token, mend.pullRequestMergeAccess(token, projectId, repository, number)),
+      guard(token, mend.changes.pullRequestMergeAccess(token, projectId, repository, number)),
     mergePullRequest: (token, projectId, number, input) =>
-      guard(token, mend.mergePullRequest(token, projectId, number, input)),
-    refreshLanding: (token, landingId) => guard(token, mend.refreshLanding(token, landingId)),
+      guard(token, mend.changes.mergePullRequest(token, projectId, number, input)),
+    refreshLanding: (token, landingId) => guard(token, mend.changes.refreshLanding(token, landingId)),
     worktreeCheckpoints: (token, worktreeId) =>
-      guard(token, mend.worktreeCheckpoints(token, worktreeId)),
+      guard(token, mend.worktrees.worktreeCheckpoints(token, worktreeId)),
     worktreeDiff: (token, worktreeId, range) =>
-      guard(token, mend.worktreeDiff(token, worktreeId, range)),
+      guard(token, mend.worktrees.worktreeDiff(token, worktreeId, range)),
     worktreeContents: (token, worktreeId, question) =>
-      guard(token, mend.worktreeContents(token, worktreeId, question)),
+      guard(token, mend.worktrees.worktreeContents(token, worktreeId, question)),
     writeWorktreeFile: (token, worktreeId, input) =>
-      guard(token, mend.writeWorktreeFile(token, worktreeId, input)),
+      guard(token, mend.worktrees.writeWorktreeFile(token, worktreeId, input)),
     openRawFile: (token, worktreeId, input) =>
-      guard(Redacted.value(token), mend.openRawFile(token, worktreeId, input)),
+      guard(Redacted.value(token), mend.worktrees.openRawFile(token, worktreeId, input)),
     openProofMedia: (token, artifactId, input) =>
-      guard(Redacted.value(token), mend.openProofMedia(token, artifactId, input)),
-    pageFrame: (token, pageId) => guard(Redacted.value(token), mend.pageFrame(token, pageId)),
-    openPage: (token, pageId) => guard(Redacted.value(token), mend.openPage(token, pageId)),
+      guard(Redacted.value(token), mend.changes.openProofMedia(token, artifactId, input)),
+    pageFrame: (token, pageId) => guard(Redacted.value(token), mend.changes.pageFrame(token, pageId)),
+    openPage: (token, pageId) => guard(Redacted.value(token), mend.changes.openPage(token, pageId)),
     projectFiles: (token, projectId, sessionId, after) =>
-      guard(token, mend.projectFiles(token, projectId, sessionId, after)),
+      guard(token, mend.projects.projectFiles(token, projectId, sessionId, after)),
     projectContents: (token, id, question) =>
-      guard(token, mend.projectContents(token, id, question)),
+      guard(token, mend.projects.projectContents(token, id, question)),
     openProjectRawFile: (token, id, request) =>
-      guard(Redacted.value(token), mend.openProjectRawFile(token, id, request)),
-    listSkills: (token) => guard(token, mend.listSkills(token)),
-    projectSkills: (token, projectId) => guard(token, mend.projectSkills(token, projectId)),
+      guard(Redacted.value(token), mend.projects.openProjectRawFile(token, id, request)),
+    listSkills: (token) => guard(token, mend.projects.listSkills(token)),
+    projectSkills: (token, projectId) => guard(token, mend.projects.projectSkills(token, projectId)),
     submitTurn: (token, sessionId, input, selection, receipt) =>
-      guard(token, mend.submitTurn(token, sessionId, input, selection, receipt)),
+      guard(token, mend.turns.submitTurn(token, sessionId, input, selection, receipt)),
     createSession: (token, projectId, input) =>
-      guard(token, mend.createSession(token, projectId, input)),
+      guard(token, mend.sessions.createSession(token, projectId, input)),
     createWorktree: (token, projectId, input) =>
-      guard(token, mend.createWorktree(token, projectId, input)),
+      guard(token, mend.worktrees.createWorktree(token, projectId, input)),
     joinWorktree: (token, worktreeId, input) =>
-      guard(token, mend.joinWorktree(token, worktreeId, input)),
-    findLocalWorktree: (token, projectId) => guard(token, mend.findLocalWorktree(token, projectId)),
+      guard(token, mend.worktrees.joinWorktree(token, worktreeId, input)),
+    findLocalWorktree: (token, projectId) => guard(token, mend.worktrees.findLocalWorktree(token, projectId)),
     startLocalWorktree: (token, projectId) =>
-      guard(token, mend.startLocalWorktree(token, projectId)),
+      guard(token, mend.worktrees.startLocalWorktree(token, projectId)),
     labelSession: (token, sessionId, label) =>
-      guard(token, mend.labelSession(token, sessionId, label)),
-    stopSession: (token, sessionId) => guard(token, mend.stopSession(token, sessionId)),
-    removeSession: (token, sessionId) => guard(token, mend.removeSession(token, sessionId)),
-    pasteImage: (token, sessionId, bytes) => guard(token, mend.pasteImage(token, sessionId, bytes)),
-    openShell: (token, sessionId) => guard(token, mend.openShell(token, sessionId)),
-    stopShell: (token, processId) => guard(token, mend.stopShell(token, processId)),
-    ttyTicket: (token, processId) => guard(token, mend.ttyTicket(token, processId)),
+      guard(token, mend.sessions.labelSession(token, sessionId, label)),
+    stopSession: (token, sessionId) => guard(token, mend.sessions.stopSession(token, sessionId)),
+    removeSession: (token, sessionId) => guard(token, mend.sessions.removeSession(token, sessionId)),
+    pasteImage: (token, sessionId, bytes) => guard(token, mend.turns.pasteImage(token, sessionId, bytes)),
+    openShell: (token, sessionId) => guard(token, mend.turns.openShell(token, sessionId)),
+    stopShell: (token, processId) => guard(token, mend.turns.stopShell(token, processId)),
+    ttyTicket: (token, processId) => guard(token, mend.turns.ttyTicket(token, processId)),
     launchProtocol: (token, sessionId, prompt, options) =>
-      guard(token, mend.launchProtocol(token, sessionId, prompt, options)),
-    steerTurn: (token, turnId, input) => guard(token, mend.steerTurn(token, turnId, input)),
-    interruptTurn: (token, turnId) => guard(token, mend.interruptTurn(token, turnId)),
+      guard(token, mend.turns.launchProtocol(token, sessionId, prompt, options)),
+    steerTurn: (token, turnId, input) => guard(token, mend.turns.steerTurn(token, turnId, input)),
+    interruptTurn: (token, turnId) => guard(token, mend.turns.interruptTurn(token, turnId)),
     respondRequest: (token, requestId, response) =>
-      guard(token, mend.respondRequest(token, requestId, response)),
+      guard(token, mend.turns.respondRequest(token, requestId, response)),
     events: (token) =>
       mend
-        .events(token)
+        .sessions.events(token)
         .pipe(
           Stream.tapError((error) =>
             error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,
@@ -341,7 +342,7 @@ export const gateDeviceCalls = (
         ),
     conversation: (token, sessionId) =>
       mend
-        .conversation(token, sessionId)
+        .sessions.conversation(token, sessionId)
         .pipe(
           Stream.tapError((error) =>
             error instanceof MendDeviceRefused ? onRefused(token) : Effect.void,

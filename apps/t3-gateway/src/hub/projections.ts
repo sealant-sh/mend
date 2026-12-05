@@ -1,4 +1,5 @@
 import { GatewayAuthState } from "../state-auth.ts";
+import { type MendClients, mendClientPieces } from "../mend-clients.ts";
 import { GatewayImageState } from "../state-images.ts";
 import { GatewayThreadState } from "../state-threads.ts";
 import { GatewayChoiceState } from "../state-choices.ts";
@@ -19,7 +20,6 @@ import * as Socket from "effect/socket/Socket";
 import { GatewayConfig } from "../config.ts";
 import { gateDeviceCalls } from "../device-gate.ts";
 import { FindParser } from "../find-parser.ts";
-import { MendClient } from "../mend-client.ts";
 import * as Queueing from "../queue.ts";
 import { type BearerSession } from "../state.ts";
 import type { PersonHub, PersonTokens } from "./api.ts";
@@ -51,11 +51,11 @@ export class Projections extends Context.Service<
 export const ProjectionsLive: Layer.Layer<
   Projections,
   never,
-  MendClient | GatewayStateServices | GatewayConfig | FindParser | Socket.WebSocketConstructor
+  MendClients | GatewayStateServices | GatewayConfig | FindParser | Socket.WebSocketConstructor
 > = Layer.effect(
   Projections,
   Effect.gen(function* () {
-    const mend = yield* MendClient;
+    const mend = yield* mendClientPieces;
     const stateAuth = yield* GatewayAuthState;
     const stateThread = yield* GatewayThreadState;
     const stateQueue = yield* GatewayQueueState;
@@ -302,7 +302,7 @@ export const ProjectionsLive: Layer.Layer<
       yield* Effect.forEach(
         devices.values(),
         (session) =>
-          mend.checkDevice(session.deviceToken).pipe(
+          mend.accounts.checkDevice(session.deviceToken).pipe(
             // Each attempt a trace of its own: Mend may not answer for a while (SLNT-1404).
             inOwnTrace("mend.gateway.check_device"),
             Effect.retry({ schedule: DEVICE_RECONCILE_RETRY, while: isOutage }),

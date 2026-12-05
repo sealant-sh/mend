@@ -1,3 +1,4 @@
+import { MendChanges } from "../src/mend-changes.ts";
 import { createServer, get } from "node:http";
 
 import {
@@ -14,7 +15,6 @@ import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@mend/t3-contr
 import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Redacted } from "effect";
 
 import { GatewayConfig } from "../src/config.ts";
-import { MendClient } from "../src/mend-client.ts";
 import { MendClientFetchLive } from "../src/server.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
@@ -432,7 +432,7 @@ describe("pages in the pinned t3code client", () => {
           ),
         ),
       );
-      const client = Context.get(services, MendClient);
+      const client = Context.get(services, MendChanges);
       const token = Redacted.make("READER");
       const frame = yield* Effect.exit(client.pageFrame(token, "page-1"));
       assert.isTrue(Exit.isFailure(frame) && JSON.stringify(frame).includes("MendPageUnavailable"));
