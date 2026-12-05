@@ -66,7 +66,7 @@ export interface SealantCapturesShape {
 
 /**
  * A capture-sourced workspace's captures: what the executor holds, flushed, replanned, and what sealant observed of its drain. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantCaptures extends Context.Service<SealantCaptures, SealantCapturesShape>()(
   "@mend/sealant/SealantCaptures",
@@ -74,7 +74,7 @@ export class SealantCaptures extends Context.Service<SealantCaptures, SealantCap
 
 /**
  * `SealantCaptures` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantCaptures extends Context.Service<
   PrincipalSealantCaptures,

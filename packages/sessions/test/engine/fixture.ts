@@ -235,7 +235,7 @@ import {
   ServiceHost,
   SessionEngineLayer,
   ResourceRuntime,
-  SealantPlatformByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreatorLayer,
   SessionRepositoryCapturedLayer,
   SessionRepository,
   type LaunchSlot,
@@ -4261,7 +4261,7 @@ const executorSessionIn = (world: World, workspaceId: string): Session | null =>
 };
 
 /**
- * `SealantPlatformByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
+ * `SealantPlatformByWorkspaceCreatorLayer` over `inner`, reading the world's sessions and projects. A
  * test writes its platform as a `SealantPlatformServices`; here it becomes the principal's own client the
  * rule wraps.
  */
@@ -4269,7 +4269,7 @@ export const byWorkspaceCreatorIn = (
   world: World,
   inner: Layer.Layer<SealantPlatformServices>,
 ): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
-  SealantPlatformByWorkspaceCreator.pipe(
+  SealantPlatformByWorkspaceCreatorLayer.pipe(
     // One caller for the client and the engine, as on the server: its caches are shared.
     Layer.provideMerge(WorkspaceCaller.layer),
     Layer.provide(principalSealantPlatformFrom(sealantPlatform).pipe(Layer.provide(inner))),

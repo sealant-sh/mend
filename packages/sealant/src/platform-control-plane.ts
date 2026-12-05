@@ -33,7 +33,7 @@ export interface SealantControlPlaneShape {
 
 /**
  * The control plane itself, for the caller: the connection check, a package resolved for an image, and inference on the caller's own login. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantControlPlane extends Context.Service<
   SealantControlPlane,
@@ -42,7 +42,7 @@ export class SealantControlPlane extends Context.Service<
 
 /**
  * `SealantControlPlane` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantControlPlane extends Context.Service<
   PrincipalSealantControlPlane,

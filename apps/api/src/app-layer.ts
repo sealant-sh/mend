@@ -246,7 +246,7 @@ import {
   ProtocolTurns,
   type AccessPolicies,
   AccessPoliciesFromDatabase,
-  LaunchExecutorSocketsFromEnv,
+  LaunchExecutorSocketsLayer,
   AccessPolicyEnforcement,
   McpAppRequests,
   ScreenHost,
@@ -265,7 +265,7 @@ import {
   SessionSocketHost,
   SessionRepositoryCapturedLayer,
   SessionRepository,
-  SealantPlatformByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreatorLayer,
   WorkspaceCaller,
   WorkspaceGitHooks,
   WorktreeReads,
@@ -1028,7 +1028,7 @@ const WorkerLayer = Layer.mergeAll(
  */
 const DataLayer = Layer.mergeAll(
   AccessPoliciesFromDatabase,
-  LaunchExecutorSocketsFromEnv.pipe(
+  LaunchExecutorSocketsLayer.pipe(
     Layer.provide(Layer.merge(SessionChannelRegistryLayer, BlobStoreConfig.layer)),
   ),
 );
@@ -1116,7 +1116,7 @@ const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
     Layer.provide(ExecutorIdentity.layer),
     Layer.provide(SecretCipherLayer),
     Layer.provide(NetworkLayer),
-    Layer.provide(SealantPlatformByWorkspaceCreator),
+    Layer.provide(SealantPlatformByWorkspaceCreatorLayer),
     Layer.provide(WorkspaceCaller.layer),
     Layer.provide(WorkspaceRuntimesReport.layer),
     Layer.provide(SealantClientsLayer),

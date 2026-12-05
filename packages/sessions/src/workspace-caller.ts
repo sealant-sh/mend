@@ -2,28 +2,14 @@ import { type ExecutorAccess, SessionRunsRepo, SessionExecutorsRepo } from "@men
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
-  PrincipalSealantWorkspaces,
-  SealantWorkspaces,
   type SealantWorkspacesShape,
-  PrincipalSealantWorkspaceAccess,
-  SealantWorkspaceAccess,
   type SealantWorkspaceAccessShape,
-  PrincipalSealantCaptures,
-  SealantCaptures,
   type SealantCapturesShape,
-  PrincipalSealantRuns,
-  SealantRuns,
   type SealantRunsShape,
-  PrincipalSealantProcesses,
-  SealantProcesses,
   type SealantProcessesShape,
-  PrincipalSealantControlPlane,
-  SealantControlPlane,
   type SealantControlPlaneShape,
-  type PrincipalSealantPlatformServices,
   type SealantClientShape,
   SealantPlatformError,
-  type SealantPlatformServices,
   SealantPrincipal,
 } from "@mend/sealant";
 import { Clock, Effect, Layer, Stream } from "effect";
@@ -488,94 +474,3 @@ export const byWorkspaceCreator = (
   ...processesByWorkspaceCreator(client, caller),
   ...controlPlaneByWorkspaceCreator(client, caller),
 });
-
-/*
- * The platform services every part of the server reaches the platform through, under the rule: the
- * principal's own services (`PrincipalSealant*`), with every call about a workspace made as its
- * creator for whoever may work there. The only readers of `PrincipalSealant*`.
- */
-export const SealantWorkspacesByWorkspaceCreator: Layer.Layer<
-  SealantWorkspaces,
-  never,
-  PrincipalSealantWorkspaces | WorkspaceCaller
-> = Layer.effect(
-  SealantWorkspaces,
-  Effect.gen(function* () {
-    return workspacesByWorkspaceCreator(yield* PrincipalSealantWorkspaces, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantWorkspaceAccessByWorkspaceCreator: Layer.Layer<
-  SealantWorkspaceAccess,
-  never,
-  PrincipalSealantWorkspaceAccess | WorkspaceCaller
-> = Layer.effect(
-  SealantWorkspaceAccess,
-  Effect.gen(function* () {
-    return workspaceAccessByWorkspaceCreator(
-      yield* PrincipalSealantWorkspaceAccess,
-      yield* WorkspaceCaller,
-    );
-  }),
-);
-
-export const SealantCapturesByWorkspaceCreator: Layer.Layer<
-  SealantCaptures,
-  never,
-  PrincipalSealantCaptures | WorkspaceCaller
-> = Layer.effect(
-  SealantCaptures,
-  Effect.gen(function* () {
-    return capturesByWorkspaceCreator(yield* PrincipalSealantCaptures, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantRunsByWorkspaceCreator: Layer.Layer<
-  SealantRuns,
-  never,
-  PrincipalSealantRuns | WorkspaceCaller
-> = Layer.effect(
-  SealantRuns,
-  Effect.gen(function* () {
-    return runsByWorkspaceCreator(yield* PrincipalSealantRuns, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantProcessesByWorkspaceCreator: Layer.Layer<
-  SealantProcesses,
-  never,
-  PrincipalSealantProcesses | WorkspaceCaller
-> = Layer.effect(
-  SealantProcesses,
-  Effect.gen(function* () {
-    return processesByWorkspaceCreator(yield* PrincipalSealantProcesses, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantControlPlaneByWorkspaceCreator: Layer.Layer<
-  SealantControlPlane,
-  never,
-  PrincipalSealantControlPlane | WorkspaceCaller
-> = Layer.effect(
-  SealantControlPlane,
-  Effect.gen(function* () {
-    return controlPlaneByWorkspaceCreator(
-      yield* PrincipalSealantControlPlane,
-      yield* WorkspaceCaller,
-    );
-  }),
-);
-
-/** Every platform service under the rule (`Sealant*ByWorkspaceCreator`). */
-export const SealantPlatformByWorkspaceCreator: Layer.Layer<
-  SealantPlatformServices,
-  never,
-  PrincipalSealantPlatformServices | WorkspaceCaller
-> = Layer.mergeAll(
-  SealantWorkspacesByWorkspaceCreator,
-  SealantWorkspaceAccessByWorkspaceCreator,
-  SealantCapturesByWorkspaceCreator,
-  SealantRunsByWorkspaceCreator,
-  SealantProcessesByWorkspaceCreator,
-  SealantControlPlaneByWorkspaceCreator,
-);

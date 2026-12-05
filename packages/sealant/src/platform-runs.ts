@@ -78,7 +78,7 @@ export interface SealantRunsShape {
 
 /**
  * Runs and their records: a harness run started and waited on, a run read, and its record streamed, read whole or audited. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantRuns extends Context.Service<SealantRuns, SealantRunsShape>()(
   "@mend/sealant/SealantRuns",
@@ -86,7 +86,7 @@ export class SealantRuns extends Context.Service<SealantRuns, SealantRunsShape>(
 
 /**
  * `SealantRuns` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantRuns extends Context.Service<PrincipalSealantRuns, SealantRunsShape>()(
   "@mend/sealant/PrincipalSealantRuns",
