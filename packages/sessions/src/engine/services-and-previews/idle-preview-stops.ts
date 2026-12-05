@@ -50,6 +50,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
@@ -275,7 +276,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -328,6 +328,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

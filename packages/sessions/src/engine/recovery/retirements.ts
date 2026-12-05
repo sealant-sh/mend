@@ -38,6 +38,7 @@ import type {
   PreviewControlsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
@@ -631,7 +632,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -687,6 +687,8 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -51,6 +51,7 @@ import {
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import {
@@ -596,7 +597,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -658,6 +658,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ExecutorRetirementsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

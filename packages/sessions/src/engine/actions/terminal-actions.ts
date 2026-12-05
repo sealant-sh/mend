@@ -55,6 +55,7 @@ import {
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
@@ -294,7 +295,6 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -355,6 +355,8 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

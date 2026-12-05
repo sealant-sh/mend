@@ -5,6 +5,7 @@ import type {
   ExecutorRetirementsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -77,7 +78,6 @@ export class PreReleaseMigration extends Context.Service<
     | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
@@ -85,6 +85,7 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryReads
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
+    | AgentMemoryRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
@@ -387,7 +388,6 @@ export class PreReleaseMigration extends Context.Service<
     never,
     | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
@@ -395,6 +395,7 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryReads
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
+    | AgentMemoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
@@ -405,7 +406,6 @@ export class PreReleaseMigration extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
@@ -426,6 +426,8 @@ export class PreReleaseMigration extends Context.Service<
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

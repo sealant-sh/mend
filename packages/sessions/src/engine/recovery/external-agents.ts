@@ -40,6 +40,7 @@ import type {
   ExecutorRetirementsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -551,7 +552,6 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | SessionHistoryRepo
@@ -613,6 +613,8 @@ export class ExternalAgentObserver extends Context.Service<
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

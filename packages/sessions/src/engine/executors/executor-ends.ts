@@ -1,4 +1,9 @@
-import type { SetupRunsRepo, OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  SetupRunsRepo,
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  AgentMemoryHomesRepo,
+} from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
@@ -7,7 +12,6 @@ import {
   type SessionProcessesRepo,
   AgentConversationRepo,
   ServiceForwardsRepo,
-  AgentMemoryRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -570,12 +574,12 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
     | AgentConversationRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

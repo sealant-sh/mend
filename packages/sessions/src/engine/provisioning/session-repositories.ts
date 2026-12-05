@@ -13,7 +13,6 @@ import {
   type ProjectServiceRecipesRepo,
   type SessionChannelTokensRepo,
   type HotWorkspacesRepo,
-  type AgentMemoryRepo,
   type SessionProcessesRepo,
   type ServiceForwardsRepo,
   type SetupRunsRepo,
@@ -21,6 +20,7 @@ import {
   type WorktreeChangesRepo,
   type InstanceRolesRepo,
   type OrganizationSettingsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
@@ -575,7 +575,6 @@ export class SessionRepositoryLinks extends Context.Service<
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
@@ -588,6 +587,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | MendKeys
     | AgentBridge
     | OrganizationMembersRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

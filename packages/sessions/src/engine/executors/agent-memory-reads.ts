@@ -18,6 +18,7 @@ import {
   ProjectsRepo,
   SessionHistoryRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import type { AgentMemoryReadBack } from "@mend/db";
 import type { AgentMemoryHome } from "@mend/db";
@@ -212,15 +213,17 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | AgentMemoryMarks
     | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SessionWords
     | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const agentMemory = yield* AgentMemoryRepo;
+    const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture } = yield* SessionPrincipals;
@@ -432,7 +435,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
      * launched before the record).
      */
     const recordedHomeOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const homes = yield* agentMemory.homeOf(worktreeId);
+      const homes = yield* agentMemoryHomes.homeOf(worktreeId);
       if (homes === null) return null;
       const pending = homes.pending;
       if (pending !== null && capture !== null) {
@@ -444,7 +447,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
           pending.n !== null &&
           chain.some((row) => row.epoch === pending.epoch && row.n >= (pending.n ?? 0))
         ) {
-          yield* agentMemory.settleHome(worktreeId, pending.epoch);
+          yield* agentMemoryHomes.settleHome(worktreeId, pending.epoch);
           return { settled: pending, pendingWorkspaceId: null };
         }
       }
@@ -481,7 +484,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       session: Session,
       workspaceId: SealantWorkspaceId,
     ) {
-      const homes = yield* agentMemory.homeOf(session.worktreeId);
+      const homes = yield* agentMemoryHomes.homeOf(session.worktreeId);
       if (homes?.pending?.workspaceId === workspaceId) return homes.pending.userId;
       return yield* homeOwnerOf(session, workspaceId);
     });
@@ -568,12 +571,13 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | AgentMemoryMarks
     | SessionsRepo
     | SessionPrincipals
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SessionWords
     | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryReads,
@@ -584,7 +588,6 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SealantClient
     | ResourceRuntime
@@ -604,6 +607,8 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

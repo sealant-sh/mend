@@ -19,6 +19,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -146,12 +147,12 @@ export class ConversationCarries extends Context.Service<
     | WorkspaceFiles
     | SealantClient
     | SessionsRepo
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
+    | AgentMemoryRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -541,12 +542,12 @@ export class ConversationCarries extends Context.Service<
     | WorkspaceFiles
     | SealantClient
     | SessionsRepo
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
+    | AgentMemoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationCarries,
@@ -567,7 +568,6 @@ export class ConversationCarries extends Context.Service<
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
@@ -580,6 +580,8 @@ export class ConversationCarries extends Context.Service<
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

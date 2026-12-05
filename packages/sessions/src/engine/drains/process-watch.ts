@@ -36,6 +36,7 @@ import type {
   PreviewControlsRepo,
   ExecutorRetirementsRepo,
   HarnessLayoutsRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -576,7 +577,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -622,6 +622,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

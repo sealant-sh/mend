@@ -1,5 +1,5 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, HotWorkspacesRepo, AgentMemoryRepo } from "@mend/db";
+import { SessionsRepo, HotWorkspacesRepo, AgentMemoryHomesRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import {
   type Session,
@@ -88,9 +88,9 @@ export class CaptureObservations extends Context.Service<
     | CaptureApis
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | EvidenceFences
     | ExecutorIdentity
+    | AgentMemoryHomesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -98,7 +98,7 @@ export class CaptureObservations extends Context.Service<
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
-    const agentMemory = yield* AgentMemoryRepo;
+    const agentMemory = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
     const { fencedObservation, withEvidenceLock } = yield* EvidenceFences;
     const { sealRefusedOver, sealUnfinishedDetail } = yield* CaptureApis;
@@ -531,9 +531,9 @@ export class CaptureObservations extends Context.Service<
     | CaptureApis
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | EvidenceFences
     | ExecutorIdentity
+    | AgentMemoryHomesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureObservations,
@@ -548,7 +548,7 @@ export class CaptureObservations extends Context.Service<
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

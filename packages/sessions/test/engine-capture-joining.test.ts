@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { AgentMemoryRepo, type AgentMemoryHomes } from "@mend/db";
+import { type AgentMemoryRepo, type AgentMemoryHomes } from "@mend/db";
 import {
   SealantRunId,
   SealantWorkspaceId,

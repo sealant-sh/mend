@@ -48,6 +48,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -354,7 +355,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -402,6 +402,8 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -50,6 +50,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -293,7 +294,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | ScreensRepo
@@ -344,6 +344,8 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

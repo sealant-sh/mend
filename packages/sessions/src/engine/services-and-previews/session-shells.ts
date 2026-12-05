@@ -55,6 +55,7 @@ import {
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -437,7 +438,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -489,6 +489,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ExecutorRetirementsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -45,6 +45,7 @@ import {
   type OrganizationMembersRepo,
   type ExecutorRetirementsRepo,
   type HarnessLayoutsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import { type SessionProcess, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
@@ -474,7 +475,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -517,6 +517,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -52,6 +52,7 @@ import {
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -433,7 +434,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -483,6 +483,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | ExecutorRetirementsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

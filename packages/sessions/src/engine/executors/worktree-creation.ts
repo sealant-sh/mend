@@ -1,4 +1,9 @@
-import type { SetupRunsRepo, OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  SetupRunsRepo,
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  AgentMemoryHomesRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   type SessionProcessesRepo,
@@ -8,7 +13,6 @@ import {
   WorktreesRepo,
   WorktreeChangesRepo,
   InstanceRolesRepo,
-  AgentMemoryRepo,
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -241,7 +245,6 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | SealantClient
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
@@ -254,6 +257,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),

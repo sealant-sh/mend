@@ -50,6 +50,7 @@ import {
   type HarnessLayoutsRepo,
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -501,7 +502,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
@@ -553,6 +553,8 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

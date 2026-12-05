@@ -38,6 +38,7 @@ import type {
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -438,7 +439,6 @@ export class WorkspaceTermination extends Context.Service<
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
@@ -503,6 +503,8 @@ export class WorkspaceTermination extends Context.Service<
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

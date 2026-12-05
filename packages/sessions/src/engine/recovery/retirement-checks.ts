@@ -3,7 +3,6 @@ import type {
   SessionChannelTokensRepo,
   HotWorkspacesRepo,
   UserAgentLoginsRepo,
-  AgentMemoryRepo,
   SetupRunsRepo,
   UserGitAuthorRepo,
   McpServersRepo,
@@ -427,7 +426,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
-    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo

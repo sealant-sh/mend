@@ -51,6 +51,7 @@ import {
   type HarnessLayoutsRepo,
   type LinuxIdentitiesRepo,
   type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -693,7 +694,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
@@ -765,6 +765,8 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

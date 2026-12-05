@@ -56,6 +56,7 @@ import {
   type HarnessLayoutsRepo,
   type ExecutorRetirementsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -2601,7 +2602,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionRepository
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | UserGitAuthorRepo
     | McpServersRepo
     | SessionRunsRepo
@@ -2641,6 +2641,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

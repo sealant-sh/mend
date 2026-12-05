@@ -39,6 +39,7 @@ import type {
   ExecutorRetirementsRepo,
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -457,7 +458,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | DopplerRepo
   | UserGitAuthorRepo
   | HarnessLayoutConfig
-  | AgentMemoryRepo
   | WorktreesRepo
   | ProjectsRepo
   | HotWorkspacesRepo
@@ -521,6 +521,8 @@ export const RecoveryBootLayer: Layer.Layer<
   | ExecutorRetirementsRepo
   | LinuxIdentitiesRepo
   | SharedConversationsRepo
+  | AgentMemoryRepo
+  | AgentMemoryHomesRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

@@ -8,6 +8,7 @@ import type {
   ExecutorRetirementsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -20,7 +21,7 @@ import {
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  AgentMemoryRepo,
+  type AgentMemoryRepo,
 } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -582,7 +583,6 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -598,6 +598,8 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -38,6 +38,7 @@ import type {
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -640,7 +641,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionChannelTokensRepo
     | HotWorkspacesRepo
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | UserGitAuthorRepo
@@ -690,6 +690,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

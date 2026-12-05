@@ -1,8 +1,7 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, AgentMemoryHomesRepo } from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
-  AgentMemoryRepo,
   type SessionProcessesRepo,
   ServiceForwardsRepo,
   SetupRunsRepo,
@@ -280,11 +279,11 @@ export class LeaseHolderFlushes extends Context.Service<
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

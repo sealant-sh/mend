@@ -8,6 +8,7 @@ import type {
   ExecutorRetirementsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -19,7 +20,6 @@ import {
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  AgentMemoryRepo,
 } from "@mend/db";
 import type { CaptureRow } from "@mend/db";
 import type { ProjectNotFoundError } from "@mend/db";
@@ -484,7 +484,6 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
@@ -499,6 +498,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

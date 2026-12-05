@@ -13,8 +13,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
-  AgentMemoryRepo,
-  AgentMemoryRepoLive,
   agentMemoryDigest,
   type MergeText,
   isSoleCopy,
@@ -23,6 +21,10 @@ import {
   planAgentMemoryReadBack,
   type StoredMemoryFile,
 } from "../src/repos/agent-memory.ts";
+import { AgentMemoryHomesRepo } from "../src/repos/agent-memory/agent-memory-homes.ts";
+import { AgentMemoryImportsRepo } from "../src/repos/agent-memory/agent-memory-imports.ts";
+import { AgentMemoryRepo } from "../src/repos/agent-memory/agent-memory.ts";
+import { AgentMemoryReposLayer } from "../src/repos/agent-memory/index.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const ROOT = ".claude/projects/-workspace-repo/memory";
@@ -616,14 +618,19 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = AgentMemoryRepoLive.pipe(
+const repoLayer = AgentMemoryReposLayer.pipe(
   Layer.provide(MendDBLive),
   Layer.provideMerge(scratchLayer),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, AgentMemoryRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(repoLayer), Effect.scoped));
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    AgentMemoryHomesRepo | AgentMemoryImportsRepo | AgentMemoryRepo | SqlClient.SqlClient
+  >,
+) => Effect.runPromise(effect.pipe(Effect.provide(repoLayer), Effect.scoped));
 
 /** Keeps every line of both sides, as `git merge-file --union` does for appended lines. */
 const unionMerge: MergeText = ({ ours, theirs }) =>
@@ -792,7 +799,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("records whose memory a worktree's home holds, past the session rows, and forgets a removed person", async () => {
     await run(
       Effect.gen(function* () {
-        const repo = yield* AgentMemoryRepo;
+        const repo = yield* AgentMemoryHomesRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
           INSERT INTO "user" ("id", "name", "email", "createdAt")
@@ -841,10 +848,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("keeps what two sessions learned from the same delivery, and every version it replaced", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const v1 = text("MEMORY.md", "- one");
-        expect(yield* repo.importFiles(importing([v1], { source: null }))).toEqual({
+        expect(yield* agentMemoryImports.importFiles(importing([v1], { source: null }))).toEqual({
           ...nothing,
           added: [v1.path],
         });
@@ -962,6 +970,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const repo = yield* AgentMemoryRepo;
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const sql = yield* SqlClient.SqlClient;
         const index = (contents: string) => text("MEMORY.md", contents);
         // Mend's copy, as its sessions left it.
@@ -977,7 +986,9 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           "# Memory\n- [a](a.md) — a\n- [laptop](laptop.md) — from the laptop\n",
         );
         // A dry run plans the same and writes nothing.
-        const planned = yield* repo.importFiles(importing([laptop], { dryRun: true }));
+        const planned = yield* agentMemoryImports.importFiles(
+          importing([laptop], { dryRun: true }),
+        );
         expect(planned).toEqual({
           ...nothing,
           merged: [
@@ -990,7 +1001,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           ],
         });
         expect(yield* sql`SELECT 1 FROM agent_memory_import_bases`).toEqual([]);
-        expect(yield* repo.importFiles(importing([laptop]))).toEqual(planned);
+        expect(yield* agentMemoryImports.importFiles(importing([laptop]))).toEqual(planned);
         const first =
           "# Memory\n- [a](a.md) — a\n- [mend](mend.md) — from Mend\n- [laptop](laptop.md) — from the laptop\n";
         expect((yield* repo.read("anna", project, laptop.path))?.file.contents).toBe(first);
@@ -1000,7 +1011,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         expect(kept.map((row) => row.contents)).toContain(laptop.contents);
 
         // The same laptop again, unchanged: Mend's stays.
-        expect(yield* repo.importFiles(importing([laptop]))).toEqual({
+        expect(yield* agentMemoryImports.importFiles(importing([laptop]))).toEqual({
           ...nothing,
           unchanged: [],
           keptStored: [laptop.path],
@@ -1018,7 +1029,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         const laptop2 = index(
           "# Memory\n- [laptop](laptop.md) — from the laptop\n- [new](new.md) — new\n",
         );
-        const second = yield* repo.importFiles(importing([laptop2]));
+        const second = yield* agentMemoryImports.importFiles(importing([laptop2]));
         expect(second.merged).toEqual([
           { path: laptop.path, against: "last-import", missingLines: 0, storeMissingLines: 0 },
         ]);
@@ -1030,7 +1041,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         }
 
         // Another machine, never imported from: no shared version.
-        const other = yield* repo.importFiles(
+        const other = yield* agentMemoryImports.importFiles(
           importing([index("# Memory\n- [desk](desk.md) — desk\n")], {
             source: { id: "machine-2:/code/repo", label: "desk" },
           }),
@@ -1050,13 +1061,14 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("takes the side that changed, and does not bring back what Mend removed", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const build = text("build.md", "pnpm\n");
         const gone = text("gone.md", "old\n");
-        yield* repo.importFiles(importing([build, gone]));
+        yield* agentMemoryImports.importFiles(importing([build, gone]));
         // Unchanged in Mend since: the laptop's change replaces it.
         const changed = text("build.md", "pnpm 11\n");
-        expect(yield* repo.importFiles(importing([changed, gone]))).toEqual({
+        expect(yield* agentMemoryImports.importFiles(importing([changed, gone]))).toEqual({
           ...nothing,
           updated: [changed.path],
           unchanged: [gone.path],
@@ -1064,11 +1076,15 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         expect((yield* repo.read("anna", project, changed.path))?.file.contents).toBe("pnpm 11\n");
         // Removed in Mend, unchanged on the laptop: not added again; changed there: added.
         yield* repo.remove("anna", project, gone.path);
-        expect((yield* repo.importFiles(importing([gone]))).removedInMend).toEqual([gone.path]);
+        expect((yield* agentMemoryImports.importFiles(importing([gone]))).removedInMend).toEqual([
+          gone.path,
+        ]);
         const revived = text("gone.md", "old\nand new\n");
-        expect((yield* repo.importFiles(importing([revived]))).added).toEqual([gone.path]);
+        expect((yield* agentMemoryImports.importFiles(importing([revived]))).added).toEqual([
+          gone.path,
+        ]);
         // A file Mend has that this import does not send stays.
-        expect((yield* repo.importFiles(importing([]))).added).toEqual([]);
+        expect((yield* agentMemoryImports.importFiles(importing([]))).added).toEqual([]);
         expect((yield* repo.read("anna", project, changed.path))?.file.contents).toBe("pnpm 11\n");
       }),
     );
@@ -1078,6 +1094,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const repo = yield* AgentMemoryRepo;
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const sql = yield* SqlClient.SqlClient;
         const image = (bytes: string) => ({
           path: `${ROOT}/diagram.png`,
@@ -1094,7 +1111,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         });
         const laptop = image("laptop\0");
         for (let round = 0; round < 2; round += 1) {
-          expect(yield* repo.importFiles(importing([laptop]))).toEqual({
+          expect(yield* agentMemoryImports.importFiles(importing([laptop]))).toEqual({
             ...nothing,
             conflicting: [laptop.path],
           });
@@ -1114,10 +1131,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("keeps the machine's file and holds the base when a merge does not keep all its lines", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const v1 = text("lossy.md", "a\n");
-        yield* repo.importFiles(importing([v1]));
+        yield* agentMemoryImports.importFiles(importing([v1]));
         yield* repo.readBack({
           userId: "anna",
           projectId: project,
@@ -1128,7 +1146,9 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
         });
         const laptop = text("lossy.md", "a\nlaptop\n");
         for (let round = 0; round < 2; round += 1) {
-          const report = yield* repo.importFiles(importing([laptop], { merge: keepsOurs }));
+          const report = yield* agentMemoryImports.importFiles(
+            importing([laptop], { merge: keepsOurs }),
+          );
           expect(report.merged).toEqual([
             { path: laptop.path, against: "last-import", missingLines: 1, storeMissingLines: 0 },
           ]);
@@ -1146,10 +1166,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("keeps a session's file whole when its read-back merge does not keep all its lines", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const v1 = text("readback.md", "a\n");
-        yield* repo.importFiles(importing([v1]));
+        yield* agentMemoryImports.importFiles(importing([v1]));
         yield* repo.readBack({
           userId: "anna",
           projectId: project,
@@ -1179,6 +1200,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const repo = yield* AgentMemoryRepo;
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         yield* repo.readBack({
           userId: "anna",
           projectId: project,
@@ -1188,7 +1210,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           merge: unionMerge,
         });
         const laptop = text("big.md", distinctLines("laptop", 0));
-        const report = yield* repo.importFiles(importing([laptop], { source: null }));
+        const report = yield* agentMemoryImports.importFiles(importing([laptop], { source: null }));
         expect(report.conflicting).toEqual([laptop.path]);
         expect((yield* repo.read("anna", project, laptop.path))?.file.contents).toBe(
           distinctLines("mend", 0),
@@ -1201,7 +1223,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("refuses an import that names a path twice", async () => {
     const exit = await Effect.runPromiseExit(
       Effect.gen(function* () {
-        const repo = yield* AgentMemoryRepo;
+        const repo = yield* AgentMemoryImportsRepo;
         return yield* repo.importFiles(importing([text("twice.md", "a"), text("twice.md", "b")]));
       }).pipe(Effect.provide(repoLayer), Effect.scoped),
     );
@@ -1220,10 +1242,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("keeps a session's file when a one-sided-frontmatter read-back loses a line", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const index = text("one-sided/MEMORY.md", "---\nname: index\n---\n- [a](a.md)\n");
-        yield* repo.importFiles(importing([index], { source: null }));
+        yield* agentMemoryImports.importFiles(importing([index], { source: null }));
         const session = text("one-sided/MEMORY.md", "- [a](a.md)\n```\n- [b](b.md)\n- [b](b.md)\n");
         yield* repo.readBack({
           userId: "anna",
@@ -1251,10 +1274,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("never lets the version cap take a version that is the only copy of some lines", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const v1 = text("capped.md", "a\n");
-        yield* repo.importFiles(importing([v1]));
+        yield* agentMemoryImports.importFiles(importing([v1]));
         yield* repo.readBack({
           userId: "anna",
           projectId: project,
@@ -1264,7 +1288,9 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           merge: unionMerge,
         });
         const laptop = text("capped.md", "a\nlaptop\n");
-        const report = yield* repo.importFiles(importing([laptop], { merge: keepsOurs }));
+        const report = yield* agentMemoryImports.importFiles(
+          importing([laptop], { merge: keepsOurs }),
+        );
         expect(report.merged[0]?.missingLines).toBe(1);
         // Twenty-five later saves by one session, each adding a line: every version they displace
         // is held by the next, so those are the ones the cap may take.
@@ -1299,10 +1325,11 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("pins every version that holds a line the current file lacks, on the same-session path too", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const base = text("ab.md", "base\n");
-        yield* repo.importFiles(importing([base], { source: null }));
+        yield* agentMemoryImports.importFiles(importing([base], { source: null }));
         const delivered = { [base.path]: agentMemoryDigest(base) };
         const readBack = (sessionId: string, contents: string, from = delivered) =>
           repo.readBack({
@@ -1340,6 +1367,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("pins a binary version another session's save replaced", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const sql = yield* SqlClient.SqlClient;
         const png = (bytes: string) => ({
@@ -1347,7 +1375,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           encoding: "base64" as const,
           contents: Buffer.from(`${bytes}\0`).toString("base64"),
         });
-        yield* repo.importFiles(importing([png("zero")], { source: null }));
+        yield* agentMemoryImports.importFiles(importing([png("zero")], { source: null }));
         const delivered = { [png("zero").path]: agentMemoryDigest(png("zero")) };
         for (const [sessionId, bytes] of [
           ["s-png-a", "a"],
@@ -1385,9 +1413,12 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("imports an index with a repeated entry in an indented code block whole", async () => {
     await run(
       Effect.gen(function* () {
+        const agentMemoryImports = yield* AgentMemoryImportsRepo;
         const repo = yield* AgentMemoryRepo;
         const path = "indented/MEMORY.md";
-        yield* repo.importFiles(importing([text(path, "# Memory\n")], { source: null }));
+        yield* agentMemoryImports.importFiles(
+          importing([text(path, "# Memory\n")], { source: null }),
+        );
         yield* repo.readBack({
           userId: "anna",
           projectId: project,
@@ -1397,7 +1428,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
           merge: gitUnion,
         });
         const laptop = text(path, "# Memory\nExample:\n\n    - [E](e.md)\n    - [E](e.md)\n");
-        const report = yield* repo.importFiles(
+        const report = yield* agentMemoryImports.importFiles(
           importing([laptop], { source: { id: "machine-3:/code/repo", label: "desk" } }),
         );
         expect(report.merged).toEqual([
@@ -1417,7 +1448,7 @@ describe.skipIf(postgres.skip)("agent memory, in Postgres", () => {
   it("goes with the account", async () => {
     await run(
       Effect.gen(function* () {
-        const repo = yield* AgentMemoryRepo;
+        const repo = yield* AgentMemoryImportsRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* repo.importFiles(importing([text("a.md", "a")]));
         yield* sql`DELETE FROM "user" WHERE id = 'anna'`;

@@ -23,6 +23,7 @@ import type {
   InstanceRolesRepo,
   HarnessLayoutsRepo,
   SessionNotFoundError,
+  AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
@@ -561,18 +562,19 @@ export class Standbys extends Context.Service<Standbys, StandbysShape>()(
   static readonly make: Effect.Effect<StandbysShape, never, StandbysRequirementsNoDeps> = build;
   static readonly layerNoDeps: Layer.Layer<Standbys, never, StandbysRequirementsNoDeps> =
     Layer.effect(this, this.make);
-  static readonly layer: Layer.Layer<Standbys, never, StandbysRequirements> = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        CaptureLaunchSetup.layer,
-        SessionGates.layer,
-        CaptureObservations.layer,
-        ExecutorIdentity.layer,
-        WorkspaceLookups.layer,
-        LaunchRegistry.layer,
-        ExecutorWiring.layer,
+  static readonly layer: Layer.Layer<Standbys, never, StandbysRequirements | AgentMemoryHomesRepo> =
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          CaptureLaunchSetup.layer,
+          SessionGates.layer,
+          CaptureObservations.layer,
+          ExecutorIdentity.layer,
+          WorkspaceLookups.layer,
+          LaunchRegistry.layer,
+          ExecutorWiring.layer,
+        ),
       ),
-    ),
-  );
+    );
 }

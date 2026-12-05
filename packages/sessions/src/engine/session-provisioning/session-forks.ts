@@ -52,6 +52,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -563,7 +564,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | AgentConversationRepo
     | SessionRepository
     | HotWorkspacesRepo
-    | AgentMemoryRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | RemovalFencesRepo
@@ -626,6 +626,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

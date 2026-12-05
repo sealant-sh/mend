@@ -51,6 +51,8 @@ import {
   SessionRunsRepo,
   SessionsRepo,
   SettingsRepo,
+  AgentMemoryHomesRepo,
+  AgentMemoryImportsRepo,
   AgentMemoryRepo,
   AuditEventsRepo,
   type NewAuditEvent,
@@ -1482,63 +1484,69 @@ export const agentMemoryLayerOf = (
   implement: Partial<AgentMemoryRepo["Service"]> = {},
   /** Whose memory each worktree's home holds, as the server records it (`agent_memory_homes`). */
   homes: Map<string, AgentMemoryHomes> = new Map(),
-): Layer.Layer<AgentMemoryRepo> =>
-  Layer.succeed(AgentMemoryRepo, {
-    homeOf: (worktreeId) => Effect.sync(() => homes.get(worktreeId) ?? null),
-    recordPendingHome: (worktreeId, home, epoch) =>
-      Effect.sync(
-        () =>
-          void homes.set(worktreeId, {
-            settled: homes.get(worktreeId)?.settled ?? null,
-            pending: { ...home, epoch, n: null },
-          }),
-      ),
-    notePendingHomePosition: (worktreeId, workspaceId, epoch, n) =>
-      Effect.sync(() => {
-        const current = homes.get(worktreeId);
-        const pending = current?.pending ?? null;
-        if (
-          current === undefined ||
-          pending === null ||
-          pending.workspaceId !== workspaceId ||
-          pending.epoch !== epoch ||
-          pending.n !== null
-        ) {
-          return;
-        }
-        homes.set(worktreeId, { ...current, pending: { ...pending, n } });
-      }),
-    settleHome: (worktreeId, epoch) =>
-      Effect.sync(() => {
-        const pending = homes.get(worktreeId)?.pending ?? null;
-        if (pending === null || pending.epoch !== epoch) return;
-        homes.set(worktreeId, {
-          settled: {
-            userId: pending.userId,
-            sessionId: pending.sessionId,
-            workspaceId: pending.workspaceId,
-          },
-          pending: null,
-        });
-      }),
-    forLaunch: () => Effect.succeed([]),
-    list: () => Effect.succeed([]),
-    read: () => Effect.succeed(null),
-    remove: () => Effect.succeed(false),
-    readBack: () => Effect.succeed({ saved: [], merged: [], deleted: [], skipped: [] }),
-    importFiles: () =>
-      Effect.succeed({
-        added: [],
-        unchanged: [],
-        updated: [],
-        merged: [],
-        keptStored: [],
-        removedInMend: [],
-        conflicting: [],
-        skipped: [],
-      }),
-    ...implement,
-  });
+): Layer.Layer<AgentMemoryRepo | AgentMemoryImportsRepo | AgentMemoryHomesRepo> =>
+  Layer.mergeAll(
+    Layer.succeed(AgentMemoryHomesRepo, {
+      homeOf: (worktreeId) => Effect.sync(() => homes.get(worktreeId) ?? null),
+      recordPendingHome: (worktreeId, home, epoch) =>
+        Effect.sync(
+          () =>
+            void homes.set(worktreeId, {
+              settled: homes.get(worktreeId)?.settled ?? null,
+              pending: { ...home, epoch, n: null },
+            }),
+        ),
+      notePendingHomePosition: (worktreeId, workspaceId, epoch, n) =>
+        Effect.sync(() => {
+          const current = homes.get(worktreeId);
+          const pending = current?.pending ?? null;
+          if (
+            current === undefined ||
+            pending === null ||
+            pending.workspaceId !== workspaceId ||
+            pending.epoch !== epoch ||
+            pending.n !== null
+          ) {
+            return;
+          }
+          homes.set(worktreeId, { ...current, pending: { ...pending, n } });
+        }),
+      settleHome: (worktreeId, epoch) =>
+        Effect.sync(() => {
+          const pending = homes.get(worktreeId)?.pending ?? null;
+          if (pending === null || pending.epoch !== epoch) return;
+          homes.set(worktreeId, {
+            settled: {
+              userId: pending.userId,
+              sessionId: pending.sessionId,
+              workspaceId: pending.workspaceId,
+            },
+            pending: null,
+          });
+        }),
+    }),
+    Layer.succeed(AgentMemoryRepo, {
+      forLaunch: () => Effect.succeed([]),
+      list: () => Effect.succeed([]),
+      read: () => Effect.succeed(null),
+      remove: () => Effect.succeed(false),
+      readBack: () => Effect.succeed({ saved: [], merged: [], deleted: [], skipped: [] }),
+      ...implement,
+    }),
+    Layer.succeed(AgentMemoryImportsRepo, {
+      importFiles: () =>
+        Effect.succeed({
+          added: [],
+          unchanged: [],
+          updated: [],
+          merged: [],
+          keptStored: [],
+          removedInMend: [],
+          conflicting: [],
+          skipped: [],
+        }),
+    }),
+  );
 
 /** Shared skillsForLaunchLayer fixture for engine scenarios. */
 export const skillsForLaunchLayer = (
@@ -4245,7 +4253,9 @@ interface EngineOptions {
   readonly personBoatAccounts?: ReadonlyMap<string, string>;
   readonly skillsLayer?: Layer.Layer<SkillsRepo>;
   readonly piProfilesLayer?: Layer.Layer<PiProfilesRepo>;
-  readonly agentMemoryLayer?: Layer.Layer<AgentMemoryRepo>;
+  readonly agentMemoryLayer?: Layer.Layer<
+    AgentMemoryRepo | AgentMemoryImportsRepo | AgentMemoryHomesRepo
+  >;
   readonly secretFilesLayer?: Layer.Layer<SecretFilesRepo>;
   readonly mcpServersLayer?: Layer.Layer<McpServersRepo>;
   readonly dopplerLayer?: Layer.Layer<DopplerRepo>;

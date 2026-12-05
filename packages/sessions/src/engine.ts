@@ -53,6 +53,7 @@ import {
   type LinuxIdentitiesRepo,
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -232,6 +233,13 @@ export const SessionEngineLayer: Layer.Layer<
   | SessionProcessesRepo
   | SharedConversationsRepo
   | ExecutorRetirementsRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | AgentMemoryHomesRepo
+  | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo

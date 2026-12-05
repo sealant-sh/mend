@@ -53,6 +53,7 @@ import {
   type HarnessLayoutsRepo,
   type LinuxIdentitiesRepo,
   type ExecutorRetirementsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -905,7 +906,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ResourceRuntime
     | CaptureDrainPolicy
     | HotWorkspacesRepo
-    | AgentMemoryRepo
     | SetupRunsRepo
     | WorktreesRepo
     | McpServersRepo
@@ -952,6 +952,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

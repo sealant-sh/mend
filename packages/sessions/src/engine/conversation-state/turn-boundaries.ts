@@ -12,7 +12,6 @@ import {
   SessionRunsRepo,
   SessionProcessesRepo,
   type UserGitAuthorRepo,
-  type AgentMemoryRepo,
   type RemovalFencesRepo,
   type HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
@@ -28,6 +27,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -485,7 +485,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | WorktreesRepo
     | RemovalFencesRepo
@@ -517,6 +516,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

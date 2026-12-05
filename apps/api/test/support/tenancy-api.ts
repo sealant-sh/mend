@@ -42,6 +42,8 @@ import {
   OrganizationSettingsRepo,
   PiProfilesRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
+  AgentMemoryImportsRepo,
   SavedLayoutsRepo,
   SecretFilesRepo,
   McpServersRepo,
@@ -523,6 +525,8 @@ export const createTenancyApi = async (
       readonly changePasses?: Layer.PartialEffectful<ChangePassesRepo["Service"]>;
       readonly piProfiles?: Layer.PartialEffectful<PiProfilesRepo["Service"]>;
       readonly agentMemory?: Layer.PartialEffectful<AgentMemoryRepo["Service"]>;
+      readonly agentMemoryImports?: Layer.PartialEffectful<AgentMemoryImportsRepo["Service"]>;
+      readonly agentMemoryHomes?: Layer.PartialEffectful<AgentMemoryHomesRepo["Service"]>;
       readonly sessionRepositories?: Layer.PartialEffectful<SessionRepositoriesRepo["Service"]>;
       readonly forwards?: Layer.PartialEffectful<ServiceForwardsRepo["Service"]>;
       readonly store?: Layer.PartialEffectful<Store["Service"]>;
@@ -1258,6 +1262,18 @@ export const createTenancyApi = async (
       recording(HostEnvironment, "hostEnvironment", {}, calls),
       recording(PiProfilesRepo, "piProfiles", options.implement?.piProfiles ?? {}, calls),
       recording(AgentMemoryRepo, "agentMemory", options.implement?.agentMemory ?? {}, calls),
+      recording(
+        AgentMemoryImportsRepo,
+        "agentMemoryImports",
+        options.implement?.agentMemoryImports ?? {},
+        calls,
+      ),
+      recording(
+        AgentMemoryHomesRepo,
+        "agentMemoryHomes",
+        options.implement?.agentMemoryHomes ?? {},
+        calls,
+      ),
       recording(
         ExecutorConfigurationsRepo,
         "executorConfigurations",

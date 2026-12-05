@@ -4,6 +4,7 @@ import * as path from "node:path";
 import {
   SessionsRepo,
   AgentMemoryRepo,
+  AgentMemoryHomesRepo,
   type OrganizationSettingsRepo,
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
@@ -157,7 +158,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | Scope.Scope
     | SealantClient
     | SessionsRepo
-    | AgentMemoryRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -165,6 +165,8 @@ export class AgentMemoryDelivery extends Context.Service<
     | ExecutorPickups
     | AgentMemoryReads
     | CapturedHomes
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -175,6 +177,7 @@ export class AgentMemoryDelivery extends Context.Service<
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
     const agentMemory = yield* AgentMemoryRepo;
+    const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
     const { nodelessImages, memoryHandovers } = yield* AgentMemoryMarks;
     const { workspaceFinalFlushed } = yield* ExecutorIdentity;
@@ -375,7 +378,7 @@ export class AgentMemoryDelivery extends Context.Service<
             ? Effect.logWarning(
                 "session engine: agent memory · the hand-over was not recorded · no lease",
               ).pipe(Effect.annotateLogs({ sessionId: session.id }))
-            : agentMemory.recordPendingHome(
+            : agentMemoryHomes.recordPendingHome(
                 session.worktreeId,
                 { userId: owner, sessionId: session.id, workspaceId: workspace.id },
                 epoch,
@@ -487,7 +490,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | WorkspaceFiles
     | SealantClient
     | SessionsRepo
-    | AgentMemoryRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -495,6 +497,8 @@ export class AgentMemoryDelivery extends Context.Service<
     | ExecutorPickups
     | AgentMemoryReads
     | CapturedHomes
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
@@ -517,7 +521,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
@@ -530,6 +533,8 @@ export class AgentMemoryDelivery extends Context.Service<
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

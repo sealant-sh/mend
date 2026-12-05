@@ -50,6 +50,7 @@ import {
   type ExecutorRetirementsRepo,
   type HarnessLayoutsRepo,
   type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
@@ -518,6 +519,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
     | SharedConversationsRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

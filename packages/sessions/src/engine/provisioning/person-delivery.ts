@@ -26,6 +26,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -369,7 +370,6 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | ResourceRuntime
     | CaptureDrainPolicy
     | ProjectsRepo
-    | AgentMemoryRepo
     | WorktreesRepo
     | HotWorkspacesRepo
     | SessionRepository
@@ -393,6 +393,8 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | HarnessLayoutsRepo
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
+    | AgentMemoryHomesRepo
+    | AgentMemoryRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -52,6 +52,7 @@ import {
   type HarnessLayoutsRepo,
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
+  type AgentMemoryHomesRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
@@ -598,7 +599,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | NetworkConfig
     | CaptureDrainPolicy
     | UserAgentLoginsRepo
-    | AgentMemoryRepo
     | SessionProcessesRepo
     | SetupRunsRepo
     | ServiceForwardsRepo
@@ -660,6 +660,8 @@ export class HotWorkspaceInputs extends Context.Service<
     | LinuxIdentitiesRepo
     | ExecutorRetirementsRepo
     | SharedConversationsRepo
+    | AgentMemoryRepo
+    | AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

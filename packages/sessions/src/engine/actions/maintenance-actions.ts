@@ -127,7 +127,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/network").NetworkConfig
     | import("../../capture-runtime.ts").CaptureDrainPolicy
     | import("@mend/db").UserAgentLoginsRepo
-    | import("@mend/db").AgentMemoryRepo
     | import("@mend/db").SessionProcessesRepo
     | import("@mend/db").SetupRunsRepo
     | import("@mend/db").ServiceForwardsRepo
@@ -191,6 +190,8 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").ExecutorRetirementsRepo
     | import("@mend/db").LinuxIdentitiesRepo
     | import("@mend/db").SharedConversationsRepo
+    | import("@mend/db").AgentMemoryRepo
+    | import("@mend/db").AgentMemoryHomesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

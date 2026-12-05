@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import {
   AgentConversationRepo,
-  AgentMemoryRepo,
+  type AgentMemoryRepo,
   linuxLoginNameOf,
   makeHarnessLayoutsMemoryState,
 } from "@mend/db";
