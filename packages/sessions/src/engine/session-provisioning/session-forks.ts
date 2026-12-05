@@ -88,7 +88,7 @@ import {
   type AgentItem,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { PersonLayoutPlatform, type SealantClient } from "@mend/sealant";
+import { PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type DeploymentConfig,
   type SourcePolicy,
@@ -569,7 +569,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly layer: Layer.Layer<
     SessionForks,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | ResourceRuntime

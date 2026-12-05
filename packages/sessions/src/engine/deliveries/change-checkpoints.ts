@@ -72,7 +72,7 @@ import {
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type GitError,
   type DeploymentConfig,
@@ -312,7 +312,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | CaptureRuntime
     | NetworkConfig
     | EventPublisher
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceCaller
     | WorkspaceHostUserNamespaces

@@ -79,8 +79,8 @@ import {
   isWorkspaceWakeLaunch,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -573,7 +573,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | EventPublisher
     | ProtocolHost

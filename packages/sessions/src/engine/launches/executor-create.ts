@@ -69,8 +69,9 @@ import {
   asSealantUser,
   SealantPlatformError,
   forkSealantBackground,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -176,7 +177,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     ExecutorCreatesShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | SessionPrincipals
     | WorktreeLeases
@@ -195,7 +196,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
@@ -243,7 +244,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
             Effect.annotateLogs({ sessionId, key, error: error.message }),
             Effect.as(null),
           );
-        const found = yield* sealant.findWorkspaceByKey(key).pipe(Effect.catch(lookupFailed));
+        const found = yield* sealantWorkspaces.findWorkspaceByKey(key).pipe(Effect.catch(lookupFailed));
         if (found === null) return "unknown" as const;
         if (found.kind === "unsupported") return "unsupported" as const;
         if (found.kind === "unknown") {
@@ -260,7 +261,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
           const fence =
             found.kind === "cancelled"
               ? ({ kind: "cancelled" } as const)
-              : yield* sealant.fenceWorkspaceCreate(key).pipe(Effect.catch(lookupFailed));
+              : yield* sealantWorkspaces.fenceWorkspaceCreate(key).pipe(Effect.catch(lookupFailed));
           if (fence === null || fence.kind === "unknown" || fence.kind === "open") {
             return "unknown" as const;
           }
@@ -402,7 +403,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
   static readonly layerNoDeps: Layer.Layer<
     ExecutorCreates,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | SessionPrincipals
     | WorktreeLeases
@@ -420,7 +421,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
   static readonly layer: Layer.Layer<
     ExecutorCreates,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | (
         | SessionsRepo

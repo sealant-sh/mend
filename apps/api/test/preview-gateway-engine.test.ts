@@ -1,9 +1,10 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as http from "node:http";
 
 import { SessionsRepo, SessionProcessesRepo } from "@mend/db";
 import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
-import { SealantClient, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
 import { ResourceRuntimeNone, ServiceActions } from "@mend/sessions";
 import {
   makeMemoryCaptureStore,
@@ -41,9 +42,7 @@ const principalPlatform = (
   opened: Array<ReadonlyArray<string>> = [],
   control = { stopped: false, failResume: false, resumes: 0 },
 ) =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => {
+  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
       const asSomeone = <A, E, R>(call: Effect.Effect<A, E, R>) =>
         Effect.gen(function* () {
           const principal = yield* SealantPrincipal;

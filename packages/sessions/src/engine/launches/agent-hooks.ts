@@ -76,7 +76,7 @@ import {
   nextAgentWait,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SecretCipher,
@@ -252,7 +252,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly layer: Layer.Layer<
     AgentHooks,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionPagesRepo
     | CheckpointsRepo
     | CaptureDrainPolicy

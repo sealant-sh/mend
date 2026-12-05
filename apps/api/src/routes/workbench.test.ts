@@ -1,12 +1,7 @@
-import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as http from "node:http";
-import * as os from "node:os";
-import * as nodePath from "node:path";
-
-import { projectsGroup, ProjectDetail } from "@mend/api-contracts";
-import { Auth } from "@mend/auth";
 import {
+  SkillInvalidError,
+  type SkillBundleInput,
+  type SkillOwner,
   AuditEventsRepo,
   HotWorkspacesRepo,
   ImportedConversationsRepo,
@@ -23,10 +18,7 @@ import {
   SessionRepositoriesRepo,
   SessionsRepo,
   SessionListsRepo,
-  SkillInvalidError,
   SkillsRepo,
-  type SkillBundleInput,
-  type SkillOwner,
   UserGitAccessRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
@@ -35,6 +27,37 @@ import {
   makeEventPublisherMemory,
   SessionExecutorsRepo,
 } from "@mend/db";
+import {
+  AMBIENT_REMOVED_GUIDANCE,
+  REPOSITORY_CLONE_URL_GUIDANCE,
+  Organization,
+  Project,
+  REPOSITORY_URL_CREDENTIAL_GUIDANCE,
+  Session,
+  Worktree,
+  type SessionStatus,
+} from "@mend/domain/workbench";
+import {
+  refuseRemoteCredentials,
+  AgentBridge,
+  DeploymentConfig,
+  type FileListing,
+  GitError,
+  MendKeys,
+  Store,
+  SourcePolicy,
+  makeSourcePolicy,
+  StoreConfig,
+} from "@mend/store";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as nodePath from "node:path";
+
+import { projectsGroup, ProjectDetail } from "@mend/api-contracts";
+import { Auth } from "@mend/auth";
 import {
   defaultWorkspaceImage,
   newOrganizationSettings,
@@ -45,18 +68,12 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
-import {
-  Organization,
-  Project,
-  AMBIENT_REMOVED_GUIDANCE,
-  REPOSITORY_CLONE_URL_GUIDANCE,
-  REPOSITORY_URL_CREDENTIAL_GUIDANCE,
-  Session,
-  Worktree,
-  type SessionStatus,
-} from "@mend/domain/workbench";
 import { JobEnqueueError, JobRunner } from "@mend/jobs";
-import { SealantClient, workspaceRuntimesReportOf, WorkspaceRuntimesReport } from "@mend/sealant";
+import {
+  workspaceRuntimesReportOf,
+  WorkspaceRuntimesReport,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   ResourceStatusReadsNone,
   ResourceStatusReads,
@@ -70,18 +87,6 @@ import {
   ServiceActions,
   MaintenanceActions,
 } from "@mend/sessions";
-import {
-  AgentBridge,
-  DeploymentConfig,
-  type FileListing,
-  GitError,
-  MendKeys,
-  refuseRemoteCredentials,
-  Store,
-  SourcePolicy,
-  makeSourcePolicy,
-  StoreConfig,
-} from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
@@ -369,7 +374,7 @@ type ProjectRouteServices =
   | SessionEngineServices
   | HotWorkspacesRepo
   | ImportedConversationsRepo
-  | SealantClient
+  | SealantPlatformServices
   | JobRunner
   | WorktreeReads
   | Gh
@@ -440,7 +445,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(MaintenanceActions, {}),
   Layer.mock(HotWorkspacesRepo, {}),
   Layer.mock(ImportedConversationsRepo, { undeliveredAmong: () => Effect.succeed(new Set()) }),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.mock(SettingsRepo, {}),
   workspaceRuntimesReportOf(UNREAD),
   Layer.mock(JobRunner, {}),

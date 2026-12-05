@@ -54,9 +54,11 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type LoginProvider,
   SealantPlatformError,
-  SealantClient,
   PersonLayoutPlatform,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaceAccess,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import {
   worktreesRootOf,
@@ -174,14 +176,15 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     WorkspaceCreatesShape,
     never,
     | ExecutorPrep
-    | SealantClient
+    | SealantPlatformServices
     | BoatKeysRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceLaunchInputs
   > = Effect.gen(function* () {
     const { prepareExecutor } = yield* ExecutorPrep;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
     const boatKeys = yield* BoatKeysRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -279,7 +282,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
           return input.createKey.onAsking;
         }).pipe(
           Effect.andThen(
-            sealant.createWorkspace(
+            sealantWorkspaces.createWorkspace(
               withLayoutOptions({
                 ...(input.runtime === null ? {} : { runtime: input.runtime }),
                 ...(boatAccountId === null ? {} : { boatAccountId }),
@@ -504,7 +507,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
       if (carried !== null) {
         const refuseRevocation = (message: string) =>
           (input.abandon === undefined
-            ? sealant.stopWorkspace(workspace.id).pipe(
+            ? sealantWorkspaces.stopWorkspace(workspace.id).pipe(
                 Effect.ignore({
                   log: "Warn",
                   message: "session engine: stop workspace failed; skipped",
@@ -512,7 +515,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
               )
             : input.abandon(workspace, message)
           ).pipe(Effect.andThen(Effect.fail(new DotfilesResolveError({ message }))), report);
-        const answer = yield* sealant.revokeAccess(workspace.id, carried).pipe(Effect.result);
+        const answer = yield* sealantWorkspaceAccess.revokeAccess(workspace.id, carried).pipe(Effect.result);
         if (Result.isFailure(answer)) {
           return yield* refuseRevocation(
             `The organization's revocations could not be given to this workspace, so it was not used: ${answer.failure.message}`,
@@ -649,7 +652,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     WorkspaceCreates,
     never,
     | ExecutorPrep
-    | SealantClient
+    | SealantPlatformServices
     | BoatKeysRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
@@ -658,7 +661,7 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
   static readonly layer: Layer.Layer<
     WorkspaceCreates,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | BoatKeysRepo
     | PersonLayoutPlatform
     | SkillsRepo

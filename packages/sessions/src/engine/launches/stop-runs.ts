@@ -76,8 +76,8 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -624,7 +624,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | NetworkConfig
     | CaptureDrainPolicy
     | SetupRunsRepo
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

@@ -4,7 +4,7 @@ import { Schema } from "effect";
  * Mend's own refusals and failures in the session engine: the session, its conversation or its
  * worktree said no, or a step Mend runs in the workspace did not finish. A failure the platform
  * answered stays a `SealantPlatformError`, as do the refusals `byWorkspaceCreator` makes, which
- * stand in for the platform's own inside the `SealantClient` it decorates.
+ * stand in for the platform's own inside the `SealantPlatformServices` it decorates.
  *
  * Each carries a `reason` a caller matches on and a `message` the person reads as it is. Clients
  * see that message unchanged (the routes answer every one of these as a `StoreFailure`).

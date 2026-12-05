@@ -197,8 +197,6 @@ import {
   PersonLayoutPlatformNone,
   type PersonExecOptions,
   type PersonSessionOptions,
-  PrincipalSealantClient,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceByKey,
@@ -210,8 +208,15 @@ import {
   type PlatformRun,
   type WorkspaceCaptureDrainReading,
   type WorkspaceRef,
+  type SealantPlatformServices,
 } from "@mend/sealant";
-import { deadSealantClient } from "@mend/sealant/test-client";
+import {
+  deadSealantClient,
+  principalSealantPlatformFrom,
+  sealantPlatform,
+  sealantPlatformFrom,
+  sealantPlatformLayer,
+} from "@mend/sealant/test-client";
 import {
   CaptureChannel,
   CaptureChannelLive,
@@ -239,7 +244,7 @@ import {
   SessionEngineLayer,
   ResourceRuntimeNone,
   type ResourceRuntime,
-  SealantClientByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreator,
   SessionRepositoryCapturedLive,
   SessionRepositoryLocalLive,
   type LaunchSlot,
@@ -350,7 +355,7 @@ export const networkConfigLayer = Layer.succeed(
   makePublicNetwork(FIXTURE_ORIGIN, []),
 );
 
-export const sealantDeadLayer = Layer.succeed(SealantClient, {
+export const sealantDeadLayer = sealantPlatformLayer({
   ...deadSealantClient,
   // Some lifecycle tests only need supervision to remain attached while they inspect the index.
   readRun: () => Effect.never,
@@ -728,7 +733,7 @@ export const sealantLaunchLayer = (
       ? { kind: "none" }
       : { kind: "drain", state: drain.state, retained: drain.retained !== undefined };
   };
-  return Layer.succeed(SealantClient, {
+  return sealantPlatformLayer({
     ...deadSealantClient,
     createWorkspace: (options, launch) =>
       Effect.suspend(() => {
@@ -4267,31 +4272,29 @@ const executorSessionIn = (world: World, workspaceId: string): Session | null =>
 };
 
 /**
- * `SealantClientByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
- * test writes its platform as a `SealantClient`; here it becomes the principal's own client the
+ * `SealantPlatformByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
+ * test writes its platform as a `SealantPlatformServices`; here it becomes the principal's own client the
  * rule wraps.
  */
 export const byWorkspaceCreatorIn = (
   world: World,
-  inner: Layer.Layer<SealantClient>,
-): Layer.Layer<SealantClient | WorkspaceCaller> =>
-  SealantClientByWorkspaceCreator.pipe(
+  inner: Layer.Layer<SealantPlatformServices>,
+): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
+  SealantPlatformByWorkspaceCreator.pipe(
     // One caller for the client and the engine, as on the server: its caches are shared.
     Layer.provideMerge(WorkspaceCallerLive),
-    Layer.provide(Layer.effect(PrincipalSealantClient, SealantClient).pipe(Layer.provide(inner))),
+    Layer.provide(principalSealantPlatformFrom(sealantPlatform).pipe(Layer.provide(inner))),
     Layer.provide(Layer.mergeAll(sessionsLayer(world), sessionRunsLayer(world))),
   );
 
 /** `layer`, handing the client it builds to `expose` as well. */
 const exposing = (
-  layer: Layer.Layer<SealantClient | WorkspaceCaller>,
+  layer: Layer.Layer<SealantPlatformServices | WorkspaceCaller>,
   expose: ((client: SealantClientShape) => void) | undefined,
-): Layer.Layer<SealantClient | WorkspaceCaller> =>
+): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
   expose === undefined
     ? layer
-    : Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (client) => {
+    : sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
           expose(client);
           return client;
         }),
@@ -4378,7 +4381,7 @@ interface EngineOptions {
   readonly resourceStatus?: Layer.Layer<ResourceStatusReads>;
   /** Observe real channel waits without replacing registration or timeout behavior. */
   readonly wrapCaptureChannel?: (inner: CaptureChannel["Service"]) => CaptureChannel["Service"];
-  readonly sealantLayer?: Layer.Layer<SealantClient>;
+  readonly sealantLayer?: Layer.Layer<SealantPlatformServices>;
   /** Hands a test the platform client exactly as the engine reaches it (`WorkspaceCaller` on). */
   readonly exposeSealant?: (client: SealantClientShape) => void;
   readonly history?: {
@@ -4972,14 +4975,12 @@ const settledTestClock = (clock: DrivenClock, caller: number) =>
  * never stands over one.
  */
 const stampedAnswers = (
-  layer: Layer.Layer<SealantClient>,
+  layer: Layer.Layer<SealantPlatformServices>,
   memory: MemoryCaptureStore,
   world: World,
-): Layer.Layer<SealantClient> => {
+): Layer.Layer<SealantPlatformServices> => {
   let observation = 0;
-  return Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+  return sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
       ...client,
       captureFlush: (target, kind) =>
         client.captureFlush(target, kind).pipe(

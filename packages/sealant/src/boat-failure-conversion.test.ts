@@ -1,7 +1,7 @@
 import { BOAT_FAILURE_KINDS, SealantBoatError } from "@sealant/sdk";
 import { describe, expect, it } from "vitest";
 
-import { toPlatformError } from "./client.ts";
+import { toPlatformError } from "./platform-call.ts";
 
 /**
  * A Boat launch sealant failed reaches the session engine with Boat's reason intact, for every kind

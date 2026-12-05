@@ -18,8 +18,8 @@ import {
   withSealantRequestPriority,
   asSealantUser,
   type PlatformSession,
-  SealantClient,
   SealantPlatformError,
+  SealantProcesses,
 } from "@mend/sealant";
 import { WorkspaceCaller, TerminalActions } from "@mend/sessions";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
@@ -188,7 +188,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const steering = yield* SessionSteering;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const workspaces = yield* WorkspaceCaller;
     const controlEvents = yield* SessionControlEventsRepo;
     const engineTerminalActions = yield* TerminalActions;
@@ -370,7 +370,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
                 ));
               // One held socket to the platform, replaying from `from` (`Sessions.attach`). A
               // settled process addressed by `?process=` still attaches: its output, then its end.
-              const attachment = yield* sealant.attachSession(
+              const attachment = yield* sealantProcesses.attachSession(
                 sealantWorkspaceId,
                 sealantSessionId,
                 {
@@ -383,7 +383,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
               // hand over, with its status before any upgrade, and a WebSocket cannot read it. One
               // read of the session tells them apart; anything else is a gateway failure.
               Effect.catch((error) =>
-                attachRefusal(error, sealant.sessionStatus(sealantWorkspaceId, sealantSessionId)),
+                attachRefusal(error, sealantProcesses.sessionStatus(sealantWorkspaceId, sealantSessionId)),
               ),
               // As the session's owner, after the caller was authorized above. A joined session's
               // PTY runs in another person's executor: the client asks about it as that executor's

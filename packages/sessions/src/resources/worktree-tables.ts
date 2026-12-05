@@ -1,7 +1,7 @@
 import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import type { ResourceDefinition } from "@mend/domain/workbench";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import { asSealantUser, type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import type { FileRead } from "@mend/store";
 import { Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -120,14 +120,14 @@ const make: Effect.Effect<
   | WorktreeReads
   | SessionRepository
   | WorktreesRepo
-  | SealantClient
+  | SealantPlatformServices
   | SessionCaptureDrainsRepo
   | SessionListsRepo
 > = Effect.gen(function* () {
   const reads = yield* WorktreeReads;
   const repository = yield* SessionRepository;
   const worktrees = yield* WorktreesRepo;
-  const sealant = yield* SealantClient;
+  const sealantProcesses = yield* SealantProcesses;
   const liveWorkspace = yield* resourceWorkspace;
   const forWorktree = Effect.fnUntraced(
     function* (projectId: ProjectId, worktreeId: WorktreeId) {
@@ -140,7 +140,7 @@ const make: Effect.Effect<
       const mount = yield* repository.worktreeMount(projectId, worktree.directory);
       const live = mount === undefined ? yield* liveWorkspace(worktreeId) : null;
       if (live === null) return yield* readWorktreeTables(reads, projectId, worktreeId);
-      const read = yield* sealant
+      const read = yield* sealantProcesses
         .exec(live.workspace.id, [
           "sh",
           "-c",
@@ -195,7 +195,7 @@ export const ResourceTableReadsLive: Layer.Layer<
   | WorktreeReads
   | SessionRepository
   | WorktreesRepo
-  | SealantClient
+  | SealantPlatformServices
   | SessionCaptureDrainsRepo
   | SessionListsRepo
 > = Layer.effect(ResourceTableReads, make);

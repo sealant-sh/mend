@@ -1,6 +1,7 @@
 // A shared conversation per person (docs/adr/0016, Deliveries 16 to 18): each person's readers,
 // the conversation's home, a terminal takeover, and shared steering through the engine.
 
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as path from "node:path";
 
 import { type AgentMemoryRepo, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
@@ -28,7 +29,6 @@ import {
   PersonLayoutPlatform,
   type PersonLogin,
   type PersonSessionOptions,
-  SealantClient,
   SealantPlatformError,
   type WorkspaceRef,
 } from "@mend/sealant";
@@ -956,9 +956,7 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       undefined,
       { exec },
     );
-    const refusingClose = Layer.effect(
-      SealantClient,
-      Effect.map(SealantClient, (client) => ({
+    const refusingClose = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
         ...client,
         closeSession: () =>
           Effect.fail(

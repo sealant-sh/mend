@@ -13,7 +13,7 @@ import {
   type PersonLayoutPlatform,
   type PlacedLogin,
   type SealantPlatformError,
-  type SealantClientShape,
+  type SealantProcessesShape,
   type WorkspaceRef,
 } from "@mend/sealant";
 import { Effect } from "effect";
@@ -155,7 +155,7 @@ const keyOf = (workspaceId: string, sessionId: string) => `${workspaceId}\u0000$
 
 export const makeConversationSteps = (deps: {
   readonly platform: Pick<PersonLayoutPlatform["Service"], "postCredentials" | "deleteCredentials">;
-  readonly sealant: Pick<SealantClientShape, "exec">;
+  readonly sealant: Pick<SealantProcessesShape, "exec">;
   readonly places: ConversationPlaces;
 }): ConversationSteps => {
   const { platform, sealant, places } = deps;

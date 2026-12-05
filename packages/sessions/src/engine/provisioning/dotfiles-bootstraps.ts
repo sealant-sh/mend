@@ -20,7 +20,7 @@ import {
   type DotfilesBootstrap,
   type DotfilesApplied,
   type WorkspaceRef,
-  type SealantClient,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
 import { Effect, Cause, Exit, Option, Duration, Fiber, Context, Layer, type Scope } from "effect";
@@ -414,7 +414,7 @@ export class DotfilesBootstraps extends Context.Service<
     never,
     | (
         | SessionLaunchRecordsRepo
-        | SealantClient
+        | SealantPlatformServices
         | ResourceRuntime
         | CaptureDrainPolicy
         | SessionScopeRegistry

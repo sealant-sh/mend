@@ -1,5 +1,5 @@
-import { SealantClient } from "@mend/sealant";
-import { Effect, Layer } from "effect";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
+import { Effect } from "effect";
 
 /**
  * The platform's terminals as sealant answers them. Every read moves the run's sequence on, because
@@ -24,7 +24,7 @@ export const makeFakeTerminalPlatform = () => {
     state.reads += 1;
     if (state.failing) throw new Error("the platform did not answer");
   };
-  const layer = Layer.mock(SealantClient, {
+  const layer = sealantPlatformMock({
     sessionStatus: (_workspaceId, id) =>
       Effect.sync(() => {
         tick();

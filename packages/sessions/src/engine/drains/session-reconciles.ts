@@ -1,3 +1,4 @@
+import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -76,8 +77,7 @@ import {
   isAgentProcessKind,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -170,7 +170,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     SessionReconcilesShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | DrainRegistry
     | DeferredWork
@@ -195,7 +195,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ConversationRequestsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const conversations = yield* ConversationRequestsRepo;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
@@ -444,13 +444,13 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
           );
         }
         const lookup = yield* lookupWorkspace(workspaceId);
-        if (lookup.kind === "found") yield* sealant.stopWorkspace(lookup.workspace.id);
+        if (lookup.kind === "found") yield* sealantWorkspaces.stopWorkspace(lookup.workspace.id);
         else if (lookup.kind === "unknown") {
           // Not answered for: nothing is known to be gone, so nothing is tidied or removed.
           // Read first, as before: a stop is asked only of a workspace sealant answers for.
-          yield* sealant
+          yield* sealantWorkspaces
             .workspaceStatus(workspaceId)
-            .pipe(Effect.andThen(sealant.stopWorkspace(workspaceId)));
+            .pipe(Effect.andThen(sealantWorkspaces.stopWorkspace(workspaceId)));
         }
         // The container is gone; no row for it can still be live, and the
         // in-workspace socket has nobody left to serve.
@@ -630,7 +630,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     SessionReconciles,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | DrainRegistry
     | DeferredWork
@@ -663,7 +663,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | CaptureDrainPolicy
     | SetupRunsRepo

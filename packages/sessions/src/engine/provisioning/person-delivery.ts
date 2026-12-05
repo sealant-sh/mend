@@ -45,8 +45,8 @@ import {
   type DotfilesBootstrap,
   type PlacedLogins,
   type WorkspaceRef,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   decodeManifest,
@@ -368,7 +368,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo

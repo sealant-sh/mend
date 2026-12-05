@@ -25,7 +25,12 @@ import {
   RollbackRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { forkSealantBackground, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  forkSealantBackground,
+  PersonLayoutPlatform,
+  SealantProcesses,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer, Scope } from "effect";
 
@@ -35,7 +40,11 @@ import type { ConversationSteps } from "../../conversation-steps.ts";
 import { makeHarnessLayoutSteps, HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import type { HarnessLayoutSteps } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
-import { SHARED_PLACE, conversationPlaceOf, type ConversationPlace } from "../../person-readers.ts";
+import {
+  SHARED_PLACE,
+  conversationPlaceOf,
+  type ConversationPlace,
+} from "../../person-readers.ts";
 import { RETIRING_REFUSAL, retirementRefusalOf } from "../../pre-release.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { rollbackRefused } from "../executors.ts";
@@ -89,7 +98,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     never,
     | SessionPrincipals
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -132,7 +141,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
       identities: yield* LinuxIdentitiesRepo,
       platform: personPlatform,
       organizations,
-      sealant: yield* SealantClient,
+      sealant: yield* SealantProcesses,
       harnessHome: HARNESS_HOME_MOUNT_PATH,
       origin: mendOrigin,
       fork: (effect) => effect.pipe(forkSealantBackground(scope), Effect.asVoid),
@@ -151,7 +160,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     // only for a protocol Claude or Codex session in a person-layout executor.
     const conversationSteps = makeConversationSteps({
       platform: personPlatform,
-      sealant: yield* SealantClient,
+      sealant: yield* SealantProcesses,
       places: { harnessHome: HARNESS_HOME_MOUNT_PATH },
     });
 
@@ -357,7 +366,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     ExecutorLayouts,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -380,7 +389,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo

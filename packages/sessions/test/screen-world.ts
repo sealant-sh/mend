@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as net from "node:net";
 import { Readable } from "node:stream";
 import { WritableStream } from "node:stream/web";
@@ -8,7 +9,6 @@ import {
   currentSealantRequestPriority,
   type ForwardDestination,
   openBoundedForward,
-  SealantClient,
   SealantPrincipal,
   type SealantPrincipalValue,
   type SealantRequestPriority,
@@ -147,7 +147,7 @@ const tcpForward = (world: ScreenWorld, destination: ForwardDestination) =>
 
 /** The fake SDK: every forward is a TCP connection to the test's Xvnc. */
 export const screenSealantLayer = (world: ScreenWorld) =>
-  Layer.mock(SealantClient)({
+  sealantPlatformMock({
     forwardTarget: (workspaceId) =>
       Effect.gen(function* () {
         const as = yield* SealantPrincipal;

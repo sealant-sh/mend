@@ -1,11 +1,16 @@
 import { type SetupClaimRequest, type SetupRunAgain, SetupRunsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
-import { ServiceStartSetup, type SetupDeclaration, SetupStepFailure } from "@mend/domain/workbench";
+import {
+  ServiceStartSetup,
+  type SetupDeclaration,
+  SetupStepFailure,
+} from "@mend/domain/workbench";
 import {
   type ProcessUser,
-  SealantClient,
   type SealantPlatformError,
   type WorkspaceRef,
+  SealantProcesses,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import { Deferred, Duration, Effect, Exit, Option, Ref, Schema } from "effect";
 
@@ -115,7 +120,8 @@ const siteKeyOf = (run: Pick<SetupRun, "copy" | "worktreeId" | "workspace">) =>
  * stopped before another starts there, and a claimant whose claim lapses stops its own.
  */
 export const makeSetupRunner = Effect.gen(function* () {
-  const sealant = yield* SealantClient;
+  const sealantWorkspaces = yield* SealantWorkspaces;
+  const sealantProcesses = yield* SealantProcesses;
   const setupRuns = yield* SetupRunsRepo;
 
   const execAs = (
@@ -124,7 +130,7 @@ export const makeSetupRunner = Effect.gen(function* () {
     argv: ReadonlyArray<string>,
     cwd?: string,
   ) =>
-    sealant.exec(workspace.id, argv, {
+    sealantProcesses.exec(workspace.id, argv, {
       ...(cwd === undefined ? {} : { cwd }),
       ...(person === null ? {} : { user: person.user }),
     });
@@ -136,14 +142,14 @@ export const makeSetupRunner = Effect.gen(function* () {
 
   /** A run's processes, wherever they are, found by their marker; as root, whoever they run as. */
   const stopRun = (workspace: WorkspaceRef, claimId: string) =>
-    sealant.exec(workspace.id, setupStopArgv(claimId)).pipe(
+    sealantProcesses.exec(workspace.id, setupStopArgv(claimId)).pipe(
       Effect.map((result) => result.exitCode === 0),
       Effect.orElseSucceed(() => false),
     );
 
   const fingerprintOf = Effect.fnUntraced(function* (run: SetupRun) {
     const { copy, setup, workspace } = run;
-    const image = yield* sealant
+    const image = yield* sealantWorkspaces
       .bootedImage(workspace.id)
       .pipe(Effect.orElseSucceed((): string | null => null));
     if (copy._tag === "Host") {
@@ -219,7 +225,7 @@ export const makeSetupRunner = Effect.gen(function* () {
       const where: LapsedWorkspace =
         claim.workspaceId === workspaceId
           ? { _tag: "Reached", workspace: run.workspace }
-          : yield* sealant
+          : yield* sealantWorkspaces
               .workspaceStatus(claim.workspaceId)
               .pipe(Effect.as<WorkspaceRef>({ id: claim.workspaceId }))
               .pipe(

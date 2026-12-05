@@ -77,8 +77,8 @@ import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, forkSealantBackground, SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -637,7 +637,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ServiceForwardsRepo
     | SetupRunsRepo
     | WorktreesRepo
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | ServicesRepo
     | ResourceStatusReads

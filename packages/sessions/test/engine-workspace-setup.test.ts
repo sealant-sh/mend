@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -23,7 +24,6 @@ import {
   ReferenceId,
 } from "@mend/domain";
 import { HotWorkspace, Project, ResolvedGitAuthor, Reference } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
 import { WorkspaceGitHooks } from "@mend/sessions";
 import { DotfilesStore, DotfilesStoreError, harnessHomePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -234,9 +234,7 @@ describe("SessionEngine workspace git hooks", () => {
         });
         /** The stop's tail asked the platform to stop the workspace. */
         const workspaceStopped = yield* Deferred.make<void>();
-        const signallingStops = Layer.effect(
-          SealantClient,
-          Effect.map(SealantClient, (client) => ({
+        const signallingStops = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
             ...client,
             stopWorkspace: (workspaceId, options) =>
               client

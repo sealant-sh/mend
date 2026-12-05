@@ -63,7 +63,7 @@ import {
   conversationWaitLine,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -315,7 +315,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
-        | SealantClient
+        | SealantPlatformServices
         | ResourceStatusReads
         | CaptureDrainPolicy
         | BoatKeysRepo

@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -13,7 +14,6 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { Change, ChangeTour, Project, Session } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import * as FastCheck from "fast-check";
@@ -145,7 +145,7 @@ const composeOver = (tourDiff: string | null) => {
         Layer.mock(WorktreeReads, {
           diffWorktree: () => Effect.succeed({ value: DIFF, stamp: WORKTREE_STAMP }),
         }),
-        Layer.mock(SealantClient, {}),
+        sealantPlatformMock({}),
       ),
     ),
   );

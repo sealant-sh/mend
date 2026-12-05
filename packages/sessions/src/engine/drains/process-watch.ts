@@ -1,3 +1,5 @@
+import { SealantProcesses } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -73,8 +75,8 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
-import { SealantPlatformError, forkSealantBackground, SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
+import { SealantPlatformError, forkSealantBackground } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -157,7 +159,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     never,
     | SessionPrincipals
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
@@ -180,7 +182,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const conversationDispatch = yield* ConversationDispatchRepo;
     const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
@@ -348,18 +351,18 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
         // The workspace and the PTY read once as the watcher starts: one sealant does not know
         // fails here, which the retry below hands over as its end. After that, a failed read is
         // blindness.
-        yield* sealant.workspaceStatus(workspaceId);
-        yield* sealant.sessionStatus(workspaceId, ptyId);
+        yield* sealantWorkspaces.workspaceStatus(workspaceId);
+        yield* sealantProcesses.sessionStatus(workspaceId, ptyId);
         let blindPolls = 0;
         for (;;) {
           yield* Effect.sleep("2 seconds");
-          const status = yield* sealant
+          const status = yield* sealantProcesses
             .sessionStatus(workspaceId, ptyId)
             .pipe(Effect.catchTag("SealantPlatformError", () => Effect.succeed(null)));
           if (status === null) {
             blindPolls += 1;
             if (blindPolls % 30 === 0) {
-              const workspaceStatus = yield* sealant
+              const workspaceStatus = yield* sealantWorkspaces
                 .workspaceStatus(workspaceId)
                 .pipe(Effect.catch(() => Effect.succeed(null)));
               if (
@@ -480,8 +483,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
         }),
       startAs: (session, workspace) =>
         startAsPerson(session, workspace, Effect.succeed(session.ownerUserId), "shell"),
-      open: (workspace, argv, options) => sealant.openSession(workspace.id, argv, options),
-      output: (workspaceId, sessionId) => sealant.sessionOutputStream(workspaceId, sessionId),
+      open: (workspace, argv, options) => sealantProcesses.openSession(workspace.id, argv, options),
+      output: (workspaceId, sessionId) => sealantProcesses.sessionOutputStream(workspaceId, sessionId),
       exec: (row, argv) =>
         Effect.gen(function* () {
           const [person] =
@@ -492,10 +495,10 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
               message: "this process has no person to run as",
             });
           }
-          const workspace = yield* sealant
+          const workspace = yield* sealantWorkspaces
             .workspaceStatus(row.sealantWorkspaceId)
             .pipe(Effect.as<WorkspaceRef>({ id: row.sealantWorkspaceId }));
-          return yield* sealant.exec(workspace.id, argv, { user: processUserOf(person) });
+          return yield* sealantProcesses.exec(workspace.id, argv, { user: processUserOf(person) });
         }),
       close: closeProcessPty,
       markExited: (row, how) => markProcessExited(row.id, how, null),
@@ -541,7 +544,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     ProcessWatch,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
@@ -571,7 +574,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

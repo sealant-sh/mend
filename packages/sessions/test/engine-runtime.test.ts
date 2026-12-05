@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -12,7 +13,6 @@ import {
   Worktree,
 } from "@mend/domain/workbench";
 import {
-  SealantClient,
   SealantClients,
   SealantClientsLive,
   SealantSdkLayer,
@@ -20,6 +20,7 @@ import {
   SealantIdentityStore,
   SealantPlatformError,
   toPlatformError,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { DotfilesCloner, WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DotfilesStore } from "@mend/store";
@@ -576,10 +577,8 @@ describe("the server's session runtime choice", () => {
             }),
           ),
         );
-        const sealantLayer: Layer.Layer<SealantClient> = Layer.effect(
-          SealantClient,
-          Effect.gen(function* () {
-            const inner = yield* SealantClient;
+        const sealantLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(Effect.gen(function* () {
+            const inner = yield* sealantPlatform;
             const live = yield* SealantClients;
             return {
               ...inner,

@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -10,10 +11,10 @@ import { LinuxIdentity, type HarnessLayout } from "@mend/domain/workbench";
 import {
   PersonLayoutPlatform,
   type PersonSessionOptions,
-  SealantClient,
   SealantPlatformError,
   SealantPrincipal,
   type WorkspaceRef,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
@@ -57,12 +58,10 @@ import { recordedBeforeStart } from "./engine/person-layout-fixture.ts";
  */
 /** Records whose principal each create is made under (`none`, or the user id). */
 const createPrincipals = (
-  inner: Layer.Layer<SealantClient>,
+  inner: Layer.Layer<SealantPlatformServices>,
   seen: Array<string>,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
       ...client,
       createWorkspace: (options, launch, watch) =>
         Effect.flatMap(SealantPrincipal, (principal) => {
@@ -670,9 +669,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       const created: Array<CreateOptions> = [];
       // sealant's own refusals of a create (connected-account-selection.ts): its code, its
       // provider and its words, the first refused account in the order sealant resolves them.
-      const core = Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (inner) => ({
+      const core = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
           ...inner,
           createWorkspace: (
             options: CreateOptions,

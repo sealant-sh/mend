@@ -69,7 +69,7 @@ import {
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SecretCipher,
@@ -306,7 +306,7 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | NetworkConfig
     | CaptureDrainPolicy
     | SetupRunsRepo
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

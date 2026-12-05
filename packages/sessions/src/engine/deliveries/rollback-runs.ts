@@ -93,7 +93,11 @@ import {
   type RollbackRecoveryId,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import {
   makeFsBlobStore,
   type DeploymentConfig,
@@ -376,7 +380,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
   static readonly make: Effect.Effect<
     RollbackRunsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | ServicesRepo
     | CheckpointsRepo
@@ -404,7 +408,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -577,7 +581,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                       target: targetBoundary?.checkpointSha ?? null,
                       blobs,
                       execute: (argv) =>
-                        check().pipe(Effect.andThen(sealant.exec(workspace.id, argv))),
+                        check().pipe(Effect.andThen(sealantProcesses.exec(workspace.id, argv))),
                       placeRecovery: (files) =>
                         writeWorkspaceFiles(
                           session,
@@ -615,7 +619,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                               "Mend has not observed this conversation's process exit. No replacement was published.",
                             );
                         }
-                        const observed = yield* sealant.exec(workspace.id, [
+                        const observed = yield* sealantProcesses.exec(workspace.id, [
                           "sh",
                           "-c",
                           conversationQuiescenceScript({
@@ -875,7 +879,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
   static readonly layerNoDeps: Layer.Layer<
     RollbackRuns,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | ServicesRepo
     | CheckpointsRepo
@@ -906,7 +910,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
   static readonly layer: Layer.Layer<
     RollbackRuns,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | ProtocolTurns
     | ServicesRepo

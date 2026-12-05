@@ -11,7 +11,9 @@ import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
+import { PrincipalSealantWorkspaces } from "./platform-workspaces.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
@@ -172,7 +174,7 @@ describe("a Mend server with telemetry on", () => {
 
     const layer = Layer.merge(
       telemetry,
-      SealantClientLive.pipe(
+      PrincipalSealantPlatformLive.pipe(
         Layer.provide(SealantClientsLive),
         Layer.provide(SealantSdkLayer),
         Layer.provide(
@@ -192,15 +194,16 @@ describe("a Mend server with telemetry on", () => {
     let watchPolled = false;
     await Effect.runPromise(
       Effect.gen(function* () {
-        const client = yield* PrincipalSealantClient;
-        const workspace = yield* client.createWorkspace(
+        const clientWorkspaces = yield* PrincipalSealantWorkspaces;
+        const clientProcesses = yield* PrincipalSealantProcesses;
+        const workspace = yield* clientWorkspaces.createWorkspace(
           {
             repository: "https://example.test/org/repo.git",
             harness: codex(),
           },
           undefined,
           (workspaceId) =>
-            client.launchProgress(workspaceId).pipe(
+            clientWorkspaces.launchProgress(workspaceId).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
                   watchPolled = true;
@@ -210,7 +213,7 @@ describe("a Mend server with telemetry on", () => {
               Effect.ignore,
             ),
         );
-        yield* client.exec(workspace.id, ["true"]);
+        yield* clientProcesses.exec(workspace.id, ["true"]);
       }).pipe(
         asSealantUser("user-1"),
         Effect.withSpan("mend.session.launch"),

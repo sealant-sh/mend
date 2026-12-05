@@ -85,7 +85,11 @@ import {
   type ProtocolHarnessUnsupportedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, type SealantPlatformError, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type SealantPlatformError,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   processStatePathOf,
   type DeploymentConfig,
@@ -704,7 +708,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
   static readonly layer: Layer.Layer<
     ModeSwitches,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository

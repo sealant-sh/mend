@@ -22,7 +22,7 @@ import {
   type SessionRun,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { forkSealantBackground, SealantClient } from "@mend/sealant";
+import { forkSealantBackground, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { Effect, Cause, Clock, Context, Layer, Scope } from "effect";
 
@@ -332,7 +332,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
   static readonly layer: Layer.Layer<
     SessionRunWrites,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | CaptureDrainPolicy
     | SessionScopeRegistry

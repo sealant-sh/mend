@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { PgClient } from "@effect/sql-pg";
 import {
   ChangePassesRepo,
@@ -15,7 +16,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { ChangeId } from "@mend/domain";
 import { InferenceProvider, TourComposer } from "@mend/inference";
-import { type PlatformRun, SealantClient } from "@mend/sealant";
+import { type PlatformRun, type SealantPlatformServices } from "@mend/sealant";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Redacted, Stream } from "effect";
@@ -46,7 +47,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof repos>>) =>
 
 const withInference = (
   respond: InferenceProvider["Service"]["respond"],
-  sealant: Layer.Layer<SealantClient> = Layer.mock(SealantClient, {}),
+  sealant: Layer.Layer<SealantPlatformServices> = sealantPlatformMock({}),
 ) =>
   TourComposer.layer.pipe(
     Layer.provide(
@@ -157,7 +158,7 @@ describe.skipIf(postgres.skip)("a tour through the worker and Postgres", () => {
               ],
             };
           }).pipe(Effect.orDie),
-        Layer.mock(SealantClient, {
+        sealantPlatformMock({
           readRun: () => Effect.succeed(recordedRun),
           recordTimeline: () =>
             Stream.make({

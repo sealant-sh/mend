@@ -85,8 +85,9 @@ import type { NetworkConfig } from "@mend/network";
 import {
   asSealantUser,
   PersonLayoutPlatform,
-  SealantClient,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -228,7 +229,7 @@ export class SessionProvisioning extends Context.Service<
   static readonly make: Effect.Effect<
     SessionProvisioningShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
@@ -249,7 +250,7 @@ export class SessionProvisioning extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -521,7 +522,7 @@ export class SessionProvisioning extends Context.Service<
           if (launch === null || launch.workspaceId !== workspaceId) continue;
           if ((yield* layoutSteps.layoutOfLaunch(launch.launchId)) !== "person") continue;
           const workspace = yield* owned(creator.id)(
-            sealant.workspaceStatus(workspaceId).pipe(Effect.as<WorkspaceRef>({ id: workspaceId })),
+            sealantWorkspaces.workspaceStatus(workspaceId).pipe(Effect.as<WorkspaceRef>({ id: workspaceId })),
           ).pipe(Effect.option);
           if (Option.isNone(workspace)) continue;
           const handle = workspace.value;
@@ -574,7 +575,7 @@ export class SessionProvisioning extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SessionProvisioning,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
@@ -598,7 +599,7 @@ export class SessionProvisioning extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionProvisioning,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | ResourceRuntime

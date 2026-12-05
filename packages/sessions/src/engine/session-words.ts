@@ -13,7 +13,7 @@ import {
   HOST_DOCKER_STOPPED,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { type WorkspaceRef, type SealantPlatformServices, SealantWorkspaces } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { type WorkspacePhase } from "@sealant/sdk";
 import { Effect, Option, Duration, Cause, Clock, Context, Layer } from "effect";
@@ -84,7 +84,7 @@ const STALE_ON_START_PREFIXES = [
 
 /** What the service yields itself, its sibling services included. */
 type SessionWordsRequirementsNoDeps =
-  | SealantClient
+  | SealantPlatformServices
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
@@ -92,7 +92,7 @@ type SessionWordsRequirementsNoDeps =
   | SessionPrincipals;
 /** The infrastructure the composition root provides. */
 type SessionWordsRequirements =
-  | SealantClient
+  | SealantPlatformServices
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
@@ -113,7 +113,7 @@ const build = Effect.gen(function* () {
 
   const sessions = yield* SessionsRepo;
   const sessionLifecycle = yield* SessionLifecycleRepo;
-  const sealant = yield* SealantClient;
+  const sealantWorkspaces = yield* SealantWorkspaces;
   const { capture } = yield* SessionPrincipals;
 
   const ACTIVE_STATUSES = new Set(["starting", "running", "waiting", "idle"]);
@@ -187,7 +187,7 @@ const build = Effect.gen(function* () {
           // sealant's own launch phase (sealant#342): queued, building the image (step N/M), or
           // booting. One read; a platform that reports none answers null, and the executor
           // read below says what was observed instead.
-          const progress = yield* sealant.launchProgress(workspaceId).pipe(Effect.option);
+          const progress = yield* sealantWorkspaces.launchProgress(workspaceId).pipe(Effect.option);
           if (Option.isNone(progress)) continue;
           const { phase, runtimeReported } = progress.value;
           if (phase !== null) {

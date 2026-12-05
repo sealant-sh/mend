@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -38,7 +39,7 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
-import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
+import { workspaceRuntimesReportOf } from "@mend/sealant";
 import {
   ResourceStatusReadsNone,
   ResourceStatusReads,
@@ -166,7 +167,7 @@ const unused = Layer.mergeAll(
     }),
   ),
   Layer.mock(HotWorkspacesRepo, {}),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.mock(JobRunner, {}),
   Layer.mock(WorktreeReads, {}),
   Layer.mock(Gh, {}),

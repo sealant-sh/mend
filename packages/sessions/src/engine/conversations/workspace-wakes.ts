@@ -76,8 +76,8 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
   asSealantUser,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -291,7 +291,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | CaptureDrainPolicy
     | BoatKeysRepo

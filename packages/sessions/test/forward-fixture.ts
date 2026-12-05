@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ReadableStream,
   TransformStream,
@@ -10,13 +11,9 @@ import type {
   SealantRequestPriority,
   WorkspaceForwardTarget,
   WorkspaceRef,
+  SealantPlatformServices,
 } from "@mend/sealant";
-import {
-  currentSealantRequestPriority,
-  openBoundedForward,
-  SealantClient,
-  toPlatformError,
-} from "@mend/sealant";
+import { currentSealantRequestPriority, openBoundedForward, toPlatformError } from "@mend/sealant";
 import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sealant/sdk";
 import { ForwardDialError, ForwardResetError } from "@sealant/sdk";
 import { Effect, Layer, Logger, References } from "effect";
@@ -217,7 +214,7 @@ export interface DialLedger {
   readonly dials: ReadonlyArray<ForwardDestination>;
 }
 
-/** A SealantClient whose forwards are scripted, through Mend's real seam (`openBoundedForward`). */
+/** A SealantPlatformServices whose forwards are scripted, through Mend's real seam (`openBoundedForward`). */
 export const scriptedSealant = (
   script: DialScript,
   lookup: () => Effect.Effect<WorkspaceRef, ReturnType<typeof toPlatformError>> = () =>
@@ -226,7 +223,7 @@ export const scriptedSealant = (
   const dials: ForwardDestination[] = [];
   const priorities: SealantRequestPriority[] = [];
   const ledger = { lookups: 0, dials, priorities };
-  const layer = Layer.mock(SealantClient)({
+  const layer = sealantPlatformMock({
     // The dial's one read of the workspace, then each forward it opens there.
     forwardTarget: (workspaceId) =>
       Effect.flatMap(currentSealantRequestPriority, (priority) => {
@@ -254,7 +251,7 @@ export const scriptedSealant = (
   return { layer, ledger: read };
 };
 
-export const adapterLayer = (sealant: Layer.Layer<SealantClient>) =>
+export const adapterLayer = (sealant: Layer.Layer<SealantPlatformServices>) =>
   ForwardAdapterLive.pipe(Layer.provide(sealant));
 
 /** Every `forward.dial` record the adapter logs. */

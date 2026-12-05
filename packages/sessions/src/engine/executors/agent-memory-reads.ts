@@ -39,7 +39,7 @@ import {
   AGENT_MEMORY_FILES,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import { PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import {
   harnessHomePathOf,
@@ -597,7 +597,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | CaptureDrainPolicy
     | HotWorkspacesRepo

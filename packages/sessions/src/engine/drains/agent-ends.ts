@@ -69,8 +69,7 @@ import {
   memoryLimitWords,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -490,7 +489,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceGitHooks
     | SessionRunsRepo

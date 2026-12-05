@@ -42,9 +42,10 @@ import {
 import { type NetworkConfig } from "@mend/network";
 import {
   asSealantUser,
-  SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   refuseRemoteCredentials,
@@ -148,7 +149,7 @@ export class SessionRepositoryLinks extends Context.Service<
     SessionRepositoryLinksShape,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
@@ -158,7 +159,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | ProjectsRepo
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
@@ -249,7 +250,7 @@ export class SessionRepositoryLinks extends Context.Service<
         branch: row.branch,
         baseSha: row.baseSha,
       });
-      const result = yield* sealant
+      const result = yield* sealantProcesses
         .exec(workspace.id, ["sh", "-c", script])
         .pipe(
           Effect.catch((error) =>
@@ -459,7 +460,7 @@ export class SessionRepositoryLinks extends Context.Service<
       // lost, not the clone) comes back as `ready`.
       const rows = yield* sessionRepositories.listForSession(session.id);
       if (rows.length === 0) return rows;
-      const result = yield* sealant.exec(workspace.id, [
+      const result = yield* sealantProcesses.exec(workspace.id, [
         "sh",
         "-c",
         repositoryRelinkScript(rows.map((row) => row.name)),
@@ -549,7 +550,7 @@ export class SessionRepositoryLinks extends Context.Service<
     SessionRepositoryLinks,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
@@ -561,7 +562,7 @@ export class SessionRepositoryLinks extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
     | ResourceStatusReads

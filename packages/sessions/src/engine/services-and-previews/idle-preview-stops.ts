@@ -70,7 +70,7 @@ import {
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -268,7 +268,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | ServicesRepo
     | ProjectServiceRecipesRepo

@@ -635,57 +635,57 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "bind launcher for remote ssh",
   ],
   "BoatKeyFullChecks.run": ["mend.sealant.check_boat_key", "run full boat key check"],
-  "SealantClient.connectionCheck": ["mend.sealant.check_connection", "check sealant connection"],
+  "SealantControlPlane.connectionCheck": ["mend.sealant.check_connection", "check sealant connection"],
   "SealantClients.connect": ["mend.sealant.connect_account", "connect agent login account"],
-  "SealantClient.createWorkspace": ["mend.sealant.create_workspace", "create sealant workspace"],
-  "SealantClient.findWorkspaceByKey": [
+  "SealantWorkspaces.createWorkspace": ["mend.sealant.create_workspace", "create sealant workspace"],
+  "SealantWorkspaces.findWorkspaceByKey": [
     "mend.sealant.find_workspace",
     "find workspace by launch key",
   ],
   "SealantClients.inspectImage": ["mend.sealant.inspect_image", "inspect workspace image"],
-  "SealantClient.forwardTarget": ["mend.sealant.open_forward", "open workspace port forward"],
-  "SealantClient.openSession": ["mend.sealant.open_session", "open sealant session"],
+  "SealantProcesses.forwardTarget": ["mend.sealant.open_forward", "open workspace port forward"],
+  "SealantProcesses.openSession": ["mend.sealant.open_session", "open sealant session"],
   "PersonLayoutPlatform.postCredentials": [
     "mend.sealant.put_credentials",
     "write logins through sealant",
   ],
-  "SealantClient.captureStatus": [
+  "SealantCaptures.captureStatus": [
     "mend.sealant.read_capture_status",
     "read sealant capture status",
   ],
-  "SealantClient.recordCommands": ["mend.sealant.read_command_record", "read run command record"],
-  "SealantClient.readRun": ["mend.sealant.read_run", "read sealant run"],
-  "SealantClient.recordAudit": ["mend.sealant.read_run_audit", "read run record for audit"],
-  "SealantClient.runChanges": ["mend.sealant.read_run_changes", "read run changes"],
-  "SealantClient.recordScrollback": ["mend.sealant.read_scrollback", "read process scrollback"],
-  "SealantClient.sessionStatus": [
+  "SealantRuns.recordCommands": ["mend.sealant.read_command_record", "read run command record"],
+  "SealantRuns.readRun": ["mend.sealant.read_run", "read sealant run"],
+  "SealantRuns.recordAudit": ["mend.sealant.read_run_audit", "read run record for audit"],
+  "SealantRuns.runChanges": ["mend.sealant.read_run_changes", "read run changes"],
+  "SealantRuns.recordScrollback": ["mend.sealant.read_scrollback", "read process scrollback"],
+  "SealantProcesses.sessionStatus": [
     "mend.sealant.read_session_status",
     "read sealant session status",
   ],
-  "SealantClient.attachSession": ["mend.sealant.attach_session", "attach sealant session socket"],
-  "SealantClient.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
-  "SealantClient.writeSession": ["mend.sealant.write_session", "send input to sealant session"],
-  "SealantClient.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
-  "SealantClient.sessionOutput": [
+  "SealantProcesses.attachSession": ["mend.sealant.attach_session", "attach sealant session socket"],
+  "SealantProcesses.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
+  "SealantProcesses.writeSession": ["mend.sealant.write_session", "send input to sealant session"],
+  "SealantProcesses.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
+  "SealantProcesses.sessionOutput": [
     "mend.sealant.read_session_output",
     "read sealant session output",
   ],
-  "SealantClient.workspaceStatus": ["mend.sealant.read_workspace", "read sealant workspace"],
-  "SealantClient.restartWorkspace": ["mend.sealant.restart_workspace", "restart sealant workspace"],
-  "SealantClient.putCredentials": [
+  "SealantWorkspaces.workspaceStatus": ["mend.sealant.read_workspace", "read sealant workspace"],
+  "SealantWorkspaces.restartWorkspace": ["mend.sealant.restart_workspace", "restart sealant workspace"],
+  "SealantWorkspaceAccess.putCredentials": [
     "mend.sealant.put_workspace_credentials",
     "write logins into a home",
   ],
-  "SealantClient.applyDotfiles": ["mend.sealant.apply_dotfiles", "apply dotfiles as person"],
-  "SealantClient.runHarness": ["mend.sealant.run_harness", "run harness to completion"],
+  "SealantWorkspaceAccess.applyDotfiles": ["mend.sealant.apply_dotfiles", "apply dotfiles as person"],
+  "SealantRuns.runHarness": ["mend.sealant.run_harness", "run harness to completion"],
   "PersonLayoutPlatform.sshAsRoot": ["mend.sealant.set_ssh_root", "set remote ssh to root"],
-  "SealantClient.expireWorkspace": [
+  "SealantWorkspaces.expireWorkspace": [
     "mend.sealant.set_workspace_expiry",
     "set sealant workspace expiry",
   ],
-  "SealantClient.startHarness": ["mend.sealant.start_harness", "start harness run"],
-  "SealantClient.stopWorkspace": ["mend.sealant.stop_workspace", "stop sealant workspace"],
-  "SealantClient.waitRun": ["mend.sealant.wait_run", "wait for sealant run"],
+  "SealantRuns.startHarness": ["mend.sealant.start_harness", "start harness run"],
+  "SealantWorkspaces.stopWorkspace": ["mend.sealant.stop_workspace", "stop sealant workspace"],
+  "SealantRuns.waitRun": ["mend.sealant.wait_run", "wait for sealant run"],
   // gateway
   "GatewayAuth.authenticate": [
     "mend.gateway.authenticate_bearer",

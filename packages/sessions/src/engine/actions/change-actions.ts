@@ -93,8 +93,8 @@ import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   type SealantPlatformError,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import type {
   GitError,
@@ -316,7 +316,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
   static readonly layer: Layer.Layer<
     ChangeActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

@@ -29,8 +29,9 @@ import type { NetworkConfig } from "@mend/network";
 import {
   type CaptureFlushKind,
   asSealantUser,
-  SealantClient,
   type WorkspaceRef,
+  SealantCaptures,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Option, Result, Duration, Clock, Context, Layer } from "effect";
@@ -97,7 +98,7 @@ export class CaptureObservations extends Context.Service<
     never,
     | SessionPrincipals
     | CaptureApis
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | EvidenceFences
     | ExecutorIdentity
@@ -108,7 +109,7 @@ export class CaptureObservations extends Context.Service<
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantCaptures = yield* SealantCaptures;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
@@ -163,7 +164,7 @@ export class CaptureObservations extends Context.Service<
           : null;
       // Receipt is marked as the answer arrives (review 2026-09-28 (8) #4): from here its fence
       // clears only with its publication, whatever fails between.
-      const outcome = yield* sealant.captureFlush(workspace.id, kind).pipe(
+      const outcome = yield* sealantCaptures.captureFlush(workspace.id, kind).pipe(
         Effect.tap(() => markAnswered(fence)),
         Effect.timeoutOption(timeout),
         Effect.result,
@@ -461,7 +462,7 @@ export class CaptureObservations extends Context.Service<
       workspace: WorkspaceRef,
       fence: EvidenceFence,
     ) {
-      const outcome = yield* sealant.captureStatus(workspace.id).pipe(
+      const outcome = yield* sealantCaptures.captureStatus(workspace.id).pipe(
         // A status the SDK could not ask for (null) is no answer.
         Effect.tap((status) => (status === null ? Effect.void : markAnswered(fence))),
         Effect.timeoutOption(CAPTURE_STATUS_TIMEOUT),
@@ -542,7 +543,7 @@ export class CaptureObservations extends Context.Service<
     never,
     | SessionPrincipals
     | CaptureApis
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | EvidenceFences
     | ExecutorIdentity
@@ -560,7 +561,7 @@ export class CaptureObservations extends Context.Service<
     | NetworkConfig
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo

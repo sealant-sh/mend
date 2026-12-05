@@ -24,7 +24,7 @@ import { WorktreeId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import { type Worktree, type Project } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { preparedRemoteEnvironment, MendKeys, AgentBridge, SourcePolicy } from "@mend/store";
 import { Effect, Context, Layer, Scope } from "effect";
@@ -247,7 +247,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | CaptureRuntime
     | NetworkConfig
     | WorktreesRepo
-    | SealantClient
+    | SealantPlatformServices
     | HotWorkspacesRepo
     | CaptureDrainPolicy
     | ServiceForwardsRepo

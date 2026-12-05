@@ -1,4 +1,4 @@
-import { CurrentUser } from "@mend/api-contracts";
+import { type AuthenticatedSession, CurrentUser } from "@mend/api-contracts";
 import {
   OrganizationSettingsRepo,
   OrganizationMembersRepo,
@@ -7,7 +7,7 @@ import {
   UserGitAccessRepo,
   UserGitAuthorRepo,
 } from "@mend/db";
-import { ProjectId } from "@mend/domain";
+import { type OrganizationId, ProjectId } from "@mend/domain";
 import {
   firstCommitAuthor,
   type Project,
@@ -28,21 +28,25 @@ export class ProjectCreationRefused extends Schema.TaggedError<ProjectCreationRe
   { message: Schema.String },
 ) {}
 
-/** Owns name allocation and repository publication for both source-free entrypoints. */
-export class ProjectCreation extends Context.Service<
-  ProjectCreation,
-  {
-    readonly createNew: (
-      name: ProjectName,
-    ) => Effect.Effect<Project, ProjectCreationRefused, CurrentUser>;
-    readonly ensureScratch: () => Effect.Effect<Project, ProjectCreationRefused, CurrentUser>;
-  }
->()("@mend/api/ProjectCreation") {}
+export interface ProjectCreationShape {
+  readonly createNew: (
+    name: ProjectName,
+  ) => Effect.Effect<Project, ProjectCreationRefused, CurrentUser>;
+  readonly ensureScratch: () => Effect.Effect<Project, ProjectCreationRefused, CurrentUser>;
+}
 
-/** Request identity is read per operation, never captured when the layer is built. */
-export const ProjectCreationLive: Layer.Layer<
-  ProjectCreation,
-  never,
+/** Owns name allocation and repository publication for both source-free entrypoints. */
+export class ProjectCreation extends Context.Service<ProjectCreation, ProjectCreationShape>()(
+  "@mend/api/ProjectCreation",
+) {}
+
+/** The person creating a project, and the organization it goes into. */
+interface Creator {
+  readonly user: AuthenticatedSession["user"];
+  readonly organizationId: OrganizationId;
+}
+
+type ProjectCreationRequirements =
   | OrganizationSettingsRepo
   | SettingsRepo
   | WorkspaceRuntimesReport
@@ -51,9 +55,10 @@ export const ProjectCreationLive: Layer.Layer<
   | Store
   | DeploymentConfig
   | OrganizationMembersRepo
-  | ProjectsRepo
-> = Layer.effect(
-  ProjectCreation,
+  | ProjectsRepo;
+
+/** Request identity is read per operation, never captured when the layer is built. */
+export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationRequirements> =
   Effect.gen(function* () {
     const organizations = yield* OrganizationMembersRepo;
     const projects = yield* ProjectsRepo;
@@ -66,7 +71,8 @@ export const ProjectCreationLive: Layer.Layer<
     const refuse = (message: string) => Effect.fail(new ProjectCreationRefused({ message }));
     const exhausted = refuse("No project name is available for this request. Choose another name.");
 
-    const currentCreator = Effect.gen(function* () {
+    const currentCreator: Effect.Effect<Creator, ProjectCreationRefused, CurrentUser> = Effect.gen(
+      function* () {
       const caller = yield* CurrentUser;
       const membership = yield* organizations.activeMembership(signInOf(caller));
       if (membership === null)
@@ -74,8 +80,8 @@ export const ProjectCreationLive: Layer.Layer<
           "This account belongs to no organization, so it cannot create projects.",
         );
       return { user: caller.user, organizationId: membership.organization.id };
-    });
-    type Creator = Effect.Success<typeof currentCreator>;
+      },
+    );
 
     /** The repository is the attempt's until SQL takes it; "lost" means another request won. */
     const attempt = (creator: Creator, name: ProjectName, purpose: "named" | "scratch") =>
@@ -181,7 +187,7 @@ export const ProjectCreationLive: Layer.Layer<
         return null;
       });
 
-    return {
+    return ProjectCreation.of({
       createNew: Effect.fn("ProjectCreation.createNew")(function* (name: ProjectName) {
         return (yield* allocate(yield* currentCreator, name, "named")) ?? (yield* exhausted);
       }),
@@ -193,9 +199,14 @@ export const ProjectCreationLive: Layer.Layer<
           (yield* exhausted)
         );
       }),
-    };
-  }),
-);
+    });
+  });
+
+export const ProjectCreationLive: Layer.Layer<
+  ProjectCreation,
+  never,
+  ProjectCreationRequirements
+> = Layer.effect(ProjectCreation, make);
 
 /** Outlasts any creation still in flight: one repository and one insert take seconds. */
 const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);

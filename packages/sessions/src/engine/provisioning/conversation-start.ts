@@ -36,9 +36,10 @@ import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   type PlacedLogin,
-  SealantClient,
   PersonLayoutPlatform,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
 import { Effect, Layer } from "effect";
@@ -214,7 +215,7 @@ export class ConversationStarts extends Context.Service<
     ConversationStartsShape,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -226,7 +227,7 @@ export class ConversationStarts extends Context.Service<
     | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionListsRepo;
     const history = yield* SessionHistoryRepo;
     const importedConversations = yield* ImportedConversationsRepo;
@@ -471,7 +472,7 @@ export class ConversationStarts extends Context.Service<
       };
       return (filePath: string, blockedPath: string): Effect.Effect<boolean> =>
         Effect.gen(function* () {
-          const result = yield* sealant.exec(
+          const result = yield* sealantProcesses.exec(
             process.sealantWorkspaceId,
             claudePlanFileArgv(planScope, filePath, blockedPath),
             person === null ? undefined : { user: processUserOf(person) },
@@ -620,7 +621,7 @@ export class ConversationStarts extends Context.Service<
     ConversationStarts,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -634,7 +635,7 @@ export class ConversationStarts extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ImportedConversationsRepo
     | SessionScopeRegistry
     | DeploymentConfig

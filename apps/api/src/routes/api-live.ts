@@ -50,13 +50,14 @@ import { MessageSettings, narrowCredential, SettleSettings } from "@mend/domain/
 import { JobRunner } from "@mend/jobs";
 import {
   asSealantUser,
-  SealantClient,
   SealantClients,
   SealantIdentity,
   SealantPlatformError,
   SealantPrincipal,
   takesApiKeyLogins,
   withSealantRequestPriority,
+  SealantControlPlane,
+  SealantRuns,
 } from "@mend/sealant";
 import { DeploymentConfig, SecretCipher, StoreConfig } from "@mend/store";
 import { Config, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
@@ -264,8 +265,8 @@ export const InstanceGroupLive = HttpApiBuilder.group(MendApi, "instance", (hand
 export const SealantGroupLive = HttpApiBuilder.group(MendApi, "sealant", (handlers) =>
   handlers.handle("connection", () =>
     Effect.gen(function* () {
-      const sealant = yield* SealantClient;
-      return yield* sealant.connectionCheck();
+      const sealantControlPlane = yield* SealantControlPlane;
+      return yield* sealantControlPlane.connectionCheck();
     }),
   ),
 );
@@ -574,10 +575,10 @@ const SOURCE_SCAN_LIMIT = 20_000;
 const openRecord = (id: RunId) =>
   Effect.gen(function* () {
     const runs = yield* RunsRepo;
-    const sealant = yield* SealantClient;
+    const sealantRuns = yield* SealantRuns;
     const run = yield* runs.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
     if (run.sealantRunId === null) return { run, sdkRun: null };
-    const sdkRun = yield* sealant
+    const sdkRun = yield* sealantRuns
       .readRun(run.sealantRunId)
       .pipe(Effect.mapError(() => new NotFound({ id })));
     return { run, sdkRun };
@@ -601,7 +602,7 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
           // The retired queue has no project to authorize against (docs/adr/0003): operator only.
           yield* (yield* ProjectAccess).requireOperator("queue");
           const runs = yield* RunsRepo;
-          const sealant = yield* SealantClient;
+          const sealantRuns = yield* SealantRuns;
           const run = yield* runs
             .byId(params.id)
             .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
@@ -617,7 +618,7 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
           }
 
           // The SDK read surface backs the view; a read failure is shown, not hidden.
-          const record = yield* sealant.recordAudit(run.sealantRunId).pipe(
+          const record = yield* sealantRuns.recordAudit(run.sealantRunId).pipe(
             Effect.mapError((error) => error.message),
             Effect.map(({ commands, transcript, loss }) => ({
               commands: commands.map(
@@ -661,12 +662,12 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
         Effect.gen(function* () {
           // The retired queue has no project to authorize against (docs/adr/0003): operator only.
           yield* (yield* ProjectAccess).requireOperator("queue");
-          const sealant = yield* SealantClient;
+          const sealantRuns = yield* SealantRuns;
           const { sdkRun } = yield* openRecord(params.id);
           if (sdkRun === null) return new TracePage({ entries: [], nextFrom: null });
 
           const from = query.from === undefined ? 0n : BigInt(query.from);
-          const entries = yield* sealant.recordTimeline(sdkRun.id, { from }).pipe(
+          const entries = yield* sealantRuns.recordTimeline(sdkRun.id, { from }).pipe(
             Stream.take(TRACE_PAGE_SIZE + 1),
             Stream.runCollect,
             Effect.mapError(() => new NotFound({ id: params.id })),
@@ -695,11 +696,11 @@ export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
         Effect.gen(function* () {
           // The retired queue has no project to authorize against (docs/adr/0003): operator only.
           yield* (yield* ProjectAccess).requireOperator("queue");
-          const sealant = yield* SealantClient;
+          const sealantRuns = yield* SealantRuns;
           const { sdkRun } = yield* openRecord(params.id);
           if (sdkRun === null) return [];
 
-          const events = yield* sealant.recordTimeline(sdkRun.id).pipe(
+          const events = yield* sealantRuns.recordTimeline(sdkRun.id).pipe(
             Stream.take(SOURCE_SCAN_LIMIT),
             Stream.filter((entry) => SOURCE_KINDS.has(entry.kind)),
             Stream.runCollect,

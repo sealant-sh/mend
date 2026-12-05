@@ -21,7 +21,12 @@ import {
   dopplerConfigContents,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, type WorkspaceRef, type SealantPlatformError } from "@mend/sealant";
+import {
+  type WorkspaceRef,
+  type SealantPlatformError,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import { SecretCipher, type DeploymentConfig } from "@mend/store";
 import { Effect, Exit, Context, Layer } from "effect";
 
@@ -107,9 +112,9 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly make: Effect.Effect<
     SecretFilesDeliveryShape,
     never,
-    SealantClient | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
+    SealantPlatformServices | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const secretFiles = yield* SecretFilesRepo;
     const doppler = yield* DopplerRepo;
     const secretCipher = yield* SecretCipher;
@@ -134,7 +139,7 @@ export class SecretFilesDelivery extends Context.Service<
       session: Session,
       workspace: WorkspaceRef,
     ) {
-      const read = yield* sealant
+      const read = yield* sealantProcesses
         .exec(workspace.id, secretFilesDeliveredExec)
         .pipe(
           Effect.mapError((error) => secretFilesNotSetAside(`the home's record: ${error.message}`)),
@@ -151,7 +156,7 @@ export class SecretFilesDelivery extends Context.Service<
       const reserved = record.files.filter((file) => reservedSecretFileRoot(file.path) !== null);
       if (reserved.length === 0) return;
       const stamp = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-      const result = yield* sealant
+      const result = yield* sealantProcesses
         .exec(workspace.id, secretFilesSetAsideExec(reserved, stamp))
         .pipe(Effect.mapError((error) => secretFilesNotSetAside(error.message)));
       const outcomes = parseSecretFileOutcomes(result.stdout);
@@ -172,7 +177,7 @@ export class SecretFilesDelivery extends Context.Service<
           : yield* secretCipher
               .encrypt(encodeSecretFilesRecord({ workspaceId: workspace.id, files: next }))
               .pipe(Effect.orElseSucceed(() => null));
-      yield* sealant
+      yield* sealantProcesses
         .exec(workspace.id, secretFilesRecordExec(nextRecord))
         .pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }));
       for (const outcome of done.values()) {
@@ -220,7 +225,7 @@ export class SecretFilesDelivery extends Context.Service<
       const person = as === undefined ? session.ownerUserId : as.person.accountId;
       if (person === null) return;
       const run = (argv: ReadonlyArray<string>) =>
-        as === undefined ? sealant.exec(workspace.id, argv) : execAsPerson(workspace, as, argv);
+        as === undefined ? sealantProcesses.exec(workspace.id, argv) : execAsPerson(workspace, as, argv);
       const sealed = yield* secretFiles.sealedForLaunch(person);
       // What an earlier delivery wrote into this home (`~/.mend/secret-files`, sealed with the
       // machine key and bound to this workspace, each file with its digest): a file the person
@@ -228,7 +233,7 @@ export class SecretFilesDelivery extends Context.Service<
       // that does not unseal, or is another workspace's, is nobody's word and says nothing.
       const recordText =
         as === undefined
-          ? (yield* sealant.exec(workspace.id, secretFilesDeliveredExec)).stdout.trim()
+          ? (yield* sealantProcesses.exec(workspace.id, secretFilesDeliveredExec)).stdout.trim()
           : (as.records.get("secret-files") ?? "").trim();
       const record =
         recordText === ""
@@ -386,7 +391,7 @@ export class SecretFilesDelivery extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SecretFilesDelivery,
     never,
-    SealantClient | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
+    SealantPlatformServices | SecretFilesRepo | DopplerRepo | SecretCipher | SessionWords | ExecutorPickups
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SecretFilesDelivery,
@@ -397,7 +402,7 @@ export class SecretFilesDelivery extends Context.Service<
     | DopplerRepo
     | SecretCipher
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo

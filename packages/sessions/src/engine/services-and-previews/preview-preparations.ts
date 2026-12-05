@@ -90,8 +90,9 @@ import {
   type WorkspaceRef,
   type SealantPlatformError,
   asSealantUser,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -228,7 +229,7 @@ export class PreviewPreparations extends Context.Service<
   static readonly make: Effect.Effect<
     PreviewPreparationsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -249,7 +250,7 @@ export class PreviewPreparations extends Context.Service<
     | ConversationTurnsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
@@ -610,7 +611,7 @@ export class PreviewPreparations extends Context.Service<
             if (session.sealantWorkspaceId === null)
               return yield* previewRefused("workspace-not-live");
             const workspaceId = session.sealantWorkspaceId;
-            const status = yield* sealant.workspaceStatus(workspaceId);
+            const status = yield* sealantWorkspaces.workspaceStatus(workspaceId);
             yield* workspaceCaller.mayAct(workspaceId).pipe(
               asSealantUser(starter),
               Effect.mapError(() => previewRefused("starter-no-standing")),
@@ -619,7 +620,7 @@ export class PreviewPreparations extends Context.Service<
             if (retired !== null) return yield* previewRefused("workspace-retiring", retired);
             if (status !== "stopped") return yield* previewRefused("workspace-not-live");
             const workspace: WorkspaceRef = { id: workspaceId };
-            return yield* sealant.restartWorkspace(workspaceId).pipe(
+            return yield* sealantWorkspaces.restartWorkspace(workspaceId).pipe(
               Effect.as(workspace),
               Effect.mapError(() => previewRefused("workspace-not-live")),
             );
@@ -642,7 +643,7 @@ export class PreviewPreparations extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     PreviewPreparations,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -666,7 +667,7 @@ export class PreviewPreparations extends Context.Service<
   static readonly layer: Layer.Layer<
     PreviewPreparations,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | ServicesRepo
     | ProjectServiceRecipesRepo

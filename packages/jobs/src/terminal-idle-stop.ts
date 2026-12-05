@@ -18,7 +18,7 @@ import {
   type Session,
   type SessionProcess,
 } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
@@ -71,7 +71,7 @@ export const TerminalIdleStopLive: Layer.Layer<
   TerminalIdleStop,
   Config.ConfigError,
   | ScreensRepo
-  | SealantClient
+  | SealantPlatformServices
   | SessionControlEventsRepo
   | ChangeActions
   | LaunchActions
@@ -91,8 +91,7 @@ export const TerminalIdleStopLive: Layer.Layer<
     const controlEvents = yield* SessionControlEventsRepo;
     const changeActions = yield* ChangeActions;
     const launchActions = yield* LaunchActions;
-    const sealant = yield* SealantClient;
-    const terminalOutput = makeTerminalOutput(sealant, "terminal idle stop");
+    const terminalOutput = makeTerminalOutput(yield* SealantProcesses, "terminal idle stop");
 
     const runtimeOf = (session: Session) =>
       worktrees.byId(session.worktreeId).pipe(

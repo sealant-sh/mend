@@ -9,7 +9,13 @@ import {
   type IssueId,
   type Run,
 } from "@mend/domain";
-import { asSealantUser, type PlatformRun, SealantClient } from "@mend/sealant";
+import {
+  asSealantUser,
+  type PlatformRun,
+  SealantProcesses,
+  SealantRuns,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { logFailureByName, untraced } from "@mend/telemetry";
 import { opencode } from "@sealant/sdk";
 import { Cause, Effect, Layer, Option, Stream } from "effect";
@@ -106,7 +112,9 @@ const asOperator = <A, E, R>(roles: InstanceRolesRepo["Service"], effect: Effect
 export const runStarterLayer = Layer.effect(
   RunStarter,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantRuns = yield* SealantRuns;
+    const sealantProcesses = yield* SealantProcesses;
     const roles = yield* InstanceRolesRepo;
     const runs = yield* RunsRepo;
     const issues = yield* IssuesRepo;
@@ -127,7 +135,7 @@ export const runStarterLayer = Layer.effect(
         return { branch: "", baseSha: null, headSha: null };
       }
       const git = (...args: ReadonlyArray<string>) =>
-        sealant.execSync(workspaceId, ["git", ...args]);
+        sealantProcesses.execSync(workspaceId, ["git", ...args]);
       const head = yield* git("rev-parse", "HEAD");
       const branch = yield* git("branch", "--show-current");
       // origin/HEAD still points at the clone-time default-branch head — the
@@ -152,7 +160,7 @@ export const runStarterLayer = Layer.effect(
       const workspaceId = run.sealantWorkspaceId;
       if (workspaceId === null) return;
       const git = (...args: ReadonlyArray<string>) =>
-        sealant.execSync(workspaceId, ["git", ...args]);
+        sealantProcesses.execSync(workspaceId, ["git", ...args]);
       // Only whether the tree is clean is read, so output past `execSync`'s bound changes nothing.
       const status = yield* git("status", "--porcelain");
       // Clean tree: the agent committed (or genuinely did nothing) — leave it be.
@@ -300,7 +308,7 @@ export const runStarterLayer = Layer.effect(
       sdkRun: PlatformRun,
       from: bigint,
     ) {
-      yield* sealant.recordStream(sdkRun.id, { from }).pipe(
+      yield* sealantRuns.recordStream(sdkRun.id, { from }).pipe(
         Stream.tap((entry) =>
           Effect.gen(function* () {
             yield* runs.saveLastSeenSequence(run.id, entry.sequence);
@@ -325,7 +333,7 @@ export const runStarterLayer = Layer.effect(
       );
 
       // Polls the run until it ends: untraced.
-      const settled = yield* sealant.waitRun(sdkRun.id).pipe(untraced);
+      const settled = yield* sealantRuns.waitRun(sdkRun.id).pipe(untraced);
       if (settled.status === "completed") {
         yield* runs.settle(run.id, "completed", null);
         yield* issues
@@ -359,7 +367,7 @@ export const runStarterLayer = Layer.effect(
       const work = Effect.gen(function* () {
         // The creating handle is gone — start by workspace id (the re-fetched
         // facade handle carries no harness; see PLATFORM-FEEDBACK.md).
-        const sdkRun = yield* sealant.startHarness(
+        const sdkRun = yield* sealantRuns.startHarness(
           workspaceId,
           opencode(),
           verificationPrompt(issue),
@@ -384,12 +392,12 @@ export const runStarterLayer = Layer.effect(
     const launch = Effect.fnUntraced(function* (run: Run, issue: Issue) {
       const work = Effect.gen(function* () {
         const harness = opencode();
-        const workspace = yield* sealant.createWorkspace({
+        const workspace = yield* sealantWorkspaces.createWorkspace({
           repository: issue.repository,
           harness,
           name: `mend-${issue.id.slice(0, 8)}`,
         });
-        const sdkRun = yield* sealant.startHarness(workspace.id, harness, initialPrompt(issue), {
+        const sdkRun = yield* sealantRuns.startHarness(workspace.id, harness, initialPrompt(issue), {
           idempotencyKey: run.id,
         });
         yield* runs.setSealantIds(
@@ -422,7 +430,7 @@ export const runStarterLayer = Layer.effect(
         }
         const sealantRunId = run.sealantRunId;
         const work = Effect.gen(function* () {
-          const sdkRun = yield* sealant.readRun(sealantRunId);
+          const sdkRun = yield* sealantRuns.readRun(sealantRunId);
           yield* supervise(run, issue.value, sdkRun, run.lastSeenSequence);
         }).pipe(
           Effect.catchTag("SealantPlatformError", (error) =>
@@ -483,7 +491,7 @@ export const runStarterLayer = Layer.effect(
       const promptText =
         kind === "follow-up" ? followUpPrompt(instruction) : routedVerificationPrompt(instruction);
       const work = Effect.gen(function* () {
-        const sdkRun = yield* sealant.startHarness(workspaceId, opencode(), promptText);
+        const sdkRun = yield* sealantRuns.startHarness(workspaceId, opencode(), promptText);
         yield* runs.setSealantIds(
           run.id,
           SealantRunId.make(sdkRun.id),

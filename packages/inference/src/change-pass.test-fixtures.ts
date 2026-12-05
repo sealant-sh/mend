@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 
 import {
@@ -21,7 +22,11 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { Change, ChangeTour, Project, ReviewComment, Session } from "@mend/domain/workbench";
-import { type PlatformRun, SealantClient, SealantPlatformError } from "@mend/sealant";
+import {
+  type PlatformRun,
+  SealantPlatformError,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import type { RunCommand, TimelineEntry } from "@sealant/sdk";
 import { Effect, Layer, Stream } from "effect";
@@ -193,7 +198,7 @@ export type FixtureServices =
   | ChangeToursRepo
   | ReviewCommentsRepo
   | WorktreeReads
-  | SealantClient;
+  | SealantPlatformServices;
 
 /** Recording stores represent the service boundary, not SQL serialization or notifications. */
 export interface PassHarness {
@@ -361,7 +366,7 @@ export const makeHarness = (script: ProviderScript, fixture = fixtureFor()): Pas
           return { value: [...state.files], stamp: WORKTREE_STAMP };
         }),
     }),
-    Layer.mock(SealantClient, {
+    sealantPlatformMock({
       readRun: (id) =>
         Effect.suspend(() => {
           if (!fixtures.some((f) => f.session.sealantRunId === id))

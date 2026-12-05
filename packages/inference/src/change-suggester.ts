@@ -1,7 +1,7 @@
 import { ProjectsRepo, ReviewCommentsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
 import { RecordLink } from "@mend/domain/workbench";
-import type { SealantClient } from "@mend/sealant";
+import type { SealantPlatformServices } from "@mend/sealant";
 import type { WorktreeReads } from "@mend/sessions";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -116,7 +116,7 @@ export const ChangeSuggesterLive: Layer.Layer<
   | WorktreeChangesRepo
   | ReviewCommentsRepo
   | WorktreeReads
-  | SealantClient
+  | SealantPlatformServices
   | SessionsRepo
   | ProjectsRepo
 > = Layer.effect(
@@ -127,9 +127,9 @@ export const ChangeSuggesterLive: Layer.Layer<
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
     const comments = yield* ReviewCommentsRepo;
-    // The pass tools need Store + SealantClient; captured here, provided
+    // The pass tools need Store + SealantPlatformServices; captured here, provided
     // per job (the comment-router pattern — tool sets are built fresh).
-    const toolContext = yield* Effect.context<WorktreeReads | SealantClient>();
+    const toolContext = yield* Effect.context<WorktreeReads | SealantPlatformServices>();
 
     const suggest = Effect.fn("ChangeSuggester.suggest")(function* (job: SuggestChangeJob) {
       const change = yield* changes

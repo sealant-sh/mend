@@ -50,7 +50,7 @@ import {
   type BoundaryUnavailableReason,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   readCaptureFileBytes,
   BlobStore,
@@ -499,7 +499,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
   static readonly layer: Layer.Layer<
     TurnBoundaries,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | UserGitAuthorRepo
     | WorktreesRepo

@@ -1,6 +1,6 @@
 import { BriefCommentsRepo, BriefsRepo, ChangesRepo, IssuesRepo, RunsRepo } from "@mend/db";
 import type { ChangeId, IssueId, RunId } from "@mend/domain";
-import { SealantClient } from "@mend/sealant";
+import { SealantProcesses, SealantRuns } from "@mend/sealant";
 import { Effect, Layer, Stream } from "effect";
 
 import { InferenceToolError } from "./provider.ts";
@@ -35,7 +35,7 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set(["networkRequest", "networkSou
 export const readRecordingLayer = Layer.effect(
   ReadRecording,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantRuns = yield* SealantRuns;
     const runs = yield* RunsRepo;
 
     const read = Effect.fn("ReadRecording.read")(function* (
@@ -56,7 +56,7 @@ export const readRecordingLayer = Layer.effect(
         });
       }
 
-      const sdkRun = yield* sealant
+      const sdkRun = yield* sealantRuns
         .readRun(run.sealantRunId)
         .pipe(toToolError("read_recording", "the record could not be opened"));
 
@@ -66,7 +66,7 @@ export const readRecordingLayer = Layer.effect(
       const sourcesOnly = selector?.sourcesOnly ?? false;
 
       // The timeline surface ends at the record's end — a read, not a live tail.
-      const events = yield* sealant.recordTimeline(sdkRun.id, { from }).pipe(
+      const events = yield* sealantRuns.recordTimeline(sdkRun.id, { from }).pipe(
         Stream.takeWhile((entry) => to === null || entry.sequence <= to),
         Stream.filter((entry) => (sourcesOnly ? SOURCE_KINDS.has(entry.kind) : true)),
         Stream.filter((entry) => (kinds === null ? true : kinds.includes(entry.kind))),
@@ -107,7 +107,8 @@ export const readIssueLayer = Layer.effect(
 export const readChangeLayer = Layer.effect(
   ReadChange,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantRuns = yield* SealantRuns;
+    const sealantProcesses = yield* SealantProcesses;
     const changes = yield* ChangesRepo;
     const runs = yield* RunsRepo;
 
@@ -153,11 +154,11 @@ export const readChangeLayer = Layer.effect(
         }>;
       } =
         base !== null && head !== null && base !== head && workspaceId !== null
-          ? yield* sealant
+          ? yield* sealantProcesses
               .diffCommits(workspaceId, base, head)
               .pipe(toToolError("read_change", "reading the committed diff failed"))
-          : yield* sealant.readRun(latest.sealantRunId).pipe(
-              Effect.flatMap((sdkRun) => sealant.runChanges(sdkRun.id)),
+          : yield* sealantRuns.readRun(latest.sealantRunId).pipe(
+              Effect.flatMap((sdkRun) => sealantRuns.runChanges(sdkRun.id)),
               toToolError("read_change", "reading the change failed"),
               // sealant never read this run's changes: its empty diff is not "no changes".
               Effect.filterOrFail(

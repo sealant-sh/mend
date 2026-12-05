@@ -149,7 +149,16 @@ import {
 } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
-import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
+import {
+  SealantClients,
+  workspaceRuntimesReportOf,
+  SealantWorkspaces,
+  SealantWorkspaceAccess,
+  SealantCaptures,
+  SealantRuns,
+  SealantProcesses,
+  SealantControlPlane,
+} from "@mend/sealant";
 import {
   AccessPolicyEnforcement,
   type ConversationFeed,
@@ -1179,7 +1188,12 @@ export const createTenancyApi = async (
         calls,
       ),
       recording(JobRunner, "jobs", options.implement?.jobs ?? {}, calls),
-      recording(SealantClient, "sealant", {}, calls),
+      recording(SealantWorkspaces, "sealant", {}, calls),
+      recording(SealantWorkspaceAccess, "sealant", {}, calls),
+      recording(SealantCaptures, "sealant", {}, calls),
+      recording(SealantRuns, "sealant", {}, calls),
+      recording(SealantProcesses, "sealant", {}, calls),
+      recording(SealantControlPlane, "sealant", {}, calls),
       recording(ForwardAdapter, "forwards", {}, calls),
       recording(ServiceHost, "serviceHost", { hold: () => Effect.void }, calls),
       recording(

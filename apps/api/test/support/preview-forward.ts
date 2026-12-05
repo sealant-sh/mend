@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as net from "node:net";
 import {
   ReadableStream,
@@ -9,8 +10,8 @@ import {
 import {
   type ForwardDestination,
   openBoundedForward,
-  SealantClient,
   toPlatformError,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { ForwardAdapter, type ForwardDialRecord } from "@mend/sessions";
 import { adapterLayer, dialLog, refusal } from "@mend/sessions/testing";
@@ -46,7 +47,7 @@ export interface LocalForwardOptions {
 }
 
 export interface LocalForwards {
-  readonly layer: Layer.Layer<ForwardAdapter | SealantClient>;
+  readonly layer: Layer.Layer<ForwardAdapter | SealantPlatformServices>;
   readonly dials: ReadonlyArray<ForwardDialRecord>;
   readonly opens: ReadonlyArray<LocalForwardOpen>;
   readonly route: (route: LocalForwardRoute) => void;
@@ -248,7 +249,7 @@ export const localForwards = (
   const opens: LocalForwardOpen[] = [];
   const unbounded = options.unbounded === true;
 
-  const sealant = Layer.mock(SealantClient)({
+  const sealant = sealantPlatformMock({
     forwardTarget: (workspaceId) =>
       Effect.succeed({
         workspaceId,

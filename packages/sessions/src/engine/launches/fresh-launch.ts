@@ -76,8 +76,9 @@ import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   forkSealantBackground,
-  SealantClient,
   PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   processStatePathOf,
@@ -256,7 +257,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | LaunchSupervision
     | LaunchHooksLink
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ConversationDispatchRepo
     | ProtocolHost
     | ProtocolTurns
@@ -288,7 +289,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const protocolTurns = yield* ProtocolTurns;
@@ -415,7 +416,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         yield* protocolHost
           .attach({
             process: launchedProcess,
-            pipe: protocolPipeOf(sealant, launchedProcess.sealantWorkspaceId, pty.id),
+            pipe: protocolPipeOf(sealantProcesses, launchedProcess.sealantWorkspaceId, pty.id),
             cwd: "/workspace/repo",
             claudePlanFile: yield* claudePlanFileFor(launchedProcess),
             model: protocolStart.model,
@@ -625,7 +626,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     never,
     | LaunchSupervision
     | LaunchHooksLink
-    | SealantClient
+    | SealantPlatformServices
     | ConversationDispatchRepo
     | ProtocolHost
     | ProtocolTurns
@@ -654,7 +655,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
   static readonly layer: Layer.Layer<
     FreshLaunches,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceCaller
     | CaptureDrainPolicy

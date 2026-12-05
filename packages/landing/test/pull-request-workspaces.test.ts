@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformMock } from "@mend/sealant/test-client";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -19,7 +20,6 @@ import {
 } from "@mend/domain";
 import { ProofArtifact, SessionProcess, describePullRequest } from "@mend/domain/workbench";
 import {
-  SealantClient,
   SealantClients,
   type CreatedWorkspace,
   type SealantClientShape,
@@ -98,10 +98,10 @@ const fakePlatform = (options: {
   const known = new Set(options.workspaces ?? []);
   const client = Effect.runSync(
     Effect.gen(function* () {
-      return yield* SealantClient;
+      return yield* sealantPlatform;
     }).pipe(
       Effect.provide(
-        Layer.mock(SealantClient, {
+        sealantPlatformMock({
           workspaceStatus: (id) =>
             Effect.suspend(() => {
               lookups.push(id);

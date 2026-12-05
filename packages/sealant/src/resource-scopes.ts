@@ -8,7 +8,7 @@ import {
 import { Effect, Layer, Option, Redacted } from "effect";
 import * as Context from "effect/Context";
 
-import { toPlatformError } from "./client.ts";
+import { toPlatformError } from "./platform-call.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantPlatformError } from "./errors.ts";
 

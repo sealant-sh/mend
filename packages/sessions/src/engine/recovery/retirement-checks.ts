@@ -1,3 +1,5 @@
+import { SealantProcesses } from "@mend/sealant";
+import { SealantRuns } from "@mend/sealant";
 import type {
   OrganizationSettingsRepo,
   SessionChannelTokensRepo,
@@ -62,8 +64,7 @@ import {
   WorkspaceRetirementStop,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -134,7 +135,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     RetirementChecksShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | LaunchRegistry
     | WorktreesRepo
@@ -154,7 +155,8 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantRuns = yield* SealantRuns;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
@@ -187,7 +189,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
         (row) =>
           (row.sealantRunId === null
             ? Effect.succeed(Option.none())
-            : sealant.recordTimeline(row.sealantRunId).pipe(
+            : sealantRuns.recordTimeline(row.sealantRunId).pipe(
                 Stream.filterMap((entry) =>
                   entry.kind === "processStarted"
                     ? Result.succeed(entry.data)
@@ -289,7 +291,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
       if (!inside) return { live, stops: recorded, checkedAt: null };
       const { known, unknown } = yield* recordedPidsOf(live);
       const docker = holder.workspaceImage?.services.docker ?? true;
-      const found = yield* sealant
+      const found = yield* sealantProcesses
         .exec(workspaceId, ["sh", "-c", retireCheckScript({ known, docker })])
         .pipe(
           Effect.map((result) => parseRetireCheck(result.stdout)),
@@ -394,7 +396,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     RetirementChecks,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | LaunchRegistry
     | WorktreesRepo
@@ -419,7 +421,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | ServicesRepo
     | ProtocolHost

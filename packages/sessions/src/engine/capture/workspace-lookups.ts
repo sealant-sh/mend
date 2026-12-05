@@ -2,7 +2,14 @@ import type { OrganizationSettingsRepo } from "@mend/db";
 import { type SessionsRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
-import { SealantPlatformError, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  type WorkspaceRef,
+  SealantCaptures,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Option, Duration, Clock, Context, Layer } from "effect";
 
@@ -36,12 +43,14 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
   static readonly make: Effect.Effect<
     WorkspaceLookupsShape,
     never,
-    SessionPrincipals | SealantClient | CaptureDrainPolicy
+    SessionPrincipals | SealantPlatformServices | CaptureDrainPolicy
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantCaptures = yield* SealantCaptures;
+    const sealantProcesses = yield* SealantProcesses;
     const drainPolicy = yield* CaptureDrainPolicy;
     const { capture } = yield* SessionPrincipals;
 
@@ -63,7 +72,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
      * stays `kept`.
      */
     const lookupWorkspace = (workspaceId: SealantWorkspaceId): Effect.Effect<WorkspaceLookup> =>
-      sealant.workspaceStatus(workspaceId).pipe(
+      sealantWorkspaces.workspaceStatus(workspaceId).pipe(
         Effect.flatMap((status): Effect.Effect<WorkspaceLookup> => {
           const workspace: WorkspaceRef = { id: workspaceId };
           if (workspaceIsLive(status)) {
@@ -74,7 +83,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
           }
           const kept: WorkspaceLookup = { kind: "kept", workspace, status };
           if (status !== "failed" && status !== "cancelled") return Effect.succeed(kept);
-          return sealant.captureDrain(workspaceId).pipe(
+          return sealantCaptures.captureDrain(workspaceId).pipe(
             Effect.flatMap(
               (drain): Effect.Effect<WorkspaceLookup, SealantPlatformError> =>
                 drain.kind === "drain"
@@ -84,7 +93,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
                         : kept,
                     )
                   : drain.kind === "none"
-                    ? sealant
+                    ? sealantWorkspaces
                         .launchedRuntime(workspace.id)
                         .pipe(
                           Effect.map(
@@ -122,7 +131,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
           if (lookup.kind === "unknown") return Effect.succeed("unknown" as const);
           // Ended on its runtime, kept by the platform for recovery: never dead to Mend.
           if (lookup.kind === "kept") return Effect.succeed("kept" as const);
-          return sealant.exec(lookup.workspace.id, ["true"]).pipe(
+          return sealantProcesses.exec(lookup.workspace.id, ["true"]).pipe(
             Effect.map((result) => (result.exitCode === 0 ? "answering" : "unknown")),
             Effect.timeoutOption(Duration.seconds(30)),
             Effect.map(Option.getOrElse(() => "unknown" as const)),
@@ -151,7 +160,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceLookups,
     never,
-    SessionPrincipals | SealantClient | CaptureDrainPolicy
+    SessionPrincipals | SealantPlatformServices | CaptureDrainPolicy
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceLookups,
@@ -161,7 +170,7 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));

@@ -73,9 +73,10 @@ import {
   SealantPlatformError,
   forkSealantBackground,
   withSealantRequestPriority,
-  SealantClient,
   type PlatformRun,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantRuns,
 } from "@mend/sealant";
 import type {
   SecretCipher,
@@ -172,7 +173,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     LaunchSupervisionShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionRunsRepo
     | SessionPrincipals
@@ -187,7 +188,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantRuns = yield* SealantRuns;
     const protocolHost = yield* ProtocolHost;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
@@ -217,7 +218,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
       // process row says so and the session line stops saying it is starting. Stamped before
       // the cursor moves past it, so a restart that resumes after it has nothing to miss.
       let firstOutputSeen = false;
-      yield* sealant.recordStream(runId, { from: sessionRun.lastSeenSequence }).pipe(
+      yield* sealantRuns.recordStream(runId, { from: sessionRun.lastSeenSequence }).pipe(
         Stream.tap((entry) =>
           Effect.gen(function* () {
             if (!firstOutputSeen && isOutputEntry(entry)) {
@@ -247,7 +248,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
       // Polls the run until it ends, which can be hours: untraced, and with no timeout. The stream
       // above normally ends with the run; when it broke early, a 30-minute bound here timed out a run
       // still going and restarted supervision through its retry.
-      const settled = yield* sealant.waitRun(runId, { timeout: Duration.infinity }).pipe(untraced);
+      const settled = yield* sealantRuns.waitRun(runId, { timeout: Duration.infinity }).pipe(untraced);
       yield* settleSupervisedRun(session, sessionRun, settled).pipe(
         inOwnTrace("mend.session.settle_run", { attributes }),
       );
@@ -353,7 +354,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
             // Picking the run up is a trace of its own, linked to what forked the supervisor;
             // following it, which lasts the session, is not (`supervise`).
             // The run read first: one sealant no longer knows settles the session here.
-            yield* sealant.readRun(sealantRunId).pipe(
+            yield* sealantRuns.readRun(sealantRunId).pipe(
               inOwnTrace("mend.session.follow_run", {
                 attributes: { "mend.session_id": sessionId, "sealant.run_id": sealantRunId },
               }),
@@ -474,7 +475,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
   static readonly layerNoDeps: Layer.Layer<
     LaunchSupervision,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionRunsRepo
     | SessionPrincipals
@@ -491,7 +492,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
   static readonly layer: Layer.Layer<
     LaunchSupervision,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionRunsRepo
     | ResourceRuntime

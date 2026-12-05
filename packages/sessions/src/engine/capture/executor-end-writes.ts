@@ -10,7 +10,7 @@ import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { CAPTURE_EXECUTOR_RETAINED } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { type WorkspaceRef, type SealantPlatformServices, SealantWorkspaces } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Clock, Context, Layer } from "effect";
 
@@ -51,7 +51,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     never,
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorsRepo
@@ -63,7 +63,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     const clock = yield* Clock.Clock;
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
@@ -119,7 +119,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
       // Only the runtime of the launch recorded with this workspace: a runtime another launch
       // made is another physical executor (sealant's `runtime.launchId`).
       const launch = yield* sessionExecutors.executorLaunchOf(sessionId);
-      const resourceId = yield* sealant
+      const resourceId = yield* sealantWorkspaces
         .runtimeResourceId(
           workspace.id,
           launch !== null && launch.workspaceId === workspaceId ? launch.launchId : undefined,
@@ -215,7 +215,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     never,
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorsRepo
@@ -230,7 +230,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorsRepo

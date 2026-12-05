@@ -3,17 +3,15 @@ import { RunNotFoundError, WorkspaceUnauthorizedError } from "@sealant/sdk/effec
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { imageBuildFailure, platformErrorCode, toPlatformError } from "./platform-call.ts";
 import {
   bootedImageOf,
   captureDrainOf,
   captureStatusOf,
   executorScopeOf,
-  imageBuildFailure,
   launchedRuntimeOf,
   type PlatformWorkspaceDetails,
-  platformErrorCode,
   runtimeDeadlineOf,
-  toPlatformError,
   runChangesOf,
   runtimeResourceIdOf,
   stopWith,
@@ -23,7 +21,7 @@ import {
   workspacePhaseOf,
   workspaceStopAnswerOf,
   workspaceStopStateOf,
-} from "./client.ts";
+} from "./platform-readings.ts";
 import { SealantPlatformError } from "./errors.ts";
 
 /**

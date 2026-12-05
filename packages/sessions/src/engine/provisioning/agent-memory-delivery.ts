@@ -34,10 +34,11 @@ import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
-  SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import { harnessHomePathOf, type DeploymentConfig } from "@mend/store";
 import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
@@ -163,7 +164,7 @@ export class AgentMemoryDelivery extends Context.Service<
     never,
     | WorkspaceFiles
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -181,7 +182,7 @@ export class AgentMemoryDelivery extends Context.Service<
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const agentMemoryHomes = yield* AgentMemoryHomesRepo;
@@ -241,7 +242,7 @@ export class AgentMemoryDelivery extends Context.Service<
       // Nothing staged where the program cannot run: staged files would stay in the shared home.
       if (nodelessImages.has(image)) return;
       if (stored.length === 0) {
-        const before = yield* sealant.exec(workspace.id, [
+        const before = yield* sealantProcesses.exec(workspace.id, [
           "cat",
           path.posix.join(home, AGENT_MEMORY_DELIVERED),
         ]);
@@ -255,14 +256,14 @@ export class AgentMemoryDelivery extends Context.Service<
           bytes: file.bytes,
         })),
       );
-      const delivered = yield* sealant.exec(
+      const delivered = yield* sealantProcesses.exec(
         workspace.id,
         deliverAgentMemoryExec(home, plan, session.ownerUserId),
       );
       // `sh` says 127 for a command it cannot find: an image without node. What was staged for
       // the program goes, so this person's memory does not stay in the worktree's home.
       if (delivered.exitCode === 127) {
-        yield* sealant
+        yield* sealantProcesses
           .exec(workspace.id, ["rm", "-rf", path.posix.join(home, ".mend/agent-memory-incoming")])
           .pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }));
         if (!nodelessImages.has(image)) {
@@ -436,7 +437,7 @@ export class AgentMemoryDelivery extends Context.Service<
           }
         }
         const kept = agentMemoryHandoverKeptDir(new Date(clock.currentTimeMillisUnsafe()));
-        const result = yield* sealant.exec(
+        const result = yield* sealantProcesses.exec(
           workspace.id,
           handOverAgentMemoryExec(HARNESS_HOME_MOUNT_PATH, kept, owner ?? ""),
         );
@@ -495,7 +496,7 @@ export class AgentMemoryDelivery extends Context.Service<
     AgentMemoryDelivery,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -510,7 +511,7 @@ export class AgentMemoryDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
     | ResourceStatusReads

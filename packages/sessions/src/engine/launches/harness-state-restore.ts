@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { type WorkspaceRef, type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { harnessHomePathOf } from "@mend/store";
 import { Effect, Clock, Context, Layer } from "effect";
 
@@ -44,12 +44,12 @@ export class HarnessStateRestores extends Context.Service<
   static readonly make: Effect.Effect<
     HarnessStateRestoresShape,
     never,
-    SealantClient | SessionPrincipals | SessionGates | WorkspaceFiles | ProcessWatch
+    SealantPlatformServices | SessionPrincipals | SessionGates | WorkspaceFiles | ProcessWatch
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const { capture } = yield* SessionPrincipals;
     const { stoppedDuringLaunch } = yield* SessionGates;
     const { placeConvertedFiles } = yield* WorkspaceFiles;
@@ -98,7 +98,7 @@ export class HarnessStateRestores extends Context.Service<
               }),
           }).pipe(
             Effect.andThen(
-              sealant.exec(workspace.id, [
+              sealantProcesses.exec(workspace.id, [
                 "sh",
                 "-c",
                 `tar -xzf "/workspace/repo/${tarName}" -C "$HOME"; ` +
@@ -215,6 +215,6 @@ export class HarnessStateRestores extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     HarnessStateRestores,
     never,
-    SealantClient | SessionPrincipals | SessionGates | WorkspaceFiles | ProcessWatch
+    SealantPlatformServices | SessionPrincipals | SessionGates | WorkspaceFiles | ProcessWatch
   > = Layer.effect(this, this.make);
 }

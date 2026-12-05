@@ -8,7 +8,12 @@ import { randomBytes } from "node:crypto";
  * nothing recorded, nothing here reads the store, execs or calls sealant.
  */
 import type { HarnessLayoutsRepo, LinuxIdentitiesRepo, OrganizationMembersRepo } from "@mend/db";
-import { imageHasScreen, type OrganizationId, type WorkspaceImage, WorktreeId } from "@mend/domain";
+import {
+  imageHasScreen,
+  type OrganizationId,
+  type WorkspaceImage,
+  WorktreeId,
+} from "@mend/domain";
 import {
   DEFAULT_HARNESS_LAYOUT,
   type HarnessLayout,
@@ -30,7 +35,7 @@ import {
   type PlacedLogins,
   type ProcessUser,
   SealantPlatformError,
-  type SealantClientShape,
+  type SealantProcessesShape,
   workspaceProcessUserObstacleOf,
   type WorkspaceRef,
 } from "@mend/sealant";
@@ -1007,7 +1012,7 @@ export const makeHarnessLayoutSteps = (deps: {
   readonly identities: LinuxIdentitiesRepo["Service"];
   readonly platform: PersonLayoutPlatform["Service"];
   readonly organizations: OrganizationMembersRepo["Service"];
-  readonly sealant: Pick<SealantClientShape, "exec">;
+  readonly sealant: Pick<SealantProcessesShape, "exec">;
   readonly harnessHome: string;
   /** The server's `APP_URL`, every person process's `MEND_ORIGIN` (`personProcessEnv`). */
   readonly origin: string;

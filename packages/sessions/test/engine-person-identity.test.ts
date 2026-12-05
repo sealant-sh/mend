@@ -22,7 +22,7 @@ import {
   McpServerUrl,
   type HarnessLayout,
 } from "@mend/domain/workbench";
-import { type PersonSessionOptions, SealantClient } from "@mend/sealant";
+import { type PersonSessionOptions, type SealantPlatformServices } from "@mend/sealant";
 import {
   WORKSPACE_MEND_TOML_SCRIPT,
   WorkspaceGitHooks,
@@ -1330,5 +1330,5 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
 /** `workspacesPerOwner` over `inner`, unless the scenario runs on one platform user. */
 const perOwnerUnless = (
   onePlatformUser: boolean | undefined,
-  inner: Layer.Layer<SealantClient>,
-): Layer.Layer<SealantClient> => (onePlatformUser === true ? inner : workspacesPerOwner(inner, []));
+  inner: Layer.Layer<SealantPlatformServices>,
+): Layer.Layer<SealantPlatformServices> => (onePlatformUser === true ? inner : workspacesPerOwner(inner, []));

@@ -2,7 +2,7 @@ import { Sealant, type ScopeInstance, type ScopeInstanceSpec } from "@sealant/sd
 import { Context, Effect, Layer, Option, Redacted, Schedule } from "effect";
 import type * as Scope from "effect/Scope";
 
-import { toPlatformError } from "./client.ts";
+import { toPlatformError } from "./platform-call.ts";
 import { SealantEnv } from "./config.ts";
 import type { SealantPlatformError } from "./errors.ts";
 

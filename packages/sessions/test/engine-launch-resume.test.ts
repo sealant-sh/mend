@@ -1,8 +1,8 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { SessionProcess } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
 import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -367,9 +367,7 @@ describe("SessionEngine", () => {
       const submitted: string[] = [];
       const { world, tmp, untilChanged, changed } = yield* signalledFixture("mend-launch-test-");
       // Every exec the engine ran wakes `untilChanged`: the settle-path harvest runs forked.
-      const signallingExecs = Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (client) => ({
+      const signallingExecs = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
           ...client,
           exec: (workspace, argv, options) =>
             client.exec(workspace, argv, options).pipe(Effect.ensuring(Effect.sync(changed))),

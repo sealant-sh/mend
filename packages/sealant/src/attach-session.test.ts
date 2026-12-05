@@ -6,7 +6,8 @@ import { Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 
-import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { asSealantUser } from "./principal.ts";
@@ -76,7 +77,7 @@ beforeEach(() => {
 });
 
 const platform = () =>
-  SealantClientLive.pipe(
+  PrincipalSealantPlatformLive.pipe(
     Layer.provide(SealantClientsLive),
     Layer.provide(SealantSdkLayer),
     Layer.provide(
@@ -107,8 +108,8 @@ const until = (ready: () => boolean) =>
 describe("a protocol pipe attached over one socket", () => {
   it.live("carries stdin, stdout, a signal and the end on one connection, as its owner", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
-      const attached = yield* sealant
+      const sealantProcesses = yield* PrincipalSealantProcesses;
+      const attached = yield* sealantProcesses
         .attachSession("ws-1", "ses-1", { fromSequence: 0n })
         .pipe(asSealantUser("maria"));
       expect(connections).toHaveLength(1);
@@ -148,8 +149,8 @@ describe("a protocol pipe attached over one socket", () => {
 
   it.live("reopens a cut socket from the next sequence, delivering each record once", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
-      const attached = yield* sealant.attachSession("ws-1", "ses-2").pipe(asSealantUser("joao"));
+      const sealantProcesses = yield* PrincipalSealantProcesses;
+      const attached = yield* sealantProcesses.attachSession("ws-1", "ses-2").pipe(asSealantUser("joao"));
       const first = connections[0]?.socket;
       if (first === undefined) throw new Error("no connection");
       record(first, 0, "a");
@@ -179,11 +180,11 @@ describe("a protocol pipe attached over one socket", () => {
 
   it.live("closes the socket when the scope that holds it closes", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
+      const sealantProcesses = yield* PrincipalSealantProcesses;
       const closed = yield* Deferred.make<void>();
       yield* Effect.scoped(
         Effect.gen(function* () {
-          yield* sealant.attachSession("ws-1", "ses-3").pipe(asSealantUser("maria"));
+          yield* sealantProcesses.attachSession("ws-1", "ses-3").pipe(asSealantUser("maria"));
           connections[0]?.socket.on("close", () =>
             Effect.runSync(Deferred.succeed(closed, undefined)),
           );

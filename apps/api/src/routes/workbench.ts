@@ -218,7 +218,7 @@ import {
   redactRepositoryUrl,
 } from "@mend/domain/workbench";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
-import { asSealantUser, SealantClient, WorkspaceRuntimesReport } from "@mend/sealant";
+import { asSealantUser, WorkspaceRuntimesReport, SealantProcesses } from "@mend/sealant";
 import {
   ResourceStatusReads,
   CaptureRuntime,
@@ -3954,7 +3954,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("processLogs", ({ params, query }) =>
       Effect.gen(function* () {
-        const sealant = yield* SealantClient;
+        const sealantProcesses = yield* SealantProcesses;
         const workspaces = yield* WorkspaceCaller;
         const { process: row, session } = yield* (yield* ProjectAccess).process(params.id);
         if (row.sealantSessionId === null) {
@@ -3973,7 +3973,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         // Read as the session's owner, and the PTY's output as its workspace's creator: a joined
         // session's processes run in another person's executor (`WorkspaceCaller`).
-        const page = yield* sealant.sessionOutput(row.sealantSessionId, { from, limit }).pipe(
+        const page = yield* sealantProcesses.sessionOutput(row.sealantSessionId, { from, limit }).pipe(
           workspaces.observe(row.sealantWorkspaceId),
           asSealantUser(session.ownerUserId),
           Effect.mapError((error) => new StoreFailure({ message: error.message })),

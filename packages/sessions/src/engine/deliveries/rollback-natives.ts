@@ -77,7 +77,11 @@ import {
   type RollbackRefusedError,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type SecretCipher,
@@ -148,7 +152,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
   static readonly make: Effect.Effect<
     RollbackNativesShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | PersonLayoutPlatform
     | ExecutorLayouts
@@ -161,7 +165,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | SessionHistoryRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const protocolHost = yield* ProtocolHost;
     const processes = yield* SessionProcessesRepo;
     const history = yield* SessionHistoryRepo;
@@ -356,7 +360,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
           bootstrap,
         );
         yield* check();
-        const pipe = yield* sealant.openSession(workspace.id, argv, {
+        const pipe = yield* sealantProcesses.openSession(workspace.id, argv, {
           mode: "pipe",
           cwd: "/workspace/repo",
           ...(as === null ? {} : { user: as.user }),
@@ -393,7 +397,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
           );
         const native = yield* protocolHost.prepareHistoryReplacement({
           process,
-          pipe: protocolPipeOf(sealant, workspaceId, pipe.id),
+          pipe: protocolPipeOf(sealantProcesses, workspaceId, pipe.id),
           cwd: "/workspace/repo",
           permissionMode: "bypass",
           model: boundary.selection.model ?? undefined,
@@ -448,7 +452,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
   static readonly layerNoDeps: Layer.Layer<
     RollbackNatives,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | PersonLayoutPlatform
     | ExecutorLayouts
@@ -475,7 +479,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
-        | SealantClient
+        | SealantPlatformServices
         | ResourceRuntime
         | ConversationAdmissionsRepo
         | ConversationDispatchRepo

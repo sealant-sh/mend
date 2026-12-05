@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -23,11 +24,11 @@ import {
   CONTROL_PLANE_UNREADABLE,
   PersonLayoutPlatform,
   type PersonSessionOptions,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceStopOptions,
   type WorkspaceRef,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type CaptureCompletionSeal,
@@ -102,10 +103,8 @@ const makePoolClock = (pool: ReturnType<typeof memoryHotPool>) =>
     ).pipe(Layer.provide(standby.poolLayer));
     /** The platform answered a stop: a drain's termination wait starts here. */
     const stops = yield* Queue.make<void>();
-    const wrapSealant = (layer: Layer.Layer<SealantClient>): Layer.Layer<SealantClient> =>
-      Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (inner) => ({
+    const wrapSealant = (layer: Layer.Layer<SealantPlatformServices>): Layer.Layer<SealantPlatformServices> =>
+      sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
           ...inner,
           stopWorkspace: (workspace, options) =>
             signal(stops)(inner.stopWorkspace(workspace, options)),
@@ -2621,12 +2620,10 @@ describe("SessionEngine capture mode", () => {
 
 /** Distinct created workspace handles and their ends, while the underlying fixture serves PTYs/exec. */
 const distinctWorkspaces = (
-  layer: Layer.Layer<SealantClient>,
+  layer: Layer.Layer<SealantPlatformServices>,
   ended: (id: string) => boolean = () => false,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => {
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => {
       const workspaces = new Set<string>();
       const stopped = new Set<string>();
       return {
@@ -2958,9 +2955,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
         });
         // The owner has no Claude: sealant refuses every create naming it (the standby's shell ladder
         // steps past it) and leaves it out of the claim's write into their home.
-        const sealantLayer = Layer.effect(
-          SealantClient,
-          Effect.map(SealantClient, (inner) => ({
+        const sealantLayer = sealantPlatformFrom(Effect.map(sealantPlatform, (inner) => ({
             ...inner,
             createWorkspace: (
               options: CreateOptions,

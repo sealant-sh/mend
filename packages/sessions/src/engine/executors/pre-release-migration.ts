@@ -32,7 +32,11 @@ import {
 import { WorktreeId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { forkSealantBackground, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  forkSealantBackground,
+  PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { BlobStore, decodeManifest, listCaptureFiles } from "@mend/store";
 import { Effect, Cause, Option, Context, Layer, Scope } from "effect";
@@ -418,7 +422,7 @@ export class PreReleaseMigration extends Context.Service<
     | WorktreesRepo
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

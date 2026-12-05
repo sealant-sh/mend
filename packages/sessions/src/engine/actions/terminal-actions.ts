@@ -79,8 +79,8 @@ import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   type SealantPlatformError,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import type {
   SourcePolicy,
@@ -291,7 +291,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
   static readonly layer: Layer.Layer<
     TerminalActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

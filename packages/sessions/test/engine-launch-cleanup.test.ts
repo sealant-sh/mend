@@ -1,6 +1,6 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { UserGitAuthorRepo } from "@mend/db";
 import { ResolvedGitAuthor } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Cause, Deferred, Effect, Exit, Layer } from "effect";
@@ -42,9 +42,7 @@ const platformFailingAt = (
   stopped: Array<string>,
   opened: Array<string>,
 ) =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+  sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
       ...client,
       exec: (workspaceId, argv, options) =>
         isGitAuthorExec(argv) ? atAuthor : client.exec(workspaceId, argv, options),

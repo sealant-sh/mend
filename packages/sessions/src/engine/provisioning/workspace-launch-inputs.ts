@@ -42,7 +42,11 @@ import {
   type LinuxIdentity,
 } from "@mend/domain/workbench";
 import { type PublicOrigin, type NetworkConfig } from "@mend/network";
-import { PersonLayoutPlatform, type CaptureOwnerMap, type SealantClient } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type CaptureOwnerMap,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   harnessHomePathOf,
   worktreesRootOf,
@@ -653,7 +657,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | ProjectClusterBindingsRepo
     | SecretCipher
     | PersonLayoutPlatform
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo

@@ -1,12 +1,13 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { linuxLoginNameOf } from "@mend/db";
 import {
   PersonLayoutPlatform,
   type PersonLogin,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
   SealantPrincipal,
   type SealantPrincipalValue,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { MendKeys } from "@mend/store";
 import { Deferred, Effect, Layer, Stream } from "effect";
@@ -153,7 +154,7 @@ const userOf = (principal: SealantPrincipalValue) =>
  * `<user>:<found|404>`, and in `calls` as `<method> <user>:<found|404>`.
  */
 export const workspacesPerOwner = (
-  inner: Layer.Layer<SealantClient>,
+  inner: Layer.Layer<SealantPlatformServices>,
   seen: Array<string>,
   calls: Array<string> = [],
   ptys: {
@@ -164,10 +165,8 @@ export const workspacesPerOwner = (
     /** A defective lookup in one concurrent Stop must not interrupt the others. */
     readonly getSessionDefect?: (ptyId: string) => boolean;
   } = {},
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client): SealantClientShape => {
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(Effect.map(sealantPlatform, (client): SealantClientShape => {
       const owners = new Map<string, string>();
       const runOwners = new Map<string, string>();
       const ptyOwners = new Map<string, string>();

@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -65,7 +66,7 @@ import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
+import { workspaceRuntimesReportOf } from "@mend/sealant";
 import {
   ResourceStatusReadsNone,
   WorktreeReads,
@@ -204,7 +205,7 @@ const unused = Layer.mergeAll(
   Layer.mock(ProjectServiceRecipesRepo, {}),
   workspaceRuntimesReportOf(UNREAD),
   Layer.mock(HotWorkspacesRepo, {}),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.mock(JobRunner, {}),
   Layer.mock(WorktreeReads, {}),
   Layer.mock(Gh, {}),

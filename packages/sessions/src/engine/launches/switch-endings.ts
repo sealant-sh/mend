@@ -70,7 +70,12 @@ import {
 } from "@mend/db";
 import { type SessionProcess, isLiveAgentProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, type WorkspaceRef, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type WorkspaceRef,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import type {
   SecretCipher,
   SourcePolicy,
@@ -159,7 +164,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     never,
     | ConversationHandOvers
     | HandOvers
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionWords
     | SessionGates
@@ -174,7 +179,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
   > = Effect.gen(function* () {
     const { launchConversation } = yield* ConversationHandOvers;
     const { rehydrateInputOf } = yield* HandOvers;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const protocolHost = yield* ProtocolHost;
     const processes = yield* SessionProcessesRepo;
 
@@ -194,11 +199,11 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     const reattachConversation = Effect.fnUntraced(function* (conversation: SessionProcess) {
       if (conversation.sealantSessionId === null) return;
       // The session must still answer; its replay's end comes from the attachment (SLNT-1469).
-      yield* sealant.sessionStatus(conversation.sealantWorkspaceId, conversation.sealantSessionId);
+      yield* sealantProcesses.sessionStatus(conversation.sealantWorkspaceId, conversation.sealantSessionId);
       yield* protocolHost.rehydrate(
         yield* rehydrateInputOf(
           conversation,
-          protocolPipeOf(sealant, conversation.sealantWorkspaceId, conversation.sealantSessionId),
+          protocolPipeOf(sealantProcesses, conversation.sealantWorkspaceId, conversation.sealantSessionId),
         ),
       );
     });
@@ -333,7 +338,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     never,
     | ConversationHandOvers
     | HandOvers
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionWords
     | SessionGates
@@ -404,7 +409,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | ForwardAdapter
     | SessionSocketHost
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionsRepo
         | SessionScopeRegistry
         | DeploymentConfig

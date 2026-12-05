@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
@@ -10,10 +11,10 @@ import {
 import { SealantWorkspaceId, SessionProcessId } from "@mend/domain";
 import { SessionProcess } from "@mend/domain/workbench";
 import {
-  SealantClient,
   SealantPlatformError,
   SealantPrincipal,
   currentSealantRequestPriority,
+  type SealantProcessesShape,
 } from "@mend/sealant";
 import { WorkspaceCaller, LaunchActions, TerminalActions } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
@@ -44,7 +45,7 @@ import { SessionSteeringLive } from "../session-steering.ts";
 import { TtyRoutes } from "./tty.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
-type Attached = Effect.Success<ReturnType<SealantClient["Service"]["attachSession"]>>;
+type Attached = Effect.Success<ReturnType<SealantProcessesShape["attachSession"]>>;
 const BANNER = new Uint8Array([0x1b, 0x5b, 0x33, 0x32, 0x6d, 0x00, 0xff]);
 const LIVE_OUTPUT = new Uint8Array([0x72, 0x65, 0x61, 0x64, 0x79, 0x0d, 0x0a, 0x80]);
 const INPUT = new Uint8Array([0x6c, 0x73, 0x0d, 0x00, 0xff]);
@@ -203,7 +204,7 @@ const startServer = async (
   const tickets = makeUpgradeTicketsMemory();
   const server = createServer();
   const refusedAs = platformOptions.refusedAs;
-  const platform = Layer.mock(SealantClient, {
+  const platform = sealantPlatformMock({
     attachSession: (workspace, id, options) =>
       Effect.gen(function* () {
         lookups.push({

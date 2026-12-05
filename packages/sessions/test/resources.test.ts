@@ -1,3 +1,4 @@
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { PgClient } from "@effect/sql-pg";
 import {
   MendDBLive,
@@ -49,7 +50,6 @@ import {
 import {
   type ResourceScope,
   ResourceScopes,
-  SealantClient,
   SealantPlatformError,
   type ScopeInstance,
   type ScopeInstanceSpec,
@@ -261,7 +261,7 @@ const tableReads = ResourceTableReadsLive.pipe(
       repos,
       reads,
       Layer.mock(SessionRepository, { worktreeMount: () => Effect.succeed(undefined) }),
-      Layer.mock(SealantClient, {
+      sealantPlatformMock({
         workspaceStatus: () => Effect.succeed("ready" as const),
         exec: () =>
           Effect.sync(() =>

@@ -75,7 +75,7 @@ import {
   type Service,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SecretCipher,
@@ -324,7 +324,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SetupRunsRepo
     | ProtocolHost
     | SessionRunsRepo
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

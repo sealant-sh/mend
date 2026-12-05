@@ -15,7 +15,7 @@ import {
   canTypeInTerminal,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices } from "@mend/sealant";
 import { SecretCipher, type DeploymentConfig } from "@mend/store";
 import { Effect, Schema, Redacted, Context, Layer } from "effect";
 
@@ -246,7 +246,7 @@ export class SessionAgentAccess extends Context.Service<
     | DopplerRepo
     | SecretCipher
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionsRepo
         | SessionScopeRegistry
         | DeploymentConfig

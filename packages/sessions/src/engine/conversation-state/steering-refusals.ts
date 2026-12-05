@@ -67,7 +67,12 @@ import {
   unchosenLoginSummary,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform, type WorkspaceRef } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -144,7 +149,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
   static readonly make: Effect.Effect<
     SteeringRefusalsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -156,7 +161,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ConversationTurnsRepo
     | ProjectsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const conversationTurns = yield* ConversationTurnsRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
     const sessions = yield* SessionsRepo;
@@ -179,7 +184,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
         const launchId = yield* executorLaunchIdOf(session, agentProcess.sealantWorkspaceId);
         if ((yield* layoutSteps.layoutOfLaunch(launchId)) !== "person") return;
         const workspace = yield* owned(agentProcess.sessionId)(
-          sealant
+          sealantWorkspaces
             .workspaceStatus(agentProcess.sealantWorkspaceId)
             .pipe(Effect.as<WorkspaceRef>({ id: agentProcess.sealantWorkspaceId })),
         );
@@ -333,7 +338,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
   static readonly layerNoDeps: Layer.Layer<
     SteeringRefusals,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -353,7 +358,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | CaptureDrainPolicy
     | BoatKeysRepo

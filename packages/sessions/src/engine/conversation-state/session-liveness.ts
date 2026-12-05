@@ -40,7 +40,11 @@ import {
   isWakeShell,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { BlobStore, harnessHomePathOf, readCaptureFile, type DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
@@ -133,7 +137,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     SessionLivenessShape,
     never,
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | ServicesRepo
     | ServiceForwardsRepo
@@ -152,7 +156,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -206,7 +210,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
         return false;
       }
       return yield* Effect.gen(function* () {
-        const status = yield* sealant.workspaceStatus(session.sealantWorkspaceId ?? "");
+        const status = yield* sealantWorkspaces.workspaceStatus(session.sealantWorkspaceId ?? "");
         return workspaceIsLive(status);
       }).pipe(Effect.catch(() => Effect.succeed(false)));
     });
@@ -480,7 +484,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     SessionLiveness,
     never,
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | ServicesRepo
     | ServiceForwardsRepo
@@ -500,7 +504,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
   static readonly layer: Layer.Layer<
     SessionLiveness,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | UserGitAuthorRepo
     | ServicesRepo

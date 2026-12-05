@@ -11,8 +11,9 @@ import { canSteerSession, AGENT_PROCESS_KINDS, type Session } from "@mend/domain
 import type { Project } from "@mend/domain/workbench";
 import {
   withSealantRequestPriority,
-  SealantClient,
   type SealantPlatformError,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import type { WorkspaceRef } from "@mend/sealant";
 import { worktreePathOf } from "@mend/store";
@@ -122,7 +123,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     RetainedExecutorPreparationsShape,
     never,
     | LaunchHooksLink
-    | SealantClient
+    | SealantPlatformServices
     | SessionsRepo
     | SecretFilesRepo
     | SessionProcessesRepo
@@ -141,7 +142,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     | ProcessWatch
   > = Effect.gen(function* () {
     const { socketApiFor } = yield* LaunchHooksLink;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const secretFiles = yield* SecretFilesRepo;
     const processes = yield* SessionProcessesRepo;
@@ -216,7 +217,7 @@ export class RetainedExecutorPreparations extends Context.Service<
         const executorLayout = yield* layoutSteps.layoutOfLaunch(
           yield* executorLaunchIdOf(session, SealantWorkspaceId.make(workspace.id)),
         );
-        yield* sealant
+        yield* sealantProcesses
           .exec(workspace.id, [
             "sh",
             "-c",
@@ -416,7 +417,7 @@ export class RetainedExecutorPreparations extends Context.Service<
     RetainedExecutorPreparations,
     never,
     | LaunchHooksLink
-    | SealantClient
+    | SealantPlatformServices
     | SessionsRepo
     | SecretFilesRepo
     | SessionProcessesRepo

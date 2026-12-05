@@ -4,6 +4,7 @@
  * (0.36.0-next.645), so these tests hand them exactly the options Mend passes, and answer the
  * calls that reach the wire from a stand-in control plane on loopback.
  */
+import { principalSealantPlatform, sealantPlatformFrom } from "./test-client.ts";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -12,12 +13,7 @@ import { claudeCode, codex, type CreateOptions, Sealant, SealantError } from "@s
 import { Context, Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  PrincipalSealantClient,
-  SealantClient,
-  SealantClientLive,
-  SealantClientsLive,
-} from "./client.ts";
+import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout-live.ts";
@@ -192,8 +188,8 @@ const live = () =>
   PersonLayoutPlatformLive.pipe(
     Layer.provide(
       // The principal's own client, as the rule's layer would wrap it on the server.
-      Layer.effect(SealantClient, PrincipalSealantClient).pipe(
-        Layer.provide(SealantClientLive),
+      sealantPlatformFrom(principalSealantPlatform).pipe(
+        Layer.provide(PrincipalSealantPlatformLive),
         Layer.provideMerge(SealantClientsLive),
         Layer.provide(SealantSdkLayer),
       ),

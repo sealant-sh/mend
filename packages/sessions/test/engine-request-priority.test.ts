@@ -1,3 +1,4 @@
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   AgentTurnId,
   ClientMessageId,
@@ -10,8 +11,8 @@ import { AgentTurn, MessageInput, type SendMessageInput } from "@mend/domain/wor
 import {
   currentSealantRequestPriority,
   facadeRequestPriority,
-  SealantClient,
   SealantPlatformError,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -146,9 +147,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
       let spent = false;
       const closed: string[] = [];
       const base = sealantLaunchLayer([]);
-      const platform = Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (client) => ({
+      const platform = sealantPlatformFrom(Effect.map(sealantPlatform, (client) => ({
           ...client,
           workspaceStatus: (id) =>
             Effect.suspend(() => (spent ? reserve : Effect.void)).pipe(
@@ -320,8 +319,8 @@ describe("person workflows with normal owner allowance exhausted", () => {
   );
 });
 
-const platformRead = (platform: Layer.Layer<SealantClient>) =>
-  Effect.flatMap(SealantClient, (client) => client.workspaceStatus("workspace-1")).pipe(
+const platformRead = (platform: Layer.Layer<SealantPlatformServices>) =>
+  Effect.flatMap(sealantPlatform, (client) => client.workspaceStatus("workspace-1")).pipe(
     Effect.result,
     Effect.provide(platform),
   );

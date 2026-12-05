@@ -27,8 +27,10 @@ import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   type ProcessUser,
-  SealantClient,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
@@ -202,7 +204,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
   static readonly make: Effect.Effect<
     WorkspaceFilesShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | UserGitAuthorRepo
     | RemovalFencesRepo
@@ -211,7 +213,8 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     | ExecutorIdentity
     | ExecutorPickups
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const resourceStatus = yield* ResourceStatusReads;
     const gitAuthors = yield* UserGitAuthorRepo;
     const removalFences = yield* RemovalFencesRepo;
@@ -228,7 +231,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
     const readWorkspaceMendToml = Effect.fn("SessionEngine.readWorkspaceMendToml")(function* (
       workspace: WorkspaceRef,
     ) {
-      const result = yield* sealant.exec(workspace.id, [
+      const result = yield* sealantProcesses.exec(workspace.id, [
         "sh",
         "-c",
         WORKSPACE_MEND_TOML_SCRIPT,
@@ -380,8 +383,8 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
       for (const target of person === null ? [null] : [null, person]) {
         const write =
           target === null
-            ? sealant.exec(workspace.id, workspaceNoteExec(note))
-            : sealant.exec(
+            ? sealantProcesses.exec(workspace.id, workspaceNoteExec(note))
+            : sealantProcesses.exec(
                 workspace.id,
                 [
                   ...personExecPrefix(target.sessionId),
@@ -421,7 +424,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
       session: Session,
       workspace: WorkspaceRef,
     ) {
-      const result = yield* sealant.exec(workspace.id, [
+      const result = yield* sealantProcesses.exec(workspace.id, [
         "sh",
         "-c",
         relocateHarnessHomeScript(HARNESS_HOME_MOUNT_PATH, {
@@ -467,7 +470,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
           }),
       }).pipe(
         Effect.andThen(
-          sealant.exec(workspace.id, [
+          sealantProcesses.exec(workspace.id, [
             "sh",
             "-c",
             `cp -a "/workspace/repo/${dirName}/." "$HOME"/ && rm -rf "/workspace/repo/${dirName}"`,
@@ -510,7 +513,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         Effect.logWarning("session engine: the git author was not written in the workspace").pipe(
           Effect.annotateLogs({ sessionId, source: author.source, ...detail }),
         );
-      yield* sealant.exec(workspace.id, gitAuthorConfigArgv(author)).pipe(
+      yield* sealantProcesses.exec(workspace.id, gitAuthorConfigArgv(author)).pipe(
         Effect.flatMap((result) =>
           result.exitCode === 0
             ? Effect.void
@@ -575,7 +578,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
         ticket,
       );
       const result = yield* (
-        as === undefined ? sealant.exec(workspace.id, argv) : execAsPerson(workspace, as, argv)
+        as === undefined ? sealantProcesses.exec(workspace.id, argv) : execAsPerson(workspace, as, argv)
       ).pipe(
         Effect.ensuring(Effect.sync(() => pickups.discard(ticket))),
         Effect.mapError((error) => new WorkspaceFileError({ path: "", message: error.message })),
@@ -619,7 +622,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
             : [...profile, { path: FIRST_PROCESS_DONE, bytes: new TextEncoder().encode("done") }];
         for (const argv of writeAbsentHomeFilesExecs(files)) {
           const result = yield* as === undefined
-            ? sealant.exec(workspace.id, argv)
+            ? sealantProcesses.exec(workspace.id, argv)
             : execAsPerson(workspace, as, argv);
           if (result.exitCode !== 0) {
             return yield* new WorkspaceFileError({
@@ -653,7 +656,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
       if (yield* workspaceFinalFlushed(session.worktreeId, workspaceId)) {
         return yield* new SessionNotLiveError({ sessionId: session.id });
       }
-      const status = yield* sealant.workspaceStatus(workspaceId);
+      const status = yield* sealantWorkspaces.workspaceStatus(workspaceId);
       if (!workspaceIsLive(status)) {
         return yield* new SessionNotLiveError({ sessionId: session.id });
       }
@@ -675,7 +678,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceFiles,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | UserGitAuthorRepo
     | RemovalFencesRepo
@@ -687,7 +690,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
   static readonly layer: Layer.Layer<
     WorkspaceFiles,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | UserGitAuthorRepo
     | RemovalFencesRepo

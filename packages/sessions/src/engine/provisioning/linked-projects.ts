@@ -13,7 +13,12 @@ import {
 } from "@mend/db";
 import { type Project, type ProjectLink, canUseLink } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantPlatformError, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { refuseRemoteCredentials, type DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
@@ -78,7 +83,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
   static readonly make: Effect.Effect<
     LinkedProjectsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -88,7 +93,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | OrganizationMembersRepo
     | ProjectsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const references = yield* ReferencesRepo;
@@ -226,7 +231,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
         const outcome: Effect.Effect<unknown, Error | SealantPlatformError> =
           worktree === null
             ? Effect.fail(new Error(`${linked.name} has no worktree named ${link.worktreeName}`))
-            : sealant.bindWorkspace(workspace.id, {
+            : sealantWorkspaces.bindWorkspace(workspace.id, {
                 mountPath: linkedProjectMountPath(link.name),
                 subpath: worktree.directory,
               });
@@ -254,7 +259,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
   static readonly layerNoDeps: Layer.Layer<
     LinkedProjects,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | ReferencesRepo
     | ProjectMountsRepo
@@ -267,7 +272,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
   static readonly layer: Layer.Layer<
     LinkedProjects,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorktreesRepo
     | ReferencesRepo
     | (

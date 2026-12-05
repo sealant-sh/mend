@@ -17,9 +17,10 @@ import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   SealantPlatformError,
-  SealantClient,
   type WorkspaceRef,
   type WorkspaceExecReading,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import {
@@ -115,7 +116,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     ExecutorPickupsShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
@@ -125,7 +126,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
     const gitAuthors = yield* UserGitAuthorRepo;
@@ -194,7 +195,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
       as: PersonExec,
       argv: ReadonlyArray<string>,
     ): Effect.Effect<WorkspaceExecReading, SealantPlatformError> =>
-      sealant.exec(workspace.id, [...personExecPrefix(as.sessionId, as.tokenFile), ...argv], {
+      sealantProcesses.exec(workspace.id, [...personExecPrefix(as.sessionId, as.tokenFile), ...argv], {
         user: as.user,
       });
 
@@ -532,12 +533,12 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
   static readonly layerNoDeps: Layer.Layer<
     ExecutorPickups,
     never,
-    SealantClient | ExecutorIdentity | SessionChannelTokensRepo | UserGitAuthorRepo | SessionsRepo
+    SealantPlatformServices | ExecutorIdentity | SessionChannelTokensRepo | UserGitAuthorRepo | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorPickups,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

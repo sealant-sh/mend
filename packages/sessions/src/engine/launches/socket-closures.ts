@@ -72,7 +72,7 @@ import {
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import {
   NO_SIGNER_MESSAGE,
   sshTransportArgs,
@@ -580,7 +580,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | MendKeys
     | AgentBridge
     | DopplerRepo
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

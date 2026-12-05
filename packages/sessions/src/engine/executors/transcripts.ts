@@ -17,7 +17,13 @@ import {
   type SessionProcess,
   agentProcessesOf,
 } from "@mend/domain/workbench";
-import { SealantPlatformError, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { processStatePathOf, sessionStatePathOf } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
@@ -53,14 +59,15 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
   static readonly make: Effect.Effect<
     TranscriptsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo
     | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionPages = yield* SessionPagesRepo;
@@ -133,7 +140,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
         agent.runsAs === null
           ? null
           : ((yield* harnessLayouts.identitiesOf([agent.runsAs]))[0] ?? null);
-      const workspace = yield* sealant
+      const workspace = yield* sealantWorkspaces
         .workspaceStatus(agent.sealantWorkspaceId)
         .pipe(Effect.as<WorkspaceRef>({ id: agent.sealantWorkspaceId }));
       const scriptFor = (home: string | null, mountPath: string) =>
@@ -160,7 +167,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
       ];
       for (const attempt of attempts) {
         if (attempt.script === null) return null;
-        const read = yield* sealant.exec(
+        const read = yield* sealantProcesses.exec(
           workspace.id,
           ["sh", "-c", attempt.script],
           attempt.options,
@@ -175,7 +182,7 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
   static readonly layer: Layer.Layer<
     Transcripts,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo

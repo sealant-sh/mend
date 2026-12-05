@@ -69,8 +69,8 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
   SealantPlatformError,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -314,7 +314,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
     ServiceRecipes,
     never,
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionsRepo
         | SessionProcessesRepo
         | HarnessLayoutsRepo

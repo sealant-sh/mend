@@ -106,9 +106,13 @@ const pastElided = (
     ? { ...options, parent: Option.none() }
     : options;
 
+/** A span a platform service (`SealantWorkspaces`, `SealantRuns`, …) or `SealantClients` opens. */
+const isPlatformCall = (name: string): boolean =>
+  /^Sealant(Clients|Workspaces|WorkspaceAccess|Captures|Runs|Processes|ControlPlane)\./.test(name);
+
 /**
  * `tracer` without wrapper spans (`isWrapperSpan`): each becomes its parent, and any wrapper with
- * none is elided (`elided`). A stray `sealant.sdk.*` or `SealantClient` call with no Mend span to
+ * none is elided (`elided`). A stray `sealant.sdk.*` or platform service call with no Mend span to
  * serve is also reported (`reportStrayCall`).
  */
 export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
@@ -121,7 +125,7 @@ export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
         const span = Tracer.nativeTracer.span(options);
         elided.add(span);
         return span;
-      } else if (options.name.startsWith("SealantClient") && Option.isNone(options.parent)) {
+      } else if (isPlatformCall(options.name) && Option.isNone(options.parent)) {
         reportStrayCall(options.name);
       }
       return tracer.span(options);
