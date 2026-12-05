@@ -1,12 +1,7 @@
 import { CaptureStoreRepo, CheckpointsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import type { Checkpoint } from "@mend/domain/workbench";
-import {
-  derivedPackPrefix,
-  ensureCaptureCache,
-  SessionProvisioning,
-  ChangeActions,
-} from "@mend/sessions";
+import { derivedPackPrefix, ensureCaptureCache, ChangeActions } from "@mend/sessions";
 import {
   BlobStore,
   type BlobStoreError,
@@ -66,17 +61,11 @@ const HEAD_MOVED_ATTEMPTS = 3;
 export const LandingGitCapturedLive: Layer.Layer<
   LandingGit,
   never,
-  | SessionProvisioning
-  | ChangeActions
-  | CaptureStoreRepo
-  | BlobStore
-  | GitOpsRunner
-  | StoreRefsRepo
-  | CheckpointsRepo
+  ChangeActions | CaptureStoreRepo | BlobStore | GitOpsRunner | StoreRefsRepo | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
-    const sessionProvisioning = yield* SessionProvisioning;
+    const engineChangeActions = yield* ChangeActions;
     const changeActions = yield* ChangeActions;
     const repo = yield* CaptureStoreRepo;
     const blobs = yield* BlobStore;
@@ -143,7 +132,7 @@ export const LandingGitCapturedLive: Layer.Layer<
         : Effect.succeed(place.project.originUrl);
 
     return {
-      withMutation: sessionProvisioning.withWorktreeGit,
+      withMutation: engineChangeActions.withWorktreeGit,
       // Every landing comes through here — the Land panel, Slack's button, `mend land` and a
       // completed turn — so this is where it waits for the executor's captures
       // (`landingCheckpoint`): a flush that caught up, or a known absence of anything more.

@@ -49,7 +49,7 @@ import {
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
 } from "@mend/db";
-import type { SessionId, ServiceId, SessionProcessId, AgentTurnId } from "@mend/domain";
+import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
   ServiceBrowserScheme,
   ServiceView,
@@ -115,6 +115,7 @@ import { planKey } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
+import { IdlePreviewStops } from "../services-and-previews/idle-preview-stops.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { PreviewStarts } from "../services-and-previews/preview-starts.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
@@ -126,6 +127,13 @@ import { interactive } from "./owner-calls.ts";
 
 /** A person's Services and previews in a session's workspace, each start detached from its caller and run as the session's owner. */
 export interface ServiceActionsShape {
+  /** Stop only the still-selected idle attempt, preserving person controls and active work. */
+  readonly stopIdlePreview: (
+    previewId: PreviewId,
+    attemptId: SessionProcessId,
+    idleMs: number,
+    beforeStop: Effect.Effect<void>,
+  ) => Effect.Effect<boolean>;
   /**
    * Adopt an already-listening workspace port as a Service
    * (docs/SESSION-SERVICES.md): bind a host listener on the private
@@ -329,6 +337,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
   static readonly make: Effect.Effect<
     ServiceActionsShape,
     never,
+    | IdlePreviewStops
     | Scope.Scope
     | SessionsRepo
     | RemovalFencesRepo
@@ -345,6 +354,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | PreviewPreparations
     | PreviewStarts
   > = Effect.gen(function* () {
+    const { stopIdlePreview } = yield* IdlePreviewStops;
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
     const removalFences = yield* RemovalFencesRepo;
@@ -362,6 +372,8 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     const { ensurePreviewRunning } = yield* PreviewStarts;
 
     return ServiceActions.of({
+      stopIdlePreview,
+
       addService: (sessionId, ...rest) =>
         owned(sessionId)(
           whileAdmitted(removalFences, sessionId, addService(sessionId, ...rest)),
@@ -435,6 +447,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
   static readonly layerNoDeps: Layer.Layer<
     ServiceActions,
     never,
+    | IdlePreviewStops
     | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -453,73 +466,74 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
   static readonly layer: Layer.Layer<
     ServiceActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -528,11 +542,11 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
         | CaptureRuntime
         | NetworkConfig
       )
-    | MessageSettingsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
+          IdlePreviewStops.layer,
           SessionPrincipals.layer,
           ServiceRecords.layer,
           LaunchGating.layer,

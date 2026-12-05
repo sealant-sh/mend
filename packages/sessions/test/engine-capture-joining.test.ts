@@ -22,8 +22,6 @@ import {
   LaunchActions,
   TerminalActions,
   ChangeActions,
-  CaptureReaper,
-  HotPoolReconciles,
 } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
@@ -31,6 +29,7 @@ import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
+import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { restoreConfiguredHarnessHome } from "./engine-capture-launch-fixtures.ts";
 import {
@@ -1747,12 +1746,7 @@ describe("SessionEngine capture mode", () => {
     }) => Effect.Effect<
       void,
       unknown,
-      | SessionCreateActions
-      | LaunchActions
-      | TerminalActions
-      | ChangeActions
-      | CaptureReaper
-      | HotPoolReconciles
+      SessionCreateActions | LaunchActions | TerminalActions | ChangeActions | MaintenanceActions
     >,
   ) => {
     const created: Array<CreateOptions> = [];
@@ -1775,7 +1769,7 @@ describe("SessionEngine capture mode", () => {
           const project = yield* setup(tmp, world);
           const sessionCreateActions = yield* SessionCreateActions;
           const launchActions = yield* LaunchActions;
-          const captureReaper = yield* CaptureReaper;
+          const maintenanceActions = yield* MaintenanceActions;
           const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
@@ -1798,7 +1792,7 @@ describe("SessionEngine capture mode", () => {
           const realNow = memory.clock.now;
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
           executorDead = true;
-          yield* captureReaper.captureReaper();
+          yield* maintenanceActions.reapCaptureLeases();
           const lost = world.sessions.get(session.id)?.summary ?? "";
           expect(lost).toContain("executor lost · lease expired");
           yield* body({
@@ -1903,7 +1897,7 @@ describe("SessionEngine capture mode", () => {
           const project = yield* setup(tmp, world);
           const sessionCreateActions = yield* SessionCreateActions;
           const launchActions = yield* LaunchActions;
-          const captureReaper = yield* CaptureReaper;
+          const maintenanceActions = yield* MaintenanceActions;
           const session = yield* sessionCreateActions.provision({
             projectId: project.id,
             harness: "codex",
@@ -1923,16 +1917,16 @@ describe("SessionEngine capture mode", () => {
             rolloutId,
           );
           // A live lease is left alone by the tick.
-          yield* captureReaper.captureReaper();
+          yield* maintenanceActions.reapCaptureLeases();
           expect(world.sessions.get(session.id)?.status).toBe("running");
           // Expired lease, executor still answering: paused, not killed.
           const realNow = memory.clock.now;
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
-          yield* captureReaper.captureReaper();
+          yield* maintenanceActions.reapCaptureLeases();
           expect(world.sessions.get(session.id)?.status).toBe("running");
           // Expired lease, platform silent: the session settles honestly.
           executorDead = true;
-          yield* captureReaper.captureReaper();
+          yield* maintenanceActions.reapCaptureLeases();
           const settled = world.sessions.get(session.id);
           expect(settled?.status).toBe("failed");
           expect(settled?.settledAt).not.toBeNull();
@@ -2006,8 +2000,8 @@ describe("SessionEngine capture mode", () => {
           (world, tmp, project) =>
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-              const hotPoolReconciles = yield* HotPoolReconciles;
-              yield* hotPoolReconciles.requestHotReconcile(project.id);
+              const maintenanceActions = yield* MaintenanceActions;
+              yield* maintenanceActions.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",

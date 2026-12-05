@@ -508,7 +508,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               expect(events).not.toContain("workspace-1");
               expect(leaseHeld(memory, session.worktreeId, session.id)).toBe(true);
               // The next sweep tries again; still nothing moves, still nothing is stopped.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(200));
               expect(events).not.toContain("workspace-1");
               expect(world.sessions.get(session.id)?.captureDrain).toBe("stop");
@@ -584,7 +584,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* untilChanged(() => closeReached, "the stop at the agent's close");
               expect(world.sessions.get(session.id)?.captureDrain).toBe("stop");
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(yield* Deferred.isDone(takenUp.seen)).toBe(false);
               close.resolve();
               yield* Fiber.join(stopping);
@@ -645,7 +645,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               yield* engine.launches.launch(session.id, ["codex"]);
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* untilChanged(() => closeReached, "the stop at the agent's close");
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(yield* Deferred.isDone(takenUp.seen)).toBe(false);
               close.resolve();
               yield* Fiber.join(stopping);
@@ -660,7 +660,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               // It saves after all; only the reaper is left to take the drain up.
               pending = 0;
               yield* TestClock.adjust(Duration.seconds(10));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(yield* Deferred.isDone(takenUp.seen)).toBe(true);
               yield* untilChanged(
                 () => events.includes("workspace-1"),
@@ -735,7 +735,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               expect(kept?.settledAt).toBeNull();
               expect(events).not.toContain("workspace-1");
               // The next sweep: still kept, still not settled.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(100));
               expect(world.sessions.get(session.id)?.status).toBe("stopping");
               expect(world.sessions.get(session.id)?.settledAt).toBeNull();
@@ -810,7 +810,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               // Stop asked, the platform still reports it up: not settled.
               expect(world.sessions.get(session.id)?.status).toBe("stopping");
               expect(world.sessions.get(session.id)?.settledAt).toBeNull();
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(world.sessions.get(session.id)?.settledAt).toBeNull();
               // The platform reports it gone: a sweep settles it. A sweep passes over a session
               // whose stop tail or drain is still running, and those end a moment after the drain's
@@ -821,7 +821,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
                 i < 500 && world.sessions.get(session.id)?.status !== "stopped";
                 i++
               ) {
-                yield* engine.captureReaper.captureReaper();
+                yield* engine.maintenance.reapCaptureLeases();
                 yield* TestClock.adjust(Duration.millis(10));
               }
               const settled = world.sessions.get(session.id);
@@ -878,14 +878,14 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
               const quiet = (label: string) =>
                 Effect.gen(function* () {
                   const before = rounds();
-                  yield* engine.captureReaper.captureReaper();
+                  yield* engine.maintenance.reapCaptureLeases();
                   yield* TestClock.adjust(Duration.millis(60));
                   expect(rounds(), label).toBe(before);
                 });
               const looks = (label: string) =>
                 Effect.gen(function* () {
                   const before = rounds();
-                  yield* engine.captureReaper.captureReaper();
+                  yield* engine.maintenance.reapCaptureLeases();
                   yield* untilChanged(() => rounds() > before, label);
                   yield* untilChanged(
                     () => world.sessions.get(session.id)?.captureNotSavedAt != null,
@@ -972,7 +972,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
           memory.clock.now = () => realNow() + 10 * 60 * 1000;
           // Expired lease, sealant down: nothing is settled, nothing picked up, nothing stopped.
           unreachable = true;
-          yield* engine.captureReaper.captureReaper();
+          yield* engine.maintenance.reapCaptureLeases();
           expect(world.sessions.get(session.id)?.status).toBe("running");
           expect(world.sessions.get(session.id)?.settledAt).toBeNull();
           const unknown = yield* engine.launches.resumeSession(session.id, null).pipe(Effect.flip);
@@ -985,7 +985,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
           expect(events).toEqual([]);
           // The platform says it is gone (404): that, and only that, is a pickup.
           dead = true;
-          yield* engine.captureReaper.captureReaper();
+          yield* engine.maintenance.reapCaptureLeases();
           expect(world.sessions.get(session.id)?.status).toBe("failed");
           memory.clock.now = realNow;
         }),
@@ -1112,7 +1112,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
                 crypto.randomUUID(),
               );
               // 1000 s cap, 600 s estimate + 400 s margin: due from the executor's start.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => created.length === 2, "the replacement launch");
               const stopAt = events.indexOf("workspace-1");
               expect(stopAt).toBeGreaterThan(0);
@@ -1158,7 +1158,7 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
           Effect.gen(function* () {
             const { engine, session } = yield* provisionIn(project);
             yield* engine.launches.launch(session.id, ["codex"]);
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             yield* TestClock.adjust(Duration.millis(200));
             expect(created).toHaveLength(1);
             expect(world.sessions.get(session.id)?.captureDrain).toBeNull();
@@ -1303,7 +1303,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 crypto.randomUUID(),
               );
               // Due at once: 1000 s cap, 600 s estimate + 400 s margin.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept workspace",
@@ -1686,7 +1686,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 reason: "worktree-leased",
               });
               expect(created).toHaveLength(1);
-              const holds = yield* engine.captureStatus.captureHolds(session.worktreeId);
+              const holds = yield* engine.changes.captureHolds(session.worktreeId);
               expect(holds).toContainEqual({ sessionId: session.id, kind: "lease" });
               const lease = memory.leases.get(session.worktreeId);
               expect(lease?.launchId).toBe("launch:a-unconfirmed");
@@ -1819,7 +1819,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
           },
           ({ engine, session, memory, launchId }) =>
             Effect.gen(function* () {
-              expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toEqual([]);
+              expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([]);
               expect(looked).toEqual([launchId]);
               expect(memory.leases.get(session.worktreeId)?.executorId).toBeNull();
             }),
@@ -1845,7 +1845,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               // stops answering for the previous executor.
               world.executorCreates.set(session.id, launchId);
               unreachable = true;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(world.executorCreates.has(session.id)).toBe(false);
               expect(memory.leases.get(session.worktreeId)?.executorId).toBeNull();
             }),
@@ -1936,7 +1936,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               expect(outcome._tag).toBe("Failure");
               expect(created).toHaveLength(1);
               expect(memory.leases.get(session.worktreeId)).toMatchObject({ epoch, launchId });
-              expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toContainEqual({
+              expect(yield* engine.changes.captureHolds(session.worktreeId)).toContainEqual({
                 sessionId: session.id,
                 kind: "lease",
               });
@@ -2033,7 +2033,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                   new Session({ ...reading, executorStartedAt: new Date(now - 40 * 60_000) }),
                 );
               }
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => kinds.includes("final"), "the planned drain's final flush");
             }),
           {
@@ -2146,7 +2146,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               expect(world.sessions.has(session.id)).toBe(true);
               expect(world.sessions.get(session.id)?.removalRequestedAt).not.toBeNull();
               // Its capture identity still resolves: the executor's plan is answered as before.
-              const holds = yield* engine.captureStatus.captureHolds(session.worktreeId);
+              const holds = yield* engine.changes.captureHolds(session.worktreeId);
               expect(holds.map((hold) => hold.kind)).toContain("executor");
             }),
           {
@@ -2178,14 +2178,14 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               yield* engine.launches.launch(session.id, ["codex"]);
               // Up and holding its lease: an executor nobody observed end.
               expect(
-                (yield* engine.captureStatus.captureHolds(session.worktreeId)).length,
+                (yield* engine.changes.captureHolds(session.worktreeId)).length,
               ).toBeGreaterThan(0);
               yield* engine.launches.stop(session.id);
               yield* untilChanged(
                 () => world.sessions.get(session.id)?.captureDrain === "stop",
                 "the drain",
               );
-              const saving = yield* engine.captureStatus.captureHolds(session.worktreeId);
+              const saving = yield* engine.changes.captureHolds(session.worktreeId);
               expect(saving).toContainEqual({ sessionId: session.id, kind: "saving" });
               expect(holdWords(saving.map((hold) => ({ ...hold, via: "own" as const })))).toContain(
                 "saving · 1 session",
@@ -2198,7 +2198,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 () => world.sessions.get(session.id)?.captureDrain === null,
                 "the drain's end",
               );
-              expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toEqual([]);
+              expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([]);
             }),
           {
             fixture: { world, tmp },
@@ -2361,7 +2361,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                   captureDrainProgressAt: new Date(),
                 }),
               );
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => created.length === 2, "the relaunch");
               const stopAt = events.indexOf("workspace-1");
               expect(stopAt).toBeGreaterThan(0);
@@ -2450,7 +2450,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               yield* Deferred.await(launchHeld);
               const createdWhileHeld = created.length;
 
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               const first = yield* Effect.raceFirst(
                 Deferred.await(waits.seen).pipe(Effect.as("the relaunch waited")),
                 untilChanged(() => created.length > createdWhileHeld, "a create").pipe(
@@ -2465,7 +2465,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               yield* Fiber.join(launching);
               expect(created).toHaveLength(createdWhileHeld + 1);
               // The next pass reads the plan again and finds the agent the launch started.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => !world.relaunches.has(session.id), "the plan's end");
               expect(created).toHaveLength(createdWhileHeld + 1);
               expect(world.sessions.get(session.id)?.status).toBe("running");
@@ -2565,7 +2565,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               crypto.randomUUID(),
             );
             // Due at once: 1000 s cap, 600 s estimate + 400 s margin.
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             yield* untilChanged(
               () => world.sessions.get(session.id)?.captureDrain === "replacement",
               "the replacement's drain",
@@ -2720,7 +2720,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             yield* holder.answer({ allowed: false, setting: "kernel.unprivileged_userns_clone=1" });
             const refused = yield* Fiber.join(restarting);
             seen.holder = refused._tag;
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () =>
                 !run.world.relaunches.has(run.session.id) &&
@@ -2762,7 +2762,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             yield* holder.answer(null);
             seen.holder = (yield* Fiber.join(restarting))._tag;
             seen.createdByHolder = run.created.length;
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () => !run.world.relaunches.has(run.session.id),
               "the plan's end",
@@ -2813,7 +2813,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             seen.atStop = run.world.relaunches.has(run.session.id) ? "planned" : "cleared";
             yield* Deferred.succeed(written, undefined);
             yield* settleFor(20);
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () => run.world.sessions.get(run.session.id)?.status !== "stopping",
               "the Stop's settle",
@@ -2876,7 +2876,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               (process) => process.kind === "agent-protocol" && process.exitedAt === null,
             );
             const createdBefore = run.created.length;
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () => !run.world.relaunches.has(run.session.id),
               "the plan consumed",
@@ -2982,7 +2982,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             seen.createdByHolder = run.created.length;
             left = storedPlan(run.world, run.session);
             yield* run.endExecutor;
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () =>
                 !run.world.relaunches.has(run.session.id) &&
@@ -3037,7 +3037,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             seen.holder = (yield* Fiber.join(restarting))._tag;
             left = storedPlan(run.world, run.session);
             yield* run.endExecutor;
-            yield* run.engine.captureReaper.captureReaper();
+            yield* run.engine.maintenance.reapCaptureLeases();
             yield* run.untilChanged(
               () =>
                 !run.world.relaunches.has(run.session.id) &&
@@ -3226,7 +3226,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               // What a restart finds: a pickup planned over the agent that is live.
               world.relaunches.set(session.id, recovered);
               end.arm(session.id);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => end.read() !== null, "the reaper's end of the plan");
               expect(end.read()).toBe(recovered);
               world.relaunches.set(session.id, ANOTHER_PLAN);
@@ -3280,7 +3280,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 crypto.randomUUID(),
               );
               // Due at once: 1000 s cap, 600 s estimate + 400 s margin.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(
                 () => world.sessions.get(session.id)?.captureDrain === "replacement",
                 "the replacement's drain",
@@ -3297,7 +3297,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 "the drain's end",
               );
               yield* TestClock.adjust(Duration.millis(500));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(300));
               expect(created).toHaveLength(1);
               expect(world.sessions.get(session.id)?.status).toBe("stopped");
@@ -3365,7 +3365,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 memory.leases.get(session.worktreeId)?.epoch ?? 0,
                 crypto.randomUUID(),
               );
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(
                 () => world.sessions.get(session.id)?.captureDrain === "replacement",
                 "the replacement's drain",
@@ -3382,13 +3382,13 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 "the replacement's drain end",
               );
               // The lease goes once the end is observed; the replacement then looks to relaunch.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.seconds(3));
               const createdWhileClosing = created.length;
               releaseClose();
               yield* drivingCheckpointWaits(Fiber.join(stopping));
               yield* TestClock.adjust(Duration.seconds(1));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(300));
               state = {
                 createdWhileClosing,
@@ -3472,7 +3472,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 memory.leases.get(session.worktreeId)?.epoch ?? 0,
                 crypto.randomUUID(),
               );
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(
                 () => world.sessions.get(session.id)?.captureDrain === "replacement",
                 "the replacement's drain",
@@ -3489,7 +3489,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 "the replacement's drain end",
               );
               // The lease goes once the end is observed; the replacement then looks to relaunch.
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.seconds(3));
               const createdWhileClosing = created.length;
               releaseClose();
@@ -3499,7 +3499,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               yield* TestClock.adjust(Duration.millis(500));
               yield* drivingCheckpointWaits(Fiber.join(stopping));
               yield* TestClock.adjust(Duration.seconds(1));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(300));
               state = {
                 createdWhileClosing,
@@ -3628,7 +3628,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
                 () => flushes() > flushesBefore,
                 "the relaunch drain's first flush",
               );
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* TestClock.adjust(Duration.millis(10));
               yield* untilChanged(() => created.length === 2, "the relaunch");
               const stopAt = events.lastIndexOf("workspace-1");
@@ -3640,7 +3640,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
               // A restart after the launch but before the plan was cleared: the process already
               // carries the correlation id, so nothing launches a second time.
               if (planned !== undefined) world.relaunches.set(id, planned);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => !world.relaunches.has(id), "the replayed plan's end");
               yield* TestClock.adjust(Duration.millis(300));
               expect(created).toHaveLength(2);
@@ -4146,7 +4146,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
               killed = true;
               const lapsed = memory.clock.now() + 1_000_000;
               memory.clock.now = () => lapsed;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(
                 () => liveAgents(world, session.id).length === 0,
                 "the reaper's reap of the agent",
@@ -4207,7 +4207,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
               killed = true;
               const lapsed = memory.clock.now() + 1_000_000;
               memory.clock.now = () => lapsed;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => events.includes("workspace-1"), "the workspace stop");
               yield* untilChanged(() => sessionSettled(world, session.id), "the settle");
               const after = world.sessions.get(session.id);
@@ -4263,7 +4263,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
                 crypto.randomUUID(),
               );
               unsettledRead.arm();
-              const tick = yield* Effect.forkChild(engine.captureReaper.captureReaper());
+              const tick = yield* Effect.forkChild(engine.maintenance.reapCaptureLeases());
               yield* untilChanged(unsettledRead.reached, "the tick's read of the sessions");
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* untilChanged(() => closeReached, "the stop at the agent's close");
@@ -4331,7 +4331,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
               expect(world.sessions.get(session.id)?.captureDrain).toBe("stop");
               // The client hangs up: the request's fiber is interrupted.
               yield* Fiber.interrupt(stopping);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => events.includes("workspace-1"), "the workspace stop");
               yield* untilChanged(() => sessionSettled(world, session.id), "the settle");
               settledStopped(world, session.id);
@@ -4373,7 +4373,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* untilChanged(() => closeReached, "the stop at the agent's close");
               yield* Fiber.interrupt(stopping);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* untilChanged(() => events.includes("workspace-1"), "the workspace stop");
               yield* untilChanged(() => sessionSettled(world, session.id), "the settle");
               settledStopped(world, session.id);
@@ -4422,7 +4422,7 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
               const second = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* untilChanged(sessionRead.reached, "the second stop inside its read");
               yield* Fiber.interrupt(second);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(yield* Deferred.isDone(takenUp.seen)).toBe(false);
               close.resolve();
               yield* Fiber.join(first);

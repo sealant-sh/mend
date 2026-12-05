@@ -15,7 +15,7 @@ import {
   SealantPrincipal,
   currentSealantRequestPriority,
 } from "@mend/sealant";
-import { WorkspaceCaller, LaunchActions, SessionShells, TerminalActions } from "@mend/sessions";
+import { WorkspaceCaller, LaunchActions, TerminalActions } from "@mend/sessions";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
 import {
   type Cause,
@@ -256,10 +256,8 @@ const startServer = async (
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
       }),
-      Layer.mock(SessionShells, {
-        terminalClient: () => Effect.void,
-      }),
       Layer.mock(TerminalActions, {
+        terminalClient: () => Effect.void,
         personTyped: (processId) =>
           Effect.sync(() => {
             typed.push(processId);

@@ -17,7 +17,6 @@ import {
   type PreviewStartDeclined,
   type PreviewStartRefused,
   ResourceRuntime,
-  IdlePreviewStops,
   ServiceActions,
 } from "@mend/sessions";
 import { Effect, Layer, Schema, type Scope } from "effect";
@@ -73,17 +72,12 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
 export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
-  | PreviewsRepo
-  | IdlePreviewStops
-  | ServiceActions
-  | SessionProcessesRepo
-  | SessionsRepo
-  | ResourceRuntime
+  PreviewsRepo | ServiceActions | SessionProcessesRepo | SessionsRepo | ResourceRuntime
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
-    const idlePreviewStops = yield* IdlePreviewStops;
+    const engineServiceActions = yield* ServiceActions;
     const serviceActions = yield* ServiceActions;
     const processes = yield* SessionProcessesRepo;
     const sessions = yield* SessionsRepo;
@@ -108,7 +102,7 @@ export const PreviewTargetsLive: Layer.Layer<
         }),
       touchActivity: previews.touchActivity,
       idleCandidates: previews.idleCandidates,
-      stopIdle: idlePreviewStops.stopIdlePreview,
+      stopIdle: engineServiceActions.stopIdlePreview,
       snapshot: (id) =>
         previews
           .gatewaySnapshot(id)

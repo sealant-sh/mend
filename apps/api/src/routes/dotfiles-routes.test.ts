@@ -19,6 +19,12 @@ import {
   DotfilesClonerLive,
   type SessionEngineServices,
   LaunchActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  ServiceActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -240,6 +246,12 @@ const putRepository = async (
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
     }),
+    Layer.mock(SessionCreateActions, {}),
+    Layer.mock(ConversationActions, {}),
+    Layer.mock(ChangeActions, {}),
+    Layer.mock(TerminalActions, {}),
+    Layer.mock(ServiceActions, {}),
+    Layer.mock(MaintenanceActions, {}),
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
     Layer.provide(DotfilesGroupLive),
@@ -393,6 +405,12 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
       }),
+      Layer.mock(SessionCreateActions, {}),
+      Layer.mock(ConversationActions, {}),
+      Layer.mock(ChangeActions, {}),
+      Layer.mock(TerminalActions, {}),
+      Layer.mock(ServiceActions, {}),
+      Layer.mock(MaintenanceActions, {}),
     );
     const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
       Layer.provide(DotfilesGroupLive),

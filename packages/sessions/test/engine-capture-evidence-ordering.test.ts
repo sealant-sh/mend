@@ -532,7 +532,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
               });
               sealed = true;
               // A status read of the executor is asked, and its answer held on the way.
-              yield* engine.captureStatus.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* Deferred.await(asked);
               expect(
                 [...world.evidenceFences.values()].some(
@@ -699,7 +699,7 @@ describe("SessionEngine fifth review (2026-09-28)", () => {
             expect(world.executorCreates.get(session.id)).toBe(original);
             expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             expect(memory.leases.get(session.worktreeId)?.epoch).toBe(originalEpoch);
-            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).not.toEqual([]);
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).not.toEqual([]);
             yield* api.heartbeat({ worktree_id: session.worktreeId, epoch: originalEpoch });
           }),
         {

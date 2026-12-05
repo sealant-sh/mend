@@ -47,6 +47,7 @@ import {
   type SessionGitOpsRepo,
   type SessionsRepo,
   type OrganizationSettingsRepo,
+  type PreReleaseMigrationRecord,
 } from "@mend/db";
 import type {
   ProjectId,
@@ -64,6 +65,8 @@ import type {
   Worktree,
   SessionOrigin,
   SessionPurpose,
+  PreReleaseMemory,
+  WorkspaceRetirement,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -110,7 +113,9 @@ import type {
   WorktreeBaseConflictError,
   HarnessLayoutNotAppliedError,
   RepositoryAddError,
+  PreReleaseMigrationError,
 } from "../errors.ts";
+import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { WorktreeCreation } from "../executors/worktree-creation.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
@@ -118,6 +123,7 @@ import {
   refuseUnsupportedProject,
   SessionRepositoryLinks,
 } from "../provisioning/session-repositories.ts";
+import { RetirementChecks } from "../recovery/retirement-checks.ts";
 import type { ProvisionInput } from "../service.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionForks } from "../session-provisioning/session-forks.ts";
@@ -126,6 +132,29 @@ import { interactive } from "./owner-calls.ts";
 
 /** A person's new sessions and worktrees, forks and runs attached, and the repositories a session holds, each run as the session's owner. */
 export interface SessionCreateActionsShape {
+  /**
+   * The migration of a worktree's old shared home (docs/adr/0016, decision 14): its memory
+   * credited server-side from the worktree's last `shared`-layout capture once the worktree runs
+   * per person (final), else from its head (provisional, run again later). Reads a capture and
+   * records; moves nothing and execs nothing. Runs off every launch path; exposed for
+   * deterministic runs. Null outside capture mode, or while another run of it is under way.
+   */
+  readonly migratePreReleaseMemory: (
+    worktreeId: WorktreeId,
+  ) => Effect.Effect<PreReleaseMigrationRecord | null, PreReleaseMigrationError>;
+  /** What the migration of the worktree's old shared home recorded; null when it never ran. */
+  readonly preReleaseMemory: (worktreeId: WorktreeId) => Effect.Effect<PreReleaseMemory | null>;
+  /**
+   * Whether a steered turn in this session runs as its sender, on their own login, in the
+   * neutral context (docs/adr/0016, decisions 6 and 13): its worktree runs each person as
+   * themselves. With the flag off and nothing recorded, false with no read.
+   */
+  readonly steersPerPerson: (session: Session) => Effect.Effect<boolean>;
+  /** The session's executor's retirement, as `viewer` may act on it; null when none. */
+  readonly workspaceRetirement: (
+    sessionId: SessionId,
+    viewer: string,
+  ) => Effect.Effect<WorkspaceRetirement | null, SessionNotFoundError>;
   readonly forkSession: (input: {
     readonly actor: string;
     readonly commandId: string;
@@ -224,6 +253,8 @@ export class SessionCreateActions extends Context.Service<
   static readonly make: Effect.Effect<
     SessionCreateActionsShape,
     never,
+    | PreReleaseMigration
+    | RetirementChecks
     | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
@@ -232,6 +263,8 @@ export class SessionCreateActions extends Context.Service<
     | SessionForks
     | SessionProvisioning
   > = Effect.gen(function* () {
+    const { migratePreReleaseMemory } = yield* PreReleaseMigration;
+    const { preReleaseMemory, steersPerPerson, workspaceRetirement } = yield* RetirementChecks;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const { owned } = yield* SessionPrincipals;
@@ -242,6 +275,11 @@ export class SessionCreateActions extends Context.Service<
       yield* SessionProvisioning;
 
     return SessionCreateActions.of({
+      migratePreReleaseMemory,
+      preReleaseMemory,
+      steersPerPerson,
+      workspaceRetirement,
+
       forkSession: interactive(forkSession),
       provision: interactive(provision),
       ensureWorktree: (projectId, input, ownerUserId) =>
@@ -270,6 +308,8 @@ export class SessionCreateActions extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SessionCreateActions,
     never,
+    | PreReleaseMigration
+    | RetirementChecks
     | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
@@ -281,73 +321,73 @@ export class SessionCreateActions extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionCreateActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -360,6 +400,8 @@ export class SessionCreateActions extends Context.Service<
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
+          PreReleaseMigration.layer,
+          RetirementChecks.layer,
           SessionForks.layer,
           SessionProvisioning.layer,
           WorktreeCreation.layer,

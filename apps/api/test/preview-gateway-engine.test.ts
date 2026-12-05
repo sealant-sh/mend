@@ -4,7 +4,7 @@ import { SessionsRepo, SessionProcessesRepo } from "@mend/db";
 import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { SealantClient, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
-import { ResourceRuntimeNone } from "@mend/sessions";
+import { ResourceRuntimeNone, ServiceActions } from "@mend/sessions";
 import {
   makeMemoryCaptureStore,
   adapterLayer,
@@ -176,7 +176,7 @@ const stagePreview = (world: World, tmp: string) =>
         Layer.provide(previewsRepoOf(world)),
         Layer.provide(
           Layer.mergeAll(
-            Layer.succeed(SessionEngine, engine),
+            Layer.succeed(ServiceActions, engine.services),
             sessionRows,
             processRows,
             ResourceRuntimeNone,

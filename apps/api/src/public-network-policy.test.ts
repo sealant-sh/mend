@@ -31,6 +31,12 @@ import {
   ServiceHost,
   WorkspaceCaller,
   LaunchActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  ServiceActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import { AgentBridge, AgentBridgeLive, MendKeys, MendKeysConfig, MendKeysLive } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
@@ -136,6 +142,12 @@ const startServer = async () => {
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
     }),
+    Layer.mock(SessionCreateActions, {}),
+    Layer.mock(ConversationActions, {}),
+    Layer.mock(ChangeActions, {}),
+    Layer.mock(TerminalActions, {}),
+    Layer.mock(ServiceActions, {}),
+    Layer.mock(MaintenanceActions, {}),
     Layer.mock(ServicesRepo, {}),
     Layer.mock(ServiceForwardsRepo, {}),
     Layer.mock(UserDotfilesRepo, {}),

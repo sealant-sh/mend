@@ -16,7 +16,7 @@ import {
   type SessionNamingInput,
 } from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
-import { LaunchActions, Transcripts } from "@mend/sessions";
+import { LaunchActions, ConversationActions } from "@mend/sessions";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -77,7 +77,7 @@ const world = (options: {
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
       }),
-      Layer.mock(Transcripts, {
+      Layer.mock(ConversationActions, {
         transcript: () => Effect.succeed({ sourceHarness: options.session.harness, events: [] }),
       }),
     ),

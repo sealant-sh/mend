@@ -42,8 +42,8 @@ import {
   ResourceStatusReadsNone,
   ResourceStatusReads,
   WorktreeReads,
-  HotPoolReconciles,
   LaunchActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -160,8 +160,8 @@ const unused = Layer.mergeAll(
       launchUnderWay: () => false,
       personLayoutPossible: () => Effect.succeed(false),
     }),
-    Layer.mock(HotPoolReconciles, {
-      requestHotReconcile: () => Effect.void,
+    Layer.mock(MaintenanceActions, {
+      reconcileHotSessions: () => Effect.void,
     }),
   ),
   Layer.mock(HotWorkspacesRepo, {}),

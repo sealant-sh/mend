@@ -16,7 +16,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
-import { LaunchActions, SessionPrincipals } from "@mend/sessions";
+import { LaunchActions } from "@mend/sessions";
 import {
   Deferred,
   Effect,
@@ -136,10 +136,8 @@ const makeProcess = async (
     }),
   );
   const engine = Layer.mergeAll(
-    Layer.mock(SessionPrincipals, {
-      detach: (effect) => Effect.forkDetach(effect),
-    }),
     Layer.mock(LaunchActions, {
+      detach: (effect) => Effect.forkDetach(effect),
       launchUnderWay: () => false,
     }),
   );

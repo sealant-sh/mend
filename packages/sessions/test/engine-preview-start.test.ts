@@ -325,7 +325,7 @@ describe("a preview's idle deadline", () => {
           expect(dependency.service.currentAttemptId).not.toBeNull();
           yield* repo.touchActivity(new Map([[preview.id, new Date()]]));
           expect(
-            yield* engine.idlePreviews.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
           ).toBe(false);
           expect(world.processes.get(source)?.exitedAt).toBeNull();
           // Age the stored fixture, as if thirty minutes had elapsed since that request.
@@ -337,7 +337,7 @@ describe("a preview's idle deadline", () => {
             idleMinutes: null,
           });
           expect(
-            yield* engine.idlePreviews.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
           ).toBe(true);
           expect(world.processes.get(source)?.exitedAt).not.toBeNull();
           expect(yield* repo.activityOf(preview.id)).toMatchObject({
@@ -349,7 +349,7 @@ describe("a preview's idle deadline", () => {
             PREVIEW_CONTROL_INITIAL,
           );
           expect(
-            yield* engine.idlePreviews.stopIdlePreview(preview.id, source, idleMs, Effect.void),
+            yield* engine.services.stopIdlePreview(preview.id, source, idleMs, Effect.void),
           ).toBe(false);
           expect(world.services.get(service.id)?.currentAttemptId).toBeNull();
           expect(world.services.get(dependency.service.id)?.currentAttemptId).toBe(
@@ -657,7 +657,7 @@ describe("ensurePreviewRunning", () => {
               const running = world.services.get(service.id)?.currentAttemptId;
               if (running == null) return yield* Effect.die("no current service attempt");
               expect(
-                yield* engine.idlePreviews.stopIdlePreview(preview.id, running, 0, Effect.void),
+                yield* engine.services.stopIdlePreview(preview.id, running, 0, Effect.void),
               ).toBe(true);
               const wokenSession = world.sessions.get(session.id);
               if (wokenSession === undefined) return yield* Effect.die("no session");

@@ -43,7 +43,6 @@ import {
   type LaunchOver,
   SessionCreateActions,
   LaunchActions,
-  SessionPrincipals,
 } from "@mend/sessions";
 import { Cause, Duration, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
@@ -225,7 +224,6 @@ type SessionStartRequirements =
   | RemovalFencesRepo
   | SessionCreateActions
   | LaunchActions
-  | SessionPrincipals
   | SessionsRepo
   | SettingsRepo;
 
@@ -238,7 +236,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
     const access = yield* ProjectAccess;
     const sessionCreateActions = yield* SessionCreateActions;
     const launchActions = yield* LaunchActions;
-    const sessionPrincipals = yield* SessionPrincipals;
+    const { detach } = yield* LaunchActions;
     const budgets = yield* Budgets;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
@@ -623,7 +621,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       // ended, never cuts the launch short.
       // Its own span, parented on the caller's explicitly: it outlives the request that started it.
       const caller = yield* Effect.option(Effect.currentParentSpan);
-      const fiber = yield* sessionPrincipals.detach(
+      const fiber = yield* detach(
         running.pipe(
           Effect.withSpan("mend.session.launch", {
             ...(Option.isSome(caller) ? { parent: caller.value } : {}),

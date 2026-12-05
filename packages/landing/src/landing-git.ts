@@ -1,6 +1,6 @@
 import { CheckpointsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
-import { SessionProvisioning, ChangeActions } from "@mend/sessions";
+import { ChangeActions } from "@mend/sessions";
 import {
   git as gitIn,
   type GitError,
@@ -48,17 +48,17 @@ const agentHeadAsOf = (
 export const LandingGitColocatedLive: Layer.Layer<
   LandingGit,
   never,
-  Store | SessionProvisioning | ChangeActions | CheckpointsRepo
+  Store | ChangeActions | ChangeActions | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
     const store = yield* Store;
-    const sessionProvisioning = yield* SessionProvisioning;
+    const engineChangeActions = yield* ChangeActions;
     const changeActions = yield* ChangeActions;
     const checkpoints = yield* CheckpointsRepo;
 
     return {
-      withMutation: sessionProvisioning.withWorktreeGit,
+      withMutation: engineChangeActions.withWorktreeGit,
       checkpoint: (scope, trigger) =>
         Effect.gen(function* () {
           // Read before the snapshot, so everything H holds is in the checkpoint's tree: a

@@ -40,7 +40,7 @@ import {
   SealantClients,
   type SealantPlatformError,
 } from "@mend/sealant";
-import { type BoatAccountStandbys, type StandbyDrain, HotPoolReconciles } from "@mend/sessions";
+import { type BoatAccountStandbys, type StandbyDrain, MaintenanceActions } from "@mend/sessions";
 import { Clock, Context, DateTime, Duration, Effect, Redacted, Result } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -441,10 +441,10 @@ const personStatusOf = (
  */
 const rewarmStandbys = (found: OrganizationMembership) =>
   Effect.gen(function* () {
-    const hotPoolReconciles = yield* HotPoolReconciles;
+    const maintenanceActions = yield* MaintenanceActions;
     const projects = yield* (yield* ProjectsRepo).listForOrganization(found.organization.id);
     for (const project of projects) {
-      if (project.hotSessions > 0) yield* hotPoolReconciles.requestHotReconcile(project.id);
+      if (project.hotSessions > 0) yield* maintenanceActions.reconcileHotSessions(project.id);
     }
   });
 
@@ -718,7 +718,7 @@ const checkKey = (holder: KeyHolder) =>
 const removeKey = (holder: KeyHolder) =>
   Effect.gen(function* () {
     const keys = yield* BoatKeysRepo;
-    return yield* (yield* HotPoolReconciles).changingBoatKey(
+    return yield* (yield* MaintenanceActions).changingBoatKey(
       holder.found.organization.id,
       (standbys) =>
         Effect.gen(function* () {

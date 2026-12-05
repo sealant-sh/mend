@@ -15,12 +15,7 @@ import {
   SealantPrincipal,
   type WorkspaceRef,
 } from "@mend/sealant";
-import {
-  SessionCreateActions,
-  LaunchActions,
-  ConversationActions,
-  AccessWindDown,
-} from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { processStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -28,6 +23,7 @@ import { Clock, Duration, Effect, Fiber, Layer, Queue } from "effect";
 import { describe, expect } from "vitest";
 
 import { LEASE_REAPER_INTERVAL_SECONDS } from "../src/capture-runtime.ts";
+import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
 import {
   REMOTE_SSH_RESET_PENDING_WORDS,
   REMOTE_SSH_ROOT_UNSUPPORTED_WORDS,
@@ -1551,7 +1547,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
             Effect.gen(function* () {
               const sessionCreateActions = yield* SessionCreateActions;
               const launchActions = yield* LaunchActions;
-              const accessWindDown = yield* AccessWindDown;
+              const maintenanceActions = yield* MaintenanceActions;
               const conversationActions = yield* ConversationActions;
               const session = yield* sessionCreateActions.provision({
                 projectId: project.id,
@@ -1567,7 +1563,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
               yield* parking.untilParked(Duration.seconds(LEASE_REAPER_INTERVAL_SECONDS));
               // The access reconciliation of the reaper's minute tick (mend#558), over the live
               // session: it reads sessions and access, never a layout.
-              yield* accessWindDown.reconcileAccess();
+              yield* maintenanceActions.reconcileAccess();
               const before = sessionReads.length;
               for (const author of [MARIA, "user-fixture", MARIA]) {
                 yield* conversationActions.submitTurn(session.id, `from ${author}`, author);

@@ -15,7 +15,7 @@ import {
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
 import { SealantClients, SealantPlatformError } from "@mend/sealant";
-import { AccessWindDown, Conversations, HotPoolReconciles, LaunchActions } from "@mend/sessions";
+import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
@@ -254,18 +254,16 @@ const removalWorld = (
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
       }),
-      Layer.mock(Conversations, {
+      Layer.mock(ConversationActions, {
         cancelQueuedTurnsBy: (userId, sessionIds) =>
           note(`engine.cancelQueuedTurnsBy:${userId}:${sessionIds.length}`).pipe(Effect.as(0)),
       }),
-      Layer.mock(AccessWindDown, {
+      Layer.mock(MaintenanceActions, {
         windDownPerson: (userId, organizationId) =>
           note(`engine.windDownPerson:${userId}:${organizationId}`).pipe(
             Effect.as({ stopped: 1, retired: [], remaining: 0 }),
           ),
-      }),
-      Layer.mock(HotPoolReconciles, {
-        requestHotReconcile: (projectId) =>
+        reconcileHotSessions: (projectId) =>
           note(`engine.reconcileHotSessions:${projectId}`).pipe(
             Effect.andThen(Deferred.succeed(woundDown, undefined)),
             Effect.asVoid,

@@ -20,7 +20,7 @@ import {
   SealantClient,
   SealantPlatformError,
 } from "@mend/sealant";
-import { WorkspaceCaller, SessionShells, TerminalActions } from "@mend/sessions";
+import { WorkspaceCaller, TerminalActions } from "@mend/sessions";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -189,7 +189,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
     const sealant = yield* SealantClient;
     const workspaces = yield* WorkspaceCaller;
     const controlEvents = yield* SessionControlEventsRepo;
-    const sessionShells = yield* SessionShells;
+    const engineTerminalActions = yield* TerminalActions;
     const terminalActions = yield* TerminalActions;
 
     yield* router.add("GET", "/api/tty", (request) =>
@@ -435,7 +435,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
             // The owner's terminal open on a terminal agent (SLNT-1235): once the last one
             // closes, a session taken over from a conversation goes back to being one.
             if (agentProcessId !== null && typing)
-              yield* sessionShells.terminalClient(agentProcessId);
+              yield* engineTerminalActions.terminalClient(agentProcessId);
             // The terminal idle stop's clock on Boat (`terminalIdleReading`): stamped on attach,
             // every minute while the client stays, on typing at most every few seconds, and when
             // it leaves. A stamp that fails is said and skipped; the next one lands.

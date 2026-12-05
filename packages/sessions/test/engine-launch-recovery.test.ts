@@ -108,7 +108,7 @@ describe("SessionEngine against the Docker e2e run 5 (2026-09-28)", () => {
               killed = true;
               const afterExpiry = Date.now() + 1_000_000;
               memory.clock.now = () => afterExpiry;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept executor",
@@ -167,7 +167,7 @@ describe("SessionEngine against the Docker e2e run 5 (2026-09-28)", () => {
               killed = true;
               const afterExpiry = Date.now() + 1_000_000;
               memory.clock.now = () => afterExpiry;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureNotSavedAt != null,
                 "the kept executor",
@@ -216,7 +216,7 @@ describe("SessionEngine against the Docker e2e run 5 (2026-09-28)", () => {
               const { engine, session } = yield* provisionIn(project);
               yield* engine.launches.launch(session.id, ["codex"]);
               ending = true;
-              yield* engine.captureStatus.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.captureDrain === "stop",
                 "the stop drain",
@@ -503,7 +503,7 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             expect(fenced).toHaveLength(1);
             expect(world.executorCreates.has(session.id)).toBe(false);
             expect(memory.leases.get(session.worktreeId)?.executorId).toBeNull();
-            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toEqual([]);
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([]);
           }),
         {
           captured: memory,
@@ -540,9 +540,9 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             expect(original).toBeDefined();
             expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
             // The reaper looks again: still nothing on record, still reserved.
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             expect(world.executorCreates.get(session.id)).toBe(original);
-            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toEqual([
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([
               { sessionId: session.id, kind: "lease" },
             ]);
             // The next launch asks the very same create: one launch, one executor, whichever
@@ -664,9 +664,9 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             yield* engine.launches.launch(session.id, ["codex"]).pipe(Effect.flip);
             expect(world.executorCreates.has(session.id)).toBe(true);
             expect(memory.leases.get(session.worktreeId)?.executorId).toBe(session.id);
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             expect(world.executorCreates.has(session.id)).toBe(true);
-            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toEqual([
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).toEqual([
               { sessionId: session.id, kind: "lease" },
             ]);
             expect(yield* engine.launches.removeWhenStopped(session.id)).toBe("pending");
@@ -822,7 +822,7 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
               }).pipe(Effect.provide(memory.layer));
               const key = `launch:${session.id}:${createAskedAt}:nonce`;
               world.executorCreates.set(session.id, key);
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(looked).toEqual([key]);
               expect(world.sessions.get(session.id)?.sealantWorkspaceId).toBe("workspace-1");
               expect(world.sessions.get(session.id)?.executorStartedAt?.getTime()).toBe(
@@ -900,7 +900,7 @@ describe("SessionEngine status words after end-to-end run 9", () => {
               recovered = true;
               for (let round = 0; round < 50; round += 1) {
                 if (world.sessions.get(session.id)?.summary?.includes("saved at ") === true) break;
-                yield* engine.captureReaper.captureReaper();
+                yield* engine.maintenance.reapCaptureLeases();
                 // The kept drain's backoff (`keptRetryFirst`, 100 ms) runs out before the next look.
                 yield* TestClock.adjust(Duration.millis(100));
               }
@@ -984,7 +984,7 @@ describe("SessionEngine status words after end-to-end run 9", () => {
                 });
                 if (who === "executor") {
                   ending = true;
-                  yield* engine.captureStatus.refreshCaptureStatus(session.id);
+                  yield* engine.changes.refreshCaptureStatus(session.id);
                 } else {
                   yield* engine.launches.stop(session.id);
                 }
@@ -1066,7 +1066,7 @@ describe("review 19 #2: a lost create's executor reads ended only once its end i
                   yield* repo.init(session.worktreeId);
                   yield* repo.claim(session.worktreeId, session.id, 30, key);
                 }).pipe(Effect.provide(memory.layer));
-                yield* engine.captureReaper.captureReaper();
+                yield* engine.maintenance.reapCaptureLeases();
                 yield* clock.untilChanged(() => stops.length > 0, "sealant stop requested");
                 if (end === "at once") {
                   yield* clock.untilChanged(
@@ -1102,7 +1102,7 @@ describe("review 19 #2: a lost create's executor reads ended only once its end i
                 expect(logs.some((line) => line.includes("its executor ended"))).toBe(false);
                 if (end === "never") {
                   // Another pass changes nothing while sealant still reports the executor.
-                  yield* engine.captureReaper.captureReaper();
+                  yield* engine.maintenance.reapCaptureLeases();
                   expect(world.sessions.get(session.id)?.settledAt).toBeNull();
                   expect(world.sessions.get(session.id)?.summary).toBe(pending?.summary);
                   expect(yield* engine.launches.removeWhenStopped(session.id)).toBe("pending");
@@ -1110,7 +1110,7 @@ describe("review 19 #2: a lost create's executor reads ended only once its end i
                   return;
                 }
                 endSeen = true;
-                yield* engine.captureReaper.captureReaper();
+                yield* engine.maintenance.reapCaptureLeases();
                 const after = world.sessions.get(session.id);
                 expect(after?.status).toBe("stopped");
                 expect(after?.settledAt).not.toBeNull();
@@ -1353,11 +1353,11 @@ describe("SessionEngine a session and its run settle together (2026-10-03)", () 
             settledAt,
             runCreatedAt: new Date(settledAt.getTime() - 60_000),
           });
-          yield* engine.captureReaper.captureReaper();
+          yield* engine.maintenance.reapCaptureLeases();
           expect(world.sessionRuns.get(later.runId)?.status).toBe("failed");
           expect(world.sessionRuns.get(later.runId)?.summary).toBe("executor lost · lease expired");
           expect(staleRunsSaid(logs)).toBe(2);
-          yield* engine.captureReaper.captureReaper();
+          yield* engine.maintenance.reapCaptureLeases();
           expect(staleRunsSaid(logs)).toBe(2);
           expect(world.sessionRuns.get(next.runId)?.status).toBe("running");
         }),

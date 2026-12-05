@@ -48,7 +48,7 @@ import type {
   OrganizationSettingsRepo,
   MessageSettingsRepo,
 } from "@mend/db";
-import type { SessionId } from "@mend/domain";
+import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
   RollbackRequest,
   RollbackOperation,
@@ -57,6 +57,13 @@ import type {
   CheckpointTrigger,
   Checkpoint,
   CaptureReading,
+  WorktreeBranchAction,
+  WorktreeBranchResult,
+  WorktreeGitRefused,
+  WorktreeCommitRequest,
+  WorktreeCommitResult,
+  CheckpointRestore,
+  WorktreePullResult,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -92,6 +99,7 @@ import type { SessionSocketHost } from "../../session-socket.ts";
 import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import type { WorkspaceFileError } from "../../workspace-file-error.ts";
 import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeCommitContext } from "../../worktree-commit.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ChangeCheckpoints } from "../deliveries/change-checkpoints.ts";
 import { SessionRollbacks } from "../deliveries/session-rollbacks.ts";
@@ -101,12 +109,62 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { CaptureStatusReads } from "../recovery/capture-status-reads.ts";
 import type { EngineRefusal } from "../refusals.ts";
-import type { CaptureFlushObservation } from "../service.ts";
+import type { CaptureFlushObservation, CaptureHold } from "../service.ts";
+import { SessionProvisioning } from "../session-provisioning.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { interactive } from "./owner-calls.ts";
 
 /** A person's actions on a session's change: checkpoints, captures flushed and read, files written, and rollbacks, each run as the session's owner. */
 export interface ChangeActionsShape {
+  /** A person's explicit branch action, against the one authoritative worktree. */
+  readonly changeWorktreeBranch: (
+    sessionId: SessionId,
+    actor: string,
+    action: WorktreeBranchAction,
+  ) => Effect.Effect<WorktreeBranchResult, WorktreeGitRefused>;
+  /** Commit locally as the change owner; generation runs only after admission and preview. */
+  readonly commitWorktree: (
+    sessionId: SessionId,
+    actor: string,
+    input: WorktreeCommitRequest,
+    generate: (context: WorktreeCommitContext) => Effect.Effect<string, WorktreeGitRefused>,
+  ) => Effect.Effect<WorktreeCommitResult, WorktreeGitRefused>;
+  /**
+   * Going back to a checkpoint (SLNT-1259): the worktree's files go back to how they were at
+   * `checkpointId`. Mend saves the files as they are first, as a checkpoint of their own, and
+   * refuses while any session in the worktree has an agent at work. Every session in the
+   * worktree tells its agent on its next message. The change's owner only.
+   */
+  readonly restoreCheckpoint: (
+    sessionId: SessionId,
+    checkpointId: CheckpointId,
+    actor: string,
+  ) => Effect.Effect<CheckpointRestore, WorktreeGitRefused>;
+  /** Fast-forward the owner's current branch from its configured upstream, without a turn. */
+  readonly pullWorktree: (
+    sessionId: SessionId,
+    actor: string,
+  ) => Effect.Effect<WorktreePullResult, WorktreeGitRefused>;
+  /** Orders a whole landing against the same worktree's explicit Git actions. */
+  readonly withWorktreeGit: <A, E, R>(
+    worktreeId: WorktreeId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | WorktreeGitRefused, R>;
+  /**
+   * Capture mode: read the session's running executor's capture status (nothing flushed) and
+   * record it — a snap that is failing reads `capture failing since … · <error>` on every
+   * surface. At most once per `statusMinInterval` per session; skipped outside capture mode,
+   * for a session that does not hold its worktree, and while a drain runs. The reaper does the
+   * same on its own every `statusInterval`; this is the read a client's view asks for. Returns
+   * at once; the read runs in the engine's scope.
+   */
+  readonly refreshCaptureStatus: (sessionId: SessionId) => Effect.Effect<void>;
+  /**
+   * Capture mode: what still holds the worktree's durable identity (`CaptureHold`). A removal
+   * that deletes rows goes only when this is empty — once every drain saved and every executor
+   * was observed ended — or after the owner's "discard unsaved and stop". Empty co-located.
+   */
+  readonly captureHolds: (worktreeId: WorktreeId) => Effect.Effect<ReadonlyArray<CaptureHold>>;
   readonly rollbackSession: (input: {
     readonly actor: string;
     readonly commandId: string;
@@ -179,12 +237,17 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
   static readonly make: Effect.Effect<
     ChangeActionsShape,
     never,
+    | WorktreeGitActions
+    | SessionProvisioning
+    | CaptureStatusReads
     | SessionPrincipals
     | SessionRollbacks
     | ChangeCheckpoints
-    | WorktreeGitActions
-    | CaptureStatusReads
   > = Effect.gen(function* () {
+    const { changeWorktreeBranch, commitWorktree, restoreCheckpoint, pullWorktree } =
+      yield* WorktreeGitActions;
+    const { withWorktreeGit } = yield* SessionProvisioning;
+    const { refreshCaptureStatus, captureHolds } = yield* CaptureStatusReads;
     const { owned } = yield* SessionPrincipals;
     const { rollbackSession, recoverRollback } = yield* SessionRollbacks;
     const { checkpointNow, landingCheckpoint, flushCaptures } = yield* ChangeCheckpoints;
@@ -192,6 +255,14 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     const { readCaptures } = yield* CaptureStatusReads;
 
     return ChangeActions.of({
+      changeWorktreeBranch,
+      commitWorktree,
+      restoreCheckpoint,
+      pullWorktree,
+      withWorktreeGit,
+      refreshCaptureStatus,
+      captureHolds,
+
       rollbackSession: interactive(rollbackSession),
       recoverRollback: interactive(recoverRollback),
       checkpointNow: (sessionId, trigger) =>
@@ -210,82 +281,84 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
   static readonly layerNoDeps: Layer.Layer<
     ChangeActions,
     never,
+    | WorktreeGitActions
+    | SessionProvisioning
+    | CaptureStatusReads
     | SessionPrincipals
     | SessionRollbacks
     | ChangeCheckpoints
-    | WorktreeGitActions
-    | CaptureStatusReads
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ChangeActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -294,11 +367,13 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
         | CaptureRuntime
         | NetworkConfig
       )
-    | MessageSettingsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
+          WorktreeGitActions.layer,
+          SessionProvisioning.layer,
+          CaptureStatusReads.layer,
           SessionRollbacks.layer,
           SessionPrincipals.layer,
           ChangeCheckpoints.layer,

@@ -67,7 +67,7 @@ import type {
   SecretCipher,
   DeploymentConfig,
 } from "@mend/store";
-import { Effect, Layer, Context } from "effect";
+import { Effect, Layer, Context, type Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
 import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
@@ -107,6 +107,12 @@ import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** A person's shells and screen in a session's workspace, each run as the session's owner. */
 export interface TerminalActionsShape {
+  /**
+   * One of the owner's terminals open on a terminal agent, while the scope lasts (SLNT-1235).
+   * Once the last one closes, a session taken over from a conversation goes back to being one
+   * after a grace, at a turn boundary.
+   */
+  readonly terminalClient: (processId: SessionProcessId) => Effect.Effect<void, never, Scope.Scope>;
   /**
    * The second pane (docs/SESSION-SERVICES.md): a shell PTY in the
    * session's live workspace, beside the agent — same repo, same
@@ -193,6 +199,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
   static readonly make: Effect.Effect<
     TerminalActionsShape,
     never,
+    | SessionShells
     | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -200,8 +207,8 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
-    | SessionShells
   > = Effect.gen(function* () {
+    const { terminalClient } = yield* SessionShells;
     const processes = yield* SessionProcessesRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { owned } = yield* SessionPrincipals;
@@ -212,6 +219,8 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     const { openShell, wakeScreen, renameShell, personTyped } = yield* SessionShells;
 
     return TerminalActions.of({
+      terminalClient,
+
       openShell: (sessionId, openedBy) =>
         owned(sessionId)(openShell(sessionId, openedBy)).pipe(withInteractiveSealant),
       startScreen: (sessionId) =>
@@ -246,6 +255,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
   static readonly layerNoDeps: Layer.Layer<
     TerminalActions,
     never,
+    | SessionShells
     | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
@@ -253,78 +263,78 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
-    | SessionShells
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -333,11 +343,11 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
         | CaptureRuntime
         | NetworkConfig
       )
-    | MessageSettingsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
+          SessionShells.layer,
           SessionPrincipals.layer,
           SessionShells.layer,
           ProcessWatch.layer,

@@ -279,7 +279,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
               Effect.gen(function* () {
                 world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
                 const engine = yield* engineServices;
-                yield* engine.hotPool.requestHotReconcile(project.id);
+                yield* engine.maintenance.reconcileHotSessions(project.id);
                 yield* clock.untilChanged(
                   () => pool.entries.some((entry) => entry.status === "ready"),
                   "a standby",

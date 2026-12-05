@@ -9,9 +9,8 @@ import type {
 import type {
   ForwardAdapter,
   ResourceRuntime,
-  SessionEngine,
   WorkspaceCaller,
-  SessionEngineServices,
+  ServiceActions,
 } from "@mend/sessions";
 import { type Config, Layer } from "effect";
 
@@ -31,7 +30,7 @@ type GatewayNeeds =
   | PreviewIdentity
   | PreviewConfig
   | PreviewsRepo
-  | SessionEngineServices
+  | ServiceActions
   | WorkspaceCaller
   | ForwardAdapter
   | EventBus

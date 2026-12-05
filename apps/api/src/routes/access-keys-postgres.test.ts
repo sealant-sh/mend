@@ -67,9 +67,8 @@ import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
 import {
   ResourceStatusReadsNone,
   WorktreeReads,
-  AccessWindDown,
-  HotPoolReconciles,
   LaunchActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -186,10 +185,8 @@ const unused = Layer.mergeAll(
       launchUnderWay: () => false,
       personLayoutPossible: () => Effect.succeed(false),
     }),
-    Layer.mock(HotPoolReconciles, {
-      requestHotReconcile: () => Effect.void,
-    }),
-    Layer.mock(AccessWindDown, {
+    Layer.mock(MaintenanceActions, {
+      reconcileHotSessions: () => Effect.void,
       windDownPerson: () => Effect.succeed({ stopped: 0, retired: [], remaining: 0 }),
     }),
   ),

@@ -56,27 +56,16 @@ export {
   type ConversationActionsShape,
 } from "./engine/actions/conversation-actions.ts";
 export { LaunchActions, type LaunchActionsShape } from "./engine/actions/launch-actions.ts";
+export {
+  MaintenanceActions,
+  type MaintenanceActionsShape,
+} from "./engine/actions/maintenance-actions.ts";
 export { ServiceActions, type ServiceActionsShape } from "./engine/actions/service-actions.ts";
 export {
   SessionCreateActions,
   type SessionCreateActionsShape,
 } from "./engine/actions/session-create-actions.ts";
 export { TerminalActions, type TerminalActionsShape } from "./engine/actions/terminal-actions.ts";
-export { SteeringRefusals } from "./engine/conversation-state/steering-refusals.ts";
-export { Conversations } from "./engine/conversations.ts";
-export { WorktreeGitActions } from "./engine/deliveries/worktree-git-actions.ts";
-export { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts";
-export { Transcripts } from "./engine/executors/transcripts.ts";
-export { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
-export { SessionPrincipals } from "./engine/principals.ts";
-export { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
-export { CaptureReaper } from "./engine/recovery/capture-reaper.ts";
-export { CaptureStatusReads } from "./engine/recovery/capture-status-reads.ts";
-export { ExternalAgentObserver } from "./engine/recovery/external-agents.ts";
-export { RetirementChecks } from "./engine/recovery/retirement-checks.ts";
-export { IdlePreviewStops } from "./engine/services-and-previews/idle-preview-stops.ts";
-export { SessionShells } from "./engine/services-and-previews/session-shells.ts";
-export { SessionProvisioning } from "./engine/session-provisioning.ts";
 export {
   SessionScopeRegistry,
   type SessionLiveState,

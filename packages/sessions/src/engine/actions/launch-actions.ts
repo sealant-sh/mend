@@ -72,7 +72,7 @@ import type {
   SecretCipher,
   DeploymentConfig,
 } from "@mend/store";
-import { Effect, Layer, Context } from "effect";
+import { Effect, Layer, Context, type Fiber } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
 import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
@@ -129,6 +129,12 @@ import { interactive, resumeRefusalOf } from "./owner-calls.ts";
 
 /** A session's launches and stops as a person asks for them: one launch at a time, detached from the caller, each run as the session's owner. */
 export interface LaunchActionsShape {
+  /**
+   * Run `effect` for as long as the engine runs, not as long as its caller: a caller that goes
+   * away (a client that disconnected, an answer window that passed) leaves it running, and the
+   * engine's shutdown interrupts it. The fiber is returned to join or to leave.
+   */
+  readonly detach: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<Fiber.Fiber<A, E>>;
   /**
    * Whether a launch verb (launch, resume, mode switch, follow-up) is under way for the session in
    * this process. A resumed session keeps its settled row until its agent runs; the API reads
@@ -411,7 +417,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
     const removalFences = yield* RemovalFencesRepo;
-    const { owned, capture } = yield* SessionPrincipals;
+    const { owned, capture, detach } = yield* SessionPrincipals;
     const { launchGate, stoppedDuringLaunch } = yield* SessionGates;
     const { layoutSteps } = yield* ExecutorLayouts;
     const { stopSessionReachOf } = yield* SessionLiveness;
@@ -427,6 +433,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     const { discardUnsavedAndStop, removeWhenStopped } = yield* SessionDiscards;
 
     return LaunchActions.of({
+      detach,
       // A launch the owner stopped is not read as starting: the stop settled the session, and
       // the launch only stands down (RC 3: `starting` for minutes after `✓ stopped`, while
       // its image build ran on). A new launch waiting for that teardown does read starting.
@@ -559,73 +566,74 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly layer: Layer.Layer<
     LaunchActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -634,7 +642,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
         | CaptureRuntime
         | NetworkConfig
       )
-    | MessageSettingsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

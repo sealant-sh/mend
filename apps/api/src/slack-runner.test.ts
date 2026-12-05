@@ -79,7 +79,6 @@ import {
   storePastedImage,
   ConversationActions,
   LaunchActions,
-  SteeringRefusals,
 } from "@mend/sessions";
 import { engineServices, type EngineServices } from "@mend/sessions/testing";
 import {
@@ -830,8 +829,6 @@ const world = (options: WorldOptions = {}) => {
               question === null ? Effect.die("no question in this test") : Effect.succeed(question),
             ),
           ),
-      }),
-      Layer.mock(SteeringRefusals, {
         steeringRefusal: (session, sender) =>
           Effect.sync(() => {
             steeringChecks.push({ sessionId: session.id, sender });

@@ -44,7 +44,6 @@ import {
   type LaunchOver,
   LaunchActions,
   SessionCreateActions,
-  SessionPrincipals,
 } from "@mend/sessions";
 import { engineServices, type EngineServices } from "@mend/sessions/testing";
 import { GitError } from "@mend/store";
@@ -287,8 +286,6 @@ const startWorld = (
                     : Effect.fail(options.launchFailure),
                 ),
               ),
-          }),
-          Layer.mock(SessionPrincipals, {
             detach: (effect) =>
               effect.pipe(
                 Effect.onExit(() =>

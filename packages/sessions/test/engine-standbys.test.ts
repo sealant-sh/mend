@@ -194,7 +194,7 @@ describe("SessionEngine capture mode", () => {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               world.recentOwners = ["user-fixture"];
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -202,7 +202,7 @@ describe("SessionEngine capture mode", () => {
               // The organization removed its key: the standby runs in an account no launch names
               // now, so it drains and one on the server's key takes its place.
               accounts.delete("org-test");
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => created.length === 2 && pool.entries.length === 1,
                 "a standby on the server's key",
@@ -241,7 +241,7 @@ describe("SessionEngine capture mode", () => {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               world.recentOwners = ["user-fixture"];
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby on the organization's key",
@@ -250,13 +250,13 @@ describe("SessionEngine capture mode", () => {
               // They connect their own key: the standby in the organization's account drains, and
               // none is started in theirs.
               personAccounts.set("org-test/user-fixture", "core-boat-own");
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(() => pool.entries.length === 0, "the standby drained");
-              yield* clock.afterPasses(engine.hotPool.requestHotReconcile(project.id));
+              yield* clock.afterPasses(engine.maintenance.reconcileHotSessions(project.id));
               expect(pool.entries).toEqual([]);
               // They remove it: their launches name the organization's account again.
               personAccounts.delete("org-test/user-fixture");
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby on the organization's key again",
@@ -315,7 +315,7 @@ describe("SessionEngine capture mode", () => {
             world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
             world.recentOwners = ["user-fixture"];
             const engine = yield* engineServices;
-            yield* engine.hotPool.requestHotReconcile(project.id);
+            yield* engine.maintenance.reconcileHotSessions(project.id);
             yield* clock.untilReady(
               () => pool.entries.some((entry) => entry.status === "ready"),
               "a standby",
@@ -345,7 +345,7 @@ describe("SessionEngine capture mode", () => {
     () =>
       withOneStandby("boat", {}, ({ engine, pool, clock, created, accounts, projectId }) =>
         Effect.gen(function* () {
-          yield* engine.hotPool.changingBoatKey(ORG_TEST, (standbys) =>
+          yield* engine.maintenance.changingBoatKey(ORG_TEST, (standbys) =>
             Effect.gen(function* () {
               expect(yield* standbys.drain("core-boat-acme", Duration.minutes(5))).toEqual({
                 drained: 1,
@@ -353,7 +353,7 @@ describe("SessionEngine capture mode", () => {
               });
               expect(pool.entries).toEqual([]);
               // A trigger meanwhile warms nothing in the account the change keeps standbys out of.
-              yield* clock.afterPasses(engine.hotPool.requestHotReconcile(projectId));
+              yield* clock.afterPasses(engine.maintenance.reconcileHotSessions(projectId));
               expect(pool.entries).toEqual([]);
               // Asked again, the standby already drained is counted once.
               expect(yield* standbys.drain("core-boat-acme", Duration.minutes(5))).toEqual({
@@ -382,7 +382,7 @@ describe("SessionEngine capture mode", () => {
       withOneStandby("boat", {}, ({ engine, pool, clock, created }) =>
         Effect.gen(function* () {
           // Refused: sealant said a person's session still holds the account.
-          const refused = yield* engine.hotPool
+          const refused = yield* engine.maintenance
             .changingBoatKey(ORG_TEST, (standbys) =>
               standbys
                 .drain("core-boat-acme", Duration.minutes(5))
@@ -396,7 +396,7 @@ describe("SessionEngine capture mode", () => {
           );
           // Interrupted after the drain, before sealant's answer.
           const drained = yield* Deferred.make<void>();
-          const change = yield* engine.hotPool
+          const change = yield* engine.maintenance
             .changingBoatKey(ORG_TEST, (standbys) =>
               standbys
                 .drain("core-boat-acme", Duration.minutes(5))
@@ -447,7 +447,7 @@ describe("SessionEngine capture mode", () => {
                 }),
               ),
             ).toBe("lease-lost");
-            const drained = yield* engine.hotPool.changingBoatKey(ORG_TEST, (standbys) =>
+            const drained = yield* engine.maintenance.changingBoatKey(ORG_TEST, (standbys) =>
               standbys.drain("core-boat-acme", Duration.minutes(5)),
             );
             expect(core.stops).toEqual(["discard"]);
@@ -475,7 +475,7 @@ describe("SessionEngine capture mode", () => {
               status: "failed",
               error: "draining · stop requested · end not observed",
             });
-            yield* engine.hotPool.requestHotReconcile(projectId);
+            yield* engine.maintenance.reconcileHotSessions(projectId);
             yield* clock.untilReady(
               () =>
                 !pool.entries.some((entry) => entry.id === standby.id) &&
@@ -537,7 +537,7 @@ describe("SessionEngine capture mode", () => {
               .pipe(Effect.orDie);
             expect(pool.entries.find((entry) => entry.id === session.id)?.status).toBe("claimed");
             stale.on = true;
-            yield* engine.hotPool.changingBoatKey(ORG_TEST, (standbys) =>
+            yield* engine.maintenance.changingBoatKey(ORG_TEST, (standbys) =>
               standbys.drain("core-boat-acme", Duration.minutes(5)),
             );
             // The pass lists the claimed row first: an ordinary stop, which sealant answers by saving
@@ -613,7 +613,7 @@ describe("SessionEngine capture mode", () => {
               // The organization's Boat key is being removed: a pass drains the standby, reads no
               // session under its id, and stops short of its retire.
               passRetire.arm();
-              const change = yield* engine.hotPool
+              const change = yield* engine.maintenance
                 .changingBoatKey(ORG_TEST, (standbys) =>
                   standbys.drain("core-boat-acme", Duration.minutes(5)),
                 )
@@ -677,7 +677,7 @@ describe("SessionEngine capture mode", () => {
         { captureOps: core.captureOps, drainPolicy: noWait },
         ({ engine, pool, clock, created, projectId }) =>
           Effect.gen(function* () {
-            const refused = yield* engine.hotPool
+            const refused = yield* engine.maintenance
               .changingBoatKey(ORG_TEST, (standbys) =>
                 standbys
                   .drain("core-boat-acme", Duration.minutes(5))
@@ -687,7 +687,7 @@ describe("SessionEngine capture mode", () => {
             expect(refused).toEqual({ drained: 0, stopping: 1 });
             // The change ended and the pool reconciles in the account again: the kept standby
             // is asked to end again, and nothing warms beside it.
-            yield* clock.afterPasses(engine.hotPool.requestHotReconcile(projectId));
+            yield* clock.afterPasses(engine.maintenance.reconcileHotSessions(projectId));
             expect(created).toHaveLength(1);
             expect(pool.entries.map((entry) => entry.status)).toEqual(["failed"]);
             expect(core.stops.every((stop) => stop === "discard")).toBe(true);
@@ -702,7 +702,7 @@ describe("SessionEngine capture mode", () => {
       withOneStandby("docker", {}, ({ engine, pool }) =>
         Effect.gen(function* () {
           const before = pool.entries.map((entry) => entry.id);
-          yield* engine.hotPool.changingBoatKey(ORG_TEST, (standbys) =>
+          yield* engine.maintenance.changingBoatKey(ORG_TEST, (standbys) =>
             Effect.gen(function* () {
               expect(yield* standbys.drain("core-boat-acme", Duration.minutes(5))).toEqual({
                 drained: 0,
@@ -741,7 +741,7 @@ describe("SessionEngine capture mode", () => {
               world.recentOwners = ["user-fixture"];
               const engine = yield* engineServices;
               // Every launch would run shared: shared standbys, booted as before.
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.filter((entry) => entry.status === "ready").length === 2,
                 "two standbys",
@@ -765,7 +765,7 @@ describe("SessionEngine capture mode", () => {
               // claimed, and goes; the claimed one is the launch's; person standbys warm in its place.
               coreSays.person = true;
               coreSays.missing = [];
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () =>
                   pool.entries.filter(
@@ -846,7 +846,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -917,7 +917,7 @@ describe("SessionEngine capture mode", () => {
               // user-gone ran sessions here but is no longer a member of the organization.
               world.recentOwners = ["user-teammate", "user-gone", "user-fixture"];
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.filter((entry) => entry.status === "ready").length === 2,
                 "a standby per eligible owner",
@@ -946,7 +946,7 @@ describe("SessionEngine capture mode", () => {
 
               // Losing access drains that owner's standby on the next pass.
               world.members.delete("user-teammate");
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () =>
                   pool.entries.every((entry) => entry.ownerUserId !== "user-teammate") &&
@@ -992,7 +992,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status !== "warming"),
                 "the standby to settle",
@@ -1116,7 +1116,7 @@ describe("SessionEngine capture mode", () => {
                 ownerUserId: "user-fixture",
                 start: { kind: "base", base: null },
               });
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -1131,7 +1131,7 @@ describe("SessionEngine capture mode", () => {
               const session = yield* provision;
               expect(session.id).not.toBe(stale.id);
 
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () =>
                   pool.entries.every((entry) => entry.id !== stale.id) &&
@@ -1213,12 +1213,12 @@ describe("SessionEngine capture mode", () => {
 
               for (const name of ["a", "b", "c", "d"]) world.members.set(`user-${name}`, "member");
               world.recentOwners = ["user-a", "user-b", "user-c", "user-d"];
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.filter((entry) => entry.status === "ready").length === 4,
                 "four owners warmed",
               );
-              yield* clock.afterPasses(engine.hotPool.requestHotReconcile(project.id));
+              yield* clock.afterPasses(engine.maintenance.reconcileHotSessions(project.id));
               // user-fixture's session is the most recent; user-d is fifth and gets nothing.
               expect(pool.entries.map((entry) => entry.ownerUserId).toSorted()).toEqual([
                 "user-a",
@@ -1251,7 +1251,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -1573,7 +1573,7 @@ describe("SessionEngine capture mode", () => {
                 root = tmp;
                 world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
                 const engine = yield* engineServices;
-                yield* engine.hotPool.requestHotReconcile(project.id);
+                yield* engine.maintenance.reconcileHotSessions(project.id);
                 yield* clock.untilReady(
                   () => pool.entries.some((e) => e.status === "ready"),
                   "standby",
@@ -1687,7 +1687,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((e) => e.status === "ready"),
                 "standby",
@@ -1696,7 +1696,7 @@ describe("SessionEngine capture mode", () => {
               if (standby === undefined) throw new Error("no standby");
               // The pool shrinks while sealant is still draining the standby.
               world.projects.set(project.id, new Project({ ...project, hotSessions: 0 }));
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               // Mend watches for the termination the whole wait: one look short of it, the row is
               // still there, out of the pool since the stop was asked, so no launch claims a
               // standby being ended (SLNT-803).
@@ -1714,7 +1714,7 @@ describe("SessionEngine capture mode", () => {
               expect(tokenEvents.filter((event) => event.startsWith("revoke"))).toEqual([]);
               // sealant confirms the end: the next pass takes the token and the row.
               answer = "stopped";
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => !pool.entries.some((e) => e.id === standby.id),
                 "the ended standby's row gone",
@@ -1757,7 +1757,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((e) => e.status === "ready"),
                 "standby",
@@ -1963,7 +1963,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -2083,7 +2083,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -2424,7 +2424,7 @@ describe("SessionEngine capture mode", () => {
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((e) => e.status === "ready"),
                 "standby",
@@ -2768,7 +2768,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
   ) =>
     Effect.gen(function* () {
       const engine = yield* engineServices;
-      yield* engine.hotPool.requestHotReconcile(project.id);
+      yield* engine.maintenance.reconcileHotSessions(project.id);
       yield* clock.untilReady(
         () =>
           pool.entries.some(
@@ -3079,7 +3079,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
                 Effect.gen(function* () {
                   testWorld.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
                   const engine = yield* engineServices;
-                  yield* engine.hotPool.requestHotReconcile(project.id);
+                  yield* engine.maintenance.reconcileHotSessions(project.id);
                   yield* clock.untilReady(
                     () => world.pool.entries.some((entry) => entry.status === "ready"),
                     "a standby",
@@ -3417,9 +3417,9 @@ describe("per-person standbys (docs/adr/0016)", () => {
               const standby = yield* warmPersonStandby(project, world.pool, clock);
               const created = world.created.length;
               controlPlane = CONTROL_PLANE_UNREADABLE;
-              yield* engine.hotPool.requestHotReconcile(project.id);
-              yield* engine.hotPool.requestHotReconcile(project.id);
-              yield* clock.afterPasses(engine.hotPool.requestHotReconcile(project.id));
+              yield* engine.maintenance.reconcileHotSessions(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
+              yield* clock.afterPasses(engine.maintenance.reconcileHotSessions(project.id));
               expect(world.pool.entries.map((entry) => [entry.id, entry.status])).toEqual([
                 [standby.id, "ready"],
               ]);
@@ -3461,7 +3461,7 @@ describe("per-person standbys (docs/adr/0016)", () => {
                 observedAt: new Date(),
               });
               const engine = yield* engineServices;
-              yield* engine.hotPool.requestHotReconcile(project.id);
+              yield* engine.maintenance.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => world.pool.entries.some((entry) => entry.status === "ready"),
                 "a shared standby",

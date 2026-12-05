@@ -89,7 +89,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
                   headN: built.manifest.n - 1,
                 },
               });
-              yield* engine.captureStatus.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.capturePending === 1,
                 "owner pending status persisted",
@@ -203,7 +203,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
               );
               // No origin: an older daemon's answer.
               sample = flushReport(1, 0, { epoch });
-              yield* engine.captureStatus.refreshCaptureStatus(session.id);
+              yield* engine.changes.refreshCaptureStatus(session.id);
               yield* clock.untilChanged(
                 () => world.sessions.get(session.id)?.capturePending === 1,
                 "owner pending status persisted",
@@ -386,7 +386,7 @@ describe("SessionEngine seventh review (2026-09-28)", () => {
                   },
                 });
                 unsavedEvidenceWriteFailure.enabled = true;
-                yield* engine.captureStatus.refreshCaptureStatus(session.id);
+                yield* engine.changes.refreshCaptureStatus(session.id);
                 // The answer's publication fails: its fence stays, marked unpublished.
                 yield* clock.untilChanged(
                   () => [...world.evidenceFences.values()].some((fence) => fence.unpublished),
@@ -1341,7 +1341,7 @@ it.effect(
             killed = true;
             const afterExpiry = Date.now() + 1_000_000;
             memory.clock.now = () => afterExpiry;
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             // The reaper's stop is answered `kept`: the session reads retained from that answer,
             // with no wait on the executor's end.
             yield* clock.untilChanged(

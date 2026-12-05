@@ -48,59 +48,45 @@ import {
   type MessageSettingsRepo,
   type AuditEventsRepo,
 } from "@mend/db";
-import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
-import type {
-  SourcePolicy,
-  MendKeys,
-  AgentBridge,
-  DotfilesStore,
-  SecretCipher,
-  DeploymentConfig,
+import { type NetworkConfig } from "@mend/network";
+import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type SourcePolicy,
+  type MendKeys,
+  type AgentBridge,
+  type DotfilesStore,
+  type SecretCipher,
+  type DeploymentConfig,
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 
-import type { AccessPolicyStore, AccessPolicies } from "./access-policy.ts";
-import type { CaptureDrainPolicy, CaptureRuntime } from "./capture-runtime.ts";
-import type { DotfilesCloner } from "./dotfiles.ts";
+import { type AccessPolicyStore, type AccessPolicies } from "./access-policy.ts";
+import { type CaptureDrainPolicy, type CaptureRuntime } from "./capture-runtime.ts";
+import { type DotfilesCloner } from "./dotfiles.ts";
 import { ChangeActions } from "./engine/actions/change-actions.ts";
 import { ConversationActions } from "./engine/actions/conversation-actions.ts";
 import { LaunchActions } from "./engine/actions/launch-actions.ts";
+import { MaintenanceActions } from "./engine/actions/maintenance-actions.ts";
 import { ServiceActions } from "./engine/actions/service-actions.ts";
 import { SessionCreateActions } from "./engine/actions/session-create-actions.ts";
 import { TerminalActions } from "./engine/actions/terminal-actions.ts";
-import { SteeringRefusals } from "./engine/conversation-state/steering-refusals.ts";
-import { Conversations } from "./engine/conversations.ts";
-import { WorktreeGitActions } from "./engine/deliveries/worktree-git-actions.ts";
-import { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts";
-import { Transcripts } from "./engine/executors/transcripts.ts";
-import { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
 import { HandOvers } from "./engine/launches/hand-over.ts";
 import { SocketApis } from "./engine/launches/socket-api.ts";
-import { SessionPrincipals } from "./engine/principals.ts";
-import { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
-import { CaptureReaper } from "./engine/recovery/capture-reaper.ts";
-import { CaptureStatusReads } from "./engine/recovery/capture-status-reads.ts";
-import { ExternalAgentObserver } from "./engine/recovery/external-agents.ts";
-import { RetirementChecks } from "./engine/recovery/retirement-checks.ts";
-import { IdlePreviewStops } from "./engine/services-and-previews/idle-preview-stops.ts";
-import { SessionShells } from "./engine/services-and-previews/session-shells.ts";
-import { SessionProvisioning } from "./engine/session-provisioning.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
-import type { ForwardAdapter } from "./forward.ts";
-import type { HarnessLayoutConfig } from "./harness-layout-steps.ts";
-import type { WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
-import type { ProtocolHost } from "./protocol-host.ts";
-import type { ResourceRuntime } from "./resources/runtime.ts";
-import type { ResourceStatusReads } from "./resources/status-reads.ts";
-import type { ServiceHost } from "./service-host.ts";
-import type { PreviewUrls } from "./service-launch.ts";
-import type { SessionRepository } from "./session-repository.ts";
-import type { SessionSocketHost } from "./session-socket.ts";
-import type { WorkspaceCaller } from "./workspace-caller.ts";
-import type { WorkspaceGitHooks } from "./workspace-git-hooks.ts";
-import type { WorktreeReads } from "./worktree-reads.ts";
+import { type ForwardAdapter } from "./forward.ts";
+import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
+import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
+import { type ProtocolHost } from "./protocol-host.ts";
+import { type ResourceRuntime } from "./resources/runtime.ts";
+import { type ResourceStatusReads } from "./resources/status-reads.ts";
+import { type ServiceHost } from "./service-host.ts";
+import { type PreviewUrls } from "./service-launch.ts";
+import { type SessionRepository } from "./session-repository.ts";
+import { type SessionSocketHost } from "./session-socket.ts";
+import { type WorkspaceCaller } from "./workspace-caller.ts";
+import { type WorkspaceGitHooks } from "./workspace-git-hooks.ts";
+import { type WorktreeReads } from "./worktree-reads.ts";
 
 /** What the composition root provides the engine. */
 type SessionEngineRequirements =
@@ -190,24 +176,10 @@ export type SessionEngineServices =
   | ChangeActions
   | TerminalActions
   | ServiceActions
-  | SessionPrincipals
-  | Conversations
-  | SteeringRefusals
-  | HotPoolReconciles
-  | WorktreeGitActions
-  | SessionProvisioning
-  | SessionShells
-  | IdlePreviewStops
-  | ExternalAgentObserver
-  | CaptureReaper
-  | PreReleaseMigration
-  | RetirementChecks
-  | CaptureStatusReads
-  | AccessWindDown
-  | Transcripts;
+  | MaintenanceActions;
 
 /**
- * Every engine service a caller yields, each built once, with the ones that bind the launches'
+ * The engine's action services, each built once, with the services that bind the launches'
  * hooks (`HandOvers`, `SocketApis`) and boot recovery with its sweeps (`RecoveryBootLayer`).
  */
 const SessionEngineServicesLayer = Layer.mergeAll(
@@ -217,21 +189,7 @@ const SessionEngineServicesLayer = Layer.mergeAll(
   ChangeActions.layer,
   TerminalActions.layer,
   ServiceActions.layer,
-  SessionPrincipals.layer,
-  Conversations.layer,
-  SteeringRefusals.layer,
-  HotPoolReconciles.layer,
-  WorktreeGitActions.layer,
-  SessionProvisioning.layer,
-  SessionShells.layer,
-  IdlePreviewStops.layer,
-  ExternalAgentObserver.layer,
-  CaptureReaper.layer,
-  PreReleaseMigration.layer,
-  RetirementChecks.layer,
-  CaptureStatusReads.layer,
-  AccessWindDown.layer,
-  Transcripts.layer,
+  MaintenanceActions.layer,
   HandOvers.layer,
   SocketApis.layer,
   RecoveryBootLayer,

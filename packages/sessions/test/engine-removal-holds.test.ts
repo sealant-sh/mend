@@ -32,7 +32,7 @@ describe("capture holds a removal reads", () => {
             epoch: 7,
             expiresAt: Date.now() + 60_000,
           });
-          expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toContainEqual({
+          expect(yield* engine.changes.captureHolds(session.worktreeId)).toContainEqual({
             sessionId: null,
             kind: "lease",
           });
@@ -55,7 +55,7 @@ describe("capture holds a removal reads", () => {
               epoch: 7,
               expiresAt: Date.now() + 60_000,
             });
-            expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).toContainEqual({
+            expect(yield* engine.changes.captureHolds(session.worktreeId)).toContainEqual({
               sessionId: null,
               kind: "lease",
             });
@@ -76,7 +76,7 @@ describe("capture holds a removal reads", () => {
             epoch: 7,
             expiresAt: Date.now() - 60_000,
           });
-          expect(yield* engine.captureStatus.captureHolds(session.worktreeId)).not.toContainEqual({
+          expect(yield* engine.changes.captureHolds(session.worktreeId)).not.toContainEqual({
             sessionId: null,
             kind: "lease",
           });

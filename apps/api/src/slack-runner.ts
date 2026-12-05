@@ -55,7 +55,6 @@ import {
   PASTED_IMAGE_TYPES,
   ConversationActions,
   LaunchActions,
-  SteeringRefusals,
 } from "@mend/sessions";
 import {
   answersFromMention,
@@ -716,7 +715,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
     const store = yield* Store;
     const conversationActions = yield* ConversationActions;
     const launchActions = yield* LaunchActions;
-    const steeringRefusals = yield* SteeringRefusals;
+    const engineConversationActions = yield* ConversationActions;
     const steering = yield* SessionSteering;
     const conversations = yield* AgentConversationRepo;
     const controls = yield* SessionControlEventsRepo;
@@ -1598,7 +1597,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         yield* refuse(token, mention, notResumed(noCredential), true);
         return false;
       }
-      const steeringRefused = yield* steeringRefusals.steeringRefusal(session, userId);
+      const steeringRefused = yield* engineConversationActions.steeringRefusal(session, userId);
       if (steeringRefused !== null) {
         yield* refuse(token, mention, notResumed(steeringRefused), true);
         return false;
@@ -2307,7 +2306,6 @@ export const SlackRunnerLive: Layer.Layer<
   | SessionControlEventsRepo
   | ConversationActions
   | LaunchActions
-  | SteeringRefusals
   | ResourceStatusReads
   | SessionProcessesRepo
   | SessionStart

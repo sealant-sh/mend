@@ -7,12 +7,7 @@ import { it as effectIt } from "@effect/vitest";
 import { CaptureStoreRepo, CheckpointsRepo, SessionNotFoundError, StoreRefsRepo } from "@mend/db";
 import { Sha, WorktreeId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
-import {
-  CapturesBehindError,
-  ChangeActions,
-  LaunchActions,
-  SessionProvisioning,
-} from "@mend/sessions";
+import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   BlobStore,
   GitOpsRunner,
@@ -773,13 +768,8 @@ describe("a capture-backed landing's checkpoint", () => {
     const world = makeWorld();
     const asked: string[] = [];
     const engine = Layer.mergeAll(
-      Layer.mock(SessionProvisioning, {
-        withWorktreeGit: (_id, effect) => effect,
-      }),
-      Layer.mock(LaunchActions, {
-        launchUnderWay: () => false,
-      }),
       Layer.mock(ChangeActions, {
+        withWorktreeGit: (_id, effect) => effect,
         checkpointNow: (_sessionId, trigger) =>
           Effect.sync(() => {
             asked.push("checkpointNow");
@@ -797,6 +787,9 @@ describe("a capture-backed landing's checkpoint", () => {
               ),
             ),
           ),
+      }),
+      Layer.mock(LaunchActions, {
+        launchUnderWay: () => false,
       }),
     );
     const layer = LandingGitCapturedLive.pipe(
@@ -827,15 +820,13 @@ describe("a capture-backed landing's checkpoint", () => {
   it("describes a missing session without exposing the internal error tag", async () => {
     const world = makeWorld();
     const engine = Layer.mergeAll(
-      Layer.mock(SessionProvisioning, {
+      Layer.mock(ChangeActions, {
         withWorktreeGit: (_id, effect) => effect,
+        landingCheckpoint: () =>
+          Effect.fail(new SessionNotFoundError({ sessionId: world.session.id })),
       }),
       Layer.mock(LaunchActions, {
         launchUnderWay: () => false,
-      }),
-      Layer.mock(ChangeActions, {
-        landingCheckpoint: () =>
-          Effect.fail(new SessionNotFoundError({ sessionId: world.session.id })),
       }),
     );
     const layer = LandingGitCapturedLive.pipe(

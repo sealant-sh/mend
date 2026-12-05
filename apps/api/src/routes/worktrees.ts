@@ -40,9 +40,7 @@ import {
   readWorktreeBranchRefs,
   readWorktreeGitStatus,
   type RawView,
-  WorktreeGitActions,
   SessionCreateActions,
-  RetirementChecks,
   ChangeActions,
 } from "@mend/sessions";
 import { type DiffFileFact, isWorktreeRelativePath } from "@mend/store";
@@ -232,7 +230,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "unavailable",
             message: "Open a conversation in this worktree before pulling.",
           });
-        return yield* (yield* WorktreeGitActions).pullWorktree(session.id, caller.user.id);
+        return yield* (yield* ChangeActions).pullWorktree(session.id, caller.user.id);
       }),
     )
     .handle("gitStatus", ({ params }) =>
@@ -265,7 +263,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             message: "Open a conversation in this worktree before committing.",
           });
         const inference = yield* InferenceProvider;
-        return yield* (yield* WorktreeGitActions).commitWorktree(
+        return yield* (yield* ChangeActions).commitWorktree(
           session.id,
           caller.user.id,
           payload,
@@ -308,7 +306,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "unavailable",
             message: "Open a conversation in this worktree before changing its branch.",
           });
-        return yield* (yield* WorktreeGitActions).changeWorktreeBranch(
+        return yield* (yield* ChangeActions).changeWorktreeBranch(
           session.id,
           caller.user.id,
           payload,
@@ -618,7 +616,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
           if (list === undefined) bySession.set(row.sessionId, [row]);
           else list.push(row);
         }
-        const preReleaseMemory = yield* (yield* RetirementChecks).preReleaseMemory(worktree.id);
+        const preReleaseMemory = yield* (yield* SessionCreateActions).preReleaseMemory(worktree.id);
         return new WorktreeDetail({
           worktree,
           change,

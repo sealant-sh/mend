@@ -32,7 +32,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
 import { SealantClient } from "@mend/sealant";
-import { AccessWindDown, HotPoolReconciles, LaunchActions } from "@mend/sessions";
+import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -122,14 +122,12 @@ const recorded = Layer.mergeAll(
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
     }),
-    Layer.mock(AccessWindDown, {
+    Layer.mock(MaintenanceActions, {
       windDownPerson: (userId, organizationId) =>
         Effect.sync(() => void effects.push(`windDown:${userId}:${organizationId}`)).pipe(
           Effect.as({ stopped: 0, retired: [], remaining: 0 }),
         ),
-    }),
-    Layer.mock(HotPoolReconciles, {
-      requestHotReconcile: () => Effect.void,
+      reconcileHotSessions: () => Effect.void,
     }),
   ),
   Layer.mock(ConnectionRegistry, {

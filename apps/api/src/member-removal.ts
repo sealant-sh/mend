@@ -9,7 +9,7 @@ import {
 } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { forkSealantBackground } from "@mend/sealant";
-import { AccessWindDown, HotPoolReconciles } from "@mend/sessions";
+import { MaintenanceActions } from "@mend/sessions";
 import { Cause, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
@@ -64,8 +64,7 @@ export const MemberRemovalLive: Layer.Layer<
   | MemberRevocationsRepo
   | ProjectsRepo
   | SessionControlEventsRepo
-  | AccessWindDown
-  | HotPoolReconciles
+  | MaintenanceActions
   | SshKeyRevoker
   | UserEvents
 > = Layer.effect(
@@ -77,8 +76,7 @@ export const MemberRemovalLive: Layer.Layer<
     const revocations = yield* MemberRevocationsRepo;
     const projects = yield* ProjectsRepo;
     const revoker = yield* SshKeyRevoker;
-    const accessWindDown = yield* AccessWindDown;
-    const hotPoolReconciles = yield* HotPoolReconciles;
+    const maintenanceActions = yield* MaintenanceActions;
     const userEvents = yield* UserEvents;
     const scope = yield* Effect.scope;
 
@@ -90,7 +88,7 @@ export const MemberRemovalLive: Layer.Layer<
      */
     const windDown = (input: RemoveMemberInput) =>
       Effect.gen(function* () {
-        const done = yield* accessWindDown.windDownPerson(input.userId, input.organizationId);
+        const done = yield* maintenanceActions.windDownPerson(input.userId, input.organizationId);
         if (done.remaining > 0) {
           yield* Effect.logWarning(
             "member removal: some of the account's processes are still running",
@@ -99,7 +97,7 @@ export const MemberRemovalLive: Layer.Layer<
         const inOrganization = yield* projects.listForOrganization(input.organizationId);
         yield* Effect.forEach(
           inOrganization,
-          (project) => hotPoolReconciles.requestHotReconcile(project.id),
+          (project) => maintenanceActions.reconcileHotSessions(project.id),
           { discard: true },
         );
       });

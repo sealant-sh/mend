@@ -31,7 +31,7 @@ import {
   isTextConversationFile,
   type Project,
 } from "@mend/domain/workbench";
-import { backfillFromNative, SessionCreateActions, SessionPrincipals } from "@mend/sessions";
+import { backfillFromNative, SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { Deferred, Effect, Layer, Result } from "effect";
 import * as Context from "effect/Context";
 
@@ -265,7 +265,7 @@ export class ConversationImport extends Context.Service<
 export const makeConversationImport = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const sessionCreateActions = yield* SessionCreateActions;
-  const sessionPrincipals = yield* SessionPrincipals;
+  const { detach } = yield* LaunchActions;
   const budgets = yield* Budgets;
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
@@ -485,7 +485,7 @@ export const makeConversationImport = Effect.gen(function* () {
     }
     const deferred = Deferred.makeUnsafe<ConversationImported, ImportError>();
     inFlight.set(key, deferred);
-    yield* sessionPrincipals.detach(
+    yield* detach(
       budgets.withHandoffSlot(userId, land(project, userId, target, checked)).pipe(
         Effect.flatMap((landed) =>
           landed === null
@@ -516,7 +516,7 @@ export const ConversationImportLive: Layer.Layer<
   | ImportedConversationsRepo
   | ProjectAccess
   | SessionCreateActions
-  | SessionPrincipals
+  | LaunchActions
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreesRepo

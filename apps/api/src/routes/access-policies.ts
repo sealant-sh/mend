@@ -47,7 +47,7 @@ import {
   AccessPolicyEnforcement,
   pinOrStandard,
   type WorkspaceEnforcement,
-  HotPoolReconciles,
+  MaintenanceActions,
 } from "@mend/sessions";
 import { Config, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -302,11 +302,11 @@ export const AccessPoliciesGroupLive = HttpApiBuilder.group(MendApi, "accessPoli
         });
         // A standby holds the grants it was made with: each project's pool drains the ones the
         // revocation reaches (their fingerprint names it) before any is claimed.
-        const hotPoolReconciles = yield* HotPoolReconciles;
+        const maintenanceActions = yield* MaintenanceActions;
         for (const project of yield* (yield* ProjectsRepo).listForOrganization(
           found.organization.id,
         )) {
-          yield* hotPoolReconciles.requestHotReconcile(project.id);
+          yield* maintenanceActions.reconcileHotSessions(project.id);
         }
         const workspaces = yield* pushed;
         return new AccessRevoked({ revocation, workspaces: workspaces.map(enforcementView) });
@@ -399,7 +399,7 @@ export const ProjectAccessPolicyGroupLive = HttpApiBuilder.group(
             },
           });
           // A standby holds the policy it was made under; the pool makes new ones under this.
-          yield* (yield* HotPoolReconciles).requestHotReconcile(project.id);
+          yield* (yield* MaintenanceActions).reconcileHotSessions(project.id);
           return yield* projectPolicyView(project.organizationId, policy);
         }),
       ),

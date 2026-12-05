@@ -15,12 +15,7 @@ import {
   type Worktree,
   type WorktreeHandoff,
 } from "@mend/domain/workbench";
-import {
-  type LaunchSlot,
-  SessionPrincipals,
-  LaunchActions,
-  SessionCreateActions,
-} from "@mend/sessions";
+import { type LaunchSlot, LaunchActions, SessionCreateActions } from "@mend/sessions";
 import {
   AgentBridge,
   DeploymentConfig,
@@ -101,7 +96,7 @@ const previousOf = (
 
 export const makeHandoffStart = Effect.gen(function* () {
   const access = yield* ProjectAccess;
-  const sessionPrincipals = yield* SessionPrincipals;
+  const { detach } = yield* LaunchActions;
   const launchActions = yield* LaunchActions;
   const sessionCreateActions = yield* SessionCreateActions;
   const budgets = yield* Budgets;
@@ -221,7 +216,7 @@ export const makeHandoffStart = Effect.gen(function* () {
       take: (effect) => budgets.withLaunchSlot(userId, effect),
       refused: budgetMessage("accountLaunchesInFlight", budgets.limits.accountLaunchesInFlight),
     };
-    const fiber = yield* sessionPrincipals.detach(
+    const fiber = yield* detach(
       launchActions.holdWorkspace(session.id, slot).pipe(
         Effect.catch((error) =>
           Effect.logWarning("handoff: the hold failed").pipe(
@@ -441,7 +436,7 @@ export const makeHandoffStart = Effect.gen(function* () {
     if (joined !== undefined) return yield* Deferred.await(joined);
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
-    yield* sessionPrincipals.detach(
+    yield* detach(
       budgets.withHandoffSlot(userId, receive(project, userId, query, bytes, snapshot)).pipe(
         Effect.flatMap((received) =>
           received === null
@@ -471,7 +466,6 @@ export const HandoffStartLive: Layer.Layer<
   | DeploymentConfig
   | MendKeys
   | ProjectAccess
-  | SessionPrincipals
   | LaunchActions
   | SessionCreateActions
   | SessionsRepo

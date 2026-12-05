@@ -471,7 +471,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         const taken = yield* engine.changes.checkpointNow(joined, "user-mark");
         checkpoint = taken.id;
         // The transcript reads the conversation's file through the executor.
-        yield* engine.transcripts.transcript(joined);
+        yield* engine.conversation.transcript(joined);
       }),
     );
     expect(run.failure).toBeNull();
@@ -607,7 +607,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         );
         const agent = joinedAgentOf(world, join.joined);
         world.members.delete(MARIA);
-        const done = yield* engine.accessWindDown.windDownPerson(MARIA, ORGANIZATION);
+        const done = yield* engine.maintenance.windDownPerson(MARIA, ORGANIZATION);
         const rows = [...world.processes.values()].filter((p) => p.sessionId === join.joined);
         const holderLive = [...world.processes.values()].filter(
           (p) => p.sessionId === join.holder && p.exitedAt === null,
@@ -714,7 +714,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
             world.members.delete(MARIA);
             // Shell close checks the lease inline; the following Stop checks it again in its tail.
             const shellTail = yield* join.armTail("sweep", 2);
-            yield* engine.accessWindDown.windDownPerson(MARIA, ORGANIZATION);
+            yield* engine.maintenance.windDownPerson(MARIA, ORGANIZATION);
             yield* shellTail;
             yield* settleWindow;
             state = {
@@ -779,7 +779,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               }),
             );
             const tail = yield* join.armTail("agent");
-            const done = yield* engine.accessWindDown.reconcileAccess();
+            const done = yield* engine.maintenance.reconcileAccess();
             yield* tail;
             yield* settleWindow;
             state = {
@@ -789,7 +789,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               holderAgentLive: holderAgentLive(world, join.holder),
               stopped: [...join.stopped],
               // Nothing left to do on the next tick.
-              again: yield* engine.accessWindDown.reconcileAccess(),
+              again: yield* engine.maintenance.reconcileAccess(),
               audit: world.audit.map((event) => ({
                 action: event.action,
                 actorUserId: event.actorUserId,
@@ -835,7 +835,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               join.project.id,
               new Project({ ...join.project, visibility: "private", createdByUserId: MARIA }),
             );
-            const whenPrivate = yield* engine.accessWindDown.reconcileAccess();
+            const whenPrivate = yield* engine.maintenance.reconcileAccess();
             yield* settleWindow;
             const live = () => ({
               holderAgentLive: holderAgentLive(world, join.holder),
@@ -848,7 +848,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               join.project.id,
               new Project({ ...join.project, visibility: "shared", createdByUserId: MARIA }),
             );
-            const whenShared = yield* engine.accessWindDown.reconcileAccess();
+            const whenShared = yield* engine.maintenance.reconcileAccess();
             state = {
               whenPrivate,
               afterPrivate,
@@ -884,7 +884,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               world.members.delete(MARIA);
               refusing = true;
               for (let round = 0; round < 2; round += 1) {
-                expect(yield* refusingStop(engine.accessWindDown.reconcileAccess(), join)).toEqual({
+                expect(yield* refusingStop(engine.maintenance.reconcileAccess(), join)).toEqual({
                   stopped: 0,
                   refused: 1,
                   retired: [],
@@ -894,7 +894,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
                 expect(holderAgentLive(world, join.holder)).toBe(true);
               }
               refusing = false;
-              expect(yield* engine.accessWindDown.reconcileAccess()).toEqual({
+              expect(yield* engine.maintenance.reconcileAccess()).toEqual({
                 stopped: 1,
                 refused: 0,
                 retired: [],
@@ -1051,7 +1051,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         yield* joinByAnotherPersonEffect((engine, world, join) =>
           Effect.gen(function* () {
             world.members.delete("user-fixture");
-            expect(yield* engine.accessWindDown.reconcileAccess()).toEqual({
+            expect(yield* engine.maintenance.reconcileAccess()).toEqual({
               stopped: 2,
               refused: 0,
               retired: ["workspace-1"],
@@ -1085,7 +1085,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
           const siblingPty = joinedAgentOf(world, sibling.id);
           defectivePty = joinedAgentOf(world, join.joined).ptyId;
           world.members.delete(MARIA);
-          expect(yield* engine.accessWindDown.reconcileAccess()).toEqual({
+          expect(yield* engine.maintenance.reconcileAccess()).toEqual({
             stopped: 1,
             refused: 1,
             retired: [],
@@ -1276,7 +1276,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
               .pipe(
                 Effect.match({ onSuccess: () => "opened", onFailure: (error) => error.message }),
               );
-            const done = yield* engine.accessWindDown.windDownPerson("user-fixture", ORGANIZATION);
+            const done = yield* engine.maintenance.windDownPerson("user-fixture", ORGANIZATION);
             yield* join.untilChanged(() => join.stopped.length > 0, "the retired executor's stop");
             const joined = world.sessions.get(join.joined);
             state = {
@@ -1311,7 +1311,7 @@ describe("a join by another person into a live executor (alpha 2026-10-06, 9e486
         world.members.delete(MARIA);
         const session = world.sessions.get(join.joined);
         if (session === undefined) throw new Error("no joined session");
-        holds = yield* engine.captureStatus.captureHolds(session.worktreeId);
+        holds = yield* engine.changes.captureHolds(session.worktreeId);
       }),
     );
     // The executor itself holds the worktree, seen as its creator sees it, not only the lease.

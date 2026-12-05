@@ -14,12 +14,7 @@ import {
   SealantClient,
   SealantPlatformError,
 } from "@mend/sealant";
-import {
-  SessionCreateActions,
-  LaunchActions,
-  SessionPrincipals,
-  ConversationActions,
-} from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, ConversationActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { describe, expect } from "vitest";
@@ -171,7 +166,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
             const project = yield* setup(tmp, world);
             const sessionCreateActions = yield* SessionCreateActions;
             const launchActions = yield* LaunchActions;
-            const sessionPrincipals = yield* SessionPrincipals;
+            const { detach } = yield* LaunchActions;
             const session = yield* sessionCreateActions.provision({
               projectId: project.id,
               harness: "shell",
@@ -186,7 +181,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
             );
             if (process === undefined) return yield* Effect.die("missing live process");
             spent = true;
-            const background = yield* sessionPrincipals.detach(platformRead(platform));
+            const background = yield* detach(platformRead(platform));
             yield* launchActions.stop(session.id);
             expect((yield* Fiber.join(background))._tag).toBe("Failure");
             expect(closed).toContain(process.sealantSessionId);
@@ -264,7 +259,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
               runId: SealantRunId.make("priority-run"),
               processLive: false,
             });
-            const sessionPrincipals = yield* SessionPrincipals;
+            const { detach } = yield* LaunchActions;
             const conversationActions = yield* ConversationActions;
             const request: SendMessageInput = {
               sessionId,
@@ -273,21 +268,19 @@ describe("person workflows with normal owner allowance exhausted", () => {
               clientMessageId: ClientMessageId.make(crypto.randomUUID()),
               intent: "queue",
             };
-            startRecord = sessionPrincipals
-              .detach(
-                Stream.runDrain(
-                  Stream.fromEffect(
-                    Effect.gen(function* () {
-                      streamPriorities.push(yield* currentSealantRequestPriority);
-                      yield* Deferred.succeed(opened, undefined);
-                      yield* Deferred.await(reconnect);
-                      streamPriorities.push(yield* currentSealantRequestPriority);
-                      yield* Deferred.succeed(reconnected, undefined);
-                    }),
-                  ),
+            startRecord = detach(
+              Stream.runDrain(
+                Stream.fromEffect(
+                  Effect.gen(function* () {
+                    streamPriorities.push(yield* currentSealantRequestPriority);
+                    yield* Deferred.succeed(opened, undefined);
+                    yield* Deferred.await(reconnect);
+                    streamPriorities.push(yield* currentSealantRequestPriority);
+                    yield* Deferred.succeed(reconnected, undefined);
+                  }),
                 ),
-              )
-              .pipe(Effect.asVoid);
+              ),
+            ).pipe(Effect.asVoid);
             const first = yield* conversationActions.sendMessage(request);
             const replay = yield* conversationActions.sendMessage(request);
             expect(replay.messageId).toBe(first.messageId);

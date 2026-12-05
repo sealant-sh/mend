@@ -72,7 +72,7 @@ const isRetireCheck = (argv: ReadonlyArray<string>) => (argv[2] ?? "").includes(
 
 /** What the change's owner is shown, and its fingerprint. */
 const shownTo = (engine: EngineServices, session: Session, viewer = "user-fixture") =>
-  engine.retirementChecks
+  engine.sessionCreate
     .workspaceRetirement(session.id, viewer)
     .pipe(
       Effect.flatMap((retirement) =>
@@ -306,7 +306,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
         Effect.gen(function* () {
           expect(world.sessions.get(session.id)?.sealantWorkspaceId).not.toBeNull();
           expect(
-            yield* engine.retirementChecks.workspaceRetirement(session.id, "user-fixture"),
+            yield* engine.sessionCreate.workspaceRetirement(session.id, "user-fixture"),
           ).toBeNull();
           yield* engine.launches.sweepRetirements();
         }),
@@ -403,7 +403,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
                 setting: "kernel.unprivileged_userns_clone=1",
               });
               seen.holder = (yield* Fiber.join(launching))._tag;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* pickupCarriedOut(engine, world, session.id);
               seen.status = world.sessions.get(session.id)?.status ?? "";
               seen.planLeft = world.relaunches.has(session.id);
@@ -470,7 +470,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
               });
               seen.holder = (yield* Fiber.join(launching))._tag;
               holdPickup = true;
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* Deferred.await(pickupOpening);
               yield* slowAgentOpen.pipe(
                 Effect.andThen(Deferred.succeed(pickupOpen, undefined)),
@@ -569,7 +569,7 @@ describe("pre-release executors and the migration of their shared home (docs/adr
           Effect.gen(function* () {
             yield* engine.launches.sweepRetirements();
             expect(
-              yield* engine.retirementChecks.workspaceRetirement(session.id, "user-fixture"),
+              yield* engine.sessionCreate.workspaceRetirement(session.id, "user-fixture"),
             ).toBeNull();
           }),
         { confirmed: false },
@@ -592,11 +592,11 @@ describe("pre-release executors and the migration of their shared home (docs/adr
       const answers: Array<boolean> = [];
       await retiringWorld((engine, world, { session }) =>
         Effect.gen(function* () {
-          answers.push(yield* engine.retirementChecks.steersPerPerson(session));
+          answers.push(yield* engine.sessionCreate.steersPerPerson(session));
           yield* engine.launches.sweepRetirements();
           const relaunched = world.sessions.get(session.id);
           if (relaunched === undefined) return yield* Effect.die("no session");
-          answers.push(yield* engine.retirementChecks.steersPerPerson(relaunched));
+          answers.push(yield* engine.sessionCreate.steersPerPerson(relaunched));
         }),
       );
       expect(answers).toEqual([false, true]);
@@ -1028,9 +1028,7 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
             }
           };
           recorded();
-          records.push(
-            yield* engine.preReleaseMigration.migratePreReleaseMemory(session.worktreeId),
-          );
+          records.push(yield* engine.sessionCreate.migratePreReleaseMemory(session.worktreeId));
           // The shared executor goes on writing after the provisional run.
           writeUnder(home, MEMORY, "- first\n- second\n");
           writeUnder(home, NOTES, "codex learned\n");
@@ -1048,12 +1046,8 @@ describe("the migration of an old shared home's memory (docs/adr/0016, Delivery 
           const chain = memory.chains.get(session.worktreeId);
           chainBefore.push(chain?.headN ?? -1);
           execsBefore = execCalls.length;
-          records.push(
-            yield* engine.preReleaseMigration.migratePreReleaseMemory(session.worktreeId),
-          );
-          records.push(
-            yield* engine.preReleaseMigration.migratePreReleaseMemory(session.worktreeId),
-          );
+          records.push(yield* engine.sessionCreate.migratePreReleaseMemory(session.worktreeId));
+          records.push(yield* engine.sessionCreate.migratePreReleaseMemory(session.worktreeId));
           execsAfter = execCalls
             .slice(execsBefore)
             .filter((argv) => argv.join(" ").includes("memor")).length;
@@ -1386,7 +1380,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             const handTranscript = `${peopleDir("user-fixture")}/${PROJECT_DIR}/${byHand}.jsonl`;
             writeUnder(home, handTranscript, claudeLine(byHand, "by hand"));
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id).map((row) => row.providerSessionId)).toEqual([
               byHand,
             ]);
@@ -1399,7 +1393,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               claudeLine(shared, "the shared conversation"),
             );
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             const [row] = externalRowsOf(world, session.id);
             expect(row?.exitedAt).not.toBeNull();
             // The harvest recorded her own conversation, never the shared one.
@@ -1425,7 +1419,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             const transcript = `${peopleDir("user-fixture")}/${PROJECT_DIR}/${id}.jsonl`;
             writeUnder(home, transcript, claudeLine(id, "by hand"));
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id).map((row) => row.exitedAt)).toEqual([null]);
 
             // The writes went quiet, but the head that says so cannot be read this pass.
@@ -1435,11 +1429,11 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             const manifest = path.join(tmp, "blobs", unreadable.key);
             const bytes = fs.readFileSync(manifest);
             fs.rmSync(manifest);
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id).map((row) => row.exitedAt)).toEqual([null]);
 
             fs.writeFileSync(manifest, bytes);
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             const rows = externalRowsOf(world, session.id);
             expect(rows).toHaveLength(1);
             expect(rows[0]?.exitedAt).not.toBeNull();
@@ -1475,7 +1469,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             writeUnder(home, codex, "{}\n");
             fs.utimesSync(path.join(home, codex), new Date(began - 1_000), new Date(began - 1_000));
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(
               externalRowsOf(world, session.id).map((row) => [row.harness, row.providerSessionId]),
             ).toEqual([["codex", atStart]]);
@@ -1527,7 +1521,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id)).toHaveLength(0);
 
             // Her `claude` in the terminal writes through her home's link into her saved directory.
@@ -1541,7 +1535,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             const observed = externalRowsOf(world, session.id);
             expect(observed).toHaveLength(1);
             expect(observed[0]?.harness).toBe("claude");
@@ -1551,7 +1545,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             expect(world.sessions.get(session.id)?.status).toBe("running");
 
             // A second pass over the same head observes nothing new.
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id)).toHaveLength(1);
 
             // The writes go quiet: the next capture carries the old mtime, and the end is recorded.
@@ -1565,7 +1559,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, session.id)[0]?.exitedAt).not.toBeNull();
           }),
         personLayers(created, memory),
@@ -1623,7 +1617,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
 
             const alices = externalRowsOf(world, holder.id);
             expect(alices.map((row) => [row.providerSessionId, row.runsAs])).toEqual([
@@ -1684,7 +1678,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(
               [...world.processes.values()].filter((row) => row.kind === "agent-external"),
             ).toHaveLength(0);
@@ -1732,7 +1726,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
             const handTranscript = `${peopleDir("user-fixture")}/${PROJECT_DIR}/${byHand}.jsonl`;
             writeUnder(home, handTranscript, claudeLine(byHand, "by hand"));
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             expect(externalRowsOf(world, workbench.id).map((row) => row.providerSessionId)).toEqual(
               [byHand],
             );
@@ -1753,7 +1747,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               claudeLine(mends, "mend's agent"),
             );
             yield* ship;
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             const rows = externalRowsOf(world, workbench.id);
             expect(rows.map((row) => row.providerSessionId)).toEqual([byHand]);
             expect(rows[0]?.exitedAt).not.toBeNull();
@@ -1802,7 +1796,7 @@ describe("agents run by hand are observed in the head capture (docs/adr/0016)", 
               request,
               executorRoot,
             );
-            yield* engine.externalAgents.observeExternalAgents();
+            yield* engine.maintenance.observeExternalAgents();
             const observed = externalRowsOf(world, session.id);
             expect(observed.map((row) => [row.harness, row.providerSessionId, row.runsAs])).toEqual(
               [["codex", id, null]],

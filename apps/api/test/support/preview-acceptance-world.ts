@@ -16,6 +16,11 @@ import {
   WorkspaceCaller,
   LaunchActions,
   ServiceActions,
+  SessionCreateActions,
+  ConversationActions,
+  ChangeActions,
+  TerminalActions,
+  MaintenanceActions,
 } from "@mend/sessions";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, Scope } from "effect";
 import { SqlClient } from "effect/sql";
@@ -206,6 +211,11 @@ export const acceptanceGateway = (
               Layer.mock(LaunchActions, {
                 launchUnderWay: () => false,
               }),
+              Layer.mock(SessionCreateActions, {}),
+              Layer.mock(ConversationActions, {}),
+              Layer.mock(ChangeActions, {}),
+              Layer.mock(TerminalActions, {}),
+              Layer.mock(MaintenanceActions, {}),
             ),
           ),
         ),

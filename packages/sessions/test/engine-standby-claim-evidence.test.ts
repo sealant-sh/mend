@@ -124,7 +124,7 @@ const run = (scenario: Scenario) =>
       if (engine === null || executor === null || world === null) throw new Error("no engine");
       const evidenceWorld = world;
       const before = evidenceWorld.executorEvidence.get("workspace-1")?.version ?? 0;
-      yield* engine.captureStatus.refreshCaptureStatus(executor);
+      yield* engine.changes.refreshCaptureStatus(executor);
       for (
         let i = 0;
         i < 2_000 && (evidenceWorld.executorEvidence.get("workspace-1")?.version ?? 0) === before;
@@ -185,7 +185,7 @@ const run = (scenario: Scenario) =>
           const sessions = yield* engineServices;
           engine = sessions;
           if (scenario.hot) {
-            yield* sessions.hotPool.requestHotReconcile(project.id);
+            yield* sessions.maintenance.reconcileHotSessions(project.id);
             yield* clock.untilReady(
               () => pool.entries.some((entry) => entry.status === "ready"),
               "a standby",
@@ -236,7 +236,7 @@ const run = (scenario: Scenario) =>
             // Past the kept drain's first wait (10 s): what a restart's empty memory skips.
             yield* TestClock.adjust(Duration.seconds(10));
             const unsavedBefore = unsavedReadings().length;
-            yield* sessions.captureReaper.captureReaper();
+            yield* sessions.maintenance.reapCaptureLeases();
             // This pass, not a later one, took the drain up.
             expect(logs.filter((line) => line.includes(DRAIN_TAKEN_UP))).toHaveLength(1);
             // The drain it forked harvests (real file work) before it stops the workspace, or

@@ -45,7 +45,6 @@ import {
   LaunchActions,
   TerminalActions,
   ChangeActions,
-  ExternalAgentObserver,
 } from "@mend/sessions";
 import {
   Store,
@@ -59,6 +58,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
+import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
 import { HarnessLayoutConfigShared } from "../src/harness-layout-steps.ts";
 import { HARNESS_UPDATES_OFF_ENV, NO_PAGER_ENV } from "../src/harness-seeds.ts";
 import { ResourceRuntimeNone } from "../src/resources/runtime.ts";
@@ -888,7 +888,7 @@ describe("SessionEngine", () => {
           const project = yield* setup(tmp, world);
           const sessionCreateActions = yield* SessionCreateActions;
           const launchActions = yield* LaunchActions;
-          const externalAgentObserver = yield* ExternalAgentObserver;
+          const maintenanceActions = yield* MaintenanceActions;
           const session = yield* sessionCreateActions.provision({
             name: null,
             ownerUserId: "user-fixture",
@@ -901,7 +901,7 @@ describe("SessionEngine", () => {
           yield* launchActions.launch(session.id, ["bash"]);
 
           // Quiet harness home: nothing to observe.
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           const externalRows = () =>
             [...world.processes.values()].filter((process) => process.kind === "agent-external");
           expect(externalRows()).toHaveLength(0);
@@ -918,7 +918,7 @@ describe("SessionEngine", () => {
           const transcript = path.join(projectDir, `${providerId}.jsonl`);
           fs.writeFileSync(transcript, "{}\n");
 
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           expect(externalRows()).toHaveLength(1);
           const observed = externalRows()[0];
           expect(observed?.harness).toBe("claude");
@@ -928,21 +928,21 @@ describe("SessionEngine", () => {
           expect(world.sessions.get(session.id)?.status).toBe("running");
 
           // A second pass while writes stay fresh observes nothing new.
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           expect(externalRows()).toHaveLength(1);
 
           // Writes go quiet: the observed agent's end is recorded. The workspace is NOT
           // swept — quiet is an inference, and the agent may just sit between turns.
           const past = new Date(Date.now() - 10 * 60_000);
           fs.utimesSync(transcript, past, past);
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           expect(externalRows()[0]?.exitedAt).not.toBeNull();
           expect(stopped).toHaveLength(0);
 
           // The user was only thinking: a new message writes again, and the next pass
           // observes a fresh row — same conversation, session running again.
           fs.utimesSync(transcript, new Date(), new Date());
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           const revived = externalRows().filter((process) => process.exitedAt === null);
           expect(revived).toHaveLength(1);
           expect(revived[0]?.providerSessionId).toBe(providerId);
@@ -960,7 +960,7 @@ describe("SessionEngine", () => {
           const project = yield* setup(tmp, world);
           const sessionCreateActions = yield* SessionCreateActions;
           const launchActions = yield* LaunchActions;
-          const externalAgentObserver = yield* ExternalAgentObserver;
+          const maintenanceActions = yield* MaintenanceActions;
           const session = yield* sessionCreateActions.provision({
             name: null,
             ownerUserId: "user-fixture",
@@ -994,7 +994,7 @@ describe("SessionEngine", () => {
           const past = new Date(Date.now() - 10 * 60_000);
           fs.utimesSync(rollout, past, past);
 
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           const observed = [...world.processes.values()].filter(
             (process) => process.kind === "agent-external",
           );
@@ -1005,7 +1005,7 @@ describe("SessionEngine", () => {
           expect(observed[0]?.exitedAt).not.toBeNull();
 
           // A second pass does not re-observe history.
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           expect(
             [...world.processes.values()].filter((process) => process.kind === "agent-external"),
           ).toHaveLength(1);
@@ -1022,7 +1022,7 @@ describe("SessionEngine", () => {
           const project = yield* setup(tmp, world);
           const sessionCreateActions = yield* SessionCreateActions;
           const launchActions = yield* LaunchActions;
-          const externalAgentObserver = yield* ExternalAgentObserver;
+          const maintenanceActions = yield* MaintenanceActions;
           const session = yield* sessionCreateActions.provision({
             name: null,
             ownerUserId: "user-fixture",
@@ -1042,7 +1042,7 @@ describe("SessionEngine", () => {
           fs.mkdirSync(projectDir, { recursive: true });
           fs.writeFileSync(path.join(projectDir, `${crypto.randomUUID()}.jsonl`), "{}\n");
 
-          yield* externalAgentObserver.observeExternalAgents();
+          yield* maintenanceActions.observeExternalAgents();
           expect(
             [...world.processes.values()].filter((process) => process.kind === "agent-external"),
           ).toHaveLength(0);

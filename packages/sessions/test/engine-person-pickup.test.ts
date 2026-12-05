@@ -1,12 +1,7 @@
 import { SessionId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
-import {
-  SessionCreateActions,
-  LaunchActions,
-  TerminalActions,
-  HotPoolReconciles,
-} from "@mend/sessions";
+import { SessionCreateActions, LaunchActions, TerminalActions } from "@mend/sessions";
 import { it } from "@mend/test-ci/effect-vitest";
 import type {
   CreateOptions,
@@ -16,6 +11,7 @@ import type {
 import { Effect } from "effect";
 import { describe, expect } from "vitest";
 
+import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { lifecycleLayer, memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock } from "./engine/clock-fixture.ts";
@@ -186,10 +182,10 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
           (world, _tmp, project) =>
             Effect.gen(function* () {
               world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-              const hotPoolReconciles = yield* HotPoolReconciles;
+              const maintenanceActions = yield* MaintenanceActions;
               const sessionCreateActions = yield* SessionCreateActions;
               const launchActions = yield* LaunchActions;
-              yield* hotPoolReconciles.requestHotReconcile(project.id);
+              yield* maintenanceActions.reconcileHotSessions(project.id);
               yield* clock.untilReady(
                 () => pool.entries.some((entry) => entry.status === "ready"),
                 "a standby",
@@ -259,10 +255,10 @@ describe("who may redeem a pickup ticket (review of mend#555, P3-10)", () => {
         (world, _tmp, project) =>
           Effect.gen(function* () {
             world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
-            const hotPoolReconciles = yield* HotPoolReconciles;
+            const maintenanceActions = yield* MaintenanceActions;
             const sessionCreateActions = yield* SessionCreateActions;
             const launchActions = yield* LaunchActions;
-            yield* hotPoolReconciles.requestHotReconcile(project.id);
+            yield* maintenanceActions.reconcileHotSessions(project.id);
             yield* clock.untilReady(
               () => pool.entries.some((entry) => entry.status === "ready"),
               "a standby",

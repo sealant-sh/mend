@@ -226,18 +226,13 @@ import {
   WorktreeReads,
   type WorktreeReadError,
   stampLabel,
-  HotPoolReconciles,
   LaunchActions,
   SessionCreateActions,
-  RetirementChecks,
-  CaptureStatusReads,
   TerminalActions,
   ConversationActions,
-  Conversations,
   ServiceActions,
   ChangeActions,
-  WorktreeGitActions,
-  Transcripts,
+  MaintenanceActions,
 } from "@mend/sessions";
 import {
   AgentBridge,
@@ -470,18 +465,18 @@ const projectSessionVisibility = <
  */
 const rewarmHotSessions = (projectId: ProjectId) =>
   Effect.gen(function* () {
-    const hotPoolReconciles = yield* HotPoolReconciles;
-    yield* hotPoolReconciles.requestHotReconcile(projectId);
+    const maintenanceActions = yield* MaintenanceActions;
+    yield* maintenanceActions.reconcileHotSessions(projectId);
   });
 
 /** Dotfiles are per-user, so a change touches every project that keeps hot workspaces. */
 const rewarmAllHotSessions = Effect.gen(function* () {
   const projects = yield* ProjectsRepo;
-  const hotPoolReconciles = yield* HotPoolReconciles;
+  const maintenanceActions = yield* MaintenanceActions;
   const all = yield* projects.listAll();
   yield* Effect.forEach(
     all.filter((project) => project.hotSessions > 0),
-    (project) => hotPoolReconciles.requestHotReconcile(project.id),
+    (project) => maintenanceActions.reconcileHotSessions(project.id),
   );
 });
 
@@ -999,7 +994,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           data: { visibility: project.visibility },
         });
         // Who may run here changed: standbys warmed for accounts that lost access drain.
-        yield* (yield* HotPoolReconciles).requestHotReconcile(params.id);
+        yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1084,12 +1079,12 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const hotPoolReconciles = yield* HotPoolReconciles;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setApplyDotfiles(params.id, payload.applyDotfiles)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Dotfiles are a create-time workspace input — rewarm the pool.
-        yield* hotPoolReconciles.requestHotReconcile(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1119,12 +1114,12 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const hotPoolReconciles = yield* HotPoolReconciles;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setInheritUserSkills(params.id, payload.inheritUserSkills)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Skills are materialized before workspace boot, so ready skeletons must be rebuilt.
-        yield* hotPoolReconciles.requestHotReconcile(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -1132,11 +1127,11 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
         const projects = yield* ProjectsRepo;
-        const hotPoolReconciles = yield* HotPoolReconciles;
+        const maintenanceActions = yield* MaintenanceActions;
         const project = yield* projects
           .setHotSessions(params.id, payload.hotSessions)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        yield* hotPoolReconciles.requestHotReconcile(params.id);
+        yield* maintenanceActions.reconcileHotSessions(params.id);
         return project;
       }),
     )
@@ -2758,7 +2753,7 @@ const readSharedControl = (sessionId: SessionId) =>
       session,
       yield* access.viewer(),
       people,
-      yield* (yield* RetirementChecks).steersPerPerson(session),
+      yield* (yield* SessionCreateActions).steersPerPerson(session),
     );
   });
 
@@ -3252,7 +3247,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // Someone is looking: read the running executor's capture status (throttled, in the
         // background) so a failing snap shows now, not at the reaper's next read. The answer
         // reaches the view as a session event.
-        yield* (yield* CaptureStatusReads).refreshCaptureStatus(params.id);
+        yield* (yield* ChangeActions).refreshCaptureStatus(params.id);
         // The chain and the change belong to the worktree: this is what makes
         // slices spanning several conversations reviewable from any of them.
         const sessionCheckpoints = yield* checkpoints.listForWorktree(session.worktreeId);
@@ -3288,7 +3283,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           control: sessionControlView(
             session,
             viewer,
-            yield* (yield* RetirementChecks).steersPerPerson(session),
+            yield* (yield* SessionCreateActions).steersPerPerson(session),
           ),
           checkpoints: sessionCheckpoints,
           change,
@@ -3299,7 +3294,9 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           currentAgent: currentAgentProcess(rows),
           liveServices:
             (yield* (yield* ServicesRepo).liveCountsForSessions([session.id])).get(session.id) ?? 0,
-          preReleaseMemory: yield* (yield* RetirementChecks).preReleaseMemory(session.worktreeId),
+          preReleaseMemory: yield* (yield* SessionCreateActions).preReleaseMemory(
+            session.worktreeId,
+          ),
           launchAdmission: LAUNCH_ADMISSION,
         });
       }).pipe(
@@ -3481,7 +3478,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* RetirementChecks)
+        return yield* (yield* SessionCreateActions)
           .workspaceRetirement(params.id, caller.user.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>
@@ -3510,7 +3507,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("conversationWait", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        return yield* (yield* Conversations).conversationWait(params.id);
+        return yield* (yield* ConversationActions).conversationWait(params.id);
       }),
     )
     .handle("endBackgroundWork", ({ params, payload }) =>
@@ -4276,7 +4273,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           .setSharedControl(params.id, payload.enabled ? viewer.userId : null)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         // Turned off: the turns other people queued are not sent (decision 6).
-        if (!payload.enabled) yield* (yield* Conversations).cancelSteeredTurns(params.id);
+        if (!payload.enabled) yield* (yield* ConversationActions).cancelSteeredTurns(params.id);
         yield* recordControl(
           params.id,
           payload.enabled ? "shared-control-on" : "shared-control-off",
@@ -4381,7 +4378,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // Their queued turns are not sent, unless the switch for everyone still lets them steer.
         // A turn of theirs already running finishes, as when the switch is turned off.
         if (session.sharedControlEnabledAt === null) {
-          yield* (yield* Conversations).cancelQueuedTurnsBy(params.userId, [params.id]);
+          yield* (yield* ConversationActions).cancelQueuedTurnsBy(params.userId, [params.id]);
         }
         yield* recordControl(params.id, "shared-control-take-back", params.userId);
         yield* (yield* AuditEventsRepo).record({
@@ -4497,7 +4494,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
         const caller = yield* CurrentUser;
-        return yield* (yield* WorktreeGitActions).restoreCheckpoint(
+        return yield* (yield* ChangeActions).restoreCheckpoint(
           params.id,
           params.checkpointId,
           caller.user.id,
@@ -4507,8 +4504,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     .handle("transcript", ({ params }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.id);
-        const transcripts = yield* Transcripts;
-        const result = yield* transcripts
+        const engineConversationActions = yield* ConversationActions;
+        const result = yield* engineConversationActions
           .transcript(params.id)
           .pipe(
             Effect.catchTag("SessionNotFoundError", () =>

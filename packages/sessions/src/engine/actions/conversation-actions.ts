@@ -64,6 +64,8 @@ import type {
   AgentInputAnswers,
   AgentRequest,
   ConversationWaitWork,
+  ConversationWait,
+  Session,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -102,12 +104,15 @@ import type { ServiceHost } from "../../service-host.ts";
 import type { PreviewUrls } from "../../service-launch.ts";
 import type { SessionRepository } from "../../session-repository.ts";
 import type { SessionSocketHost } from "../../session-socket.ts";
+import type { TranscriptEntry } from "../../transcript-pages.ts";
 import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
+import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
 import { Conversations } from "../conversations.ts";
 import { ConversationMessages } from "../conversations/conversation-messages.ts";
 import type { SessionTurnRefusedError, SessionNotLiveError } from "../errors.ts";
+import { Transcripts } from "../executors/transcripts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { EngineRefusal } from "../refusals.ts";
@@ -116,6 +121,38 @@ import { interactive } from "./owner-calls.ts";
 
 /** A person's turns, messages and answers in a session's conversation, and the images they paste into it, each run as the session's owner. */
 export interface ConversationActionsShape {
+  /**
+   * What holds the next sender's turn in a shared conversation, as both people see it
+   * (decision 6, the waiting line); null when nothing waits.
+   */
+  readonly conversationWait: (sessionId: SessionId) => Effect.Effect<ConversationWait | null>;
+  /**
+   * Shared control was turned off (decision 6, "Refusals and cancellations"): every queued turn
+   * of anyone but the owner is cancelled. Answers how many.
+   */
+  readonly cancelSteeredTurns: (sessionId: SessionId) => Effect.Effect<number>;
+  /** A person left the organization: their queued turns in these sessions are cancelled. */
+  readonly cancelQueuedTurnsBy: (
+    userId: string,
+    sessionIds: ReadonlyArray<SessionId>,
+  ) => Effect.Effect<number>;
+  /**
+   * Whether a person may send a turn to a session's conversation now (decision 6): the words of
+   * the refusal, or null. Read where a turn would resume the session (Slack).
+   */
+  readonly steeringRefusal: (session: Session, sender: string) => Effect.Effect<string | null>;
+  /**
+   * The session's conversation as the canonical record — read LIVE from the
+   * running workspace's harness state (or from the store once settled).
+   * The chat surfaces render this; the terminal stays the raw view.
+   */
+  readonly transcript: (sessionId: SessionId) => Effect.Effect<
+    {
+      readonly sourceHarness: string;
+      readonly events: ReadonlyArray<TranscriptEntry>;
+    },
+    SessionNotFoundError
+  >;
   /**
    * Queue one authored turn on the conversation (docs/adr/0016, decision 6): in a person-layout
    * executor it runs on its sender's own login, in a process of their own user. Refused, before
@@ -201,8 +238,11 @@ export class ConversationActions extends Context.Service<
   static readonly make: Effect.Effect<
     ConversationActionsShape,
     never,
-    SessionPrincipals | Conversations | ConversationMessages
+    Conversations | SteeringRefusals | Transcripts | SessionPrincipals | ConversationMessages
   > = Effect.gen(function* () {
+    const { conversationWait, cancelSteeredTurns, cancelQueuedTurnsBy } = yield* Conversations;
+    const { steeringRefusal } = yield* SteeringRefusals;
+    const { transcript } = yield* Transcripts;
     const { owned } = yield* SessionPrincipals;
     const {
       submitTurn,
@@ -215,6 +255,12 @@ export class ConversationActions extends Context.Service<
     const { sendMessage } = yield* ConversationMessages;
 
     return ConversationActions.of({
+      conversationWait,
+      cancelSteeredTurns,
+      cancelQueuedTurnsBy,
+      steeringRefusal,
+      transcript,
+
       submitTurn: (sessionId, input, author, selection) =>
         submitTurn(sessionId, input, author, selection).pipe(withInteractiveSealant),
       sendMessage: interactive(sendMessage),
@@ -229,78 +275,79 @@ export class ConversationActions extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     ConversationActions,
     never,
-    SessionPrincipals | Conversations | ConversationMessages
+    Conversations | SteeringRefusals | Transcripts | SessionPrincipals | ConversationMessages
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationActions,
     never,
-    | ProjectsRepo
-    | WorktreesRepo
     | SealantClient
-    | SessionRunsRepo
     | SessionProcessesRepo
-    | PreviewsRepo
-    | HarnessLayoutsRepo
-    | ResourceRuntime
-    | CaptureDrainPolicy
-    | AgentConversationRepo
-    | SessionRepository
-    | HotWorkspacesRepo
-    | AgentMemoryRepo
-    | ServiceForwardsRepo
-    | SetupRunsRepo
-    | RemovalFencesRepo
-    | CheckpointsRepo
-    | WorktreeChangesRepo
-    | WorktreeReads
-    | SourcePolicy
-    | InstanceRolesRepo
-    | MendKeys
-    | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
+    | ServiceForwardsRepo
+    | ServiceHost
+    | WorkspaceCaller
+    | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
+    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
+    | AgentConversationRepo
+    | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
     | SkillsRepo
     | PiProfilesRepo
+    | AgentMemoryRepo
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
     | FoldersRepo
+    | SourcePolicy
+    | InstanceRolesRepo
     | AccessPolicyStore
     | ProjectEnvironmentRepo
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
+    | ResourceRuntime
+    | HotWorkspacesRepo
+    | SetupRunsRepo
+    | SessionRepository
+    | SessionRunsRepo
     | SessionPagesRepo
     | ServiceObservationsRepo
-    | ServiceHost
-    | SessionSocketHost
+    | PreviewsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | CheckpointsRepo
+    | MendKeys
+    | AgentBridge
+    | PreviewUrls
     | EventPublisher
-    | WorkspaceCaller
-    | WorkspaceHostUserNamespaces
+    | ForwardAdapter
     | ProtocolHost
     | WorkspaceGitHooks
+    | SessionSocketHost
+    | MessageSettingsRepo
+    | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | PreviewUrls
-    | ForwardAdapter
     | (
         | SessionsRepo
         | SessionScopeRegistry
@@ -309,11 +356,17 @@ export class ConversationActions extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
-    | MessageSettingsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
-        Layer.mergeAll(Conversations.layer, ConversationMessages.layer, SessionPrincipals.layer),
+        Layer.mergeAll(
+          Conversations.layer,
+          SteeringRefusals.layer,
+          Transcripts.layer,
+          Conversations.layer,
+          ConversationMessages.layer,
+          SessionPrincipals.layer,
+        ),
       ),
     ),
   );

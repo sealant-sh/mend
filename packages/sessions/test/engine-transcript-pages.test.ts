@@ -66,7 +66,7 @@ describe("the transcript shows the session's pages where the agent published the
               pageOf(PLACED, session.id, "Latency 0"),
               pageOf(UNPLACED, session.id, "Not yet in the transcript"),
             );
-            return (yield* engine.transcripts.transcript(session.id)).events;
+            return (yield* engine.conversation.transcript(session.id)).events;
           }),
         { pagesLayer: sessionPagesLayerOf(pages) },
       );

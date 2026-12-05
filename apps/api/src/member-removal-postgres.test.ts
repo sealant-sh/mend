@@ -19,7 +19,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
-import { AccessWindDown, Conversations, HotPoolReconciles, LaunchActions } from "@mend/sessions";
+import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import {
   Cause,
   Deferred,
@@ -115,7 +115,7 @@ const externalLayer = Layer.mergeAll(
         Layer.mock(LaunchActions, {
           launchUnderWay: () => false,
         }),
-        Layer.mock(Conversations, {
+        Layer.mock(ConversationActions, {
           cancelQueuedTurnsBy: (userId, sessionIds) =>
             Effect.forEach(sessionIds, (sessionId) =>
               Effect.gen(function* () {
@@ -128,14 +128,12 @@ const externalLayer = Layer.mergeAll(
               }),
             ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0))),
         }),
-        Layer.mock(AccessWindDown, {
+        Layer.mock(MaintenanceActions, {
           windDownPerson: (userId) =>
             recordDispatch(`windDown:${userId}`).pipe(
               Effect.as({ stopped: 0, retired: [], remaining: 0 }),
             ),
-        }),
-        Layer.mock(HotPoolReconciles, {
-          requestHotReconcile: () => Effect.void,
+          reconcileHotSessions: () => Effect.void,
         }),
       );
     }),

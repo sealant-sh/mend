@@ -354,7 +354,7 @@ const run = (
           testWorld.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
           const engine = yield* engineServices;
           engineRef = engine;
-          yield* engine.hotPool.requestHotReconcile(project.id);
+          yield* engine.maintenance.reconcileHotSessions(project.id);
           yield* clock.untilReady(
             () => pool.entries.some((entry) => entry.status === "ready"),
             "a standby",
@@ -656,7 +656,7 @@ describe("a claim whose re-plan is refused (SLNT-1053)", () => {
             const engine = yield* engineServices;
             // The reaper takes the kept drain up again after its first wait (10 s).
             yield* TestClock.adjust(Duration.seconds(10));
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             for (
               let look = 0;
               look < 200 && world.sessions.get(sessionId)?.captureDrain != null;

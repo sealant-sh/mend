@@ -550,10 +550,10 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
               // (`keptRetryFirst` on, not before) terminates it.
               answering = true;
               yield* TestClock.adjust(Duration.subtract(keptRetryFirst, Duration.millis(1)));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               expect(saved()).toBe(false);
               yield* TestClock.adjust(Duration.millis(1));
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               yield* clock.untilChanged(saved, "the recovered executor's save");
               // Every ask of the recovered executor came with the round, at the wait's end.
               const asked = clock.flushedAt.filter((at) => at > keptAt);
@@ -612,7 +612,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
             // row, the session `starting`, and no launch here asks it again.
             world.executorCreates.set(session.id, `launch:${session.id}:${Date.now()}:k`);
             expect(world.sessions.get(session.id)?.status).toBe("starting");
-            yield* engine.captureReaper.captureReaper();
+            yield* engine.maintenance.reapCaptureLeases();
             const settled = world.sessions.get(session.id);
             expect(world.executorCreates.has(session.id)).toBe(false);
             expect(settled?.sealantWorkspaceId).toBeNull();
@@ -696,7 +696,7 @@ describe("SessionEngine status words from the latest observation (e2e run 6 #7)"
                 `launch:${session.id}:${yield* Clock.currentTimeMillis}:k`,
               );
               expect(world.sessions.get(session.id)?.status).toBe("starting");
-              yield* engine.captureReaper.captureReaper();
+              yield* engine.maintenance.reapCaptureLeases();
               // The reaper forks the found executor's drain; it reads the executor gone and
               // settles the launch.
               yield* clock.untilChanged(
@@ -765,7 +765,7 @@ describe("SessionEngine a failed launch's words follow its executor (e2e run 6 #
               for (let round = 0; round < 50; round += 1) {
                 if (world.sessions.get(session.id)?.summary?.includes("executor lost") === true)
                   break;
-                yield* engine.captureReaper.captureReaper();
+                yield* engine.maintenance.reapCaptureLeases();
                 yield* TestClock.adjust(Duration.millis(100));
               }
               const settled = world.sessions.get(session.id);

@@ -60,12 +60,7 @@ import {
   worktreeRefusalWords,
   worktreeRemovalRight,
 } from "@mend/domain/workbench";
-import {
-  CaptureRuntime,
-  ResourceRemoval,
-  CaptureStatusReads,
-  HotPoolReconciles,
-} from "@mend/sessions";
+import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
 import { BlobStore, Store } from "@mend/store";
 import { Data, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -215,8 +210,8 @@ export const RemovalLive: Layer.Layer<
   | ResourceRemoval
   | ServiceForwardsRepo
   | ServicesRepo
-  | CaptureStatusReads
-  | HotPoolReconciles
+  | ChangeActions
+  | MaintenanceActions
   | SessionProcessesRepo
   | SessionRepositoriesRepo
   | SessionsRepo
@@ -242,8 +237,8 @@ export const RemovalLive: Layer.Layer<
     const setupRuns = yield* SetupRunsRepo;
     const changes = yield* WorktreeChangesRepo;
     const users = yield* UsersRepo;
-    const captureStatusReads = yield* CaptureStatusReads;
-    const hotPoolReconciles = yield* HotPoolReconciles;
+    const changeActions = yield* ChangeActions;
+    const maintenanceActions = yield* MaintenanceActions;
     const store = yield* Store;
     const resources = yield* ResourceRemoval;
     const blobs = yield* BlobStore;
@@ -343,13 +338,13 @@ export const RemovalLive: Layer.Layer<
           } satisfies SessionFact;
         }),
       );
-      const own = (yield* captureStatusReads.captureHolds(worktree.id)).map(
+      const own = (yield* changeActions.captureHolds(worktree.id)).map(
         (hold): HoldFact => ({ ...hold, via: "own" }),
       );
       // A holder's files for this repository travel with its own worktree's captures.
       const viaHolders = (yield* Effect.forEach(
         members.filter((member) => member.role === "holder"),
-        ({ session }) => captureStatusReads.captureHolds(session.worktreeId),
+        ({ session }) => changeActions.captureHolds(session.worktreeId),
       ))
         .flat()
         .map((hold): HoldFact => ({ ...hold, via: "holder" }));
@@ -591,7 +586,7 @@ export const RemovalLive: Layer.Layer<
           }
           // Hot workspaces hold nobody's work: the pool drains a removed project's standbys,
           // and its sweep retries any it could not stop.
-          yield* hotPoolReconciles.requestHotReconcile(target.id);
+          yield* maintenanceActions.reconcileHotSessions(target.id);
           return new ProjectRemovalReport({
             removed: true,
             leftover: null,

@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { CheckpointsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
-import { ChangeActions, LaunchActions, SessionProvisioning } from "@mend/sessions";
+import { ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   Store,
   StoreConfig,
@@ -114,13 +114,8 @@ describe("landing a co-located session", () => {
       Effect.gen(function* () {
         const git = yield* Store;
         return Layer.mergeAll(
-          Layer.mock(SessionProvisioning, {
-            withWorktreeGit: (_id, effect) => effect,
-          }),
-          Layer.mock(LaunchActions, {
-            launchUnderWay: () => false,
-          }),
           Layer.mock(ChangeActions, {
+            withWorktreeGit: (_id, effect) => effect,
             checkpointNow: (_sessionId, trigger) =>
               Effect.gen(function* () {
                 ordinal += 1;
@@ -133,6 +128,9 @@ describe("landing a co-located session", () => {
                 checkpoints.push(taken);
                 return taken;
               }),
+          }),
+          Layer.mock(LaunchActions, {
+            launchUnderWay: () => false,
           }),
         );
       }),
