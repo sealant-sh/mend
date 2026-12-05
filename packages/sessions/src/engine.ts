@@ -111,6 +111,7 @@ import { PreviewPreparations } from "./engine/services-and-previews/preview-prep
 import { PreviewStarts } from "./engine/services-and-previews/preview-starts.ts";
 import { SessionShells } from "./engine/services-and-previews/session-shells.ts";
 import { SessionProvisioning } from "./engine/session-provisioning.ts";
+import { SessionForks } from "./engine/session-provisioning/session-forks.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { ServicePlanRegistry } from "./engine/workspace-services/service-plan-registry.ts";
 import { ServiceRecipes } from "./engine/workspace-services/service-recipes.ts";
@@ -250,6 +251,7 @@ const make: Effect.Effect<
   | ServiceStops
   | SessionLaunches
   | HotPoolReconciles
+  | SessionForks
   | SessionProvisioning
   | Conversations
   | SessionRollbacks
@@ -314,8 +316,8 @@ const make: Effect.Effect<
     switchMode,
   } = yield* SessionLaunches;
   const { requestHotReconcile, changingBoatKey } = yield* HotPoolReconciles;
+  const { forkSession } = yield* SessionForks;
   const {
-    forkSession,
     provision,
     ensureWorktreeIn,
     provisionInWorktree,
@@ -657,6 +659,7 @@ export const SessionEngineNoDeps: Layer.Layer<
   | ServiceStops
   | SessionLaunches
   | HotPoolReconciles
+  | SessionForks
   | SessionProvisioning
   | Conversations
   | SessionRollbacks
@@ -710,7 +713,8 @@ export const SessionEngineLive: Layer.Layer<
           ServiceStops.layer,
           SessionLaunches.layer,
           HotPoolReconciles.layer,
-          SessionProvisioning.layer,
+          SessionForks.layer,
+          Layer.mergeAll(SessionForks.layer, SessionProvisioning.layer),
           Conversations.layer,
           SessionRollbacks.layer,
           ChangeCheckpoints.layer,
