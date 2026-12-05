@@ -85,10 +85,17 @@ export default async ({ page, web, capture, note }) => {
   const option = (name) => palette().getByRole("option", { name: new RegExp(`^${name}`) });
   const footer = () => palette().locator("[data-slot=command-palette-footer]");
   const shortcut = () => page.keyboard.press("Control+k");
-  /** Opens the palette with the shortcut from wherever focus is, and waits for it. */
+  /**
+   * Opens the palette with the shortcut from wherever focus is, and waits for its field to take
+   * focus: the dialog moves focus in a moment after it shows, and keys typed before that land where
+   * focus was (on 1 and 5 Dec, "relea" went to the composer and the field read "se").
+   */
   const byShortcut = async () => {
     await shortcut();
     await field().waitFor();
+    await page.waitForFunction(() => document.activeElement?.hasAttribute("cmdk-input"), null, {
+      timeout: 5_000,
+    });
   };
   const typeQuery = async (words) => {
     await field().fill(words);
