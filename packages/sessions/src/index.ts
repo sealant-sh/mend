@@ -88,6 +88,12 @@ export { ScreenNeedsPersonError } from "./screen-process.ts";
 export * from "./launch-admission.ts";
 export * from "./session-repository.ts";
 export * from "./session-repository-captured.ts";
+export {
+  CHECKPOINT_WAIT,
+  type CaptureZeroSource,
+  captureZeroSource,
+  mendExecutorId,
+} from "./session-repository-captured-words.ts";
 export * from "./capture-channel.ts";
 export * from "./capture-runtime.ts";
 export * from "./capture-seals.ts";
