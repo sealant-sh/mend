@@ -2,7 +2,7 @@ import { Effect, Stream } from "effect";
 
 import type { SealantClientShape } from "./client.ts";
 
-const notInTest = () => Effect.die("not in test");
+const notInTest = () => Effect.die(new Error("not in test"));
 
 /** A `SealantClient` whose every verb dies: what a test overrides the verbs it exercises over. */
 export const deadSealantClient: SealantClientShape = {

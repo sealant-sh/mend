@@ -946,7 +946,7 @@ export const CaptureStoreRepoLive: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
-          return yield* Effect.die("summary publication requires its own transaction");
+          return yield* Effect.die(new Error("summary publication requires its own transaction"));
         }
         return yield* sql.withTransaction(
           Effect.gen(function* () {

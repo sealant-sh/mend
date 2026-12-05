@@ -181,7 +181,7 @@ export const SessionPagesRepoLive: Layer.Layer<
         return written.row;
       }
       const first = yield* byCall(page.sessionId, page.callKey);
-      if (first === null) return yield* Effect.die("session page conflict without a stored row");
+      if (first === null) return yield* Effect.die(new Error("session page conflict without a stored row"));
       if (
         first.sha256 !== sha256 ||
         first.title !== page.title ||

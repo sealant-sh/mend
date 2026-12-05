@@ -137,7 +137,7 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
       .returning({ clusterBindingRevision: projects.clusterBindingRevision })
       .pipe(Effect.orDie);
     if (row === undefined) {
-      return yield* Effect.die("cluster-binding aggregate bump lost the project row");
+      return yield* Effect.die(new Error("cluster-binding aggregate bump lost the project row"));
     }
     return row.clusterBindingRevision;
   });
@@ -207,7 +207,7 @@ export const ProjectClusterBindingsRepoLive: Layer.Layer<
               .returning()
               .pipe(Effect.orDie);
             if (created === undefined) {
-              return yield* Effect.die("cluster-binding insert returned no row");
+              return yield* Effect.die(new Error("cluster-binding insert returned no row"));
             }
             const revision = yield* bumpAggregate(tx, projectId);
             return { binding: toBinding(created), revision };

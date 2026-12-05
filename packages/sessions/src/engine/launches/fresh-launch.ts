@@ -435,7 +435,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                   ? "executor create in flight · this session's create has not answered yet · nothing started"
                   : `executor create unresolved · the platform ${resolved === "unsupported" ? "cannot say" : "did not say"} whether this session's last create made an executor · nothing started · it may hold work not yet saved`,
             });
-            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
+            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
             return yield* error;
           }
         }
@@ -468,7 +468,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
           message: hostUserNamespacesRefusal(userNamespaces.setting),
         });
         yield* settleSession(sessionId, "failed", `launch failed: ${error.message}`).pipe(
-          Effect.ignore,
+          Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
         );
         return yield* error;
       }
@@ -554,7 +554,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             const error = new CapturesNotSavedError({
               message: `${captureStatusLine(drained) ?? "not saved · workspace kept"} · the previous workspace holds captures not yet saved · resume again once it saves, or discard unsaved and stop`,
             });
-            yield* settleSession(sessionId, "stopped", error.message).pipe(Effect.ignore);
+            yield* settleSession(sessionId, "stopped", error.message).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
             return yield* error;
           }
           // The owner stopped the session while its old executor saved: nothing relaunches.
@@ -588,7 +588,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)
               ? Effect.void
               : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
-                  Effect.ignore,
+                  Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
                 ),
           ),
         );
@@ -597,7 +597,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
           : settleSession(sessionId, "failed", `${words}: ${failureWords(cause)}`).pipe(
-              Effect.ignore,
+              Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
             );
       // Agent launches use the session owner. A wake may name its initiating account;
       // neither borrows an account when none is recorded.
@@ -657,7 +657,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
               Effect.andThen(
                 settleSession(sessionId, "failed", `launch failed: ${failureWords(cause)}`),
               ),
-              Effect.ignore,
+              Effect.ignore({ log: "Debug", message: "session engine: drain hot workspace failed; skipped" }),
             ),
           ),
         );
@@ -700,7 +700,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             source: standbyLayout?.source ?? null,
           }),
         );
-        yield* drainHotWorkspace(claimedEntry, { keepWorktree: true }).pipe(Effect.ignore);
+        yield* drainHotWorkspace(claimedEntry, { keepWorktree: true }).pipe(Effect.ignore({ log: "Debug", message: "session engine: drain hot workspace failed; skipped" }));
       }
       const adopted = standbyMismatch ? null : adoptedStandby;
       // An unusable standby (dead, half-stamped) was never replanned: nothing of the session's
@@ -810,7 +810,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             reason: "worktree-leased",
             message: waitedMinutes >= 1 ? `${message} · waited ${waitedMinutes} min` : message,
           });
-          yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
+          yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
           return yield* error;
         }
       }
@@ -917,7 +917,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         });
       const abandonExecutor = (workspace: WorkspaceRef, message: string) =>
         capture === null
-          ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore)
+          ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: stop workspace failed; skipped" }))
           : Effect.logWarning(
               "session engine: capture mode · the launch failed after its executor was created · draining it",
             ).pipe(
@@ -991,7 +991,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             yield* abandonAfter(workspace, cause);
             if (Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)) return;
             yield* settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
-              Effect.ignore,
+              Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
             );
           });
       };
@@ -1048,7 +1048,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                   sessionId,
                   "failed",
                   launchEndWords(failure === undefined ? message : failure),
-                ).pipe(Effect.ignore),
+                ).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" })),
           onCreated: (workspace) =>
             Effect.suspend(() => {
               created = workspace;
@@ -1186,7 +1186,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             const error = new CapturesNotSavedError({
               message: `${captureStatusLine(drained) ?? "not saved · workspace kept"} · ${CLAIMED_STANDBY_NEVER_RAN} · start again once it has ended, or discard unsaved and stop`,
             });
-            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
+            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
             return yield* error;
           }
           // Only an end the platform confirmed lets another executor start: then its lease is
@@ -1198,7 +1198,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             const error = new CapturesNotSavedError({
               message: `the claimed standby's end is not observed yet · ${CLAIMED_STANDBY_NEVER_RAN} · nothing else started · start again once it has ended`,
             });
-            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore);
+            yield* settleSession(sessionId, "failed", error.message).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
             return yield* error;
           }
           // Stopped while the standby ended: no cold executor for a session its owner stopped.
@@ -1259,7 +1259,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 sessionId,
                 "failed",
                 launchEndWords(failure === undefined ? message : failure),
-              ).pipe(Effect.ignore),
+              ).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" })),
             abandon: abandonExecutor,
             ...(waking ? {} : { warmHarness: session.harness }),
             ...(launchLayout.layout === "person" ||
@@ -1338,7 +1338,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 sessionId,
                 "failed",
                 `launch failed: could not bind the worktree — ${failureWords(cause)}`,
-              ).pipe(Effect.ignore),
+              ).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" })),
             ),
           );
         yield* bindLinkedProjects(workspace, project, ownerUserId);
@@ -1431,7 +1431,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             ),
             // Belt: never leave the staging tarball in the worktree.
             Effect.ensuring(
-              Effect.promise(() => fs.rm(stagedPath, { force: true })).pipe(Effect.ignore),
+              Effect.promise(() => fs.rm(stagedPath, { force: true })).pipe(Effect.ignore({ log: "Debug", message: "session engine: rm failed; skipped" })),
             ),
           );
           if (manifest.harness === session.harness) {
@@ -1911,7 +1911,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       // — a refusal, a write that died, a shutdown — closes it, and its executor goes after it as
       // after any failed launch (`holdUnrecorded`): nothing else would ever end either.
       const launchedProcess = yield* untilRecorded(
-        () => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(Effect.ignore),
+        () => closeProcessPty(SealantWorkspaceId.make(workspace.id), pty.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: close process pty failed; skipped" })),
         (recorded) =>
           Effect.gen(function* () {
             if (records.recordsRun) {
@@ -2029,14 +2029,14 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                   stillRunning = !ended;
                 }),
               ),
-              Effect.ignore,
+              Effect.ignore({ log: "Debug", message: "session engine: end broken start failed; skipped" }),
             ),
           ),
           Effect.tapCause((cause) =>
             stillRunning || Cause.hasInterruptsOnly(cause) || stoppedDuringLaunch(sessionId)
               ? Effect.void
               : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
-                  Effect.ignore,
+                  Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
                 ),
           ),
         );
@@ -2100,7 +2100,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                   ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                   (ended) => ended,
                 );
-              }).pipe(Effect.ignore),
+              }).pipe(Effect.ignore({ log: "Warn", message: "session engine: a failed protocol start was not settled" })),
             ),
           );
       }
@@ -2121,15 +2121,15 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       yield* clearStaleStartSummary(sessionId);
       // After the stale words go, as the setup line does: said before, it went with them.
       if (opencodeAtLaunch === null && session.harness === "opencode" && !interactiveShell) {
-        yield* noteLaunchWords(sessionId, OPENCODE_SNAPSHOT_MISSING).pipe(Effect.ignore);
+        yield* noteLaunchWords(sessionId, OPENCODE_SNAPSHOT_MISSING).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       if (personal.words !== null) {
-        yield* noteLaunchWords(sessionId, personal.words).pipe(Effect.ignore);
+        yield* noteLaunchWords(sessionId, personal.words).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       yield* watchBootstrap(sessionId, bootstrapWaited);
       // An optional login sealant left out (pi's or opencode's ChatGPT), said once it started.
       for (const words of startAs?.loginsLeftOut ?? []) {
-        yield* noteLaunchWords(sessionId, words).pipe(Effect.ignore);
+        yield* noteLaunchWords(sessionId, words).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       if (setupSkippedFrom !== null) {
         yield* noteLaunchWords(sessionId, setupSkippedWords(setupSkippedFrom));
@@ -2139,12 +2139,12 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       const layoutWords =
         layoutFallback ?? (launchLayout.layout === "shared" ? launchLayout.reason : null);
       if (layoutWords !== null && layoutWords !== UNKNOWN_IMAGE_REASON) {
-        yield* noteLaunchWords(sessionId, layoutWords).pipe(Effect.ignore);
+        yield* noteLaunchWords(sessionId, layoutWords).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       // Remote-SSH runs as root while the agent runs as the person: said, whatever the reason.
       if (executorLayout === "person" && launched.remoteSsh !== "owner") {
         yield* noteLaunchWords(sessionId, remoteSshRootWords(launched.remoteSsh)).pipe(
-          Effect.ignore,
+          Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }),
         );
       }
       if (dependencyInstallSkipped !== null) {

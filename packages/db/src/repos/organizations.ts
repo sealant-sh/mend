@@ -415,7 +415,7 @@ export const OrganizationsRepoLive: Layer.Layer<
               .returning()
               .pipe(Effect.catchTag("EffectDrizzleQueryError", nameTaken(name)));
             if (inserted === undefined) {
-              return yield* Effect.die("organization insert returned no row");
+              return yield* Effect.die(new Error("organization insert returned no row"));
             }
             if (ownerUserId !== undefined) {
               yield* tx
@@ -696,7 +696,7 @@ export const OrganizationsRepoLive: Layer.Layer<
         );
       if (!inserted) return yield* new AlreadyInOrganizationError({ userId, organizationId });
       const member = yield* memberRow(organizationId, userId);
-      if (member === null) return yield* Effect.die("membership insert left no row");
+      if (member === null) return yield* Effect.die(new Error("membership insert left no row"));
       yield* announce(organizationId);
       return member;
     });
@@ -776,7 +776,7 @@ export const OrganizationsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("invitation insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("invitation insert returned no row"));
       yield* announce(invitation.organizationId);
       const minted: MintedInvitation = { invitation: toInvitation(row), token };
       return minted;
@@ -901,7 +901,7 @@ export const OrganizationsRepoLive: Layer.Layer<
         .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
       const organization = yield* byId(organizationId).pipe(Effect.orDie);
       const member = yield* memberRow(organizationId, user.id);
-      if (member === null) return yield* Effect.die("accepted invitation left no membership");
+      if (member === null) return yield* Effect.die(new Error("accepted invitation left no membership"));
       yield* announce(organizationId);
       return { organization, member };
     });

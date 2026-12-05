@@ -223,7 +223,7 @@ export const makeScreenProcess = <E>(deps: ScreenProcessDeps<E>): ScreenProcess<
           }),
         );
       }),
-      Effect.ignore,
+      Effect.ignore({ log: "Warn", message: "screen process: the screen's output was not read to its end" }),
     );
 
   const startInLock = (sessionId: SessionId) =>

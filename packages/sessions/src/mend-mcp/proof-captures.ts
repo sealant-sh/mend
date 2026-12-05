@@ -329,7 +329,7 @@ export const ProofCapturesLive: Layer.Layer<
               _tag: "Recording",
               screenId: screen.id,
               fromSeq: yield* lastSeq(screen.id).pipe(
-                Effect.onError(() => recorder.stop(started.success).pipe(Effect.ignore)),
+                Effect.onError(() => recorder.stop(started.success).pipe(Effect.ignore({ log: "Debug", message: "proof captures: stop failed; skipped" }))),
               ),
             };
           }
@@ -399,10 +399,10 @@ export const ProofCapturesLive: Layer.Layer<
               : recorder
                   .stop(recordingId)
                   .pipe(
-                    Effect.ignore,
+                    Effect.ignore({ log: "Debug", message: "proof captures: stop failed; skipped" }),
                     Effect.andThen(
                       unavailable(artifact, "Mend could not store the screen video").pipe(
-                        Effect.ignore,
+                        Effect.ignore({ log: "Warn", message: "proof captures: the video was not marked unavailable" }),
                       ),
                     ),
                   ),

@@ -572,7 +572,7 @@ const build = Effect.gen(function* () {
     protocol: "tcp" | "udp",
   ) {
     const service = yield* services.byId(serviceId);
-    if (service === null) return yield* Effect.die(`Service ${serviceId} disappeared`);
+    if (service === null) return yield* Effect.die(new Error(`Service ${serviceId} disappeared`));
     const previous =
       service.currentForwardId === null
         ? null

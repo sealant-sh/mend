@@ -261,7 +261,7 @@ export const ImportedConversationsRepoLive: Layer.Layer<
                     eq(sessionImportedConversations.nativeId, conversation.nativeId),
                   ),
                 );
-              if (earlier === undefined) return yield* Effect.die("imported conversation vanished");
+              if (earlier === undefined) return yield* Effect.die(new Error("imported conversation vanished"));
               return {
                 _tag: "AlreadyImported",
                 sessionId: earlier.sessionId,

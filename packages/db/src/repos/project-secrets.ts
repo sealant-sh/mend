@@ -229,7 +229,7 @@ const bumpAggregate = (tx: Tx, projectId: ProjectId) =>
       .where(and(projectListed, eq(projects.id, projectId)))
       .returning({ secretRevision: projects.secretRevision })
       .pipe(Effect.orDie);
-    if (row === undefined) return yield* Effect.die("secret aggregate bump lost the project row");
+    if (row === undefined) return yield* Effect.die(new Error("secret aggregate bump lost the project row"));
     return row.secretRevision;
   });
 
@@ -341,7 +341,7 @@ export const ProjectSecretsRepoLive: Layer.Layer<
               })
               .returning()
               .pipe(Effect.orDie);
-            if (created === undefined) return yield* Effect.die("secret insert returned no row");
+            if (created === undefined) return yield* Effect.die(new Error("secret insert returned no row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { secret: toSecret(created), revision };
           }),
@@ -388,7 +388,7 @@ export const ProjectSecretsRepoLive: Layer.Layer<
               .where(eq(projectSecrets.id, secretId))
               .returning()
               .pipe(Effect.orDie);
-            if (updated === undefined) return yield* Effect.die("secret update lost the row");
+            if (updated === undefined) return yield* Effect.die(new Error("secret update lost the row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { secret: toSecret(updated), revision };
           }),
@@ -463,7 +463,7 @@ export const ProjectSecretsRepoLive: Layer.Layer<
                 })
                 .returning()
                 .pipe(Effect.orDie);
-              if (created === undefined) return yield* Effect.die("secret insert returned no row");
+              if (created === undefined) return yield* Effect.die(new Error("secret insert returned no row"));
               const revision = yield* bumpAggregate(tx, projectId);
               return { secret: toSecret(created), revision, action: "created" as const };
             }
@@ -477,7 +477,7 @@ export const ProjectSecretsRepoLive: Layer.Layer<
               .where(eq(projectSecrets.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (updated === undefined) return yield* Effect.die("secret update lost the row");
+            if (updated === undefined) return yield* Effect.die(new Error("secret update lost the row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { secret: toSecret(updated), revision, action: "updated" as const };
           }),
@@ -538,14 +538,14 @@ export const ProjectSecretsRepoLive: Layer.Layer<
               .where(eq(projectSecrets.id, secretId))
               .returning()
               .pipe(Effect.orDie);
-            if (updated === undefined) return yield* Effect.die("secret update lost the row");
+            if (updated === undefined) return yield* Effect.die(new Error("secret update lost the row"));
             const [bumped] = yield* tx
               .update(projectSecrets)
               .set({ revision: current.revision + 1, updatedAt: yield* DateTime.nowAsDate })
               .where(eq(projectSecrets.id, secretId))
               .returning()
               .pipe(Effect.orDie);
-            if (bumped === undefined) return yield* Effect.die("secret update lost the row");
+            if (bumped === undefined) return yield* Effect.die(new Error("secret update lost the row"));
             const revision = yield* bumpAggregate(tx, projectId);
             return { secret: toSecret(bumped), revision, previous: current.delivery };
           }),

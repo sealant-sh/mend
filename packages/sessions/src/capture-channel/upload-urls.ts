@@ -482,7 +482,7 @@ export const makeUploadUrls = (session: SessionContext) => {
               // none of the call's URLs leaves Mend. The executor asks again.
               if (!extended) {
                 return yield* Effect.die(
-                  "capture channel: a pack index URL was signed, and its binding is no longer on record · none handed out",
+                  new Error("capture channel: a pack index URL was signed, and its binding is no longer on record · none handed out"),
                 );
               }
             }
@@ -517,7 +517,7 @@ export const makeUploadUrls = (session: SessionContext) => {
           epochMillis() - recordedAt > (PUT_URL_CLOCK_MARGIN_SECONDS * 1000) / 2
         ) {
           return yield* Effect.die(
-            "capture channel: upload URLs were signed too long after their write authority was recorded · none handed out",
+            new Error("capture channel: upload URLs were signed too long after their write authority was recorded · none handed out"),
           );
         }
         const answeredPresent = new Set(present);

@@ -50,7 +50,7 @@ export const ProjectMountsRepoLive: Layer.Layer<ProjectMountsRepo, never, MendDB
         .values({ id: ProjectMountId.make(crypto.randomUUID()), ...mount })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("project mount insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("project mount insert returned no row"));
       return toProjectMount(row);
     });
 

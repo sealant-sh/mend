@@ -172,7 +172,7 @@ export const MendKeysLive: Layer.Layer<MendKeys, never, MendKeysConfig> = Layer.
       );
       if (current === null || keyComment(current) === label) return;
       yield* sshKeygen(["-q", "-c", "-C", label, "-P", "", "-f", privateKeyPath]).pipe(
-        Effect.ignore,
+        Effect.ignore({ log: "Warn", message: "git auth: ssh keygen failed; skipped" }),
       );
     });
 

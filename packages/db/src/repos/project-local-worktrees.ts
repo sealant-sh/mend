@@ -43,7 +43,7 @@ export const ProjectLocalWorktreesRepoLive: Layer.Layer<
       if (row !== undefined) return (yield* decodeAllocation(row).pipe(Effect.orDie)).worktreeId;
       const existing = yield* find(projectId);
       if (existing === null)
-        return yield* Effect.die("Local allocation disappeared after reservation");
+        return yield* Effect.die(new Error("Local allocation disappeared after reservation"));
       return existing;
     });
     return ProjectLocalWorktreesRepo.of({ find, reserve });

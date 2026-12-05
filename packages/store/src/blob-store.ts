@@ -892,7 +892,7 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
       Effect.ensuring(
         Effect.tryPromise(() =>
           client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore),
+        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
       ),
       Effect.option,
     );
@@ -947,7 +947,7 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
       Effect.ensuring(
         Effect.tryPromise(() =>
           client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore),
+        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
       ),
       Effect.option,
     );
@@ -1297,7 +1297,7 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
     completing.set(key, entry);
     return Effect.gen(function* () {
       if ((yield* head(key)) !== null) {
-        yield* abortMultipart(key, uploadId).pipe(Effect.ignore);
+        yield* abortMultipart(key, uploadId).pipe(Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }));
         return { written: false };
       }
       return yield* completeConditional(key, uploadId, ordered);
@@ -1340,7 +1340,7 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
       ),
     );
     // A refused complete leaves the upload open on S3; its parts are billed until aborted.
-    if (!outcome.written) yield* abortMultipart(key, uploadId).pipe(Effect.ignore);
+    if (!outcome.written) yield* abortMultipart(key, uploadId).pipe(Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }));
     return outcome;
   });
 

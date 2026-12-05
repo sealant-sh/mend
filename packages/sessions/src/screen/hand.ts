@@ -291,7 +291,7 @@ export const openHand = Effect.fnUntraced(function* (options: HandOptions) {
       yield* Deferred.fail(end, ended("closed"));
       yield* Effect.suspend(() => press(releaseAll(held))).pipe(
         Effect.timeout(RELEASE_DEADLINE),
-        Effect.ignore,
+        Effect.ignore({ log: "Warn", message: "hand: press failed; skipped" }),
       );
       yield* bytes.close();
     }),

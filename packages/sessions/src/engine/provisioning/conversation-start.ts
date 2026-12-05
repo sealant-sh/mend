@@ -784,7 +784,7 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
         yield* noteLaunchWords(
           input.session.id,
           `ended ${handed.staged.ended} process${handed.staged.ended === 1 ? "" : "es"} the previous agent left running`,
-        ).pipe(Effect.ignore);
+        ).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       return { ...handed, runsAs: sender.accountId };
     });

@@ -85,7 +85,7 @@ export const RunsRepoLive: Layer.Layer<RunsRepo, never, MendDB | PgClient.PgClie
         .values({ id: RunId.make(crypto.randomUUID()), issueId, kind })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("run insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("run insert returned no row"));
       const run = yield* decodeRow(row);
       yield* notifyEvent(sql, { type: "run", runId: run.id, issueId });
       return run;

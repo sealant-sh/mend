@@ -67,7 +67,7 @@ export const ChangesRepoLive: Layer.Layer<ChangesRepo, never, MendDB> = Layer.ef
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("change upsert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("change upsert returned no row"));
       return toChange(row);
     });
 

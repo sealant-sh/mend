@@ -858,7 +858,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
           (userId) =>
             slack.usersInfo(token, userId).pipe(
               Effect.map((user) => void names.set(userId, user.displayName)),
-              Effect.ignore,
+              Effect.ignore({ log: "Warn", message: "slack runner: users info failed; skipped" }),
             ),
           { concurrency: 4, discard: true },
         );

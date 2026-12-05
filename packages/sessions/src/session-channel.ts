@@ -622,7 +622,7 @@ export const handleSessionRequest = async (
       // Answer before acting: the stop closes this workspace's PTYs, so
       // awaiting completion races the response against the caller's teardown.
       respond(202, { status: "stopping" });
-      void run(Effect.ignore(api.stopSession()));
+      void run(Effect.ignore(api.stopSession(), { log: "Debug", message: "session channel: stop session failed; skipped" }));
       return;
     }
     return respond(404, { message: `unknown route: ${route}` });

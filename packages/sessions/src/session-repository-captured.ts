@@ -352,7 +352,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
                 .pipe(Effect.catchTag("StoreRefConflictError", () => refs.get(projectId, name)));
             }));
           if (resolved === null)
-            return yield* Effect.die("Local branch disappeared after creation");
+            return yield* Effect.die(new Error("Local branch disappeared after creation"));
           return {
             name: identity.directory,
             branch: project.defaultBranch,
@@ -572,7 +572,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
         }
         yield* refs
           .set(projectId, `refs/mend/base/${worktreeId}`, worktree.baseSha, null)
-          .pipe(Effect.ignore);
+          .pipe(Effect.ignore({ log: "Warn", message: "session repository captured: the worktree's base ref was not set" }));
         // Capture 0 under a Mend-held epoch: the CAS needs a live lease; the release right
         // after lets the executor's first plan claim the next epoch at once.
         const claimed = yield* claimCaptureZero(project.storePath, worktreeId);
@@ -645,11 +645,11 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
             );
           yield* refs
             .set(projectId, checkpointRef(worktreeId, 0), source.baseCheckpoint, null)
-            .pipe(Effect.ignore);
+            .pipe(Effect.ignore({ log: "Warn", message: "session repository captured: the capture 0 checkpoint ref was not set" }));
           if (legacy !== null) {
             yield* refs
               .set(projectId, `refs/heads/${worktree.branch}`, source.head, null)
-              .pipe(Effect.ignore);
+              .pipe(Effect.ignore({ log: "Warn", message: "session repository captured: a capture ref was not set" }));
           }
           const row = yield* repo.captureById(id);
           if (row !== null) channel.publish(row);
@@ -695,7 +695,7 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
             ),
           );
         if (current !== null) {
-          yield* refs.remove(projectId, current.name, current.version).pipe(Effect.ignore);
+          yield* refs.remove(projectId, current.name, current.version).pipe(Effect.ignore({ log: "Debug", message: "session repository captured: remove failed; skipped" }));
         }
         // The executor learns the new ref on its next plan; a rename never moves bytes.
       });

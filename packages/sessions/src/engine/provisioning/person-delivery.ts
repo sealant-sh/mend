@@ -163,7 +163,7 @@ export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
       );
       // Said on the line of the session whose opencode ended, and only there.
       if (when === "after") {
-        yield* noteLaunchWords(sessionId, opencodeScrubFailedWords(reason)).pipe(Effect.ignore);
+        yield* noteLaunchWords(sessionId, opencodeScrubFailedWords(reason)).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
       }
       return { outcome: "failed" as const, reason };
     });
@@ -288,7 +288,7 @@ export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
                 "sh",
                 "-c",
                 `mkdir -p "$HOME/.mend" && [ ! -L "$HOME/.mend" ] && printf done > "$HOME/${FIRST_PROCESS_DONE}"`,
-              ]).pipe(Effect.ignore);
+              ]).pipe(Effect.ignore({ log: "Warn", message: "session engine: exec as person failed; skipped" }));
             }
           }
           const delivery: PersonDelivery = { ...as, records };
@@ -338,7 +338,7 @@ export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
                           noteLaunchWords(
                             session.id,
                             `${SECRET_FILES_SUMMARY_PREFIX} · not written · ${error.message}`,
-                          ).pipe(Effect.ignore),
+                          ).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" })),
                         ),
                       ),
                     ),

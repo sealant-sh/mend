@@ -465,7 +465,7 @@ const build = Effect.gen(function* () {
         // Recorded as an agent's is (docs/adr/0016, decision 1): the person it runs as.
         runsAs: startAs === null ? null : (openedBy ?? session.ownerUserId),
       })
-      .pipe(Effect.onError(() => closeProcessPty(shellWorkspaceId, pty.id).pipe(Effect.ignore)));
+      .pipe(Effect.onError(() => closeProcessPty(shellWorkspaceId, pty.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: close process pty failed; skipped" }))));
     yield* renewWorkspaceLease(sessionId, shellProcess.sealantWorkspaceId);
     // A shell rejoining a settled session's retained workspace makes it idle again.
     yield* reconcileSession(sessionId, { sweep: false });

@@ -208,7 +208,7 @@ export const ServicesRepoLive: Layer.Layer<ServicesRepo, never, MendDB | PgClien
           })
           .returning()
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die("service insert returned no row");
+        if (row === undefined) return yield* Effect.die(new Error("service insert returned no row"));
         yield* notify(row.sessionId);
         return toService(row);
       });
@@ -448,7 +448,7 @@ export const ServiceForwardsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("service forward insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("service forward insert returned no row"));
       yield* notify(row.serviceId);
       return toForward(row);
     });
@@ -474,7 +474,7 @@ export const ServiceForwardsRepoLive: Layer.Layer<
               })
               .returning();
             if (created === undefined) {
-              return yield* Effect.die("service forward insert returned no row");
+              return yield* Effect.die(new Error("service forward insert returned no row"));
             }
             yield* tx
               .update(services)
@@ -627,7 +627,7 @@ export const ServiceObservationsRepoLive: Layer.Layer<
           .returning()
           .pipe(Effect.orDie);
         if (extended === undefined) {
-          return yield* Effect.die("service observation extension returned no row");
+          return yield* Effect.die(new Error("service observation extension returned no row"));
         }
         yield* notify(extended.serviceId);
         return toObservation(extended);
@@ -645,7 +645,7 @@ export const ServiceObservationsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("service observation insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("service observation insert returned no row"));
       yield* notify(row.serviceId);
       return toObservation(row);
     });

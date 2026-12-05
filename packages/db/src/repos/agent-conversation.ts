@@ -976,7 +976,7 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
             .where(eq(agentTurns.id, bound.id))
             .returning();
     if (turnRow === undefined) {
-      return yield* Effect.die("agent turn backfill returned no row");
+      return yield* Effect.die(new Error("agent turn backfill returned no row"));
     }
     yield* tx
       .insert(previewPreparations)
@@ -1146,7 +1146,7 @@ const insertQueuedTurn = Effect.fnUntraced(function* (
       traceContext: (yield* currentTraceCarrier) ?? null,
     })
     .returning();
-  if (row === undefined) return yield* Effect.die("agent turn insert returned no row");
+  if (row === undefined) return yield* Effect.die(new Error("agent turn insert returned no row"));
   return toTurn(row);
 });
 
@@ -1174,7 +1174,7 @@ const insertTurnSteer = Effect.fnUntraced(function* (
       clientSteerId: input.clientSteerId,
     })
     .returning();
-  if (row === undefined) return yield* Effect.die("steer insert returned no row");
+  if (row === undefined) return yield* Effect.die(new Error("steer insert returned no row"));
   return toSteer(row);
 });
 
@@ -1324,7 +1324,7 @@ export const AgentConversationRepoLive: Layer.Layer<
             null,
           ),
         };
-      return yield* Effect.die("message target disappeared");
+      return yield* Effect.die(new Error("message target disappeared"));
     });
 
     const readMessageKey = Effect.fnUntraced(function* (
@@ -1359,7 +1359,7 @@ export const AgentConversationRepoLive: Layer.Layer<
     const messageById = (id: SessionMessageId) =>
       readMessage(db, eq(sessionMessages.id, id)).pipe(
         Effect.flatMap((row) =>
-          row === null ? Effect.die("message disappeared") : Effect.succeed(row.result),
+          row === null ? Effect.die(new Error("message disappeared")) : Effect.succeed(row.result),
         ),
       );
 
@@ -1640,7 +1640,7 @@ export const AgentConversationRepoLive: Layer.Layer<
                     .where(eq(agentTurns.id, existing.id))
                     .returning();
                   if (requeued === undefined) {
-                    return yield* Effect.die("agent turn requeue returned no row");
+                    return yield* Effect.die(new Error("agent turn requeue returned no row"));
                   }
                   return toTurn(requeued);
                 }
@@ -1885,7 +1885,7 @@ export const AgentConversationRepoLive: Layer.Layer<
         .from(agentTurnSteers)
         .where(eq(agentTurnSteers.id, id))
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("steer disappeared");
+      if (row === undefined) return yield* Effect.die(new Error("steer disappeared"));
       return toSteer(row);
     });
 
@@ -1922,7 +1922,7 @@ export const AgentConversationRepoLive: Layer.Layer<
         .from(agentTurnSteers)
         .where(eq(agentTurnSteers.id, id))
         .pipe(Effect.orDie);
-      if (saved === undefined) return yield* Effect.die("steer disappeared");
+      if (saved === undefined) return yield* Effect.die(new Error("steer disappeared"));
       const result = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
@@ -1932,7 +1932,7 @@ export const AgentConversationRepoLive: Layer.Layer<
               .from(agentTurnSteers)
               .where(eq(agentTurnSteers.id, id))
               .for("update");
-            if (row === undefined) return yield* Effect.die("steer disappeared");
+            if (row === undefined) return yield* Effect.die(new Error("steer disappeared"));
             if (row.delivery._tag !== "Sending") return { steer: toSteer(row), changed: false };
             const queued =
               processId === null || !takesTurns
@@ -1963,7 +1963,7 @@ export const AgentConversationRepoLive: Layer.Layer<
                 ),
               )
               .returning();
-            if (changed === undefined) return yield* Effect.die("locked steer disappeared");
+            if (changed === undefined) return yield* Effect.die(new Error("locked steer disappeared"));
             return { steer: toSteer(changed), changed: true };
           }),
         )
@@ -1981,7 +1981,7 @@ export const AgentConversationRepoLive: Layer.Layer<
         .from(agentTurnSteers)
         .where(eq(agentTurnSteers.id, id))
         .pipe(Effect.orDie);
-      if (saved === undefined) return yield* Effect.die("steer disappeared");
+      if (saved === undefined) return yield* Effect.die(new Error("steer disappeared"));
       const result = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
@@ -1991,7 +1991,7 @@ export const AgentConversationRepoLive: Layer.Layer<
               .from(agentTurnSteers)
               .where(eq(agentTurnSteers.id, id))
               .for("update");
-            if (row === undefined) return yield* Effect.die("steer disappeared");
+            if (row === undefined) return yield* Effect.die(new Error("steer disappeared"));
             const delivery = row.delivery;
             if (delivery._tag !== "Queued") return { steer: toSteer(row), changed: false };
             if ((yield* withdrawUntakenTurn(tx, delivery.turnId, processId)) === null)
@@ -2005,7 +2005,7 @@ export const AgentConversationRepoLive: Layer.Layer<
               })
               .where(eq(agentTurnSteers.id, id))
               .returning();
-            if (changed === undefined) return yield* Effect.die("locked steer disappeared");
+            if (changed === undefined) return yield* Effect.die(new Error("locked steer disappeared"));
             return { steer: toSteer(changed), changed: true };
           }),
         )
@@ -2230,7 +2230,7 @@ export const AgentConversationRepoLive: Layer.Layer<
           endedAt: ended === null ? null : now,
         })
         .returning();
-      if (row === undefined) return yield* Effect.die("harness turn insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("harness turn insert returned no row"));
       return toTurn(row);
     });
 
@@ -2262,7 +2262,7 @@ export const AgentConversationRepoLive: Layer.Layer<
                 .where(eq(agentTurns.id, existing.id))
                 .returning();
               if (row === undefined)
-                return yield* Effect.die("harness turn update returned no row");
+                return yield* Effect.die(new Error("harness turn update returned no row"));
               return { opening: recorded(toTurn(row)), changed: true };
             }
             if ((yield* historyAdmission(tx, sessionId))[0]?.fence != null)
@@ -2611,7 +2611,7 @@ export const AgentConversationRepoLive: Layer.Layer<
                 .where(eq(agentItems.id, existing.id))
                 .returning();
               if (updated === undefined) {
-                return yield* Effect.die("agent item update returned no row");
+                return yield* Effect.die(new Error("agent item update returned no row"));
               }
               return toItem(updated);
             }
@@ -2635,7 +2635,7 @@ export const AgentConversationRepoLive: Layer.Layer<
               })
               .returning();
             if (created === undefined)
-              return yield* Effect.die("agent item insert returned no row");
+              return yield* Effect.die(new Error("agent item insert returned no row"));
             return toItem(created);
           }),
         )
@@ -2843,7 +2843,7 @@ export const AgentConversationRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("agent request upsert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("agent request upsert returned no row"));
       yield* notify(input.sessionId);
       return toRequest(row);
     });

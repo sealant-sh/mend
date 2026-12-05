@@ -329,7 +329,7 @@ const build = Effect.gen(function* () {
         .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null)));
       if (existing !== null) {
         if (existing.projectId !== project.id)
-          return yield* Effect.die("Local worktree belongs to another project");
+          return yield* Effect.die(new Error("Local worktree belongs to another project"));
         yield* completeWorktreeCreation(project, existing);
         return existing;
       }

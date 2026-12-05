@@ -50,7 +50,7 @@ export const SessionGitOpsRepoLive: Layer.Layer<SessionGitOpsRepo, never, MendDB
         .values({ id: SessionGitOpId.make(crypto.randomUUID()), ...op })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("session git op insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("session git op insert returned no row"));
       return row;
     });
 

@@ -115,7 +115,7 @@ export const BriefsRepoLive: Layer.Layer<BriefsRepo, never, MendDB | PgClient.Pg
                   },
                 })
                 .returning({ id: briefs.id, currentVersion: briefs.currentVersion });
-              if (row === undefined) return yield* Effect.die("brief upsert returned no row");
+              if (row === undefined) return yield* Effect.die(new Error("brief upsert returned no row"));
 
               yield* tx.insert(briefVersions).values({
                 briefId: row.id,

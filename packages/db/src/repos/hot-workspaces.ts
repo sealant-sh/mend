@@ -125,7 +125,7 @@ export const HotWorkspacesRepoLive: Layer.Layer<
 
     const create = Effect.fnUntraced(function* (entry: NewHotWorkspace) {
       const [row] = yield* db.insert(hotWorkspaces).values(entry).returning().pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("hot workspace insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("hot workspace insert returned no row"));
       yield* announce([row]);
       return toHotWorkspace(row);
     });

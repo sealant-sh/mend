@@ -1176,7 +1176,7 @@ export const makeFakeSlack = (workspaces: ReadonlyArray<FakeSlackWorkspace>): Fa
             const ts = nextTs();
             for (const { id } of input.files) {
               const file = uploadedFiles.get(id);
-              if (file === undefined) return Effect.die("validated upload disappeared");
+              if (file === undefined) return Effect.die(new Error("validated upload disappeared"));
               file.shared = true;
               file.channelId = input.channelId;
               file.shares.push({ ts, threadTs: input.threadTs });

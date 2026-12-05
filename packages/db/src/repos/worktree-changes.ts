@@ -138,7 +138,7 @@ export const WorktreeChangesRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("worktree change upsert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("worktree change upsert returned no row"));
       return toChange(row);
     });
 

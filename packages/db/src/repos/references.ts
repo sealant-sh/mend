@@ -83,7 +83,7 @@ export const ReferencesRepoLive: Layer.Layer<ReferencesRepo, never, MendDB> = La
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("reference insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("reference insert returned no row"));
       return toReference(row);
     });
 

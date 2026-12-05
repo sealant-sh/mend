@@ -261,7 +261,7 @@ export const deliverProofToSlack = Effect.fnUntraced(function* <R>(
               }
               if (row.state === "reserved") {
                 if (row.uploadUrl === null)
-                  return yield* Effect.die("proof ticket has no upload URL");
+                  return yield* Effect.die(new Error("proof ticket has no upload URL"));
                 const media = yield* input.media(artifact);
                 if (media.length !== capture.media.bytes)
                   return yield* new SlackApiError({

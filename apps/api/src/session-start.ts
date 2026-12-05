@@ -569,12 +569,12 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
           const refusal = Cause.findErrorOption(cause);
           if (Option.isSome(refusal)) {
             return refusal.value._tag === "StoreFailure"
-              ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore)
+              ? settleUnlaunched(session, refusal.value.message).pipe(Effect.ignore({ log: "Warn", message: "session start: settle unlaunched failed; skipped" }))
               : Effect.void;
           }
           return Effect.logError("session start: the launch broke").pipe(
             Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
-            Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore)),
+            Effect.andThen(settleUnlaunched(session, LAUNCH_BROKE).pipe(Effect.ignore({ log: "Warn", message: "session start: settle unlaunched failed; skipped" }))),
           );
         }),
       );
@@ -594,7 +594,7 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
                           "accountLaunchesInFlight",
                           budgets.limits.accountLaunchesInFlight,
                         ),
-                      ).pipe(Effect.ignore)
+                      ).pipe(Effect.ignore({ log: "Warn", message: "session start: settle unlaunched failed; skipped" }))
                     : Effect.void,
                 ),
               );

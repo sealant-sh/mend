@@ -142,7 +142,7 @@ export const SecretFilesRepoLive: Layer.Layer<SecretFilesRepo, never, MendDB> = 
                 .returning()
                 .pipe(Effect.orDie);
               if (created === undefined)
-                return yield* Effect.die("secret file insert returned no row");
+                return yield* Effect.die(new Error("secret file insert returned no row"));
               return { file: toFile(created), action: "created" as const };
             }
             const [replaced] = yield* tx
@@ -156,7 +156,7 @@ export const SecretFilesRepoLive: Layer.Layer<SecretFilesRepo, never, MendDB> = 
               .where(eq(userSecretFiles.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (replaced === undefined) return yield* Effect.die("secret file update lost the row");
+            if (replaced === undefined) return yield* Effect.die(new Error("secret file update lost the row"));
             return { file: toFile(replaced), action: "replaced" as const };
           }),
         )

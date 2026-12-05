@@ -2126,10 +2126,10 @@ export class Store extends Context.Service<
 
       const removeWorktreeForce = Effect.fnUntraced(function* (storePath: string, name: string) {
         const worktreePath = path.join(path.dirname(storePath), "worktrees", name);
-        yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(Effect.ignore);
+        yield* git(["worktree", "remove", "--force", worktreePath], storePath).pipe(Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }));
         const result = yield* Effect.sync(() => rmBestEffort(worktreePath));
         // Drop the stale registration when the directory did go away.
-        yield* git(["worktree", "prune"], storePath).pipe(Effect.ignore);
+        yield* git(["worktree", "prune"], storePath).pipe(Effect.ignore({ log: "Warn", message: "store: git failed; skipped" }));
         return result;
       });
 

@@ -215,7 +215,7 @@ export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Laye
                 ...input,
               })
               .returning();
-            if (created === undefined) return yield* Effect.die("follow-up insert returned no row");
+            if (created === undefined) return yield* Effect.die(new Error("follow-up insert returned no row"));
             return toFollowUp(created);
           }),
         )
@@ -269,7 +269,7 @@ export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Laye
         .where(eq(followUps.id, id))
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(`follow-up ${id} disappeared during update`);
+      if (row === undefined) return yield* Effect.die(new Error(`follow-up ${id} disappeared during update`));
       return toFollowUp(row);
     });
 

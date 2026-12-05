@@ -501,7 +501,7 @@ const build = Effect.gen(function* () {
       yield* noteLaunchWords(
         session.id,
         `${service.name} · ${preparedResources.notReady.join(" · ")}`,
-      ).pipe(Effect.ignore);
+      ).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
     if (start.beforeOpen !== undefined) yield* start.beforeOpen;
     const previewUrl = yield* previewUrlFor(session, service, start.filePreview);
     const workspaceId = SealantWorkspaceId.make(workspace.id);
@@ -994,7 +994,7 @@ const build = Effect.gen(function* () {
     runAgain: SetupRunAgain,
   ) {
     const targetStep = steps.at(-1);
-    if (targetStep === undefined) return yield* Effect.die("a plan without its Service");
+    if (targetStep === undefined) return yield* Effect.die(new Error("a plan without its Service"));
     const target = targetStep.recipe;
     const end = (
       state: "failed" | "stopped",

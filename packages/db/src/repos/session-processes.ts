@@ -233,7 +233,7 @@ export const SessionProcessesRepoLive: Layer.Layer<
               .returning()
               .pipe(Effect.orDie);
             if (created === undefined)
-              return yield* Effect.die("session process insert returned no row");
+              return yield* Effect.die(new Error("session process insert returned no row"));
             yield* notify(created.sessionId);
             return toSessionProcess(created);
           }),

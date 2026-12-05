@@ -74,7 +74,7 @@ export class ResourceStatusReads extends Context.Service<
 export const ResourceStatusReadsNone: Layer.Layer<ResourceStatusReads> = Layer.succeed(
   ResourceStatusReads,
   {
-    viewsFor: () => Effect.die("no resources in this composition"),
+    viewsFor: () => Effect.die(new Error("no resources in this composition")),
     forWorktree: () => Effect.succeed([]),
     forWorktrees: () => Effect.succeed(new Map()),
   },

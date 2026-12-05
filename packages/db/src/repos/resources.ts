@@ -273,7 +273,7 @@ export const ResourcesRepoLive: Layer.Layer<ResourcesRepo, never, MendDB> = Laye
               })
               .returning();
             if (row === undefined)
-              return yield* Effect.die("resource identity insert returned no row");
+              return yield* Effect.die(new Error("resource identity insert returned no row"));
             return row;
           }),
         )
@@ -300,7 +300,7 @@ export const ResourcesRepoLive: Layer.Layer<ResourcesRepo, never, MendDB> = Laye
                 ),
               )
               .for("update");
-            if (identity === undefined) return yield* Effect.die("resource identity is absent");
+            if (identity === undefined) return yield* Effect.die(new Error("resource identity is absent"));
             const others = yield* tx
               .select({ spec: resourceInstances.spec })
               .from(resourceInstances)
@@ -347,7 +347,7 @@ export const ResourcesRepoLive: Layer.Layer<ResourcesRepo, never, MendDB> = Laye
                     .where(instanceWhere(resourceId, worktreeId))
                     .returning();
             if (row === undefined)
-              return yield* Effect.die("resource instance write returned no row");
+              return yield* Effect.die(new Error("resource instance write returned no row"));
             return yield* toInstance(identity, row);
           }),
         )
@@ -421,7 +421,7 @@ export const ResourcesRepoLive: Layer.Layer<ResourcesRepo, never, MendDB> = Laye
               })
               .returning();
             if (row === undefined)
-              return yield* Effect.die("resource selection write returned no row");
+              return yield* Effect.die(new Error("resource selection write returned no row"));
             return row;
           }),
         )

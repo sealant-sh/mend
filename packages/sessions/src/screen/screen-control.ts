@@ -124,7 +124,7 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
       if (decided._tag !== "Changed") return decided;
       const { next } = decided;
       if (decided.releases || next._tag === "Fencing") {
-        yield* Effect.ignore(hands.open(screenId)?.release ?? Effect.void);
+        yield* Effect.ignore(hands.open(screenId)?.release ?? Effect.void, { log: "Debug", message: "screen control: release failed; skipped" });
       }
       if (next._tag === "Fencing") {
         // A hand that ended meanwhile resets the input itself, and the fence stays unacknowledged.

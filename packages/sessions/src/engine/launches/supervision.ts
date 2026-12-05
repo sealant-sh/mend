@@ -169,7 +169,7 @@ export const makeSupervision = Effect.gen(function* () {
       sealantRunId: sessionRun.sealantRunId,
       sequence: currentRun?.lastSeenSequence ?? sessionRun.lastSeenSequence,
     });
-    yield* refreshChangeHead(current).pipe(Effect.ignore);
+    yield* refreshChangeHead(current).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
     yield* sweepWorkspace(session.id);
   });
 

@@ -203,7 +203,7 @@ export const ChangeLandingsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("change landing insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("change landing insert returned no row"));
       const recorded = toLanding(row);
       yield* notify(recorded);
       return recorded;

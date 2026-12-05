@@ -430,12 +430,12 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
           });
         }
         yield* endOwnership.release(continuation);
-        yield* reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore);
+        yield* reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }));
         const again = causeWords(restarted.cause).replace(/\.+$/, "");
         yield* noteLaunchWords(
           session.id,
           `stopped · the terminal did not open (${words}), and the conversation could not be started again: ${again}. Resume the session to continue.`,
-        ).pipe(Effect.ignore);
+        ).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
         yield* Effect.logWarning(
           "session engine: the conversation could not be started again after a mode switch",
         ).pipe(
@@ -530,7 +530,7 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       if (agent.waiting === null) {
         const prompt = new AgentWait({ kind: "prompt", tool: null, since: now });
         if (yield* processes.setWaiting(agent.id, sessionId, null, prompt))
-          yield* reconcileSession(sessionId, { sweep: false }).pipe(Effect.ignore);
+          yield* reconcileSession(sessionId, { sweep: false }).pipe(Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }));
       }
       yield* returnLater(agent.id);
     });
@@ -581,7 +581,7 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       yield* owned(session.id)(
         Effect.gen(function* () {
           // Every finished turn is in the conversation before the terminal agent ends.
-          yield* ingestTerminalTurns(agent.id).pipe(Effect.ignore);
+          yield* ingestTerminalTurns(agent.id).pipe(Effect.ignore({ log: "Warn", message: "session engine: ingest terminal turns failed; skipped" }));
           yield* switchMode(
             session.id,
             "protocol",

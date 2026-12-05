@@ -165,7 +165,7 @@ export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
       if (delivered.exitCode === 127) {
         yield* sealant
           .exec(workspace.id, ["rm", "-rf", path.posix.join(home, ".mend/agent-memory-incoming")])
-          .pipe(Effect.ignore);
+          .pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }));
         if (!nodelessImages.has(image)) {
           nodelessImages.add(image);
           yield* Effect.logInfo(
@@ -234,7 +234,7 @@ export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
           "rm",
           "-rf",
           path.posix.join(home, plan.incoming),
-        ]).pipe(Effect.ignore);
+        ]).pipe(Effect.ignore({ log: "Warn", message: "session engine: exec as person failed; skipped" }));
         yield* Effect.logInfo(
           "session engine: agent memory not delivered · the image has no node",
         ).pipe(Effect.annotateLogs({ sessionId: session.id, person: as.person.name }));

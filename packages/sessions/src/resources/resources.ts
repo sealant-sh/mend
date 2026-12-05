@@ -641,7 +641,7 @@ export const ResourcesLive: Layer.Layer<
       }
       const spec = requested ?? held?.spec;
       if (spec === undefined)
-        return yield* Effect.die("start has neither a file nor remembered spec");
+        return yield* Effect.die(new Error("start has neither a file nor remembered spec"));
       const refusals = [
         ...resourceDefinitionRefusals(spec),
         ...envCollisionRefusals([

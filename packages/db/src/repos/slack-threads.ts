@@ -137,7 +137,7 @@ export const SlackThreadsRepoLive: Layer.Layer<SlackThreadsRepo, never, MendDB> 
 
     const record = Effect.fnUntraced(function* (input: NewSlackThreadSession) {
       const [row] = yield* db.insert(slackThreads).values(input).returning().pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die("slack thread insert returned no row");
+      if (row === undefined) return yield* Effect.die(new Error("slack thread insert returned no row"));
       return row;
     });
 

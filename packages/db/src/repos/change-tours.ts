@@ -86,7 +86,7 @@ export const ChangeToursRepoLive: Layer.Layer<ChangeToursRepo, never, MendDB | P
           .pipe(ignoreDeletedChange(db, tour.changeId), Effect.orDie);
         if (written === undefined) return null;
         const [row] = written;
-        if (row === undefined) return yield* Effect.die("change tour upsert returned no row");
+        if (row === undefined) return yield* Effect.die(new Error("change tour upsert returned no row"));
         const created = yield* decodeRow(row);
         yield* notify(tour.changeId, tour.sessionId);
         return created;

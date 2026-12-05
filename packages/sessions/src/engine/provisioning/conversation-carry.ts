@@ -334,7 +334,7 @@ export const makeConversationCarries = (deps: ConversationCarriesDeps) =>
           yield* Effect.logWarning(
             "session engine: a conversation from before per-person homes was not copied · another person's session holds it too",
           ).pipe(Effect.annotateLogs({ sessionId: session.id }));
-          yield* noteLaunchWords(session.id, PRE_RELEASE_COPY_REFUSED_WORDS).pipe(Effect.ignore);
+          yield* noteLaunchWords(session.id, PRE_RELEASE_COPY_REFUSED_WORDS).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
           return;
         }
         // The last capture with no person's saved directory in it: a worktree is shared up to
@@ -397,7 +397,7 @@ export const makeConversationCarries = (deps: ConversationCarriesDeps) =>
           yield* Effect.logWarning(
             "session engine: a conversation from before per-person homes is too large to copy",
           ).pipe(Effect.annotateLogs({ sessionId: session.id, bytes: total }));
-          yield* noteLaunchWords(session.id, preReleaseTooLargeWords(total)).pipe(Effect.ignore);
+          yield* noteLaunchWords(session.id, preReleaseTooLargeWords(total)).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
           return;
         }
         const bytes = yield* Effect.forEach(found, ({ relative, file }) =>

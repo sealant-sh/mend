@@ -569,7 +569,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
         .where(and(eq(screenCalls.screenId, call.screenId), eq(screenCalls.callKey, call.callKey)))
         .pipe(Effect.orDie);
       if (first === undefined)
-        return yield* Effect.die("screen call conflict without a stored row");
+        return yield* Effect.die(new Error("screen call conflict without a stored row"));
       return claimOf({ argsSha256: first.argsSha256, settled: settledOf(first) }, argsSha256);
     });
 
@@ -588,7 +588,7 @@ export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.
             );
             const [claimed] = yield* tx.select().from(screenCalls).where(where).for("update");
             if (claimed === undefined)
-              return yield* Effect.die("settled a screen call never claimed");
+              return yield* Effect.die(new Error("settled a screen call never claimed"));
             const before = settledOf(claimed);
             if (before !== null) return { call: before, episodeOf: null, logged: null };
             const { answer } = call;
@@ -773,7 +773,7 @@ export const makeScreensMemory = (): ScreensRepo["Service"] => {
         const row = rowOf(call.screenId);
         const claimed = row?.calls.get(call.callKey);
         if (row === null || claimed === undefined) {
-          return Effect.die("settled a screen call never claimed");
+          return Effect.die(new Error("settled a screen call never claimed"));
         }
         if (claimed.settled !== null) return Effect.succeed(claimed.settled);
         const entry =

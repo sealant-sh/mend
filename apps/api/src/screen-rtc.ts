@@ -143,7 +143,7 @@ const make = (
                         connection,
                         held.revoked() || accessEnded ? "revoked" : "disconnected",
                       );
-                    yield* Effect.promise(() => peer.close()).pipe(Effect.ignore);
+                    yield* Effect.promise(() => peer.close()).pipe(Effect.ignore({ log: "Debug", message: "screen rtc: close failed; skipped" }));
                   }),
                 );
                 yield* held.opened(() => Effect.sync(stop), Effect.succeed(true));
@@ -276,7 +276,7 @@ const make = (
               : Deferred.fail(answer, new ScreenRtcUnavailable()),
           ),
         );
-        yield* forkSealantBackground(run.pipe(Effect.ignore), scope);
+        yield* forkSealantBackground(run.pipe(Effect.ignore({ log: "Warn", message: "screen rtc: run failed; skipped" })), scope);
         return yield* Deferred.await(answer);
       }),
     });

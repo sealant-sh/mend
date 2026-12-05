@@ -136,7 +136,7 @@ export const runSlackProof = Effect.fnUntraced(function* (payload: unknown) {
       Effect.gen(function* () {
         const capture = current.capture;
         if (capture._tag !== "Screenshot" && capture._tag !== "Video")
-          return yield* Effect.die("slack proof: settled capture has no media");
+          return yield* Effect.die(new Error("slack proof: settled capture has no media"));
         const body = yield* Effect.acquireRelease(
           blobs.getStream(capture.media.blobKey).pipe(
             Effect.mapError(

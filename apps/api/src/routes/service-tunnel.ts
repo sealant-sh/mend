@@ -210,7 +210,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
             yield* Effect.addFinalizer(() => Effect.sync(() => lifetime.abort()));
             yield* serviceHost.hold(service.id, (reason) =>
               write(new Socket.CloseEvent(SERVICE_GONE_CLOSE, reason)).pipe(
-                Effect.ignore,
+                Effect.ignore({ log: "Debug", message: "service tunnel: write failed; skipped" }),
                 Effect.andThen(Effect.sync(() => lifetime.abort())),
               ),
             );
@@ -230,7 +230,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                 Effect.ensuring(
                   Effect.sync(() => lifetime.abort()).pipe(Effect.andThen(Queue.end(inbound))),
                 ),
-                Effect.ignore,
+                Effect.ignore({ log: "Warn", message: "service tunnel: pull failed; skipped" }),
               ),
             );
 
@@ -253,7 +253,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                     TUNNEL_REFUSAL_CLOSE[opened.issue.reason],
                     opened.issue.reason,
                   ),
-                ).pipe(Effect.ignore);
+                ).pipe(Effect.ignore({ log: "Debug", message: "service tunnel: write failed; skipped" }));
               }
               return;
             }
@@ -272,7 +272,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                 Effect.catchTag("ForwardIoFailure", (failure) =>
                   write(new Socket.CloseEvent(1011, `reset: ${failure.reason}`)),
                 ),
-                Effect.ignore,
+                Effect.ignore({ log: "Debug", message: "service tunnel: the workspace-to-client copy ended with an error" }),
               ),
             );
 
@@ -296,7 +296,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
               Effect.catchTag("ForwardIoFailure", (failure) =>
                 write(new Socket.CloseEvent(1011, `reset: ${failure.reason}`)),
               ),
-              Effect.ignore,
+              Effect.ignore({ log: "Debug", message: "service tunnel: the client-to-workspace copy ended with an error" }),
             );
           }),
         );

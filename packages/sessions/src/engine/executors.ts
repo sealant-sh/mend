@@ -1171,7 +1171,7 @@ const build = Effect.gen(function* () {
               ? Effect.void
               : launchSockets.unbind(reported.controlScope),
           ),
-          Effect.ignore,
+          Effect.ignore({ log: "Debug", message: "session engine: the executor's launch socket was not unbound" }),
         );
 
   /**
@@ -1296,7 +1296,7 @@ const build = Effect.gen(function* () {
 
   const readServiceView = Effect.fnUntraced(function* (serviceId: ServiceId) {
     const service = yield* services.byId(serviceId);
-    if (service === null) return yield* Effect.die(`Service ${serviceId} disappeared`);
+    if (service === null) return yield* Effect.die(new Error(`Service ${serviceId} disappeared`));
     const attempts = yield* processes.listForService(service.id);
     const currentForward =
       service.currentForwardId === null
@@ -1456,7 +1456,7 @@ const build = Effect.gen(function* () {
                 }
                 if (!retry) {
                   return yield* Effect.die(
-                    `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                    new Error(`checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`),
                   );
                 }
                 yield* Effect.logWarning(
@@ -3286,7 +3286,7 @@ const build = Effect.gen(function* () {
         .filter((turn) => turn.processId === agentProcess.id && turn.startedAt !== null)
         .at(-1);
       if (last !== undefined) yield* conversations.setTurnMemoryLimit(last.id, hit);
-    }).pipe(Effect.ignore);
+    }).pipe(Effect.ignore({ log: "Warn", message: "session engine: the memory-limit stop was not said on the agent's last turn" }));
 
   /**
    * A Service attempt's end and its forward's close, in one lifecycle transition: a start

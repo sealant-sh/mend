@@ -421,7 +421,7 @@ const takeSeq = (tx: Reader) =>
     .from(sql`(select 1) as one`)
     .pipe(
       Effect.flatMap(([row]) =>
-        row === undefined ? Effect.die("nextval answered no row") : Effect.succeed(row.seq),
+        row === undefined ? Effect.die(new Error("nextval answered no row")) : Effect.succeed(row.seq),
       ),
     );
 
@@ -618,7 +618,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
               })
               .returning();
             if (row === undefined)
-              return yield* Effect.die("project preview insert returned no row");
+              return yield* Effect.die(new Error("project preview insert returned no row"));
             return yield* decodeProjectPreview(row);
           }),
         );
@@ -659,7 +659,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
               .where(eq(previews.id, before.id))
               .returning();
             if (row === undefined)
-              return yield* Effect.die("project preview target disappeared under its lock");
+              return yield* Effect.die(new Error("project preview target disappeared under its lock"));
             yield* tx
               .insert(previewControls)
               .values({ previewId: row.id, state: "automatic", revision: 1 })
@@ -839,7 +839,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
                 })
                 .from(previewPorts)
                 .where(and(inSet, reclaimable));
-              if (next === undefined) return yield* Effect.die("an empty preview port set");
+              if (next === undefined) return yield* Effect.die(new Error("an empty preview port set"));
               return {
                 _tag: "PoolFull",
                 size: ports.length,

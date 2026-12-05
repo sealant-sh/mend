@@ -328,7 +328,7 @@ export const makeTerminals = (host: TerminalHost): Terminals => {
       if (size.cols !== undefined && size.rows !== undefined) {
         yield* opened.success.writer
           .write(JSON.stringify({ t: "resize", cols: size.cols, rows: size.rows }))
-          .pipe(Effect.ignore);
+          .pipe(Effect.ignore({ log: "Debug", message: "terminals: write failed; skipped" }));
       }
     });
 
@@ -369,7 +369,7 @@ export const makeTerminals = (host: TerminalHost): Terminals => {
   const settled = (key: string) =>
     Effect.suspend(() => {
       const inFlight = acquiring.get(key);
-      return inFlight === undefined ? Effect.void : Effect.ignore(Deferred.await(inFlight));
+      return inFlight === undefined ? Effect.void : Effect.ignore(Deferred.await(inFlight), { log: "Debug", message: "terminals: await failed; skipped" });
     });
 
   const start = (session: BearerSession, input: StartInput) =>
