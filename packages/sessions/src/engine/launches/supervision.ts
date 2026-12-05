@@ -130,7 +130,7 @@ import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import type { LaunchRole } from "./launch-plan.ts";
 
 /** What a launch records once its PTY is open, by its role (`launchRecords` in the engine). */
-interface LaunchRecords {
+export interface LaunchRecords {
   /** A run of the session's harness, recorded and named on the session's row. */
   readonly recordsRun: boolean;
   /** The process row, made from the one an agent launch writes. */

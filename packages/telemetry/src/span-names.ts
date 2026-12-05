@@ -148,6 +148,14 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.launch_follow_up",
     "launch session with follow-up",
   ],
+  "RetainedExecutorPreparations.prepare": [
+    "mend.session.prepare_retained_executor",
+    "ready retained executor for process",
+  ],
+  "RetainedAgentStarts.start": [
+    "mend.agent.start_in_retained_executor",
+    "start agent in kept executor",
+  ],
   "SessionEngine.launchInRetainedWorkspace": [
     "mend.session.launch_retained",
     "launch in retained workspace",
