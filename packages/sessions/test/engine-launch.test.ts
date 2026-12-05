@@ -681,7 +681,6 @@ describe("SessionEngine", () => {
         ),
         protocolHostLayer: recordingProtocolHostLayer(attached, [], []),
         resourceRuntime: Layer.succeed(ResourceRuntime, {
-          ensureOwnDatabase: () => Effect.succeed(null),
           bindsAny: () => Effect.succeed(false),
           relink: () => Effect.succeed({ failed: [], atNextStart: [] }),
           stoppedDependency: () => Effect.succeed(null),
@@ -706,8 +705,6 @@ describe("SessionEngine", () => {
           start: () => Effect.die("not in this test"),
           stop: () => Effect.die("not in this test"),
           observe: () => Effect.die("not in this test"),
-          archive: () => Effect.die("not in this test"),
-          reset: () => Effect.die("not in this test"),
         }),
       },
     );

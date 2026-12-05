@@ -501,18 +501,18 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.openShell": ["mend.shell.open", "open shell"],
   "SessionEngine.stopShell": ["mend.shell.stop", "stop shell"],
   // resource
-  "Resources.add": ["mend.resource.add", "add resource definition"],
+  "ResourceDefinitions.add": ["mend.resource.add", "add resource definition"],
   "ResourceTableWrites.appendResourceTable": [
     "mend.resource.append_table",
     "append resource table to mend.toml",
   ],
   "Resources.applyChoice": ["mend.resource.apply_choice", "apply worktree resource choice"],
-  "ResourceRuntime.archive": ["mend.resource.archive_instance", "archive resource instance"],
+  "ResourceDatabases.archive": ["mend.resource.archive_instance", "archive resource instance"],
   "ResourceRuntime.stoppedDependency": [
     "mend.resource.find_stopped_dependency",
     "find stopped service dependency",
   ],
-  "Resources.list": ["mend.resource.list", "list project resources"],
+  "ResourceDefinitions.list": ["mend.resource.list", "list project resources"],
   "ResourceStatusReads.forWorktree": [
     "mend.resource.read_worktree_status",
     "read worktree resource status",
@@ -520,7 +520,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "ResourceRuntime.relink": ["mend.resource.relink_workspaces", "relink resources into workspaces"],
   "Resources.remove": ["mend.resource.remove", "remove resource definition"],
   "Resources.reset": ["mend.resource.reset", "reset resource on request"],
-  "ResourceRuntime.reset": ["mend.resource.reset_database", "reset postgres database from dump"],
+  "ResourceDatabases.reset": ["mend.resource.reset_database", "reset postgres database from dump"],
   "ResourceImageResolver.resolve": ["mend.resource.resolve_image", "pin resource image digest"],
   "Resources.start": ["mend.resource.start", "start resource instance"],
   "Resources.stop": ["mend.resource.stop", "stop resource instance"],

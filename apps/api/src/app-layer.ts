@@ -255,6 +255,8 @@ import {
   MendMcpLive,
   MendMcpWithoutScreensLive,
   ResourceImageResolverLive,
+  ResourceDatabasesLive,
+  ResourceDefinitionsLive,
   ResourcesChannelLive,
   ResourcesLive,
   ResourceTableWritesLive,
@@ -705,6 +707,8 @@ const ResourceScopesLayer = ResourceScopesLive.pipe(Layer.provide(SealantEnv.lay
 const ResourceRuntimeLayer = ResourceRuntimeLive.pipe(
   Layer.provide(Layer.merge(ResourceImageResolverLive, ResourceScopesLayer)),
 );
+// A Postgres resource's databases, on the same scopes; only a person's resource acts reach them.
+const ResourceDatabasesLayer = ResourceDatabasesLive.pipe(Layer.provide(ResourceScopesLayer));
 const FollowUpLauncherLayer = FollowUpLauncherLive.pipe(Layer.provide(SessionEngineLayer));
 // Landing's pull request step (docs/adr/0007-landing.md, "Where each step runs"): `gh` in the
 // session's live workspace, or in a short-lived one with the owner's GitHub credential only.
@@ -1304,7 +1308,8 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     // The routes write a project's resource table as the runtime does, through one writer.
     Layer.mergeAll(
       ResourceTableWritesLive,
-      ResourcesLive.pipe(Layer.provide(ResourceTableWritesLive)),
+      ResourcesLive.pipe(Layer.provide(ResourceDatabasesLayer)),
+      ResourceDefinitionsLive.pipe(Layer.provide(ResourceTableWritesLive)),
     ).pipe(Layer.provide(Layer.merge(ResourceImageResolverLive, WorktreeServiceRestartsLive))),
     RemovalLive.pipe(
       Layer.provide(landingGit),

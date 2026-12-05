@@ -14,6 +14,7 @@ import { resourceRefusalWords } from "@mend/domain/workbench";
 import {
   type ResourceImageRefusedError,
   type ResourceNameNotFoundError,
+  ResourceDefinitions,
   Resources,
   ResourceLoads,
 } from "@mend/sessions";
@@ -74,7 +75,7 @@ export const ResourcesGroupLive = HttpApiBuilder.group(MendApi, "resources", (ha
         const { project, viewer } = yield* visible(params.id);
         const worktreeId = query.worktreeId ?? null;
         if (worktreeId !== null) yield* projectWorktree(project.id, worktreeId);
-        return yield* (yield* Resources)
+        return yield* (yield* ResourceDefinitions)
           .list(
             project,
             viewer,
@@ -97,7 +98,7 @@ export const ResourcesGroupLive = HttpApiBuilder.group(MendApi, "resources", (ha
       Effect.gen(function* () {
         const { project, viewer } = yield* visible(params.id);
         if (payload.worktreeId !== null) yield* projectWorktree(project.id, payload.worktreeId);
-        return yield* (yield* Resources).add(project, viewer, payload).pipe(
+        return yield* (yield* ResourceDefinitions).add(project, viewer, payload).pipe(
           Effect.catchTags({
             ResourceActRefusedError: (error) => Effect.fail(denied(error)),
             ResourceDefinitionRefusedError: (error) =>
@@ -218,7 +219,7 @@ export const ResourcesGroupLive = HttpApiBuilder.group(MendApi, "resources", (ha
       Effect.gen(function* () {
         const { project, viewer } = yield* visible(params.id);
         yield* projectWorktree(project.id, params.worktreeId);
-        return yield* (yield* Resources)
+        return yield* (yield* ResourceDefinitions)
           .env(project, viewer, params.worktreeId, { now: new Date(), timeZone: query.timeZone })
           .pipe(
             Effect.catchTag("ResourceActRefusedError", () =>

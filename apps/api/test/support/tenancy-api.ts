@@ -169,6 +169,8 @@ import {
   ResourceImageResolver,
   ResourceRemoval,
   ResourceRuntime,
+  ResourceDatabases,
+  ResourceDefinitionsLive,
   ResourcesLive,
   ResourceTableWrites,
   ResourceLoads,
@@ -604,6 +606,7 @@ export const createTenancyApi = async (
       readonly resourceRemoval?: Layer.PartialEffectful<ResourceRemoval["Service"]>;
       readonly resourceArchives?: Layer.PartialEffectful<ResourceArchivesRepo["Service"]>;
       readonly resourceRuntime?: Layer.PartialEffectful<ResourceRuntime["Service"]>;
+      readonly resourceDatabases?: Layer.PartialEffectful<ResourceDatabases["Service"]>;
       /** What restarts a worktree's Services after a switch; none run here. */
       readonly serviceRestarts?: Layer.PartialEffectful<WorktreeServiceRestarts["Service"]>;
       readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
@@ -1251,8 +1254,6 @@ export const createTenancyApi = async (
               observedAt: new Date(),
             }),
           observe: () => Effect.succeed({ kind: "observed", byKey: new Map() }),
-          archive: () => Effect.succeed({ kind: "archived", startedForArchive: false }),
-          ensureOwnDatabase: () => Effect.succeed(null),
           bindsAny: () => Effect.succeed(false),
           relink: () => Effect.succeed({ failed: [], atNextStart: [] }),
           ...options.implement?.resourceRuntime,
@@ -1490,7 +1491,20 @@ export const createTenancyApi = async (
     MemberRemovalLive,
     HandoffStartLive,
     ConversationImportLive,
-    ResourcesLive.pipe(
+    Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
+      // Nothing runs on Sealant here: an archive finds no own database to save.
+      Layer.provide(
+        recording(
+          ResourceDatabases,
+          "resourceDatabases",
+          {
+            archive: () => Effect.succeed({ kind: "archived", startedForArchive: false }),
+            ensureOwnDatabase: () => Effect.succeed(null),
+            ...options.implement?.resourceDatabases,
+          },
+          calls,
+        ),
+      ),
       Layer.provide(
         recording(
           ResourceTableWrites,
