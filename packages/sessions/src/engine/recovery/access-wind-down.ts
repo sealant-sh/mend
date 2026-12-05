@@ -83,6 +83,7 @@ import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   WIND_DOWN_ROUNDS,
@@ -485,13 +486,15 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ProcessWatch.layer,
-        ServiceStarts.layer,
-        SessionLaunches.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ProcessWatch.layer,
+          ServiceStarts.layer,
+          SessionLaunches.layer,
+        ),
       ),
     ),
   );

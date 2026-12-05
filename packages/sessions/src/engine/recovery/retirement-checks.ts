@@ -94,6 +94,7 @@ import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -465,15 +466,17 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        LaunchRegistry.layer,
-        SessionGates.layer,
-        WorkspaceProvisioning.layer,
-        ExecutorLayouts.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          LaunchRegistry.layer,
+          SessionGates.layer,
+          WorkspaceProvisioning.layer,
+          ExecutorLayouts.layer,
+        ),
       ),
     ),
   );

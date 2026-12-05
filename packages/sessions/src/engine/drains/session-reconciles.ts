@@ -102,6 +102,7 @@ import {
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { Harvests } from "../executors/harvests.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { refusalWordsIn, WorkspaceServices } from "../workspace-services.ts";
@@ -705,24 +706,26 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        ExecutorEndWrites.layer,
-        WorktreeLeases.layer,
-        SessionGates.layer,
-        WorkspaceLookups.layer,
-        WorkspaceServices.layer,
-        ExecutorEnds.layer,
-        SessionReconcileLink.layer,
-        Harvests.layer,
-        ServiceLifecycles.layer,
-        WorkspaceTermination.layer,
-        DrainPasses.layer,
-        ProcessWatch.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          ExecutorEndWrites.layer,
+          WorktreeLeases.layer,
+          SessionGates.layer,
+          WorkspaceLookups.layer,
+          WorkspaceServices.layer,
+          ExecutorEnds.layer,
+          SessionReconcileLink.layer,
+          Harvests.layer,
+          ServiceLifecycles.layer,
+          WorkspaceTermination.layer,
+          DrainPasses.layer,
+          ProcessWatch.layer,
+        ),
       ),
     ),
   );

@@ -32,6 +32,7 @@ import {
 import type { WorktreeStartUnsupportedError } from "../../session-repository.ts";
 import { WorktreeReads } from "../../worktree-reads.ts";
 import { worktreeIdentityFor } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { Checkpoints } from "./checkpoints.ts";
@@ -253,7 +254,9 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
-  > = this.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),
+    ),
   );
 }

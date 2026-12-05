@@ -93,6 +93,7 @@ import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WorkspaceRetiringError, LaunchRefusedError } from "../refusals.ts";
@@ -598,19 +599,21 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | WorkspaceGitHooks
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        LaunchRegistry.layer,
-        WorkspaceServices.layer,
-        ExecutorEnds.layer,
-        SessionReconcileLink.layer,
-        WorkspaceProvisioning.layer,
-        ExecutorLayouts.layer,
-        ServiceLifecycles.layer,
-        AgentEnds.layer,
-        SessionRunWrites.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          LaunchRegistry.layer,
+          WorkspaceServices.layer,
+          ExecutorEnds.layer,
+          SessionReconcileLink.layer,
+          WorkspaceProvisioning.layer,
+          ExecutorLayouts.layer,
+          ServiceLifecycles.layer,
+          AgentEnds.layer,
+          SessionRunWrites.layer,
+        ),
       ),
     ),
   );

@@ -28,6 +28,7 @@ import {
   FOOTPRINT_PROJECTS,
   FOOTPRINT_KEPT,
 } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -353,5 +354,5 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-  > = this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

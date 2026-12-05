@@ -38,6 +38,7 @@ import { WorktreeReads } from "../../worktree-reads.ts";
 import { LeaseHolderFlushes } from "../capture/lease-holder-flushes.ts";
 import { CapturesBehindError } from "../errors.ts";
 import { sourcedOf, type TurnEnd, checkpointRefused } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type CaptureFlushObservation } from "../service.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -457,7 +458,9 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | CheckpointsRepo
     | WorktreeChangesRepo
     | WorktreeReads
-  > = this.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),
+    ),
   );
 }

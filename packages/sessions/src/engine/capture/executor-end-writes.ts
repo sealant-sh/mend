@@ -9,6 +9,7 @@ import { DeploymentConfig } from "@mend/store";
 import { Effect, Clock, Context, Layer } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -214,5 +215,5 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     | NetworkConfig
     | SealantClient
     | SessionChannelTokensRepo
-  > = this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

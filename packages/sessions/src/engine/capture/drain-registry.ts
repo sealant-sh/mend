@@ -14,6 +14,7 @@ import { Effect, Duration, Deferred, Clock, Context, Layer } from "effect";
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { type DrainWord, keptDrainReading, type DrainOutcome } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -281,5 +282,5 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
-  > = this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

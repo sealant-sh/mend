@@ -38,6 +38,7 @@ import {
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import { SessionRepository } from "../../session-repository.ts";
 import { PreReleaseMigrationError } from "../errors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
@@ -414,9 +415,11 @@ export class PreReleaseMigration extends Context.Service<
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | ResourceRuntime
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer, AgentMemoryReads.layer),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer, AgentMemoryReads.layer),
+      ),
     ),
   );
 }

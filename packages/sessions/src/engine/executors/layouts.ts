@@ -30,6 +30,7 @@ import { SHARED_PLACE, conversationPlaceOf, type ConversationPlace } from "../..
 import { RETIRING_REFUSAL, retirementRefusalOf } from "../../pre-release.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { rollbackRefused } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionBusyError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -371,9 +372,11 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(SessionPrincipals.layer, ExecutorIdentity.layer, ExecutorPickups.layer),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(SessionPrincipals.layer, ExecutorIdentity.layer, ExecutorPickups.layer),
+      ),
     ),
   );
 }

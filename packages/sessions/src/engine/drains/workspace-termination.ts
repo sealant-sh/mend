@@ -88,6 +88,7 @@ import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { WorktreeLeases } from "../capture/worktree-leases.ts";
 import { CLAIMED_STANDBY_WORDS, CLAIMED_STANDBY_ENDED } from "../drains.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ProcessWatch } from "./process-watch.ts";
 import { SessionReconcileLink } from "./reconcile-link.ts";
@@ -492,20 +493,22 @@ export class WorkspaceTermination extends Context.Service<
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        EvidenceFences.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        ExecutorEndWrites.layer,
-        WorktreeLeases.layer,
-        WorkspaceLookups.layer,
-        SessionReconcileLink.layer,
-        ExecutorWiring.layer,
-        ProcessWatch.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          EvidenceFences.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          ExecutorEndWrites.layer,
+          WorktreeLeases.layer,
+          WorkspaceLookups.layer,
+          SessionReconcileLink.layer,
+          ExecutorWiring.layer,
+          ProcessWatch.layer,
+        ),
       ),
     ),
   );

@@ -95,6 +95,7 @@ import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { SessionLaunches } from "../launches.ts";
 import { agentLaunch } from "../launches/launch-plan.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   OPENING_PROMPT_NOT_DELIVERED,
@@ -589,19 +590,21 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorEndWrites.layer,
-        LaunchRegistry.layer,
-        SessionGates.layer,
-        ConversationState.layer,
-        WorkspaceTermination.layer,
-        SessionReconciles.layer,
-        CaptureHarvests.layer,
-        SessionLaunches.layer,
-        ServicesAndPreviews.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorEndWrites.layer,
+          LaunchRegistry.layer,
+          SessionGates.layer,
+          ConversationState.layer,
+          WorkspaceTermination.layer,
+          SessionReconciles.layer,
+          CaptureHarvests.layer,
+          SessionLaunches.layer,
+          ServicesAndPreviews.layer,
+        ),
       ),
     ),
   );

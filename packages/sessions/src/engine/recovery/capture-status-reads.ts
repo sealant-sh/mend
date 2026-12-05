@@ -89,6 +89,7 @@ import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { WorktreeLeases } from "../capture/worktree-leases.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type CaptureHold } from "../service.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -413,17 +414,19 @@ export class CaptureStatusReads extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        WorktreeLeases.layer,
-        WorkspaceLookups.layer,
-        SessionLaunches.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          WorktreeLeases.layer,
+          WorkspaceLookups.layer,
+          SessionLaunches.layer,
+        ),
       ),
     ),
   );

@@ -44,6 +44,7 @@ import { EvidenceFences } from "../capture/evidence-fences.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { EXECUTOR_END_LOOKS } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -575,15 +576,17 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | SetupRunsRepo
     | SessionRunsRepo
     | AgentConversationRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        EvidenceFences.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        WorkspaceLookups.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          EvidenceFences.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          WorkspaceLookups.layer,
+        ),
       ),
     ),
   );

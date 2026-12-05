@@ -106,6 +106,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { CapturedHomes } from "../executors/captured-homes.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { isEngineAgentProcess } from "../launches/launch-plan.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { HOME_UNREAD, type ObservationSight } from "../recovery.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -596,14 +597,16 @@ export class ExternalAgentObserver extends Context.Service<
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | SessionSocketHost
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        CapturedHomes.layer,
-        ExecutorLayouts.layer,
-        AgentEnds.layer,
-        SessionReconciles.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          CapturedHomes.layer,
+          ExecutorLayouts.layer,
+          AgentEnds.layer,
+          SessionReconciles.layer,
+        ),
       ),
     ),
   );

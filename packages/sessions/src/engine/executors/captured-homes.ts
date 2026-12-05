@@ -68,6 +68,7 @@ import { SessionRepository } from "../../session-repository.ts";
 import { CHECKPOINT_FLUSH_TIMEOUT } from "../capture.ts";
 import { CaptureObservations } from "../capture/capture-observations.ts";
 import { capturedOpencode } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ExecutorLayouts } from "./layouts.ts";
@@ -484,9 +485,11 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(SessionPrincipals.layer, CaptureObservations.layer, ExecutorLayouts.layer),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(SessionPrincipals.layer, CaptureObservations.layer, ExecutorLayouts.layer),
+      ),
     ),
   );
 }

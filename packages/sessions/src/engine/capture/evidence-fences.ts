@@ -11,6 +11,7 @@ import { Effect, Duration, Cause, Clock, Context, Layer, Scope } from "effect";
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import type { CaptureCompletionSeal } from "../../capture-seals.ts";
 import { EVIDENCE_SETTLE_LOOK, type EvidenceFence } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ExecutorIdentity } from "./executor-identity.ts";
 
@@ -320,5 +321,5 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-  > = this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer)));
 }

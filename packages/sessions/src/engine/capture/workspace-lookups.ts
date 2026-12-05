@@ -14,6 +14,7 @@ import {
   workspaceIsLive,
   workspaceMissing,
 } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -163,5 +164,5 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
     | NetworkConfig
     | SealantClient
     | CaptureDrainPolicy
-  > = this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

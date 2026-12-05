@@ -111,6 +111,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ReplacementNotSavedError, WorkspaceReplaceRefusedError } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { platformShape } from "../provisioning/workspace-create.ts";
@@ -671,21 +672,23 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        DrainRegistry.layer,
-        LaunchRegistry.layer,
-        SessionWords.layer,
-        WorkspaceProvisioning.layer,
-        PreReleaseMigration.layer,
-        ExecutorLayouts.layer,
-        SessionReconciles.layer,
-        PlannedRelaunches.layer,
-        ServicesAndPreviews.layer,
-        RetirementChecks.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          DrainRegistry.layer,
+          LaunchRegistry.layer,
+          SessionWords.layer,
+          WorkspaceProvisioning.layer,
+          PreReleaseMigration.layer,
+          ExecutorLayouts.layer,
+          SessionReconciles.layer,
+          PlannedRelaunches.layer,
+          ServicesAndPreviews.layer,
+          RetirementChecks.layer,
+        ),
       ),
     ),
   );

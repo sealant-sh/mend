@@ -104,6 +104,7 @@ import {
 } from "../drains.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { WorkspaceTermination } from "./workspace-termination.ts";
@@ -672,20 +673,22 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        EvidenceFences.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        ExecutorEndWrites.layer,
-        WorkspaceLookups.layer,
-        ExecutorEnds.layer,
-        WorkspaceTermination.layer,
-        SessionRunWrites.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          EvidenceFences.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          ExecutorEndWrites.layer,
+          WorkspaceLookups.layer,
+          ExecutorEnds.layer,
+          WorkspaceTermination.layer,
+          SessionRunWrites.layer,
+        ),
       ),
     ),
   );

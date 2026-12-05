@@ -94,6 +94,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -555,25 +556,27 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        LaunchRegistry.layer,
-        SessionWords.layer,
-        WorktreeLeases.layer,
-        SessionGates.layer,
-        WorkspaceLookups.layer,
-        ExecutorEnds.layer,
-        WorkspaceTermination.layer,
-        SessionReconciles.layer,
-        SessionLaunches.layer,
-        SessionProvisioning.layer,
-        PlannedRelaunches.layer,
-        CaptureStatusReads.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          LaunchRegistry.layer,
+          SessionWords.layer,
+          WorktreeLeases.layer,
+          SessionGates.layer,
+          WorkspaceLookups.layer,
+          ExecutorEnds.layer,
+          WorkspaceTermination.layer,
+          SessionReconciles.layer,
+          SessionLaunches.layer,
+          SessionProvisioning.layer,
+          PlannedRelaunches.layer,
+          CaptureStatusReads.layer,
+        ),
       ),
     ),
   );

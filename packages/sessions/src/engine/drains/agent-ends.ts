@@ -89,6 +89,7 @@ import { type AgentEnd, type EndRecording, harvestReadyOf } from "../drains.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { Harvests } from "../executors/harvests.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { WorkspaceServices } from "../workspace-services.ts";
@@ -533,16 +534,18 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | ProtocolHost
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        DeferredWork.layer,
-        SessionWords.layer,
-        WorkspaceServices.layer,
-        ExecutorEnds.layer,
-        SessionReconcileLink.layer,
-        Checkpoints.layer,
-        Harvests.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          DeferredWork.layer,
+          SessionWords.layer,
+          WorkspaceServices.layer,
+          ExecutorEnds.layer,
+          SessionReconcileLink.layer,
+          Checkpoints.layer,
+          Harvests.layer,
+        ),
       ),
     ),
   );

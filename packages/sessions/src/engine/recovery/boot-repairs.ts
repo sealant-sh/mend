@@ -88,6 +88,7 @@ import { AgentEnds } from "../drains/agent-ends.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { accessStopReason } from "../recovery.ts";
 import type { LaunchCancelledError } from "../refusals.ts";
@@ -509,15 +510,17 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionSocketHost
     | AccessPolicies
     | SessionGitOpsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        WorkspaceServices.layer,
-        ExecutorWiring.layer,
-        AgentEnds.layer,
-        CaptureHarvests.layer,
-        SessionLaunches.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          WorkspaceServices.layer,
+          ExecutorWiring.layer,
+          AgentEnds.layer,
+          CaptureHarvests.layer,
+          SessionLaunches.layer,
+        ),
       ),
     ),
   );

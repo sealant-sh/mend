@@ -51,6 +51,7 @@ import {
   ticketKeyOf,
   channelKeyOf,
 } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What ExecutorPickups offers the rest of the engine. */
@@ -539,5 +540,5 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
-  > = this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer));
+  > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer)));
 }

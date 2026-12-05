@@ -55,6 +55,7 @@ import {
 import { underPlace } from "../../person-readers.ts";
 import { SessionRepository } from "../../session-repository.ts";
 import { capturedOpencode } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { CapturedHomes } from "./captured-homes.ts";
@@ -531,7 +532,9 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),
+    ),
   );
 }

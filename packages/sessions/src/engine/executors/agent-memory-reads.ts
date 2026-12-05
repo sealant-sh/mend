@@ -60,6 +60,7 @@ import type { ResourceRuntime } from "../../resources/runtime.ts";
 import { SessionRepository } from "../../session-repository.ts";
 import { AgentMemoryMarks } from "../capture/agent-memory-marks.ts";
 import { neverShared } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
@@ -592,14 +593,16 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        AgentMemoryMarks.layer,
-        SessionPrincipals.layer,
-        SessionWords.layer,
-        CapturedHomes.layer,
-        ExecutorLayouts.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          AgentMemoryMarks.layer,
+          SessionPrincipals.layer,
+          SessionWords.layer,
+          CapturedHomes.layer,
+          ExecutorLayouts.layer,
+        ),
       ),
     ),
   );

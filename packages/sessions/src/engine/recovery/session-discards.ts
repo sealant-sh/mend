@@ -92,6 +92,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { NothingUnsavedError } from "../errors.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { StopNotObservedError } from "../refusals.ts";
 import { type CaptureDiscardResult } from "../service.ts";
@@ -453,20 +454,22 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        ExecutorEndWrites.layer,
-        WorktreeLeases.layer,
-        SessionGates.layer,
-        WorkspaceLookups.layer,
-        WorkspaceTermination.layer,
-        SessionReconciles.layer,
-        SessionLaunches.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          ExecutorEndWrites.layer,
+          WorktreeLeases.layer,
+          SessionGates.layer,
+          WorkspaceLookups.layer,
+          WorkspaceTermination.layer,
+          SessionReconciles.layer,
+          SessionLaunches.layer,
+        ),
       ),
     ),
   );

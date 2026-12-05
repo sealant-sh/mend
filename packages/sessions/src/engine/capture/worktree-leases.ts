@@ -11,6 +11,7 @@ import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import { noAnswer, workspaceIsLive, type HolderLookup } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchCancelledError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -657,18 +658,20 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        AgentMemoryMarks.layer,
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        DrainRegistry.layer,
-        DeferredWork.layer,
-        LaunchRegistry.layer,
-        SessionWords.layer,
-        SessionGates.layer,
-        WorkspaceLookups.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          AgentMemoryMarks.layer,
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          DrainRegistry.layer,
+          DeferredWork.layer,
+          LaunchRegistry.layer,
+          SessionWords.layer,
+          SessionGates.layer,
+          WorkspaceLookups.layer,
+        ),
       ),
     ),
   );

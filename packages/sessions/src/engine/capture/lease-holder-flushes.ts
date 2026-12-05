@@ -31,6 +31,7 @@ import {
   CHECKPOINT_PUBLISH_WAIT,
   DRAIN_WORD_LOOK,
 } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type CaptureFlushObservation } from "../service.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -284,14 +285,16 @@ export class LeaseHolderFlushes extends Context.Service<
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        DrainRegistry.layer,
-        WorktreeLeases.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          DrainRegistry.layer,
+          WorktreeLeases.layer,
+        ),
       ),
     ),
   );

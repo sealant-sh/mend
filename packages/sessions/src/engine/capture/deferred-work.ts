@@ -11,6 +11,7 @@ import { Effect, Duration, Cause, Deferred, Fiber, Exit, Context, Layer, Scope }
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { type DrainWord } from "../capture.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { DrainRegistry } from "./drain-registry.ts";
@@ -381,7 +382,9 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, DrainRegistry.layer)),
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(Layer.mergeAll(SessionPrincipals.layer, DrainRegistry.layer)),
+    ),
   );
 }

@@ -86,6 +86,7 @@ import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { SessionLaunches } from "../launches.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -666,18 +667,20 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        SessionGates.layer,
-        WorkspaceServices.layer,
-        ServiceLifecycles.layer,
-        ProcessWatch.layer,
-        SessionReconciles.layer,
-        SessionLaunches.layer,
-        BootRepairs.layer,
-        SessionProvisioning.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          SessionGates.layer,
+          WorkspaceServices.layer,
+          ServiceLifecycles.layer,
+          ProcessWatch.layer,
+          SessionReconciles.layer,
+          SessionLaunches.layer,
+          BootRepairs.layer,
+          SessionProvisioning.layer,
+        ),
       ),
     ),
   );

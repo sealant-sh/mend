@@ -55,6 +55,7 @@ import { SessionRepository } from "../../session-repository.ts";
 import { CHECKPOINT_FLUSH_TIMEOUT } from "../capture.ts";
 import { CaptureObservations } from "../capture/capture-observations.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
@@ -583,15 +584,17 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | ResourceRuntime
-  > = this.layerNoDeps.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SessionPrincipals.layer,
-        ExecutorIdentity.layer,
-        CaptureObservations.layer,
-        CapturedHomes.layer,
-        AgentMemoryReads.layer,
-        CaptureHarvests.layer,
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+          CapturedHomes.layer,
+          AgentMemoryReads.layer,
+          CaptureHarvests.layer,
+        ),
       ),
     ),
   );

@@ -29,6 +29,7 @@ import { CaptureDrainPolicy } from "../../capture-runtime.ts";
 import type { ResourceRuntime } from "../../resources/runtime.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { RUN_SUPERSEDED_SUMMARY, settledOutcomeOfStatus, runActiveRefusal } from "../executors.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionBusyError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
@@ -335,5 +336,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | NetworkConfig
     | SessionRunsRepo
     | AgentConversationRepo
-  > = this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer)));
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
+  );
 }
