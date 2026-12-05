@@ -32,9 +32,11 @@ import {
   sha256Hex,
   skippedFreshen,
   SourcePolicy,
-  Store,
   unsupportedRepositoryReason,
   type AdmittedHandoff,
+  StoreRemotes,
+  StoreRepositories,
+  type StoreServices,
 } from "@mend/store";
 import { Clock, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import * as Context from "effect/Context";
@@ -111,7 +113,8 @@ export const makeHandoffStart = Effect.gen(function* () {
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
   const storeRefs = yield* StoreRefsRepo;
-  const store = yield* Store;
+  const storeRepositories = yield* StoreRepositories;
+  const storeRemotes = yield* StoreRemotes;
   const deployment = yield* DeploymentConfig;
   const audit = yield* AuditEventsRepo;
   const policy = yield* SourcePolicy;
@@ -180,11 +183,15 @@ export const makeHandoffStart = Effect.gen(function* () {
         );
       }
       const remoteEnv = yield* remoteEnvFor(project, userId);
-      return yield* store.freshenBase(project.storePath, project.defaultBranch, remoteEnv);
+      return yield* storeRepositories.freshenBase(
+        project.storePath,
+        project.defaultBranch,
+        remoteEnv,
+      );
     });
 
   const admit = Effect.fnUntraced(function* (project: Project, userId: string, bytes: Uint8Array) {
-    return yield* store
+    return yield* storeRemotes
       .admitHandoff(project.storePath, project.defaultBranch, bytes, {
         freshen: freshenFor(project, userId),
         fileBytes: budgets.limits.handoffFileBytes,
@@ -477,7 +484,7 @@ export const HandoffStartLive: Layer.Layer<
   | LaunchActions
   | SessionCreateActions
   | SourcePolicy
-  | Store
+  | StoreServices
   | StoreRefsRepo
   | WorktreesRepo
   | SessionListsRepo

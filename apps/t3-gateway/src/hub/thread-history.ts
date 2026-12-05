@@ -46,8 +46,8 @@ export const makeThreadHistory = (
     sessionIdOf,
     sessionOfThread,
     sourceOf,
-    state,
     turnIds,
+    threadState,
   } = h;
   const rollback: ThreadCommands["rollback"] = (command) =>
     Effect.gen(function* () {
@@ -230,7 +230,7 @@ export const makeThreadHistory = (
                 interactionMode: selection.interactionMode,
               },
       };
-      yield* state
+      yield* threadState
         .recordThread(command.session.mendUser.id, thread, yield* Clock.currentTimeMillis)
         .pipe(
           Effect.mapError(

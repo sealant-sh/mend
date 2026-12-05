@@ -74,8 +74,7 @@ import {
 import { SessionId, type OrganizationId, SealantWorkspaceId, type ProjectId } from "@mend/domain";
 import { type Session, isLiveProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -445,7 +444,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

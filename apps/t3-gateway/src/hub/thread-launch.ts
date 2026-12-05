@@ -76,7 +76,7 @@ export const makeLaunches = (
     sessionOfThread,
     setups,
     startPreparation,
-    state,
+    threadState,
   } = h;
   /**
    * Launch commands and client thread ids under way, so a retry sent while the first runs is not
@@ -273,7 +273,7 @@ export const makeLaunches = (
         commandId: request.commandId,
         options: request.options,
       };
-      yield* state
+      yield* threadState
         .recordThread(request.session.mendUser.id, thread, yield* Clock.currentTimeMillis)
         .pipe(
           Effect.catch((error) =>

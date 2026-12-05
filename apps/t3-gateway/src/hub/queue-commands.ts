@@ -80,12 +80,12 @@ export const makeQueueCommands = (
     sentSteers,
     sessionIdOf,
     sourceOf,
-    state,
     steerableBy,
     stopPreparing,
     stoppedTurns,
     threadSnapshot,
     viewOf,
+    authState,
   } = h;
   const promote: ThreadCommands["promote"] = (command) =>
     Effect.gen(function* () {
@@ -346,7 +346,7 @@ export const makeQueueCommands = (
           ? {
               answers: yield* compileQuestionAnswers(
                 command.response.answers,
-                state.environmentId,
+                authState.environmentId,
                 (thread) => contextTranscriptOf(command.session.deviceToken, thread),
               ).pipe(
                 Effect.mapError(

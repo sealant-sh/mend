@@ -63,15 +63,15 @@ export const makeSteers = (
     sentChange,
     sentSteers,
     sourceOf,
-    state,
     steerWorkers,
     timings,
     tokens,
+    authState,
   } = h;
   const currentSteer = (sessionId: string, clientSteerId: string) =>
     queueOf(sessionId).steers.find((record) => record.clientSteerId === clientSteerId);
   const tokenOfSender = (sender: string): Effect.Effect<string | null> =>
-    state.findSessionById(AuthSessionId.make(sender)).pipe(
+    authState.findSessionById(AuthSessionId.make(sender)).pipe(
       Effect.map((found) =>
         Option.isSome(found) && found.value.revokedAt === null ? found.value.deviceToken : null,
       ),

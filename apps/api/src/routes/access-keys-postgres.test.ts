@@ -65,7 +65,8 @@ import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
+import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReadsNone,
   WorktreeReads,
@@ -78,8 +79,8 @@ import {
   MendKeys,
   makeSourcePolicy,
   SourcePolicy,
-  Store,
   StoreConfig,
+  StoreServicesLayer,
 } from "@mend/store";
 import {
   ConfigProvider,
@@ -106,7 +107,7 @@ import { GithubIdentity } from "../github-identity.ts";
 import { MemberRemovalLive } from "../member-removal.ts";
 import { ProjectCreationLive } from "../project-creation.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { SessionSteering, SessionSteeringLive } from "../session-steering.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
@@ -204,13 +205,14 @@ const unused = Layer.mergeAll(
   Layer.mock(ProjectServiceRecipesRepo, {}),
   workspaceRuntimesReportOf(UNREAD),
   Layer.mock(HotWorkspacesRepo, {}),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.mock(JobRunner, {}),
   Layer.mock(WorktreeReads, {}),
   Layer.mock(Gh, {}),
   Layer.mock(GithubIdentity, {}),
   Layer.mock(SessionRepositoriesRepo, { listForProject: () => Effect.succeed([]) }),
   Layer.mock(Removal, {}),
+  Layer.mock(RemovedProjects, {}),
   Layer.succeed(DeploymentConfig, {
     mode: "local",
     sessionEndpoint: undefined,
@@ -243,7 +245,7 @@ const dependencies = Layer.mergeAll(
       repos,
       unused,
       authLayer,
-      Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
+      StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
     ),
   ),
   Layer.provideMerge(Layer.succeed(NetworkConfig, network)),

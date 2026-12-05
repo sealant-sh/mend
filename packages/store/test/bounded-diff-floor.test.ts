@@ -3,10 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { describe, expect, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect, Fiber, Layer, type Scope } from "effect";
 
-import { type DiffFileFactsListing, Store, StoreConfig } from "../src/store.ts";
+import { type DiffFileFactsListing, StoreConfig } from "../src/store.ts";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const DEADLINE_MS = 10_000;
@@ -316,8 +318,8 @@ const wholeThenCut = (
     const held = options.held ?? "none";
     const fixture = yield* repository(scenario, held);
     const { root, shims, listingFifo, pids, ends } = fixture;
-    const store = yield* Store.pipe(
-      Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
+    const store = yield* testStore.pipe(
+      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root)))),
     );
     const whole = yield* store.diffFileFactsBounded(root, fixture.base, fixture.top, {
       maxBytes: MAX_BYTES,

@@ -12,8 +12,9 @@ import type { NetworkConfig } from "@mend/network";
 import {
   type ProcessUser,
   SealantPlatformError,
-  SealantClient,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   decodeManifest,
@@ -97,14 +98,14 @@ export class CaptureLaunchSetup extends Context.Service<
     | SessionRepository
     | SessionPrincipals
     | DeploymentConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
     | SessionWords
     | SessionsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const channelTokens = yield* SessionChannelTokensRepo;
     const deployment = yield* DeploymentConfig;
     const sessions = yield* SessionsRepo;
@@ -258,7 +259,11 @@ export class CaptureLaunchSetup extends Context.Service<
           ).pipe(Effect.annotateLogs({ sessionId: session.id, projectId: project.id }));
           return null;
         }
-        const probe = yield* sealant.exec(workspace.id, ["sh", "-c", PLATFORM_PROBE_SCRIPT]);
+        const probe = yield* sealantProcesses.exec(workspace.id, [
+          "sh",
+          "-c",
+          PLATFORM_PROBE_SCRIPT,
+        ]);
         const platform = platformKeyOf(probe.stdout);
         if (platform === null) {
           yield* Effect.logInfo(
@@ -340,7 +345,7 @@ export class CaptureLaunchSetup extends Context.Service<
         const outcome = yield* runInstallCommand(
           command,
           (script) =>
-            sealant.exec(workspace.id, withEnvArgv(installEnv, ["sh", "-lc", script]), {
+            sealantProcesses.exec(workspace.id, withEnvArgv(installEnv, ["sh", "-lc", script]), {
               cwd: "/workspace/repo",
               ...(user === undefined ? {} : { user }),
             }),
@@ -408,7 +413,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | SessionRepository
     | SessionPrincipals
     | DeploymentConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | WorktreesRepo
@@ -425,7 +430,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | WorktreesRepo

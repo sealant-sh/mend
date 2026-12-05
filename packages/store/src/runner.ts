@@ -42,6 +42,7 @@ import {
   type RemoteBranchState,
   writeLandingCommit,
 } from "./landing.ts";
+import { StoreReads } from "./store-reads.ts";
 import {
   type ChangedFile,
   type DiffFileFact,
@@ -55,7 +56,6 @@ import {
   isSessionBranch,
   type StoreBranch,
   type BranchListingOptions,
-  Store,
   StoreConfig,
 } from "./store.ts";
 
@@ -377,470 +377,465 @@ const replaceFile = (dir: string, name: string, bytes: string | Uint8Array) => {
 
 // ─── Live ───────────────────────────────────────────────────────────────────
 
-export const GitOpsRunnerLive: Layer.Layer<GitOpsRunner, never, Store | StoreConfig | BlobStore> =
-  Layer.effect(
-    GitOpsRunner,
-    Effect.gen(function* () {
-      const config = yield* StoreConfig;
-      const store = yield* Store;
-      const blobs = yield* BlobStore;
-      const locks = yield* makeKeyedLocks<string>();
+export const GitOpsRunnerLive: Layer.Layer<
+  GitOpsRunner,
+  never,
+  StoreReads | StoreConfig | BlobStore
+> = Layer.effect(
+  GitOpsRunner,
+  Effect.gen(function* () {
+    const config = yield* StoreConfig;
+    const store = yield* StoreReads;
+    const blobs = yield* BlobStore;
+    const locks = yield* makeKeyedLocks<string>();
 
-      const cacheIo = <A>(projectId: string, thunk: () => A) =>
-        Effect.try({ try: thunk, catch: (cause) => new RunnerCacheError({ projectId, cause }) });
+    const cacheIo = <A>(projectId: string, thunk: () => A) =>
+      Effect.try({ try: thunk, catch: (cause) => new RunnerCacheError({ projectId, cause }) });
 
-      /** Fetch pack + idx into a temp dir, verify both ways, then move them under objects/pack. */
-      const installPack = (
-        projectId: string,
-        cache: string,
-        key: string,
-        format: GitObjectFormat,
-      ) =>
-        Effect.gen(function* () {
-          const digest = digestOfKey(key);
-          if (digest === null) {
-            return yield* new RunnerPackError({ key, reason: "pack key carries no sha256" });
-          }
-          const packDir = path.join(cache, "objects", "pack");
-          const finalPack = path.join(packDir, `pack-${digest}.pack`);
-          const finalIdx = path.join(packDir, `pack-${digest}.idx`);
-          if (fs.existsSync(finalPack) && fs.existsSync(finalIdx)) return false;
-          const staging = path.join(cache, "objects", `incoming-${crypto.randomUUID()}`);
-          const stagedPack = path.join(staging, `pack-${digest}.pack`);
-          const stagedIdx = path.join(staging, `pack-${digest}.idx`);
-          const attempt = Effect.gen(function* () {
-            yield* cacheIo(projectId, () => fs.mkdirSync(staging, { recursive: true }));
-            // When the read began: what a proof about these bytes is dated from.
-            const readAtMs = yield* Clock.currentTimeMillis;
-            const stream = yield* blobs.getStream(key);
-            const hash = crypto.createHash("sha256");
-            // A download that did not finish — the stream broke, the disk filled — is the
-            // host's, never the pack's (review 2026-09-28 (13) #1): nothing about the bytes was
-            // observed.
-            yield* Effect.tryPromise({
-              try: async () => {
-                stream.on("data", (chunk: Buffer | string) => hash.update(chunk));
-                await pipeline(stream, fs.createWriteStream(stagedPack));
-              },
-              catch: (cause) =>
-                new RunnerCacheError({
-                  projectId,
-                  cause: new Error(
-                    `download of ${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
-                  ),
-                }),
-            });
-            const actual = hash.digest("hex");
-            if (actual !== digest) {
-              return yield* new RunnerPackError({
-                key,
-                reason: `pack bytes hash to ${actual}, key says ${digest}`,
-              });
-            }
-            const idx = yield* blobs.get(packIdxKeyOf(key));
-            yield* cacheIo(projectId, () => fs.writeFileSync(stagedIdx, idx));
-            // `index-pack --verify` rejecting the bytes is about the pack; one the host could
-            // not finish (killed, out of disk or memory) concluded nothing about it.
-            yield* verifyGitPack(stagedPack, format).pipe(
-              Effect.mapError((error) =>
-                gitRejectsContent(error)
-                  ? new RunnerPackError({ key, reason: `index-pack --verify: ${error.stderr}` })
-                  : new RunnerCacheError({
-                      projectId,
-                      cause: new Error(
-                        `index-pack --verify of ${key} did not finish: ${gitHostFaultWords(error)}`,
-                      ),
-                      ...(gitExitUnexplained(error) ? { unexplained: true } : {}),
-                    }),
-              ),
-            );
-            // The pack hashed to its key and passed `index-pack --verify` beside this index: a
-            // seal's read-back need not copy it down again (`storedCaptureProblem`).
-            rememberContentVerified(blobs, key, readAtMs);
-            rememberGitPackVerified(blobs, key, sha256Hex(idx), format, readAtMs);
-            yield* cacheIo(projectId, () => {
-              fs.mkdirSync(packDir, { recursive: true });
-              fs.renameSync(stagedIdx, finalIdx);
-              fs.renameSync(stagedPack, finalPack);
-            });
-            return true;
+    /** Fetch pack + idx into a temp dir, verify both ways, then move them under objects/pack. */
+    const installPack = (projectId: string, cache: string, key: string, format: GitObjectFormat) =>
+      Effect.gen(function* () {
+        const digest = digestOfKey(key);
+        if (digest === null) {
+          return yield* new RunnerPackError({ key, reason: "pack key carries no sha256" });
+        }
+        const packDir = path.join(cache, "objects", "pack");
+        const finalPack = path.join(packDir, `pack-${digest}.pack`);
+        const finalIdx = path.join(packDir, `pack-${digest}.idx`);
+        if (fs.existsSync(finalPack) && fs.existsSync(finalIdx)) return false;
+        const staging = path.join(cache, "objects", `incoming-${crypto.randomUUID()}`);
+        const stagedPack = path.join(staging, `pack-${digest}.pack`);
+        const stagedIdx = path.join(staging, `pack-${digest}.idx`);
+        const attempt = Effect.gen(function* () {
+          yield* cacheIo(projectId, () => fs.mkdirSync(staging, { recursive: true }));
+          // When the read began: what a proof about these bytes is dated from.
+          const readAtMs = yield* Clock.currentTimeMillis;
+          const stream = yield* blobs.getStream(key);
+          const hash = crypto.createHash("sha256");
+          // A download that did not finish — the stream broke, the disk filled — is the
+          // host's, never the pack's (review 2026-09-28 (13) #1): nothing about the bytes was
+          // observed.
+          yield* Effect.tryPromise({
+            try: async () => {
+              stream.on("data", (chunk: Buffer | string) => hash.update(chunk));
+              await pipeline(stream, fs.createWriteStream(stagedPack));
+            },
+            catch: (cause) =>
+              new RunnerCacheError({
+                projectId,
+                cause: new Error(
+                  `download of ${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
+                ),
+              }),
           });
-          return yield* attempt.pipe(
-            Effect.ensuring(
-              Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true })),
+          const actual = hash.digest("hex");
+          if (actual !== digest) {
+            return yield* new RunnerPackError({
+              key,
+              reason: `pack bytes hash to ${actual}, key says ${digest}`,
+            });
+          }
+          const idx = yield* blobs.get(packIdxKeyOf(key));
+          yield* cacheIo(projectId, () => fs.writeFileSync(stagedIdx, idx));
+          // `index-pack --verify` rejecting the bytes is about the pack; one the host could
+          // not finish (killed, out of disk or memory) concluded nothing about it.
+          yield* verifyGitPack(stagedPack, format).pipe(
+            Effect.mapError((error) =>
+              gitRejectsContent(error)
+                ? new RunnerPackError({ key, reason: `index-pack --verify: ${error.stderr}` })
+                : new RunnerCacheError({
+                    projectId,
+                    cause: new Error(
+                      `index-pack --verify of ${key} did not finish: ${gitHostFaultWords(error)}`,
+                    ),
+                    ...(gitExitUnexplained(error) ? { unexplained: true } : {}),
+                  }),
             ),
           );
-        });
-
-      const pruneCaches = (keep: string) =>
-        Effect.sync(() => {
-          const root = runnerCacheRootOf(config.root);
-          if (!fs.existsSync(root)) return;
-          const projects = fs
-            .readdirSync(root, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory() && entry.name !== keep)
-            .map((entry) => {
-              const marker = path.join(root, entry.name, LAST_USED);
-              const at = fs.existsSync(marker) ? fs.statSync(marker).mtimeMs : 0;
-              return { name: entry.name, at };
-            })
-            .toSorted((a, b) => a.at - b.at);
-          const excess = projects.length + 1 - RUNNER_CACHE_PROJECTS;
-          for (const stale of projects.slice(0, Math.max(0, excess))) {
-            fs.rmSync(path.join(root, stale.name), { recursive: true, force: true });
-          }
-        });
-
-      const ensure = Effect.fnUntraced(function* (input: EnsureInput) {
-        const { projectId, manifest } = input;
-        const format = gitObjectFormatOf(manifest.sections.git);
-        if (format === null) {
-          return yield* new RunnerPackError({
-            key: manifest.sections.git.packs[0] ?? "",
-            reason: `object format ${JSON.stringify(manifest.sections.git.object_format)} is not one Mend reads`,
+          // The pack hashed to its key and passed `index-pack --verify` beside this index: a
+          // seal's read-back need not copy it down again (`storedCaptureProblem`).
+          rememberContentVerified(blobs, key, readAtMs);
+          rememberGitPackVerified(blobs, key, sha256Hex(idx), format, readAtMs);
+          yield* cacheIo(projectId, () => {
+            fs.mkdirSync(packDir, { recursive: true });
+            fs.renameSync(stagedIdx, finalIdx);
+            fs.renameSync(stagedPack, finalPack);
           });
-        }
-        const cache = runnerCachePathOf(config.root, projectId, format);
-        return yield* locks.withLock(projectId)(
-          Effect.gen(function* () {
-            if (!fs.existsSync(path.join(cache, "HEAD"))) {
-              yield* cacheIo(projectId, () => fs.mkdirSync(cache, { recursive: true }));
-              yield* git(["init", "-q", "--bare", `--object-format=${format}`], cache);
-            }
-            for (const key of [...manifest.sections.git.packs, ...(input.extraPacks ?? [])]) {
-              yield* installPack(projectId, cache, key, format);
-            }
-            // The manifest's refs are the worktree's own view (its branch tips, checkpoint
-            // refs) and win over the project's store refs inside this cache; `store_refs`
-            // stays the only durable authority — nothing here writes back to it.
-            const refs: Record<string, string> = {
-              ...input.storeRefs,
-              ...manifest.sections.git.refs,
-            };
-            const head = manifest.sections.git.head;
-            // Reads run beside this, outside the lock, so each file is replaced whole by a
-            // rename. HEAD written in place is empty for a moment: git then finds no repository
-            // here and `git diff` compares two missing files ("Could not access", SLNT-1264).
-            yield* cacheIo(projectId, () => {
-              replaceFile(cache, "packed-refs", renderPackedRefs(refs, format));
-              replaceFile(cache, "HEAD", renderHead(head));
-              const marker = path.join(path.dirname(cache), LAST_USED);
-              fs.writeFileSync(marker, "");
-            });
-            yield* pruneCaches(projectId);
-            return { projectId, path: cache, refs, head } satisfies RunnerCache;
-          }),
-        );
-      });
-
-      const resolve = Effect.fnUntraced(function* (cache: RunnerCache, ref: string) {
-        if (GIT_OBJECT_ID.test(ref)) return Sha.make(ref);
-        const direct = cache.refs[ref];
-        if (direct !== undefined) return Sha.make(direct);
-        if (ref === "HEAD") {
-          const head = cache.refs[cache.head];
-          if (head !== undefined) return Sha.make(head);
-          if (GIT_OBJECT_ID.test(cache.head)) return Sha.make(cache.head);
-        }
-        return Sha.make(yield* git(["rev-parse", "--verify", `${ref}^{commit}`], cache.path));
-      });
-
-      // Ref arguments resolve through the handle before git sees them, so an operation is
-      // immune to a sibling ensure rewriting packed-refs underneath it.
-      const diffRange = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        a: string,
-        b: string,
-        options?: DiffRangeOptions,
-      ) {
-        const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
-        return yield* store.diffRange(cache.path, shaA, shaB, options);
-      });
-
-      const diffFileFacts = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        a: string,
-        b: string,
-        options?: { readonly ignoreWhitespace?: boolean },
-      ) {
-        const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
-        return yield* store.diffFileFacts(cache.path, shaA, shaB, options);
-      });
-
-      const diffFileFactsBounded = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        a: string,
-        b: string,
-        options: DiffFileFactsOptions,
-      ) {
-        const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
-        return yield* store.diffFileFactsBounded(cache.path, shaA, shaB, options);
-      });
-
-      const changedFiles = Effect.fnUntraced(function* (cache: RunnerCache, a: string, b: string) {
-        const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
-        return yield* store.changedFiles(cache.path, shaA, shaB);
-      });
-
-      const listTreeFiles = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        ref: string,
-        limit: number,
-        after?: string,
-      ) {
-        const sha = yield* resolve(cache, ref);
-        return yield* store.listTreeFiles(cache.path, sha, limit, after);
-      });
-
-      const readBlob = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        ref: string,
-        relative: string,
-        maxBytes: number,
-      ) {
-        const sha = yield* resolve(cache, ref);
-        return yield* store.readBlob(cache.path, sha, relative, maxBytes);
-      });
-
-      const grep = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        ref: string,
-        query: GrepQuery,
-        limit: number,
-      ) {
-        const sha = yield* resolve(cache, ref);
-        return yield* store.grep(cache.path, sha, query, limit);
-      });
-
-      const headSha = Effect.fnUntraced(function* (cache: RunnerCache) {
-        return yield* resolve(cache, "HEAD");
-      });
-
-      const listBranches = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        options?: BranchListingOptions,
-      ) {
-        // The on-disk refs belong to the most recent ensure, not necessarily this handle.
-        // Preserve Store's origin-over-local precedence and exclusion of session branches.
-        const refs = Object.entries(cache.refs)
-          .map(([key, sha]) => ({ ref: bytesOfKey(key).toString("utf8"), sha }))
-          .toSorted((a, b) => Buffer.compare(Buffer.from(a.ref), Buffer.from(b.ref)));
-        const byName = new Map<string, string>();
-        for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
-          if (options?.localOnly && prefix !== "refs/heads/") continue;
-          for (const { ref, sha } of refs) {
-            if (!ref.startsWith(prefix)) continue;
-            const name = ref.slice(prefix.length);
-            if (
-              (!options?.includeSessionBranches && isSessionBranch(name)) ||
-              (prefix === "refs/remotes/origin/" && name === "HEAD")
-            )
-              continue;
-            if (
-              !GIT_OBJECT_ID.test(sha) ||
-              ref.includes("\r") ||
-              ref.includes("\n") ||
-              ref.includes("\0")
-            )
-              continue;
-            byName.set(name, sha);
-          }
-        }
-        if (byName.size === 0) return [];
-        // Ask for immutable object IDs over stdin, avoiding both mutable refs and argv limits.
-        const args = ["log", "--no-walk=unsorted", "--format=%H%x09%cI", "--stdin"];
-        const raw = yield* git(
-          args,
-          cache.path,
-          undefined,
-          undefined,
-          `${[...new Set(byName.values())].join("\n")}\n`,
-        );
-        const dates = new Map<string, string>();
-        for (const line of raw.split("\n")) {
-          const [sha, committedAt] = line.split("\t");
-          if (
-            sha !== undefined &&
-            GIT_OBJECT_ID.test(sha) &&
-            committedAt !== undefined &&
-            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(committedAt)
-          ) {
-            dates.set(sha, committedAt);
-          }
-        }
-        const defaultBranch = bytesOfKey(cache.head)
-          .toString("utf8")
-          .replace(/^refs\/heads\//, "");
-        const branches: Array<StoreBranch> = [];
-        for (const [name, sha] of byName) {
-          const committedAt = dates.get(sha);
-          if (committedAt === undefined) {
-            return yield* Effect.fail(
-              new GitError({
-                args,
-                cwd: cache.path,
-                exitCode: null,
-                stderr: `Git branch metadata missing for captured commit ${sha}`,
-              }),
-            );
-          }
-          branches.push({
-            name,
-            sha: Sha.make(sha),
-            committedAt,
-            isDefault: name === defaultBranch,
-          });
-        }
-        return branches.toSorted((a, b) => b.committedAt.localeCompare(a.committedAt));
-      });
-
-      const blame = Effect.fn("GitOpsRunner.blame")(function* (
-        cache: RunnerCache,
-        ref: string,
-        file: string,
-      ) {
-        const sha = yield* resolve(cache, ref);
-        const raw = yield* git(["blame", "--line-porcelain", sha, "--", file], cache.path);
-        return parseLinePorcelain(raw);
-      });
-
-      const log = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        ref: string,
-        options?: { readonly limit?: number; readonly path?: string },
-      ) {
-        const sha = yield* resolve(cache, ref);
-        const args = ["log", `--format=${LOG_FORMAT}`];
-        if (options?.limit !== undefined) args.push("-n", String(options.limit));
-        args.push(sha);
-        if (options?.path !== undefined) args.push("--", options.path);
-        return parseLog(yield* git(args, cache.path));
-      });
-
-      const treeOf = Effect.fnUntraced(function* (cache: RunnerCache, ref: string) {
-        const direct = HEX40.test(ref) ? ref : cache.refs[ref];
-        const target = direct ?? ref;
-        return Sha.make(yield* git(["rev-parse", "--verify", `${target}^{tree}`], cache.path));
-      });
-
-      /** A self-contained pack of one commit object the runner wrote. */
-      const packCommit = Effect.fnUntraced(function* (cache: RunnerCache, commit: Sha) {
-        const staging = path.join(cache.path, "objects", `derived-${crypto.randomUUID()}`);
-        yield* cacheIo(cache.projectId, () => fs.mkdirSync(staging, { recursive: true }));
-        const attempt = Effect.gen(function* () {
-          // Only the commit object: its tree and parent are already in the cache's packs, and a
-          // reader installs every pack the manifest lists before this one.
-          const name = yield* git(
-            ["pack-objects", "-q", path.join(staging, "p")],
-            cache.path,
-            undefined,
-            undefined,
-            `${commit}\n`,
-          );
-          const pack = yield* cacheIo(
-            cache.projectId,
-            () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`))),
-          );
-          const idx = yield* cacheIo(
-            cache.projectId,
-            () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.idx`))),
-          );
-          const packSha256 = crypto.createHash("sha256").update(pack).digest("hex");
-          return { sha: commit, packSha256, pack, idx } satisfies DerivedCommit;
+          return true;
         });
         return yield* attempt.pipe(
           Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
         );
       });
 
-      const commitTree = Effect.fnUntraced(function* (
-        cache: RunnerCache,
-        input: { readonly tree: string; readonly parent: Sha | null; readonly message: string },
-      ) {
-        const tree = yield* treeOf(cache, input.tree);
-        const args =
-          input.parent === null
-            ? ["commit-tree", tree, "-m", input.message]
-            : ["commit-tree", tree, "-p", input.parent, "-m", input.message];
-        const commit = yield* git(args, cache.path);
-        return yield* packCommit(cache, Sha.make(commit));
+    const pruneCaches = (keep: string) =>
+      Effect.sync(() => {
+        const root = runnerCacheRootOf(config.root);
+        if (!fs.existsSync(root)) return;
+        const projects = fs
+          .readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && entry.name !== keep)
+          .map((entry) => {
+            const marker = path.join(root, entry.name, LAST_USED);
+            const at = fs.existsSync(marker) ? fs.statSync(marker).mtimeMs : 0;
+            return { name: entry.name, at };
+          })
+          .toSorted((a, b) => a.at - b.at);
+        const excess = projects.length + 1 - RUNNER_CACHE_PROJECTS;
+        for (const stale of projects.slice(0, Math.max(0, excess))) {
+          fs.rmSync(path.join(root, stale.name), { recursive: true, force: true });
+        }
       });
 
-      const landingCommit = Effect.fn("GitOpsRunner.landingCommit")(function* (
-        cache: RunnerCache,
-        input: LandingCommitInput,
-      ) {
-        const [agentHead, checkpoint] = yield* Effect.all([
-          resolve(cache, input.agentHead),
-          resolve(cache, input.checkpoint),
-        ]);
-        const lastLanded =
-          input.lastLanded === null ? null : yield* resolve(cache, input.lastLanded);
-        const landed = yield* writeLandingCommit(cache.path, {
-          ...input,
-          agentHead,
-          lastLanded,
-          checkpoint,
+    const ensure = Effect.fnUntraced(function* (input: EnsureInput) {
+      const { projectId, manifest } = input;
+      const format = gitObjectFormatOf(manifest.sections.git);
+      if (format === null) {
+        return yield* new RunnerPackError({
+          key: manifest.sections.git.packs[0] ?? "",
+          reason: `object format ${JSON.stringify(manifest.sections.git.object_format)} is not one Mend reads`,
         });
-        if (landed.written === null) {
-          return {
-            head: landed.head,
-            written: null,
-            nothingNew: landed.nothingNew,
-          } satisfies RunnerLandingCommit;
+      }
+      const cache = runnerCachePathOf(config.root, projectId, format);
+      return yield* locks.withLock(projectId)(
+        Effect.gen(function* () {
+          if (!fs.existsSync(path.join(cache, "HEAD"))) {
+            yield* cacheIo(projectId, () => fs.mkdirSync(cache, { recursive: true }));
+            yield* git(["init", "-q", "--bare", `--object-format=${format}`], cache);
+          }
+          for (const key of [...manifest.sections.git.packs, ...(input.extraPacks ?? [])]) {
+            yield* installPack(projectId, cache, key, format);
+          }
+          // The manifest's refs are the worktree's own view (its branch tips, checkpoint
+          // refs) and win over the project's store refs inside this cache; `store_refs`
+          // stays the only durable authority — nothing here writes back to it.
+          const refs: Record<string, string> = {
+            ...input.storeRefs,
+            ...manifest.sections.git.refs,
+          };
+          const head = manifest.sections.git.head;
+          // Reads run beside this, outside the lock, so each file is replaced whole by a
+          // rename. HEAD written in place is empty for a moment: git then finds no repository
+          // here and `git diff` compares two missing files ("Could not access", SLNT-1264).
+          yield* cacheIo(projectId, () => {
+            replaceFile(cache, "packed-refs", renderPackedRefs(refs, format));
+            replaceFile(cache, "HEAD", renderHead(head));
+            const marker = path.join(path.dirname(cache), LAST_USED);
+            fs.writeFileSync(marker, "");
+          });
+          yield* pruneCaches(projectId);
+          return { projectId, path: cache, refs, head } satisfies RunnerCache;
+        }),
+      );
+    });
+
+    const resolve = Effect.fnUntraced(function* (cache: RunnerCache, ref: string) {
+      if (GIT_OBJECT_ID.test(ref)) return Sha.make(ref);
+      const direct = cache.refs[ref];
+      if (direct !== undefined) return Sha.make(direct);
+      if (ref === "HEAD") {
+        const head = cache.refs[cache.head];
+        if (head !== undefined) return Sha.make(head);
+        if (GIT_OBJECT_ID.test(cache.head)) return Sha.make(cache.head);
+      }
+      return Sha.make(yield* git(["rev-parse", "--verify", `${ref}^{commit}`], cache.path));
+    });
+
+    // Ref arguments resolve through the handle before git sees them, so an operation is
+    // immune to a sibling ensure rewriting packed-refs underneath it.
+    const diffRange = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      a: string,
+      b: string,
+      options?: DiffRangeOptions,
+    ) {
+      const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
+      return yield* store.diffRange(cache.path, shaA, shaB, options);
+    });
+
+    const diffFileFacts = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      a: string,
+      b: string,
+      options?: { readonly ignoreWhitespace?: boolean },
+    ) {
+      const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
+      return yield* store.diffFileFacts(cache.path, shaA, shaB, options);
+    });
+
+    const diffFileFactsBounded = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      a: string,
+      b: string,
+      options: DiffFileFactsOptions,
+    ) {
+      const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
+      return yield* store.diffFileFactsBounded(cache.path, shaA, shaB, options);
+    });
+
+    const changedFiles = Effect.fnUntraced(function* (cache: RunnerCache, a: string, b: string) {
+      const [shaA, shaB] = yield* Effect.all([resolve(cache, a), resolve(cache, b)]);
+      return yield* store.changedFiles(cache.path, shaA, shaB);
+    });
+
+    const listTreeFiles = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      ref: string,
+      limit: number,
+      after?: string,
+    ) {
+      const sha = yield* resolve(cache, ref);
+      return yield* store.listTreeFiles(cache.path, sha, limit, after);
+    });
+
+    const readBlob = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      ref: string,
+      relative: string,
+      maxBytes: number,
+    ) {
+      const sha = yield* resolve(cache, ref);
+      return yield* store.readBlob(cache.path, sha, relative, maxBytes);
+    });
+
+    const grep = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      ref: string,
+      query: GrepQuery,
+      limit: number,
+    ) {
+      const sha = yield* resolve(cache, ref);
+      return yield* store.grep(cache.path, sha, query, limit);
+    });
+
+    const headSha = Effect.fnUntraced(function* (cache: RunnerCache) {
+      return yield* resolve(cache, "HEAD");
+    });
+
+    const listBranches = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      options?: BranchListingOptions,
+    ) {
+      // The on-disk refs belong to the most recent ensure, not necessarily this handle.
+      // Preserve Store's origin-over-local precedence and exclusion of session branches.
+      const refs = Object.entries(cache.refs)
+        .map(([key, sha]) => ({ ref: bytesOfKey(key).toString("utf8"), sha }))
+        .toSorted((a, b) => Buffer.compare(Buffer.from(a.ref), Buffer.from(b.ref)));
+      const byName = new Map<string, string>();
+      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
+        if (options?.localOnly && prefix !== "refs/heads/") continue;
+        for (const { ref, sha } of refs) {
+          if (!ref.startsWith(prefix)) continue;
+          const name = ref.slice(prefix.length);
+          if (
+            (!options?.includeSessionBranches && isSessionBranch(name)) ||
+            (prefix === "refs/remotes/origin/" && name === "HEAD")
+          )
+            continue;
+          if (
+            !GIT_OBJECT_ID.test(sha) ||
+            ref.includes("\r") ||
+            ref.includes("\n") ||
+            ref.includes("\0")
+          )
+            continue;
+          byName.set(name, sha);
         }
-        const derived = yield* packCommit(cache, landed.written.sha);
+      }
+      if (byName.size === 0) return [];
+      // Ask for immutable object IDs over stdin, avoiding both mutable refs and argv limits.
+      const args = ["log", "--no-walk=unsorted", "--format=%H%x09%cI", "--stdin"];
+      const raw = yield* git(
+        args,
+        cache.path,
+        undefined,
+        undefined,
+        `${[...new Set(byName.values())].join("\n")}\n`,
+      );
+      const dates = new Map<string, string>();
+      for (const line of raw.split("\n")) {
+        const [sha, committedAt] = line.split("\t");
+        if (
+          sha !== undefined &&
+          GIT_OBJECT_ID.test(sha) &&
+          committedAt !== undefined &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(committedAt)
+        ) {
+          dates.set(sha, committedAt);
+        }
+      }
+      const defaultBranch = bytesOfKey(cache.head)
+        .toString("utf8")
+        .replace(/^refs\/heads\//, "");
+      const branches: Array<StoreBranch> = [];
+      for (const [name, sha] of byName) {
+        const committedAt = dates.get(sha);
+        if (committedAt === undefined) {
+          return yield* Effect.fail(
+            new GitError({
+              args,
+              cwd: cache.path,
+              exitCode: null,
+              stderr: `Git branch metadata missing for captured commit ${sha}`,
+            }),
+          );
+        }
+        branches.push({
+          name,
+          sha: Sha.make(sha),
+          committedAt,
+          isDefault: name === defaultBranch,
+        });
+      }
+      return branches.toSorted((a, b) => b.committedAt.localeCompare(a.committedAt));
+    });
+
+    const blame = Effect.fn("GitOpsRunner.blame")(function* (
+      cache: RunnerCache,
+      ref: string,
+      file: string,
+    ) {
+      const sha = yield* resolve(cache, ref);
+      const raw = yield* git(["blame", "--line-porcelain", sha, "--", file], cache.path);
+      return parseLinePorcelain(raw);
+    });
+
+    const log = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      ref: string,
+      options?: { readonly limit?: number; readonly path?: string },
+    ) {
+      const sha = yield* resolve(cache, ref);
+      const args = ["log", `--format=${LOG_FORMAT}`];
+      if (options?.limit !== undefined) args.push("-n", String(options.limit));
+      args.push(sha);
+      if (options?.path !== undefined) args.push("--", options.path);
+      return parseLog(yield* git(args, cache.path));
+    });
+
+    const treeOf = Effect.fnUntraced(function* (cache: RunnerCache, ref: string) {
+      const direct = HEX40.test(ref) ? ref : cache.refs[ref];
+      const target = direct ?? ref;
+      return Sha.make(yield* git(["rev-parse", "--verify", `${target}^{tree}`], cache.path));
+    });
+
+    /** A self-contained pack of one commit object the runner wrote. */
+    const packCommit = Effect.fnUntraced(function* (cache: RunnerCache, commit: Sha) {
+      const staging = path.join(cache.path, "objects", `derived-${crypto.randomUUID()}`);
+      yield* cacheIo(cache.projectId, () => fs.mkdirSync(staging, { recursive: true }));
+      const attempt = Effect.gen(function* () {
+        // Only the commit object: its tree and parent are already in the cache's packs, and a
+        // reader installs every pack the manifest lists before this one.
+        const name = yield* git(
+          ["pack-objects", "-q", path.join(staging, "p")],
+          cache.path,
+          undefined,
+          undefined,
+          `${commit}\n`,
+        );
+        const pack = yield* cacheIo(
+          cache.projectId,
+          () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.pack`))),
+        );
+        const idx = yield* cacheIo(
+          cache.projectId,
+          () => new Uint8Array(fs.readFileSync(path.join(staging, `p-${name}.idx`))),
+        );
+        const packSha256 = crypto.createHash("sha256").update(pack).digest("hex");
+        return { sha: commit, packSha256, pack, idx } satisfies DerivedCommit;
+      });
+      return yield* attempt.pipe(
+        Effect.ensuring(Effect.sync(() => fs.rmSync(staging, { recursive: true, force: true }))),
+      );
+    });
+
+    const commitTree = Effect.fnUntraced(function* (
+      cache: RunnerCache,
+      input: { readonly tree: string; readonly parent: Sha | null; readonly message: string },
+    ) {
+      const tree = yield* treeOf(cache, input.tree);
+      const args =
+        input.parent === null
+          ? ["commit-tree", tree, "-m", input.message]
+          : ["commit-tree", tree, "-p", input.parent, "-m", input.message];
+      const commit = yield* git(args, cache.path);
+      return yield* packCommit(cache, Sha.make(commit));
+    });
+
+    const landingCommit = Effect.fn("GitOpsRunner.landingCommit")(function* (
+      cache: RunnerCache,
+      input: LandingCommitInput,
+    ) {
+      const [agentHead, checkpoint] = yield* Effect.all([
+        resolve(cache, input.agentHead),
+        resolve(cache, input.checkpoint),
+      ]);
+      const lastLanded = input.lastLanded === null ? null : yield* resolve(cache, input.lastLanded);
+      const landed = yield* writeLandingCommit(cache.path, {
+        ...input,
+        agentHead,
+        lastLanded,
+        checkpoint,
+      });
+      if (landed.written === null) {
         return {
           head: landed.head,
-          written: { ...landed.written, derived },
-          nothingNew: false,
+          written: null,
+          nothingNew: landed.nothingNew,
         } satisfies RunnerLandingCommit;
-      });
-
-      const push = Effect.fn("GitOpsRunner.push")(function* (cache: RunnerCache, input: PushInput) {
-        const sha = yield* resolve(cache, input.sha);
-        return yield* pushBranch(cache.path, { ...input, sha });
-      });
-
-      const probeRemote = Effect.fn("GitOpsRunner.probeRemote")(function* (
-        cache: RunnerCache,
-        input: ProbeInput,
-      ) {
-        const sha = yield* resolve(cache, input.sha);
-        return yield* probeRemoteBranch(cache.path, { ...input, sha });
-      });
-
-      const bundle = Effect.fn("GitOpsRunner.bundle")(function* (
-        cache: RunnerCache,
-        input: BundleInput,
-      ) {
-        const [base, tip] = yield* Effect.all([
-          resolve(cache, input.base),
-          resolve(cache, input.tip),
-        ]);
-        return yield* createChangeBundle(cache.path, { ...input, base, tip });
-      });
-
+      }
+      const derived = yield* packCommit(cache, landed.written.sha);
       return {
-        landingCommit,
-        push,
-        probeRemote,
-        bundle,
-        ensure,
-        resolve,
-        diffRange,
-        diffFileFacts,
-        diffFileFactsBounded,
-        changedFiles,
-        listTreeFiles,
-        readBlob,
-        grep,
-        headSha,
-        listBranches,
-        blame,
-        log,
-        treeOf,
-        commitTree,
-      };
-    }),
-  );
+        head: landed.head,
+        written: { ...landed.written, derived },
+        nothingNew: false,
+      } satisfies RunnerLandingCommit;
+    });
+
+    const push = Effect.fn("GitOpsRunner.push")(function* (cache: RunnerCache, input: PushInput) {
+      const sha = yield* resolve(cache, input.sha);
+      return yield* pushBranch(cache.path, { ...input, sha });
+    });
+
+    const probeRemote = Effect.fn("GitOpsRunner.probeRemote")(function* (
+      cache: RunnerCache,
+      input: ProbeInput,
+    ) {
+      const sha = yield* resolve(cache, input.sha);
+      return yield* probeRemoteBranch(cache.path, { ...input, sha });
+    });
+
+    const bundle = Effect.fn("GitOpsRunner.bundle")(function* (
+      cache: RunnerCache,
+      input: BundleInput,
+    ) {
+      const [base, tip] = yield* Effect.all([
+        resolve(cache, input.base),
+        resolve(cache, input.tip),
+      ]);
+      return yield* createChangeBundle(cache.path, { ...input, base, tip });
+    });
+
+    return {
+      landingCommit,
+      push,
+      probeRemote,
+      bundle,
+      ensure,
+      resolve,
+      diffRange,
+      diffFileFacts,
+      diffFileFactsBounded,
+      changedFiles,
+      listTreeFiles,
+      readBlob,
+      grep,
+      headSha,
+      listBranches,
+      blame,
+      log,
+      treeOf,
+      commitTree,
+    };
+  }),
+);

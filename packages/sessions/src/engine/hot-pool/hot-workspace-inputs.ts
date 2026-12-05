@@ -75,8 +75,8 @@ import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workben
 import { type NetworkConfig } from "@mend/network";
 import {
   withSealantRequestPriority,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   worktreesRootOf,
@@ -599,7 +599,7 @@ export class HotWorkspaceInputs extends Context.Service<
   static readonly layer: Layer.Layer<
     HotWorkspaceInputs,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo
     | BoatKeysRepo

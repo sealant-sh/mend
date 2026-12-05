@@ -10,8 +10,8 @@ import {
   MendRawFileUnavailable,
   MendProofMediaUnavailable,
   MendPageUnavailable,
-  type MendClient,
 } from "../../src/mend-client.ts";
+import type { MendClientShape } from "../../src/mend-clients.ts";
 import { NO_MODEL_PREFERENCES, settingsWith } from "../../src/model-preferences.ts";
 import { RemovalKept } from "../../src/removal.ts";
 import { EMPTY_SHELL_SNAPSHOT } from "../../src/shell.ts";
@@ -20,6 +20,7 @@ import { makeTerminals, noWebSocket } from "../../src/terminals.ts";
 import { makeThreadFinder } from "../../src/thread-find.ts";
 import { inlineFindParser } from "./find-parser.ts";
 import { PERSON } from "./gateway.ts";
+import { mendPiecesOf } from "./mend-clients.ts";
 
 /** Stand-ins for handler tests that never reach Mend. */
 
@@ -27,7 +28,7 @@ const unavailable = (operation: string) =>
   Effect.fail(new MendUnavailable({ operation, status: null, cause: null }));
 
 /** A Mend that answers nothing but an empty model catalog. */
-export const unreachableMend: MendClient["Service"] = {
+export const unreachableMend: MendClientShape = {
   claimPairing: () => unavailable("POST /api/pair"),
   checkDevice: () => Effect.succeed("accepted"),
   connectedAccounts: () => Effect.succeed([]),
@@ -170,7 +171,7 @@ export const emptyHub: PersonHub = {
     changes: Stream.never,
   }),
   terminals: makeTerminals({
-    mend: gateDeviceCalls(unreachableMend, () => Effect.void),
+    mend: gateDeviceCalls(mendPiecesOf(unreachableMend), () => Effect.void),
     mendUrl: new URL("http://127.0.0.1:0"),
     webSocket: noWebSocket,
     threadSession: () => Effect.succeed(null),
@@ -185,7 +186,7 @@ export const emptyHub: PersonHub = {
   deleteUploadedImage: () => refused,
   imageOf: () => null,
   refusal: () => Effect.never,
-  mend: gateDeviceCalls(unreachableMend, () => Effect.void),
+  mend: gateDeviceCalls(mendPiecesOf(unreachableMend), () => Effect.void),
   threadSnapshot: () => Effect.succeed(null),
   threadFinder: makeThreadFinder(inlineFindParser),
   subscribeThread: () => Effect.succeed(null),

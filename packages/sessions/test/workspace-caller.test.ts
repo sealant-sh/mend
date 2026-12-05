@@ -11,17 +11,17 @@ import {
 import { Session, SessionRun } from "@mend/domain/workbench";
 import {
   asSealantUser,
-  PrincipalSealantClient,
-  SealantClient,
   type SealantPlatformError,
   SealantPrincipal,
+  type SealantPlatformServices,
 } from "@mend/sealant";
+import { principalSealantPlatformMock, sealantPlatform } from "@mend/sealant/test-client";
 import { claudeCode } from "@sealant/sdk";
 import { Effect, Layer, ManagedRuntime, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
-  SealantClientByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreator,
   WorkspaceCaller,
   WorkspaceCallerLive,
 } from "../src/workspace-caller.ts";
@@ -115,7 +115,7 @@ const world = (
       asked.push(`${method} ${principal.kind === "none" ? "none" : principal.userId}`);
     });
   const holder = sessionOf("s-alice", "alice", HOLDER_WORKSPACE);
-  const platform = Layer.mock(PrincipalSealantClient, {
+  const platform = principalSealantPlatformMock({
     workspaceStatus: () => record("workspaceStatus").pipe(Effect.as("ready" as const)),
     exec: () =>
       record("exec").pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "", runId: run.id })),
@@ -161,7 +161,7 @@ const world = (
       bySealantRunId: (id) => Effect.succeed(id === joinedRun.sealantRunId ? joinedRun : null),
     }),
   );
-  const layer = SealantClientByWorkspaceCreator.pipe(
+  const layer = SealantPlatformByWorkspaceCreator.pipe(
     Layer.provideMerge(WorkspaceCallerLive),
     Layer.provide(platform),
     Layer.provide(repos),
@@ -170,13 +170,15 @@ const world = (
   const runtime = ManagedRuntime.make(layer);
   const runAs = <A, E>(
     userId: string | null,
-    effect: Effect.Effect<A, E, SealantClient | WorkspaceCaller>,
+    effect: Effect.Effect<A, E, SealantPlatformServices | WorkspaceCaller>,
   ) => runtime.runPromise(effect.pipe(asSealantUser(userId), Effect.result));
   return { asked, creatorReads, members, runAs };
 };
 
-const lookup = Effect.flatMap(SealantClient, (client) => client.workspaceStatus(HOLDER_WORKSPACE));
-const exec = Effect.flatMap(SealantClient, (client) => client.exec(workspace.id, ["ls"]));
+const lookup = Effect.flatMap(sealantPlatform, (client) =>
+  client.workspaceStatus(HOLDER_WORKSPACE),
+);
+const exec = Effect.flatMap(sealantPlatform, (client) => client.exec(workspace.id, ["ls"]));
 const codeOf = <A>(result: Result.Result<A, SealantPlatformError>) =>
   Result.isFailure(result) ? result.failure.code : "answered";
 
@@ -200,7 +202,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     await runAs("bob", lookup);
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace.id)),
+      Effect.flatMap(sealantPlatform, (client) => client.stopWorkspace(workspace.id)),
     );
     // Nobody outside the organization is lent anything either, nor is nobody.
     const outsider = await runAs("dave", exec);
@@ -215,7 +217,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const acted = await runAs("bob", exec);
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => client.stopWorkspace(workspace.id)),
+      Effect.flatMap(sealantPlatform, (client) => client.stopWorkspace(workspace.id)),
     );
     expect(codeOf(acted)).toBe("creator_no_access");
     expect(asked).toEqual(["stopWorkspace alice"]);
@@ -226,7 +228,7 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const result = await runAs(
       "bob",
       Effect.gen(function* () {
-        const client = yield* SealantClient;
+        const client = yield* sealantPlatform;
         return yield* client.exec(workspace.id, ["true"]);
       }),
     );
@@ -245,13 +247,13 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const { asked, runAs } = world();
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => client.findWorkspaceByKey("launch-1")),
+      Effect.flatMap(sealantPlatform, (client) => client.findWorkspaceByKey("launch-1")),
     );
     expect(asked).toEqual(["findWorkspaceByKey bob"]);
   });
   it("refuses a harness run in another person's workspace: it would spend the logins it was created with", async () => {
     const { asked, runAs } = world();
-    const start = Effect.flatMap(SealantClient, (client) =>
+    const start = Effect.flatMap(sealantPlatform, (client) =>
       client.startHarness(workspace.id, claudeCode(), "go"),
     );
     const bob = await runAs("bob", start);
@@ -266,14 +268,16 @@ describe("WorkspaceCaller: whose platform identity a call about a workspace runs
     const { asked, runAs } = world();
     await runAs(
       "bob",
-      Effect.flatMap(SealantClient, (client) => Stream.runDrain(client.recordStream(run.id))),
+      Effect.flatMap(sealantPlatform, (client) => Stream.runDrain(client.recordStream(run.id))),
     );
     expect(asked).toEqual(["recordStream alice"]);
   });
 
   it("asks as the principal about a workspace whose creator Mend has not recorded, and believes that a while", async () => {
     const { asked, creatorReads, runAs } = world();
-    const unknown = Effect.flatMap(SealantClient, (client) => client.workspaceStatus("ws-unknown"));
+    const unknown = Effect.flatMap(sealantPlatform, (client) =>
+      client.workspaceStatus("ws-unknown"),
+    );
     await runAs("bob", unknown);
     await runAs("bob", unknown);
     await runAs("bob", lookup);

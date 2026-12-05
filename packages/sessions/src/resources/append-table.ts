@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import { asSealantUser, SealantProcesses, type SealantPlatformServices } from "@mend/sealant";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 import { parse as parseToml } from "smol-toml";
@@ -221,11 +221,15 @@ mv -f -- "$tmp" "$target"
 const make: Effect.Effect<
   ResourceTableWrites["Service"],
   never,
-  SessionRepository | WorktreesRepo | SealantClient | SessionCaptureDrainsRepo | SessionListsRepo
+  | SessionRepository
+  | WorktreesRepo
+  | SealantPlatformServices
+  | SessionCaptureDrainsRepo
+  | SessionListsRepo
 > = Effect.gen(function* () {
   const repository = yield* SessionRepository;
   const worktrees = yield* WorktreesRepo;
-  const sealant = yield* SealantClient;
+  const sealantProcesses = yield* SealantProcesses;
 
   const liveWorkspace = yield* resourceWorkspace;
 
@@ -240,7 +244,7 @@ const make: Effect.Effect<
       if (live === null)
         return unreachable(input.table, "The worktree has no co-located files or live workspace");
       const exec = (args: ReadonlyArray<string>) =>
-        sealant
+        sealantProcesses
           .exec(live.workspace.id, [
             "sh",
             "-c",
@@ -291,5 +295,9 @@ const make: Effect.Effect<
 export const ResourceTableWritesLive: Layer.Layer<
   ResourceTableWrites,
   never,
-  SessionRepository | WorktreesRepo | SealantClient | SessionCaptureDrainsRepo | SessionListsRepo
+  | SessionRepository
+  | WorktreesRepo
+  | SealantPlatformServices
+  | SessionCaptureDrainsRepo
+  | SessionListsRepo
 > = Layer.effect(ResourceTableWrites, make);

@@ -34,7 +34,7 @@ import {
   type CheckpointUnconfirmed,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import type { GitError } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
@@ -455,7 +455,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | CaptureRuntime
     | NetworkConfig
     | WorktreesRepo
-    | SealantClient
+    | SealantPlatformServices
     | HotWorkspacesRepo
     | CaptureDrainPolicy
     | ServiceForwardsRepo

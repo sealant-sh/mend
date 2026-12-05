@@ -79,7 +79,11 @@ import {
   type Session,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { asSealantUser, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  asSealantUser,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -434,7 +438,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | CaptureRuntime
     | NetworkConfig
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | WorktreesRepo

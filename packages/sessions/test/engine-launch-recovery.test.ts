@@ -10,11 +10,12 @@ import {
 import { Session, SessionProcess, SessionRun, captureStatusLine } from "@mend/domain/workbench";
 import {
   type CaptureFlushKind,
-  SealantClient,
   SealantPlatformError,
   SealantPrincipal,
   type WorkspaceStopOptions,
+  type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import type { CaptureCompletionSeal } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
@@ -1486,12 +1487,11 @@ describe("SessionEngine a session and its run settle together (2026-10-03)", () 
 });
 
 const principalRequired = (
-  inner: Layer.Layer<SealantClient>,
+  inner: Layer.Layer<SealantPlatformServices>,
   seen: Array<string>,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       workspaceStatus: (id) =>
         Effect.flatMap(SealantPrincipal, (principal) => {

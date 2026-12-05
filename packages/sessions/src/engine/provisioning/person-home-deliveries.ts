@@ -42,7 +42,7 @@ import type {
   DotfilesBootstrap,
   WorkspaceRef,
   PersonLayoutPlatform,
-  SealantClient,
+  SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -553,7 +553,7 @@ export class PersonHomeDeliveries extends Context.Service<
         | OrganizationSettingsRepo
         | CaptureRuntime
         | NetworkConfig
-        | SealantClient
+        | SealantPlatformServices
         | ResourceRuntime
         | CaptureDrainPolicy
       )

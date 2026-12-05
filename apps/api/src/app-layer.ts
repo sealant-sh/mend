@@ -1,17 +1,18 @@
 import { createServer } from "node:http";
 import { extname } from "node:path";
 
-import { NodeCrypto, NodeHttpServer } from "@effect/platform-node";
+import { NodeHttpServer, NodeCrypto } from "@effect/platform-node";
 import type { PgClient } from "@effect/sql-pg";
 import {
+  sessionCookiePolicy,
   Auth,
   AuthLive,
   ExecutorIdentity,
   ExecutorIdentityLive,
-  sessionCookiePolicy,
   type ExecutorIdentityFailure,
 } from "@mend/auth";
 import {
+  MemberRevocationsRepoLive,
   type ConversationAdmissionsRepo,
   type ConversationDispatchRepo,
   type ConversationSteersRepo,
@@ -144,7 +145,6 @@ import {
   HarnessLayoutReposLayer,
   UserEventsLive,
   EventPublisherLive,
-  MemberRevocationsRepoLive,
   type UsersRepo,
   UsersRepoLive,
   UpgradeTicketsRepoLive,
@@ -153,25 +153,25 @@ import {
 } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
 import {
+  ComposeTourJob,
+  CompileBriefJob,
+  NameSessionJob,
+  ReadChangeJob,
+  RouteCommentJob,
+  SuggestChangeJob,
+  SummarizeFailureJob,
   BriefCompiler,
   ChangeReader,
   ChangeSuggester,
   ChangeSuggesterLive,
-  ComposeTourJob,
   type InferenceError,
   CommentRouter,
-  CompileBriefJob,
   FailureSummarizer,
   liveToolsLayer,
-  NameSessionJob,
-  ReadChangeJob,
   RequestIntentReaderLive,
-  RouteCommentJob,
   sealantProviderLayer,
   SessionNamer,
   SessionNamerLive,
-  SuggestChangeJob,
-  SummarizeFailureJob,
   ThreadProjectReaderLive,
   TourComposer,
 } from "@mend/inference";
@@ -213,10 +213,10 @@ import {
   PullRequestWorkspacesLive,
 } from "@mend/landing";
 import {
-  NetworkConfig,
-  NetworkConfigLive,
   previewFrameAncestors,
   trustedProxyCidrs,
+  NetworkConfig,
+  NetworkConfigLive,
 } from "@mend/network";
 import { serveObserved } from "@mend/network/http-observation";
 import {
@@ -294,7 +294,7 @@ import {
   SessionSocketHostLive,
   SessionRepositoryCapturedLive,
   SessionRepositoryLocalLive,
-  SealantClientByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreator,
   WorkspaceCallerLive,
   WorkspaceGitHooksLive,
   type WorktreeReads,
@@ -325,16 +325,18 @@ import {
   SecretCipherLive,
   type GitOpsRunner,
   GitOpsRunnerLive,
-  Store,
   StoreConfig,
   COLOCATED_STORE_DEPRECATION,
   DeploymentConfigLive,
   sessionRuntimeOfferOf,
   SourcePolicyLive,
+  StoreRemotes,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
-import { FetchHttpClient, HttpRouter, HttpServerResponse, type HttpServerError } from "effect/http";
+import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccessLive } from "./access.ts";
@@ -371,7 +373,7 @@ import { PullRequestAdoptionLive } from "./pull-request-adoption.ts";
 import { QueuedSessionsLive } from "./queued-sessions.ts";
 import { RegistrationPolicyLive } from "./registration-policy.ts";
 import { RemoteCredentialCheckLive } from "./remote-credential-check.ts";
-import { RemovalLive } from "./removal.ts";
+import { RemovalLive, RemovedProjectsLive } from "./removal.ts";
 import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLive } from "./routes/api-live.ts";
@@ -552,7 +554,7 @@ const DatabaseLayer: Layer.Layer<
 // ─── The central store (host-side git) + the session engine over it ────────
 // One instance each: the API handlers and the worker share them (memoized —
 // same layer reference, provided once at the root).
-const StoreLive = Store.layer.pipe(Layer.provide(StoreConfig.layer));
+const StoreLive = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
 // The per-user dotfiles store shares the same root (bare git repos under _dotfiles/).
 const DotfilesStoreLayer: Layer.Layer<DotfilesStore> = DotfilesStoreLive.pipe(
   Layer.provide(StoreConfig.layer),
@@ -699,7 +701,7 @@ const CaptureStoreLayer: Layer.Layer<
   | CaptureRetentionRepo
   | StoreRefsRepo,
   never,
-  Store | StoreConfig | MendDB | PgClient.PgClient
+  StoreServices | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
   GitOpsRunnerLive.pipe(Layer.provide(BlobStoreLayer)),
@@ -975,7 +977,7 @@ const WorkerLive = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const removed = yield* (yield* Store).sweepHandoffQuarantines();
+      const removed = yield* (yield* StoreRemotes).sweepHandoffQuarantines();
       if (removed.length > 0) {
         yield* Effect.logInfo("handoff: stale quarantines removed").pipe(
           Effect.annotateLogs({ count: removed.length }),
@@ -1151,7 +1153,7 @@ const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
     Layer.provide(ExecutorIdentityLive),
     Layer.provide(SecretCipherLayer),
     Layer.provide(NetworkLayer),
-    Layer.provide(SealantClientByWorkspaceCreator),
+    Layer.provide(SealantPlatformByWorkspaceCreator),
     Layer.provide(WorkspaceCallerLive),
     Layer.provide(WorkspaceRuntimesReportLive),
     Layer.provide(SealantClientsLayer),
@@ -1261,7 +1263,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const landingGit: Layer.Layer<
     LandingGit,
     Layer.Error<typeof captureStore>,
-    SessionEngineServices | Store | CheckpointsRepo | Layer.Services<typeof captureStore>
+    SessionEngineServices | StoreServices | CheckpointsRepo | Layer.Services<typeof captureStore>
   > = captured ? LandingGitCapturedLive.pipe(Layer.provide(captureStore)) : LandingGitColocatedLive;
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).
@@ -1320,7 +1322,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       ResourcesLive.pipe(Layer.provide(ResourceDatabasesLayer)),
       ResourceDefinitionsLive.pipe(Layer.provide(ResourceTableWritesLive)),
     ).pipe(Layer.provide(Layer.merge(ResourceImageResolverLive, WorktreeServiceRestartsLive))),
-    RemovalLive.pipe(
+    Layer.mergeAll(RemovalLive, RemovedProjectsLive).pipe(
       Layer.provide(landingGit),
       Layer.provide(ResourceRemovalLive.pipe(Layer.provide(ResourceScopesLayer))),
     ),

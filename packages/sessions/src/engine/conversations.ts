@@ -89,7 +89,11 @@ import {
   type ConversationWait,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform, SealantPlatformError } from "@mend/sealant";
+import type {
+  PersonLayoutPlatform,
+  SealantPlatformError,
+  SealantPlatformServices,
+} from "@mend/sealant";
 import { asSealantUser } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -599,7 +603,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | CaptureDrainPolicy
     | BoatKeysRepo

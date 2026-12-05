@@ -87,10 +87,11 @@ import {
 import { type NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
-  SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   worktreePathOf,
@@ -209,7 +210,7 @@ export class WorktreeGitActions extends Context.Service<
   static readonly make: Effect.Effect<
     WorktreeGitActionsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | RemovalFencesRepo
@@ -232,7 +233,7 @@ export class WorktreeGitActions extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -398,7 +399,7 @@ export class WorktreeGitActions extends Context.Service<
               );
               const result = yield* operate(
                 (argv) =>
-                  sealant
+                  sealantProcesses
                     .exec(
                       workspace.id,
                       withEnvArgv(person?.env ?? {}, argv),
@@ -558,7 +559,7 @@ export class WorktreeGitActions extends Context.Service<
             Effect.ensuring(
               pack === null
                 ? Effect.void
-                : sealant.exec(live.workspace.id, ["rm", "-f", pack]).pipe(
+                : sealantProcesses.exec(live.workspace.id, ["rm", "-f", pack]).pipe(
                     Effect.ignore({
                       log: "Warn",
                       message: "session engine: exec failed; skipped",
@@ -623,7 +624,7 @@ export class WorktreeGitActions extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     WorktreeGitActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo
     | RemovalFencesRepo
@@ -648,7 +649,7 @@ export class WorktreeGitActions extends Context.Service<
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

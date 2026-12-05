@@ -6,8 +6,12 @@ import {
   type GitError,
   holdsCommitOn,
   PushRefusedError,
-  Store,
   worktreePathOf,
+  StoreReads,
+  StoreRemotes,
+  StoreWorktrees,
+  type StoreWorktreesShape,
+  type StoreServices,
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 
@@ -32,7 +36,7 @@ const worktreeDir = (scope: LandingPlace) =>
  * whose work the checkpoint's tree would undo.
  */
 const agentHeadAsOf = (
-  store: Store["Service"],
+  store: Pick<StoreWorktreesShape, "headSha">,
   scope: LandingPlace,
   at: Date,
 ): Effect.Effect<Sha, GitError> =>
@@ -48,11 +52,13 @@ const agentHeadAsOf = (
 export const LandingGitColocatedLive: Layer.Layer<
   LandingGit,
   never,
-  Store | ChangeActions | CheckpointsRepo
+  StoreServices | ChangeActions | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {
-    const store = yield* Store;
+    const storeWorktrees = yield* StoreWorktrees;
+    const storeReads = yield* StoreReads;
+    const storeRemotes = yield* StoreRemotes;
     const engineChangeActions = yield* ChangeActions;
     const changeActions = yield* ChangeActions;
     const checkpoints = yield* CheckpointsRepo;
@@ -63,7 +69,7 @@ export const LandingGitColocatedLive: Layer.Layer<
         Effect.gen(function* () {
           // Read before the snapshot, so everything H holds is in the checkpoint's tree: a
           // commit the agent makes in between is in the tree and joins at the next landing.
-          const agentHead = yield* store.headSha(worktreeDir(scope));
+          const agentHead = yield* storeWorktrees.headSha(worktreeDir(scope));
           const checkpoint = yield* changeActions.checkpointNow(scope.session.id, trigger);
           return { checkpoint, agentHead };
         }).pipe(
@@ -90,8 +96,8 @@ export const LandingGitColocatedLive: Layer.Layer<
           const checkpoint = yield* checkpoints.latestForWorktree(scope.worktree.id);
           const agentHead =
             checkpoint === null
-              ? yield* store.headSha(worktreeDir(scope))
-              : yield* agentHeadAsOf(store, scope, checkpoint.createdAt);
+              ? yield* storeWorktrees.headSha(worktreeDir(scope))
+              : yield* agentHeadAsOf(storeWorktrees, scope, checkpoint.createdAt);
           return { checkpoint, agentHead };
         }).pipe(
           Effect.mapError(
@@ -99,7 +105,7 @@ export const LandingGitColocatedLive: Layer.Layer<
           ),
         ),
       commit: (scope, input) =>
-        store
+        storeRemotes
           .landingCommit(scope.project.storePath, {
             agentHead: input.agentHead,
             lastLanded: input.lastLanded,
@@ -119,7 +125,7 @@ export const LandingGitColocatedLive: Layer.Layer<
             ),
           ),
       push: (scope, input) =>
-        store
+        storeRemotes
           .push(scope.project.storePath, {
             remote: input.remote ?? "origin",
             sha: input.sha,
@@ -152,7 +158,7 @@ export const LandingGitColocatedLive: Layer.Layer<
             }),
           ),
       changedFiles: (scope, input) =>
-        store
+        storeReads
           .diffFileFacts(scope.project.storePath, input.base, input.head)
           .pipe(
             Effect.mapError(
@@ -160,7 +166,7 @@ export const LandingGitColocatedLive: Layer.Layer<
             ),
           ),
       probe: (place, input) =>
-        store
+        storeRemotes
           .probeRemote(place.project.storePath, {
             remote: "origin",
             sha: input.sha,
@@ -184,7 +190,7 @@ export const LandingGitColocatedLive: Layer.Layer<
           Effect.catch(() => Effect.succeed(false)),
         ),
       bundle: (scope, input) =>
-        store.bundle(scope.project.storePath, input).pipe(
+        storeRemotes.bundle(scope.project.storePath, input).pipe(
           Effect.catchTags({
             GitError: (error) =>
               Effect.fail(new LandingStepError({ step: "bundle", message: gitWords(error, null) })),

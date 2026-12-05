@@ -30,12 +30,8 @@ import {
   SessionId,
 } from "@mend/domain";
 import { Session, SessionProcess, TurnBoundaryId } from "@mend/domain/workbench";
-import {
-  type OpenedSession,
-  PersonLayoutPlatform,
-  SealantClient,
-  SealantPlatformError,
-} from "@mend/sealant";
+import { type OpenedSession, PersonLayoutPlatform, SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   startFromBase,
   SessionCreateActions,
@@ -508,9 +504,8 @@ export const rollbackCases = (
               nativeRoot: Schema.String,
             }),
           );
-          const platform = Layer.effect(
-            SealantClient,
-            Effect.map(SealantClient, (inner) => ({
+          const platform = sealantPlatformFrom(
+            Effect.map(sealantPlatform, (inner) => ({
               ...inner,
               workspaceStatus: (id) =>
                 id === "prior-workspace"

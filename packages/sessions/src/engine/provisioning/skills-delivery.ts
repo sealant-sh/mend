@@ -19,7 +19,12 @@ import {
 import { type SessionId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, type WorkspaceRef, type SealantPlatformError } from "@mend/sealant";
+import {
+  type WorkspaceRef,
+  type SealantPlatformError,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import { harnessHomePathOf, type SecretCipher, type DeploymentConfig } from "@mend/store";
 import { Effect, Clock, Context, Layer } from "effect";
 
@@ -160,7 +165,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     never,
     | PersonalMcpDelivery
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | SkillsRepo
     | PiProfilesRepo
     | SessionPrincipals
@@ -172,7 +177,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const skillsRepo = yield* SkillsRepo;
     const piProfiles = yield* PiProfilesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -212,7 +217,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
           ? path.posix.join(home, MANAGED_SKILLS_DIGESTS)
           : path.posix.join(as.places.saved, PERSON_SKILLS_DIGESTS);
       const readText = (file: string) =>
-        sealant
+        sealantProcesses
           .exec(workspace.id, ["cat", file])
           .pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
       const plan = planSkills(
@@ -239,7 +244,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
             );
       const vacate = vacateSkillsExec(home, kept, plan);
       const prepared = yield* as === undefined
-        ? sealant.exec(workspace.id, vacate)
+        ? sealantProcesses.exec(workspace.id, vacate)
         : execAsPerson(workspace, as, vacate);
       const vacated = parseSkillsVacateOutcomes(prepared.stdout);
       yield* logSkillsVacated(session.id, vacated);
@@ -309,7 +314,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
       );
       const prepared = yield* (
         as === undefined
-          ? sealant.exec(workspace.id, prepare)
+          ? sealantProcesses.exec(workspace.id, prepare)
           : execAsPerson(workspace, as, prepare)
       ).pipe(Effect.mapError((error) => piProfileNotDelivered(error.message)));
       const vacated = parseSkillsVacateOutcomes(prepared.stdout);
@@ -341,7 +346,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
     never,
     | PersonalMcpDelivery
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | SkillsRepo
     | PiProfilesRepo
     | SessionPrincipals
@@ -350,7 +355,7 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
   static readonly layer: Layer.Layer<
     SkillsDelivery,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SkillsRepo
     | PiProfilesRepo
     | SessionChannelTokensRepo

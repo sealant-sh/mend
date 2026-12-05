@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
-import { Store, StoreConfig } from "@mend/store";
+import { StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 
 import { createTenancyApi, type TenancyApi } from "./tenancy-api.ts";
@@ -65,8 +66,8 @@ export const createWideWorktreeDiff = async (): Promise<WideWorktreeDiff> => {
     const top = plumbing(["commit-tree", tree, "-p", base, "-m", "wide"]);
     const store = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* Store;
-      }).pipe(Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
+        return yield* testStore;
+      }).pipe(Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))))),
     );
     const checkpoint = (ordinal: number, sha: string) =>
       new Checkpoint({

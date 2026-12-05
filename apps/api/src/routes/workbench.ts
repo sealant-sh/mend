@@ -218,7 +218,7 @@ import {
   redactRepositoryUrl,
 } from "@mend/domain/workbench";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
-import { asSealantUser, SealantClient, WorkspaceRuntimesReport } from "@mend/sealant";
+import { asSealantUser, WorkspaceRuntimesReport, SealantProcesses } from "@mend/sealant";
 import {
   ResourceStatusReads,
   CaptureRuntime,
@@ -247,7 +247,6 @@ import {
   DeploymentConfig,
   MendKeys,
   SecretCipher,
-  Store,
   DotfilesStore,
   ChangeSummary,
   describeGitRemoteFailure,
@@ -261,6 +260,9 @@ import {
   type GitError,
   pathsBeyondGitWords,
   SourcePolicy,
+  StoreReads,
+  StoreRemotes,
+  StoreRepositories,
 } from "@mend/store";
 import { Clock, Context, DateTime, Duration, Effect, Option, Result, Schema } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -275,7 +277,7 @@ import { LIVE_STATES } from "../live-states.ts";
 import { listProjectBranches } from "../project-branch-reads.ts";
 import { ProjectCreation } from "../project-creation.ts";
 import { renameProject } from "../project-operations.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { HostEnvironment } from "../services/host-environment.ts";
 import {
   resolveWorkspaceEnvironmentWithSealant,
@@ -710,27 +712,27 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         const viewer = yield* (yield* ProjectAccess).viewer();
         return viewer === null
           ? new RemovedProjectsDisk({ projects: 0, bytes: 0, sharedBytes: 0 })
-          : yield* (yield* Removal).disk(viewer);
+          : yield* (yield* RemovedProjects).disk(viewer);
       }),
     )
     .handle("removed", () =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
-        return viewer === null ? [] : yield* (yield* Removal).removed(viewer);
+        return viewer === null ? [] : yield* (yield* RemovedProjects).removed(viewer);
       }),
     )
     .handle("restore", ({ params, payload }) =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
         if (viewer === null) return yield* new NotFound({ id: params.id });
-        return yield* (yield* Removal).restore(params.id, viewer, payload.name);
+        return yield* (yield* RemovedProjects).restore(params.id, viewer, payload.name);
       }),
     )
     .handle("purge", ({ params, payload }) =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
         if (viewer === null) return yield* new NotFound({ id: params.id });
-        return yield* (yield* Removal).purge(params.id, viewer, payload.confirm);
+        return yield* (yield* RemovedProjects).purge(params.id, viewer, payload.confirm);
       }),
     )
     .handle("list", () =>
@@ -750,7 +752,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         const adopt = (report: AdoptionReporter) =>
           Effect.gen(function* () {
             const projects = yield* ProjectsRepo;
-            const store = yield* Store;
+            const storeRepositories = yield* StoreRepositories;
             if (!STORE_NAME.test(payload.name)) {
               return yield* new StoreFailure({
                 message: `"${payload.name}" is not a usable project name (lowercase letters, digits, ".", "_", "-").`,
@@ -787,7 +789,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
               mode,
               caller.user.id,
               `adopt ${payload.name} → ${source}`,
-              store.adopt(id, source, remoteEnv, report.store).pipe(
+              storeRepositories.adopt(id, source, remoteEnv, report.store).pipe(
                 Effect.mapError((error) => {
                   gitSaid = error.cause.stderr === "" ? null : error.cause.stderr;
                   return readableGitFailure(error.cause, mode, source);
@@ -814,7 +816,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
               .pipe(
                 // Another adoption of the same name won the race; drop the clone this one made.
                 Effect.catchTag("ProjectNameTakenError", () =>
-                  store
+                  storeRepositories
                     .removeProjectStore(adopted.storePath)
                     .pipe(Effect.andThen(Effect.fail(nameTaken))),
                 ),
@@ -1170,13 +1172,13 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     )
     .handle("installDetection", ({ params }) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const storeReads = yield* StoreReads;
         const project = yield* (yield* ProjectAccess).project(params.id);
         const branch = project.defaultBranch;
         // The ref a launch bases on (`resolveBase`): origin's branch as last fetched, else the
         // local one. A read never fetches; an unreadable store answers "not read".
         const read = (ref: string, shown: string) =>
-          store
+          storeReads
             .listTopLevel(project.storePath, ref, FILE_LISTING_LIMIT)
             .pipe(
               Effect.map((listing) => ({ ref: shown, detected: detectInstall(listing.files) })),
@@ -1227,7 +1229,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     )
     .handle("refresh", ({ params }) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const storeRepositories = yield* StoreRepositories;
         const project = yield* (yield* ProjectAccess).project(params.id);
         const caller = yield* CurrentUser;
         // Checked on use too: the policy may have tightened, or the name moved, since adoption.
@@ -1240,7 +1242,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           project.gitAuthMode,
           caller.user.id,
           `refresh ${project.name} → origin`,
-          store
+          storeRepositories
             .refreshFromOrigin(project.storePath, remoteEnv)
             .pipe(
               Effect.mapError((error) =>
@@ -1258,7 +1260,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("files", ({ params, query }) =>
       Effect.gen(function* () {
         const sessions = yield* SessionsRepo;
-        const store = yield* Store;
+        const storeReads = yield* StoreReads;
         const reads = yield* WorktreeReads;
         const project = yield* (yield* ProjectAccess).project(params.id);
         // A worktree listing comes from wherever the authority is: beside Mend (a host path
@@ -1300,7 +1302,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
           }
           return yield* worktreeListing(session.worktreeId, session.worktree, session.worktree);
         }
-        const listing = yield* store
+        const listing = yield* storeReads
           .listTreeFiles(project.storePath, project.defaultBranch, FILE_LISTING_LIMIT, query.after)
           .pipe(Effect.mapError(fileListingFailure));
         return new ProjectFileListing({
@@ -2637,7 +2639,7 @@ export const ReferencesGroupLive = HttpApiBuilder.group(MendApi, "references", (
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).requireOwner("references");
         const references = yield* ReferencesRepo;
-        const store = yield* Store;
+        const storeRemotes = yield* StoreRemotes;
         if (!STORE_NAME.test(payload.name)) {
           return yield* new StoreFailure({
             message: `"${payload.name}" is not a usable reference name (lowercase letters, digits, ".", "_", "-").`,
@@ -2656,7 +2658,7 @@ export const ReferencesGroupLive = HttpApiBuilder.group(MendApi, "references", (
           mode,
           userId,
           `reference ${payload.name} → ${payload.source}`,
-          store
+          storeRemotes
             .cloneReference(
               referenceDirectory(viewer.organizationId, id),
               payload.source,
@@ -2692,8 +2694,8 @@ export const ReferencesGroupLive = HttpApiBuilder.group(MendApi, "references", (
       Effect.gen(function* () {
         const reference = yield* ownedReference(params.id);
         const references = yield* ReferencesRepo;
-        const store = yield* Store;
-        yield* store.removeReference(reference.path);
+        const storeRemotes = yield* StoreRemotes;
+        yield* storeRemotes.removeReference(reference.path);
         yield* references.remove(params.id);
         yield* (yield* AuditEventsRepo).record({
           organizationId: reference.organizationId,
@@ -2709,14 +2711,14 @@ export const ReferencesGroupLive = HttpApiBuilder.group(MendApi, "references", (
       Effect.gen(function* () {
         const reference = yield* ownedReference(params.id);
         const references = yield* ReferencesRepo;
-        const store = yield* Store;
+        const storeRemotes = yield* StoreRemotes;
         const { userId, mode } = yield* callerGitMode;
         const remoteEnv = yield* remoteEnvFor(mode, userId, reference.originUrl);
         const refreshed = yield* withSignerContext(
           mode,
           userId,
           `reference ${reference.name} → origin`,
-          store
+          storeRemotes
             .refreshReference(reference.path, reference.pinnedRef, remoteEnv)
             .pipe(Effect.mapError((error) => readableGitFailure(error, mode, reference.originUrl))),
         );
@@ -3954,7 +3956,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("processLogs", ({ params, query }) =>
       Effect.gen(function* () {
-        const sealant = yield* SealantClient;
+        const sealantProcesses = yield* SealantProcesses;
         const workspaces = yield* WorkspaceCaller;
         const { process: row, session } = yield* (yield* ProjectAccess).process(params.id);
         if (row.sealantSessionId === null) {
@@ -3973,11 +3975,13 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         }
         // Read as the session's owner, and the PTY's output as its workspace's creator: a joined
         // session's processes run in another person's executor (`WorkspaceCaller`).
-        const page = yield* sealant.sessionOutput(row.sealantSessionId, { from, limit }).pipe(
-          workspaces.observe(row.sealantWorkspaceId),
-          asSealantUser(session.ownerUserId),
-          Effect.mapError((error) => new StoreFailure({ message: error.message })),
-        );
+        const page = yield* sealantProcesses
+          .sessionOutput(row.sealantSessionId, { from, limit })
+          .pipe(
+            workspaces.observe(row.sealantWorkspaceId),
+            asSealantUser(session.ownerUserId),
+            Effect.mapError((error) => new StoreFailure({ message: error.message })),
+          );
         return new ProcessLogPage({
           processId: row.id,
           sealantSessionId: row.sealantSessionId,

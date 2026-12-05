@@ -50,9 +50,9 @@ import {
 } from "@mend/domain/workbench";
 import {
   type PlacedLogin,
-  type SealantClient,
   SealantPlatformError,
   type SealantRequestPriority,
+  type SealantProcessesShape,
 } from "@mend/sealant";
 import {
   type AttachedSession,
@@ -255,7 +255,7 @@ export interface ProtocolPipe {
 
 /** A platform `pipe` session in `workspaceId` as a `ProtocolPipe`, through the principal's client. */
 export const protocolPipeOf = (
-  sealant: SealantClient["Service"],
+  sealant: SealantProcessesShape,
   workspaceId: string,
   sessionId: string,
 ): ProtocolPipe => ({

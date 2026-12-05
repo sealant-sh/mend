@@ -5,7 +5,8 @@ import * as path from "node:path";
 import { defaultWorkspaceImage, OrganizationId, ProjectId } from "@mend/domain";
 import { Project, type SessionProcess } from "@mend/domain/workbench";
 import type { SessionEngineServices } from "@mend/sessions";
-import { decodeManifest, Store, worktreePathOf } from "@mend/store";
+import { decodeManifest, worktreePathOf } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -24,7 +25,7 @@ const owner = "user-fixture";
 /** A project as `POST /api/projects/new` or `/api/projects/scratch` leaves it: no origin. */
 const createdInMend = (world: World, purpose: "named" | "scratch") =>
   Effect.gen(function* () {
-    const store = yield* Store;
+    const store = yield* testStore;
     const id = ProjectId.make(purpose === "named" ? "proj-notes" : "proj-scratch");
     const name = purpose === "named" ? "notes" : "scratch-fixture-person";
     const repository = yield* store.createRepository(id, {

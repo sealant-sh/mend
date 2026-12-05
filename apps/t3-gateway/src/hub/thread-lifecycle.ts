@@ -54,11 +54,11 @@ export const makeThreadLifecycle = (
     sentSteers,
     sessionIdOf,
     sourceOf,
-    state,
     steerReadBarriers,
     stopPreparing,
     stoppedTurns,
     unkeptSent,
+    threadState,
   } = h;
   const confirmBranch: ThreadCommands["confirmBranch"] = (command) =>
     Effect.gen(function* () {
@@ -194,7 +194,7 @@ export const makeThreadLifecycle = (
       );
       if (!report.removed && launcher !== null) {
         // Kept before the thread goes, so a restart never brings it back.
-        yield* state.keepRemoval(launcher, sessionId, yield* Clock.currentTimeMillis).pipe(
+        yield* threadState.keepRemoval(launcher, sessionId, yield* Clock.currentTimeMillis).pipe(
           Effect.catch((error) =>
             Effect.logWarning("t3 gateway could not keep a pending removal", {
               cause: error.message,
@@ -217,7 +217,7 @@ export const makeThreadLifecycle = (
       );
       // The client's id for the thread goes with it, removed now or once its workspace stops.
       if (launcher !== null) {
-        yield* state.forgetThread(launcher, sessionId).pipe(
+        yield* threadState.forgetThread(launcher, sessionId).pipe(
           Effect.catch((error) =>
             Effect.logWarning("t3 gateway could not forget a deleted thread", {
               cause: error.message,

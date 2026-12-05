@@ -73,7 +73,7 @@ import {
   type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type SourcePolicy,
   type MendKeys,
@@ -117,7 +117,7 @@ import { type WorktreeReads } from "./worktree-reads.ts";
 type SessionEngineRequirements =
   | ProjectsRepo
   | WorktreesRepo
-  | SealantClient
+  | SealantPlatformServices
   | SessionRunsRepo
   | SessionProcessesRepo
   | PreviewsRepo

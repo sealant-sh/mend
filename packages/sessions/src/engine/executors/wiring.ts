@@ -1,7 +1,7 @@
 import type { SetupRunsRepo } from "@mend/db";
 import { SessionsRepo, SessionLaunchRecordsRepo, DopplerRepo, McpServersRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ProjectId } from "@mend/domain";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { type WorkspaceRef, type SealantPlatformServices, SealantWorkspaces } from "@mend/sealant";
 import { Effect, Config, Clock, Context, Layer } from "effect";
 
 import {
@@ -52,14 +52,14 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
   static readonly make: Effect.Effect<
     ExecutorWiringShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SetupRunsRepo
     | McpServersRepo
     | DopplerRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const mcpServers = yield* McpServersRepo;
@@ -89,7 +89,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
     ) =>
       launchSockets === null
         ? Effect.void
-        : sealant.executorScope(workspace.id).pipe(
+        : sealantWorkspaces.executorScope(workspace.id).pipe(
             Effect.flatMap((reported) =>
               reported === null || !reported.controlScope.startsWith("mend-")
                 ? Effect.void
@@ -112,7 +112,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
     const unbindExecutorScope = (workspace: WorkspaceRef) =>
       launchSockets === null
         ? Effect.void
-        : sealant.executorScope(workspace.id).pipe(
+        : sealantWorkspaces.executorScope(workspace.id).pipe(
             Effect.flatMap((reported) =>
               reported === null || !reported.controlScope.startsWith("mend-")
                 ? Effect.void
@@ -177,7 +177,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null || session.sealantWorkspaceId !== workspaceId) return;
 
-      yield* sealant.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
+      yield* sealantWorkspaces.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.gen(function* () {
@@ -220,7 +220,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
   static readonly layer: Layer.Layer<
     ExecutorWiring,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SetupRunsRepo
     | McpServersRepo
     | DopplerRepo

@@ -38,7 +38,11 @@ import {
   CAPTURE_HEALTH_UNREPORTED,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform, type WorkspaceRef } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import {
   processStatePathOf,
@@ -491,7 +495,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | NetworkConfig
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

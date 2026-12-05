@@ -1,13 +1,13 @@
 import { WorktreesRepo } from "@mend/db";
 import type { Project } from "@mend/domain/workbench";
 import { WorktreeReads } from "@mend/sessions";
-import { Store } from "@mend/store";
+import { StoreRepositories } from "@mend/store";
 import { Effect } from "effect";
 
 /** Project refs plus named workspace branches, observed from the same authority as creation. */
 export const listProjectBranches = Effect.fnUntraced(function* (project: Project) {
-  const store = yield* Store;
-  const branches = yield* store.listBranches(project.storePath);
+  const storeRepositories = yield* StoreRepositories;
+  const branches = yield* storeRepositories.listBranches(project.storePath);
   const worktrees = yield* (yield* WorktreesRepo).listForProject(project.id);
   const reads = yield* WorktreeReads;
   const byName = new Map(branches.map((branch) => [branch.name, branch]));

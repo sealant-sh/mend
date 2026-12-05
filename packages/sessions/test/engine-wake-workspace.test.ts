@@ -1,5 +1,6 @@
 import { isWakeShell, protocolIdleReading, protocolIdleStopDue } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Schedule } from "effect";
@@ -38,9 +39,9 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
         expect(world.sessions.get(session.id)?.settledAt).not.toBeNull();
         const stopped = world.sessions.get(session.id)?.sealantWorkspaceId;
         if (stopped == null) return yield* Effect.die("missing workspace");
-        const statusOf = SealantClient.use((client) => client.workspaceStatus(stopped)).pipe(
-          Effect.provide(platform),
-        );
+        const statusOf = Effect.flatMap(SealantWorkspaces, (client) =>
+          client.workspaceStatus(stopped),
+        ).pipe(Effect.provide(platform));
         expect(yield* statusOf).toBe("stopped");
         const woken = yield* launchActions.wakeWorkspace(session.id, { reason: "screen" });
         const rows = [...world.processes.values()].filter((row) => row.sessionId === session.id);
@@ -85,9 +86,8 @@ it("screen wake restores a stopped workspace without an agent and can idle-stop 
 it("refuses a concurrent screen wake with session_starting", async () => {
   const opening = Effect.runSync(Deferred.make<void>());
   const release = Effect.runSync(Deferred.make<void>());
-  const layer = Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+  const layer = sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       createWorkspace: (options, launch) =>
         Deferred.succeed(opening, undefined).pipe(

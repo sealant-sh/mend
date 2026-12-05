@@ -74,7 +74,13 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, type SealantPlatformError, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  type SealantPlatformError,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -158,7 +164,7 @@ export class ServiceDependencies extends Context.Service<
   static readonly make: Effect.Effect<
     ServiceDependenciesShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceLifecycles
@@ -170,7 +176,8 @@ export class ServiceDependencies extends Context.Service<
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -219,8 +226,8 @@ export class ServiceDependencies extends Context.Service<
       if (ptyId === null)
         return { _tag: "NotReady", reason: "its process has not started" } as const;
       // The workspace and the PTY read first: one sealant no longer knows fails here.
-      yield* sealant.workspaceStatus(attempt.sealantWorkspaceId);
-      yield* sealant.sessionStatus(attempt.sealantWorkspaceId, ptyId);
+      yield* sealantWorkspaces.workspaceStatus(attempt.sealantWorkspaceId);
+      yield* sealantProcesses.sessionStatus(attempt.sealantWorkspaceId, ptyId);
       const ready = yield* attemptReadyOf(service, attempt.id);
       const verdict = yield* awaitServicePort(
         ptyId,
@@ -302,7 +309,7 @@ export class ServiceDependencies extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     ServiceDependencies,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceLifecycles
@@ -318,7 +325,7 @@ export class ServiceDependencies extends Context.Service<
     | ServicesRepo
     | ServiceHost
     | ServiceObservationsRepo
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

@@ -5,9 +5,11 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
-import { PrincipalSealantClient, SealantClientLive, SealantClientsLive } from "./client.ts";
+import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
+import { PrincipalSealantProcesses } from "./platform-processes.ts";
+import { PrincipalSealantRuns } from "./platform-runs.ts";
 import { asSealantUser } from "./principal.ts";
 import { withSealantRequestPriority } from "./request-priority.ts";
 import { SealantSdkLayer } from "./sdk.ts";
@@ -126,7 +128,7 @@ beforeEach(() => {
 
 /** The server's composition: one SDK layer under the per-principal client. */
 const platform = () =>
-  SealantClientLive.pipe(
+  PrincipalSealantPlatformLive.pipe(
     Layer.provide(SealantClientsLive),
     Layer.provide(SealantSdkLayer),
     Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
@@ -143,11 +145,11 @@ const platform = () =>
 describe("one shared SDK layer for every person", () => {
   it.effect("acts for each fiber's own principal and priority, concurrently", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
+      const sealantProcesses = yield* PrincipalSealantProcesses;
       const call = (userId: string, priority: "normal" | "interactive") =>
         Effect.all([
-          sealant.execSync("ws-1", ["git", "status"]),
-          sealant.sessionStatus("ws-1", `ses-${userId}`),
+          sealantProcesses.execSync("ws-1", ["git", "status"]),
+          sealantProcesses.sessionStatus("ws-1", `ses-${userId}`),
         ]).pipe(withSealantRequestPriority(priority), asSealantUser(userId));
 
       const [[mariaExec, mariaSession], [joaoExec, joaoSession]] = yield* Effect.all(
@@ -183,11 +185,11 @@ describe("one shared SDK layer for every person", () => {
     "builds a facade for each call it needs one for, as that call's owner and priority",
     () =>
       Effect.gen(function* () {
-        const sealant = yield* PrincipalSealantClient;
+        const sealantRuns = yield* PrincipalSealantRuns;
         // The decoded record is composed on the SDK's facade alone: one facade per call, never one
         // kept per person, so whoever asks next is not answered as whoever asked first.
         const commands = (userId: string, priority: "normal" | "interactive") =>
-          sealant
+          sealantRuns
             .recordCommands(`run-${userId}`)
             .pipe(withSealantRequestPriority(priority), asSealantUser(userId));
 
@@ -218,8 +220,8 @@ describe("one shared SDK layer for every person", () => {
 
   it.effect("refuses a call made for nobody before anything is sent", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
-      const refused = yield* Effect.flip(sealant.execSync("ws-1", ["true"]));
+      const sealantProcesses = yield* PrincipalSealantProcesses;
+      const refused = yield* Effect.flip(sealantProcesses.execSync("ws-1", ["true"]));
       expect(refused.code).toBe("NO_PRINCIPAL");
       expect(seen).toEqual([]);
     }).pipe(Effect.provide(platform())),
@@ -227,8 +229,10 @@ describe("one shared SDK layer for every person", () => {
 
   it.effect("keeps a run that did not complete from reading as an answer", () =>
     Effect.gen(function* () {
-      const sealant = yield* PrincipalSealantClient;
-      const refused = yield* Effect.flip(sealant.execSync("ws-1", []).pipe(asSealantUser("maria")));
+      const sealantProcesses = yield* PrincipalSealantProcesses;
+      const refused = yield* Effect.flip(
+        sealantProcesses.execSync("ws-1", []).pipe(asSealantUser("maria")),
+      );
       expect(refused.code).toBe("invalid_argv");
       expect(seen).toEqual([]);
     }).pipe(Effect.provide(platform())),

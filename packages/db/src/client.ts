@@ -48,14 +48,14 @@ export const PgLive: Layer.Layer<
   Config.ConfigError | SqlError.SqlError
 > = Layer.mergeAll(PgPoolLive, ListenGuardLive.pipe(Layer.provide(PgPoolLive)));
 
-const databaseEffect = PgDrizzle.makeWithDefaults({ relations });
-
 /** Schema-aware Drizzle client over the same Effect PostgreSQL pool used by existing repositories. */
-export type MendDatabase = Effect.Success<typeof databaseEffect>;
+export type MendDatabase = PgDrizzle.EffectPgDatabase<typeof relations> & {
+  readonly $client: PgClient.PgClient;
+};
+
+export const make: Effect.Effect<MendDatabase, never, PgClient.PgClient> =
+  PgDrizzle.makeWithDefaults({ relations });
 
 export class MendDB extends Context.Service<MendDB, MendDatabase>()("@mend/db/MendDB") {}
 
-export const MendDBLive: Layer.Layer<MendDB, never, PgClient.PgClient> = Layer.effect(
-  MendDB,
-  databaseEffect,
-);
+export const MendDBLive: Layer.Layer<MendDB, never, PgClient.PgClient> = Layer.effect(MendDB, make);

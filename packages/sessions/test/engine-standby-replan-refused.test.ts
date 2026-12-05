@@ -1,11 +1,12 @@
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import { HotWorkspace, Project, Session, SessionProcess } from "@mend/domain/workbench";
 import {
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceRef,
+  type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   SessionSocketHost,
   type SessionSocketApi,
@@ -105,15 +106,14 @@ const drain = {
  * standby's replacement too, so the cold executor's id is not always the second.
  */
 const distinctWorkspaces = (
-  layer: Layer.Layer<SealantClient>,
+  layer: Layer.Layer<SealantPlatformServices>,
   stopped: Set<string>,
   launches: Map<string, string>,
   /** What the executor's daemon does at boot, before the platform answers its create. */
   boot: (options: CreateOptions, launchId: string) => Effect.Effect<void, SealantPlatformError>,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => {
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => {
       const workspaces = new Set<string>();
       return {
         ...client,

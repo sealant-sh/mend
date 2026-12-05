@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
 import { Effect, Layer, Ref, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -23,7 +24,7 @@ import {
   renderPackedRefs,
   runnerCachePathOf,
 } from "../src/runner.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 import { buildManifest } from "./capture-fixture.ts";
 
 const gitEnv = {
@@ -111,7 +112,7 @@ describe("GitOpsRunner", () => {
   const storeRoot = () => path.join(scratch, "store");
   const layer = () =>
     GitOpsRunnerLive.pipe(
-      Layer.provide(Store.layer),
+      Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(storeRoot())),
       Layer.provideMerge(BlobStoreFsLive(path.join(scratch, "blobs"))),
     );
@@ -513,7 +514,7 @@ describe("GitOpsRunner", () => {
       })),
     ).pipe(Layer.provide(BlobStoreFsLive(path.join(scratch, "blobs-proof"))));
     const runnerLayer = GitOpsRunnerLive.pipe(
-      Layer.provide(Store.layer),
+      Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(path.join(scratch, "store-proof"))),
       Layer.provideMerge(counting),
     );

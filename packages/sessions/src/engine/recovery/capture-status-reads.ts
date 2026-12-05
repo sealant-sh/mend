@@ -69,8 +69,9 @@ import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
 import type { CaptureReading } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, forkSealantBackground, SealantClient } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -139,7 +140,7 @@ export class CaptureStatusReads extends Context.Service<
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | ExecutorIdentity
     | CaptureObservations
@@ -157,7 +158,7 @@ export class CaptureStatusReads extends Context.Service<
     const scope = yield* Effect.scope;
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -192,7 +193,7 @@ export class CaptureStatusReads extends Context.Service<
       if (lease === null || !lease.live || lease.executorId !== session.id) return;
       yield* sessionScopes.update(sessionId, (state) => ({ ...state, statusReadAt: nowMs }));
       const workspaceId = session.sealantWorkspaceId;
-      const known = yield* sealant
+      const known = yield* sealantWorkspaces
         .workspaceStatus(workspaceId)
         .pipe(Effect.option, asSealantUser(session.ownerUserId));
       if (Option.isNone(known)) return;
@@ -347,7 +348,7 @@ export class CaptureStatusReads extends Context.Service<
     never,
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | ExecutorIdentity
     | CaptureObservations
@@ -367,7 +368,7 @@ export class CaptureStatusReads extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository

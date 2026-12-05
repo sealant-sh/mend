@@ -1,6 +1,6 @@
 import type { SessionProcessId } from "@mend/domain";
 import type { Session, SessionProcess } from "@mend/domain/workbench";
-import { asSealantUser, type SealantClient } from "@mend/sealant";
+import { asSealantUser, type SealantProcessesShape } from "@mend/sealant";
 import { Effect } from "effect";
 
 /** When a session's terminals last printed, as one worker has seen it. */
@@ -26,7 +26,7 @@ interface OutputMark {
  * on a silent terminal. A terminal first seen counts as printing then, so a restarted worker waits
  * the full minutes again.
  */
-export const makeTerminalOutput = (sealant: SealantClient["Service"], label: string) => {
+export const makeTerminalOutput = (sealant: SealantProcessesShape, label: string) => {
   const marks = new Map<SessionProcessId, OutputMark>();
 
   /** Past everything the run has recorded: the next output's sequence is at least this. */

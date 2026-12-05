@@ -1,7 +1,7 @@
 import { ProjectsRepo, ReviewCommentsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
 import { RecordLink } from "@mend/domain/workbench";
-import type { SealantClient } from "@mend/sealant";
+import type { SealantPlatformServices } from "@mend/sealant";
 import type { WorktreeReads } from "@mend/sessions";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -88,9 +88,9 @@ export class ChangeReader extends Context.Service<
       const sessions = yield* SessionsRepo;
       const projects = yield* ProjectsRepo;
       const comments = yield* ReviewCommentsRepo;
-      // The pass tools need Store + SealantClient; captured here, provided
+      // The pass tools need Store + SealantPlatformServices; captured here, provided
       // per job (the comment-router pattern — tool sets are built fresh).
-      const toolContext = yield* Effect.context<WorktreeReads | SealantClient>();
+      const toolContext = yield* Effect.context<WorktreeReads | SealantPlatformServices>();
 
       const read = Effect.fn("ChangeReader.read")(function* (job: ReadChangeJob) {
         const change = yield* changes

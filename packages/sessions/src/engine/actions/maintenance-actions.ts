@@ -111,7 +111,7 @@ export class MaintenanceActions extends Context.Service<
   static readonly layer: Layer.Layer<
     MaintenanceActions,
     never,
-    | import("@mend/sealant").SealantClient
+    | import("@mend/sealant").SealantPlatformServices
     | import("@mend/store").DeploymentConfig
     | import("@mend/db").HotWorkspacesRepo
     | import("@mend/db").BoatKeysRepo

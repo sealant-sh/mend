@@ -8,7 +8,7 @@ export const fakeExecRun: PlatformRun = {
   errorMessage: null,
 };
 
-/** An exec's answer, as `SealantClient.exec` gives it. */
+/** An exec's answer, as `SealantProcesses.exec` gives it. */
 export const execAnswer = (stdout: string, exitCode = 0, stderr = ""): WorkspaceExecReading => ({
   exitCode,
   stdout,

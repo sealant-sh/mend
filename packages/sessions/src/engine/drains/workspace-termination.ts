@@ -67,8 +67,9 @@ import {
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, type CaptureDrainReason } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
-import { SealantPlatformError, SealantClient } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
+import { SealantPlatformError } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -156,7 +157,7 @@ export class WorkspaceTermination extends Context.Service<
   static readonly make: Effect.Effect<
     WorkspaceTerminationShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | EvidenceFences
     | ExecutorIdentity
     | CaptureObservations
@@ -174,7 +175,7 @@ export class WorkspaceTermination extends Context.Service<
     | SessionsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -219,7 +220,10 @@ export class WorkspaceTermination extends Context.Service<
             workspaceId,
             Effect.gen(function* () {
               const decided = yield* stopOptionsFor(sessionId, workspace, options);
-              return { sent: decided, answer: yield* sealant.stopWorkspace(workspace.id, decided) };
+              return {
+                sent: decided,
+                answer: yield* sealantWorkspaces.stopWorkspace(workspace.id, decided),
+              };
             }),
           ),
         () =>
@@ -425,7 +429,7 @@ export class WorkspaceTermination extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceTermination,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | EvidenceFences
     | ExecutorIdentity
     | CaptureObservations
@@ -446,7 +450,7 @@ export class WorkspaceTermination extends Context.Service<
   static readonly layer: Layer.Layer<
     WorkspaceTermination,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

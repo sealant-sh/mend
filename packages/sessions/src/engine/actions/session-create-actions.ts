@@ -95,8 +95,8 @@ import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   asSealantUser,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import type {
   GitError,
@@ -345,7 +345,7 @@ export class SessionCreateActions extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionCreateActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

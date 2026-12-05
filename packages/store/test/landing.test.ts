@@ -4,6 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { Sha } from "@mend/domain";
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -18,7 +20,7 @@ import {
   remoteWords,
 } from "../src/landing.ts";
 import { GitOpsRunner, GitOpsRunnerLive } from "../src/runner.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 import { buildManifest } from "./capture-fixture.ts";
 
 const gitEnv = {
@@ -82,7 +84,7 @@ const makeWorld = (): World => {
 };
 
 const storeLayer = (tmp: string) =>
-  Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))));
+  StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))));
 
 /** What landing must leave alone in the worktree: its HEAD file, its index, its files. */
 const worktreeState = (world: World) => {
@@ -108,7 +110,7 @@ describe("landing in the project store", () => {
     const made = makeWorld();
     const created = await Effect.runPromise(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* store.createWorktree(
           made.storePath,
           { directory: "wt-1", branch: BRANCH },
@@ -129,19 +131,19 @@ describe("landing in the project store", () => {
     });
   });
 
-  const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, StoreServices>) =>
     Effect.runPromise(effect.pipe(Effect.provide(storeLayer(world.tmp))));
 
   const checkpoint = (index: number) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       return yield* store.checkpoint(world.worktree, "wt-1", index, null);
     });
 
   /** Step 2 as a landing runs it: H is the session branch, L what the last landing pushed. */
   const land = (checkpointSha: string, lastLanded: string | null = null) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       return yield* store.landingCommit(world.storePath, {
         agentHead: `refs/heads/${BRANCH}`,
         lastLanded,
@@ -154,7 +156,7 @@ describe("landing in the project store", () => {
 
   const push = (sha: string) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       return yield* store.push(world.storePath, {
         remote: "origin",
         sha,
@@ -349,7 +351,7 @@ describe("landing in the project store", () => {
     fs.writeFileSync(path.join(world.worktree, "new.ts"), "export const fresh = true\n");
     const result = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const absent = yield* store.probeRemote(world.storePath, {
           remote: "origin",
           remoteBranch: BRANCH,
@@ -420,7 +422,7 @@ describe("landing in the project store", () => {
     fs.writeFileSync(path.join(world.worktree, "more.ts"), "export const more = 1\n");
     const { error, probe } = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const second = yield* land((yield* checkpoint(2)).sha, first.head);
         return {
           error: yield* Effect.flip(push(second.head)),
@@ -469,7 +471,7 @@ describe("landing in the project store", () => {
 
     const probe = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* store.probeRemote(world.storePath, {
           remote: "origin",
           remoteBranch: BRANCH,
@@ -499,7 +501,7 @@ describe("landing in the project store", () => {
     sh(teammate, ["push", "-q", "origin", "feature/x"]);
     const { branches, landed } = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const commit = yield* land((yield* checkpoint(1)).sha);
         yield* push(commit.head);
         // Origin now has mend/fix-login, which the worktree has checked out in the store.
@@ -557,7 +559,7 @@ describe("landing in the project store", () => {
   it("leaves a remote it cannot reach as a git failure, not a refusal", async () => {
     const error = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* Effect.flip(
           store.push(world.storePath, {
             remote: path.join(world.tmp, "missing.git"),
@@ -574,7 +576,7 @@ describe("landing in the project store", () => {
   it("refuses a branch name git would not accept", async () => {
     const error = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* Effect.flip(
           store.push(world.storePath, {
             remote: "origin",
@@ -594,7 +596,7 @@ describe("landing in the project store", () => {
     const refs = () => sh(world.storePath, ["for-each-ref", "--format=%(refname) %(objectname)"]);
     const { landed, bundle, snapshot, refsBefore } = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const taken = yield* checkpoint(1);
         const refsBeforeBundle = refs();
         // A bundle's commit is kept by nothing: it lives only in the bundle.
@@ -652,7 +654,7 @@ describe("landing in the project store", () => {
     };
     const bundleOf = (tip: string, have?: string) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* store.bundle(world.storePath, {
           base: world.baseSha,
           tip,
@@ -663,7 +665,7 @@ describe("landing in the project store", () => {
       });
     const commitOn = (checkpointSha: string, lastLanded: string | null) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* store.landingCommit(world.storePath, {
           agentHead: `refs/heads/${BRANCH}`,
           lastLanded,
@@ -713,7 +715,7 @@ describe("landing in the project store", () => {
     const scratchesBefore = bundleScratches();
     const { tooLarge, empty } = await run(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const landed = yield* land((yield* checkpoint(1)).sha);
         return {
           tooLarge: yield* Effect.flip(
@@ -757,7 +759,7 @@ describe("landing from a runner cache", () => {
 
   const layer = () =>
     GitOpsRunnerLive.pipe(
-      Layer.provide(Store.layer),
+      Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(path.join(tmp, "store"))),
       Layer.provideMerge(BlobStoreFsLive(path.join(tmp, "blobs"))),
     );

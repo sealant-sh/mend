@@ -1,5 +1,5 @@
 import { InferenceCallsRepo } from "@mend/db";
-import { SealantClient } from "@mend/sealant";
+import { SealantControlPlane } from "@mend/sealant";
 import type { InferenceResponse, InferenceToolResult } from "@sealant/sdk";
 import { Config, Effect, Layer, Option } from "effect";
 
@@ -24,7 +24,7 @@ const MAX_TOOL_ROUNDS = 12;
 export const sealantProviderLayer = Layer.effect(
   InferenceProvider,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantControlPlane = yield* SealantControlPlane;
     const audit = yield* InferenceCallsRepo;
     const claudeAccount = yield* Config.option(Config.String("MEND_INFERENCE_CLAUDE_ACCOUNT"));
     const codexAccount = yield* Config.option(Config.String("MEND_INFERENCE_CODEX_ACCOUNT"));
@@ -38,8 +38,8 @@ export const sealantProviderLayer = Layer.effect(
         (request.tools ?? []).map((tool) => [tool.name, tool]),
       );
 
-      const exchange = (options: Parameters<typeof sealant.inferenceRespond>[0]) =>
-        sealant.inferenceRespond(options).pipe(
+      const exchange = (options: Parameters<typeof sealantControlPlane.inferenceRespond>[0]) =>
+        sealantControlPlane.inferenceRespond(options).pipe(
           Effect.mapError((error) => new InferenceError({ message: error.message, cause: error })),
           Effect.tap((response) =>
             audit.record({

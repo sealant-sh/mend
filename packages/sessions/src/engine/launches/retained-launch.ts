@@ -71,9 +71,10 @@ import { agentStartingWords, type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
-  SealantClient,
   type SealantPlatformError,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   processStatePathOf,
@@ -189,7 +190,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LaunchSupervision
     | LaunchHooksLink
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ConversationDispatchRepo
     | ProtocolHost
     | ProtocolTurns
@@ -210,7 +211,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     const { protocolHooksFor } = yield* LaunchHooksLink;
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const protocolTurns = yield* ProtocolTurns;
@@ -274,7 +275,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
           yield* protocolHost
             .attach({
               process: agentProcess,
-              pipe: protocolPipeOf(sealant, agentProcess.sealantWorkspaceId, pty.id),
+              pipe: protocolPipeOf(sealantProcesses, agentProcess.sealantWorkspaceId, pty.id),
               cwd: "/workspace/repo",
               claudePlanFile: yield* claudePlanFileFor(agentProcess),
               model: protocolStart.model,
@@ -423,7 +424,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionsRepo
     | LaunchSupervision
     | LaunchHooksLink
-    | SealantClient
+    | SealantPlatformServices
     | ConversationDispatchRepo
     | ProtocolHost
     | ProtocolTurns
@@ -443,7 +444,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
   static readonly layer: Layer.Layer<
     RetainedLaunches,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | ProtocolTurns
     | UserDotfilesRepo

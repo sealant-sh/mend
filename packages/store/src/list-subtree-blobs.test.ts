@@ -3,10 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Store, StoreConfig } from "./store.ts";
+import { StoreConfig } from "./store.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -65,10 +67,12 @@ describe("Store.listSubtreeBlobs", () => {
 
     const entries = await Effect.runPromise(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         return yield* store.listSubtreeBlobs(bare, head, ".agents/skills", 100);
       }).pipe(
-        Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare))))),
+        Effect.provide(
+          StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare)))),
+        ),
       ),
     );
 
@@ -89,10 +93,10 @@ describe("Store.listSubtreeBlobs", () => {
       fs.writeFileSync(path.join(b, "SKILL.md"), "b");
     });
 
-    const layer = Store.layer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare))));
+    const layer = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(path.dirname(bare))));
     const [absent, capped] = await Effect.runPromise(
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const none = yield* store.listSubtreeBlobs(bare, head, ".agents/missing", 100);
         const one = yield* store.listSubtreeBlobs(bare, head, ".agents/skills", 1);
         return [none, one] as const;

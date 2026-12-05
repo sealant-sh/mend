@@ -87,7 +87,11 @@ import {
   type RollbackRecoveryId,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type SecretCipher,
@@ -558,7 +562,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
   static readonly make: Effect.Effect<
     SessionRollbacksShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -574,7 +578,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionsRepo
     | ProjectsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
@@ -712,7 +716,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
               }
               yield* recheck;
               const options = yield* stopOptionsFor(session.id, lookup.workspace);
-              const stopped = yield* sealant.stopWorkspace(lookup.workspace.id, options);
+              const stopped = yield* sealantWorkspaces.stopWorkspace(lookup.workspace.id, options);
               if (stopped.state !== "stopped")
                 return yield* rollbackRefused(
                   "authority_uncertain",
@@ -735,7 +739,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
   static readonly layerNoDeps: Layer.Layer<
     SessionRollbacks,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -754,7 +758,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
   static readonly layer: Layer.Layer<
     SessionRollbacks,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | PersonLayoutPlatform
     | (

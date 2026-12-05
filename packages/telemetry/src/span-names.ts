@@ -401,15 +401,15 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.readBackAgentMemory": ["mend.memory.read_back", "read back agent memory"],
   // worktree
   "SessionEngine.createWorktreeIn": ["mend.worktree.create", "create worktree"],
-  "Store.removeWorktree": ["mend.worktree.remove", "remove store worktree"],
-  "Store.resetWorktree": ["mend.worktree.reset", "reset worktree to base"],
+  "StoreWorktrees.removeWorktree": ["mend.worktree.remove", "remove store worktree"],
+  "StoreWorktrees.resetWorktree": ["mend.worktree.reset", "reset worktree to base"],
   "SessionEngine.takeWorktreeSnapshot": ["mend.worktree.snapshot", "snapshot worktree"],
   "ProjectLocalWorktrees.start": ["mend.worktree.start_local", "start project local worktree"],
   // checkpoint
   "SessionEngine.checkpointNow": ["mend.checkpoint.save", "save checkpoint on demand"],
   "SessionEngine.landingCheckpoint": ["mend.checkpoint.save_landing", "save landing checkpoint"],
   "SessionEngine.takeCheckpoint": ["mend.checkpoint.take", "take session checkpoint"],
-  "Store.checkpoint": ["mend.checkpoint.write_commit", "write checkpoint commit"],
+  "StoreWorktrees.checkpoint": ["mend.checkpoint.write_commit", "write checkpoint commit"],
   // capture
   "CaptureRetention.run": ["mend.capture.apply_retention", "thin and retire captures"],
   "SessionCaptureApi.uploadComplete": [
@@ -439,8 +439,8 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // change
   "GitOpsRunner.bundle": ["mend.change.bundle", "bundle change for pull"],
   "Landing.bundle": ["mend.change.bundle", "bundle change for pull"],
-  "Store.bundle": ["mend.change.bundle", "bundle change for pull"],
-  "Store.diffWorktree": ["mend.change.diff_worktree", "diff worktree against base"],
+  "StoreRemotes.bundle": ["mend.change.bundle", "bundle change for pull"],
+  "StoreReads.diffWorktree": ["mend.change.diff_worktree", "diff worktree against base"],
   // review
   "ReviewPrep.observe": ["mend.review.check_settled", "check session settled for review"],
   "BriefCompiler.compile": ["mend.review.compile_brief", "compile change brief"],
@@ -467,21 +467,24 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.landing.compare_remote_branch",
     "compare remote branch with change",
   ],
-  "Store.probeRemote": ["mend.landing.compare_remote_branch", "compare remote branch with change"],
+  "StoreRemotes.probeRemote": [
+    "mend.landing.compare_remote_branch",
+    "compare remote branch with change",
+  ],
   "AutomaticLanding.consider": ["mend.landing.decide_turns", "decide automatic turn landings"],
   "OwnerLanding.land": ["mend.landing.land_by_owner", "land change as owner"],
   "Landing.land": ["mend.landing.land_change", "land change"],
   "WorkspaceLanding.land": ["mend.landing.land_from_workspace", "land change from workspace"],
   observeLandings: ["mend.landing.observe_state", "observe change landing state"],
   "GitOpsRunner.push": ["mend.landing.push_branch", "push landing branch"],
-  "Store.push": ["mend.landing.push_branch", "push landing branch"],
+  "StoreRemotes.push": ["mend.landing.push_branch", "push landing branch"],
   "LandingPullRequests.refreshPullRequest": [
     "mend.landing.refresh_pull_request",
     "refresh landed pull request",
   ],
   "AutomaticLanding.sweep": ["mend.landing.sweep_ended_turns", "sweep sessions for auto-landing"],
   "GitOpsRunner.landingCommit": ["mend.landing.write_commit", "write landing commit"],
-  "Store.landingCommit": ["mend.landing.write_commit", "write landing commit"],
+  "StoreRemotes.landingCommit": ["mend.landing.write_commit", "write landing commit"],
   // pull_request
   "LandingDescriptions.afterTour": [
     "mend.pull_request.describe_tour",
@@ -553,19 +556,25 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // page
   "SessionPages.publish": ["mend.page.publish", "publish session page"],
   // store
-  "Store.createLocalWorktree": ["mend.store.add_local_worktree", "add local-mode worktree"],
-  "Store.createWorktree": ["mend.store.add_worktree", "add git worktree"],
-  "Store.adopt": ["mend.store.adopt_repository", "clone repository into store"],
+  "StoreWorktrees.createLocalWorktree": [
+    "mend.store.add_local_worktree",
+    "add local-mode worktree",
+  ],
+  "StoreWorktrees.createWorktree": ["mend.store.add_worktree", "add git worktree"],
+  "StoreRepositories.adopt": ["mend.store.adopt_repository", "clone repository into store"],
   "GitOpsRunner.blame": ["mend.store.blame_file", "blame file at ref"],
-  "Store.cloneReference": ["mend.store.clone_reference", "clone reference repository"],
-  "Store.createRepository": ["mend.store.create_repository", "create new project repository"],
-  "Store.freshenBase": ["mend.store.fetch_base", "fetch base from origin"],
-  "Store.refreshFromOrigin": ["mend.store.fetch_origin", "fetch all origin branches"],
-  "Store.refreshReference": ["mend.store.refresh_reference", "refresh reference repository"],
-  "Store.removeProjectStore": ["mend.store.remove_project", "remove project store"],
-  "Store.removeReference": ["mend.store.remove_reference", "remove reference repository"],
-  "Store.resolveBase": ["mend.store.resolve_base", "resolve session base commit"],
-  "Store.grep": ["mend.store.search_files", "search files with grep"],
+  "StoreRemotes.cloneReference": ["mend.store.clone_reference", "clone reference repository"],
+  "StoreRepositories.createRepository": [
+    "mend.store.create_repository",
+    "create new project repository",
+  ],
+  "StoreRepositories.freshenBase": ["mend.store.fetch_base", "fetch base from origin"],
+  "StoreRepositories.refreshFromOrigin": ["mend.store.fetch_origin", "fetch all origin branches"],
+  "StoreRemotes.refreshReference": ["mend.store.refresh_reference", "refresh reference repository"],
+  "StoreRepositories.removeProjectStore": ["mend.store.remove_project", "remove project store"],
+  "StoreRemotes.removeReference": ["mend.store.remove_reference", "remove reference repository"],
+  "StoreWorktrees.resolveBase": ["mend.store.resolve_base", "resolve session base commit"],
+  "StoreReads.grep": ["mend.store.search_files", "search files with grep"],
   "mend.project.sweep_unsettled_repositories": [
     "mend.store.settle_repositories",
     "settle unclaimed store repositories",
@@ -582,7 +591,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.project.install_dependencies",
     "install project dependencies",
   ],
-  "Removal.restore": ["mend.project.restore", "restore removed project"],
+  "RemovedProjects.restore": ["mend.project.restore", "restore removed project"],
   "InstallRunner.run": ["mend.project.run_install_session", "run dependency install session"],
   // handoff
   "ConversationImport.importAs": ["mend.handoff.import_conversation", "import agent conversation"],
@@ -635,57 +644,72 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "bind launcher for remote ssh",
   ],
   "BoatKeyFullChecks.run": ["mend.sealant.check_boat_key", "run full boat key check"],
-  "SealantClient.connectionCheck": ["mend.sealant.check_connection", "check sealant connection"],
+  "SealantControlPlane.connectionCheck": [
+    "mend.sealant.check_connection",
+    "check sealant connection",
+  ],
   "SealantClients.connect": ["mend.sealant.connect_account", "connect agent login account"],
-  "SealantClient.createWorkspace": ["mend.sealant.create_workspace", "create sealant workspace"],
-  "SealantClient.findWorkspaceByKey": [
+  "SealantWorkspaces.createWorkspace": [
+    "mend.sealant.create_workspace",
+    "create sealant workspace",
+  ],
+  "SealantWorkspaces.findWorkspaceByKey": [
     "mend.sealant.find_workspace",
     "find workspace by launch key",
   ],
   "SealantClients.inspectImage": ["mend.sealant.inspect_image", "inspect workspace image"],
-  "SealantClient.forwardTarget": ["mend.sealant.open_forward", "open workspace port forward"],
-  "SealantClient.openSession": ["mend.sealant.open_session", "open sealant session"],
+  "SealantProcesses.forwardTarget": ["mend.sealant.open_forward", "open workspace port forward"],
+  "SealantProcesses.openSession": ["mend.sealant.open_session", "open sealant session"],
   "PersonLayoutPlatform.postCredentials": [
     "mend.sealant.put_credentials",
     "write logins through sealant",
   ],
-  "SealantClient.captureStatus": [
+  "SealantCaptures.captureStatus": [
     "mend.sealant.read_capture_status",
     "read sealant capture status",
   ],
-  "SealantClient.recordCommands": ["mend.sealant.read_command_record", "read run command record"],
-  "SealantClient.readRun": ["mend.sealant.read_run", "read sealant run"],
-  "SealantClient.recordAudit": ["mend.sealant.read_run_audit", "read run record for audit"],
-  "SealantClient.runChanges": ["mend.sealant.read_run_changes", "read run changes"],
-  "SealantClient.recordScrollback": ["mend.sealant.read_scrollback", "read process scrollback"],
-  "SealantClient.sessionStatus": [
+  "SealantRuns.recordCommands": ["mend.sealant.read_command_record", "read run command record"],
+  "SealantRuns.readRun": ["mend.sealant.read_run", "read sealant run"],
+  "SealantRuns.recordAudit": ["mend.sealant.read_run_audit", "read run record for audit"],
+  "SealantRuns.runChanges": ["mend.sealant.read_run_changes", "read run changes"],
+  "SealantRuns.recordScrollback": ["mend.sealant.read_scrollback", "read process scrollback"],
+  "SealantProcesses.sessionStatus": [
     "mend.sealant.read_session_status",
     "read sealant session status",
   ],
-  "SealantClient.attachSession": ["mend.sealant.attach_session", "attach sealant session socket"],
-  "SealantClient.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
-  "SealantClient.writeSession": ["mend.sealant.write_session", "send input to sealant session"],
-  "SealantClient.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
-  "SealantClient.sessionOutput": [
+  "SealantProcesses.attachSession": [
+    "mend.sealant.attach_session",
+    "attach sealant session socket",
+  ],
+  "SealantProcesses.closeSession": ["mend.sealant.close_session", "hang up a sealant session"],
+  "SealantProcesses.writeSession": ["mend.sealant.write_session", "send input to sealant session"],
+  "SealantProcesses.execSync": ["mend.sealant.exec_sync", "run short sealant command"],
+  "SealantProcesses.sessionOutput": [
     "mend.sealant.read_session_output",
     "read sealant session output",
   ],
-  "SealantClient.workspaceStatus": ["mend.sealant.read_workspace", "read sealant workspace"],
-  "SealantClient.restartWorkspace": ["mend.sealant.restart_workspace", "restart sealant workspace"],
-  "SealantClient.putCredentials": [
+  "SealantWorkspaces.workspaceStatus": ["mend.sealant.read_workspace", "read sealant workspace"],
+  "SealantWorkspaces.restartWorkspace": [
+    "mend.sealant.restart_workspace",
+    "restart sealant workspace",
+  ],
+  "SealantWorkspaceAccess.putCredentials": [
     "mend.sealant.put_workspace_credentials",
     "write logins into a home",
   ],
-  "SealantClient.applyDotfiles": ["mend.sealant.apply_dotfiles", "apply dotfiles as person"],
-  "SealantClient.runHarness": ["mend.sealant.run_harness", "run harness to completion"],
+  "SealantWorkspaceAccess.applyDotfiles": [
+    "mend.sealant.apply_dotfiles",
+    "apply dotfiles as person",
+  ],
+  "SealantRuns.runHarness": ["mend.sealant.run_harness", "run harness to completion"],
   "PersonLayoutPlatform.sshAsRoot": ["mend.sealant.set_ssh_root", "set remote ssh to root"],
-  "SealantClient.expireWorkspace": [
+  "SealantWorkspaces.expireWorkspace": [
     "mend.sealant.set_workspace_expiry",
     "set sealant workspace expiry",
   ],
-  "SealantClient.startHarness": ["mend.sealant.start_harness", "start harness run"],
-  "SealantClient.stopWorkspace": ["mend.sealant.stop_workspace", "stop sealant workspace"],
-  "SealantClient.waitRun": ["mend.sealant.wait_run", "wait for sealant run"],
+  "SealantRuns.startHarness": ["mend.sealant.start_harness", "start harness run"],
+  "SealantWorkspaces.stopWorkspace": ["mend.sealant.stop_workspace", "stop sealant workspace"],
+  "SealantRuns.waitRun": ["mend.sealant.wait_run", "wait for sealant run"],
   // gateway
   "GatewayAuth.authenticate": [
     "mend.gateway.authenticate_bearer",

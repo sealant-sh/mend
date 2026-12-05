@@ -75,7 +75,11 @@ import {
   canSeeProject,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { forkSealantBackground, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import {
+  forkSealantBackground,
+  PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import type {
   DeploymentConfig,
   DotfilesStore,
@@ -495,7 +499,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     never,
     | SessionRunsRepo
     | PersonLayoutPlatform
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo

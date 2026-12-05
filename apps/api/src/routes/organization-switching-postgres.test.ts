@@ -31,7 +31,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
-import { SealantClient } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { Context, Effect, Layer, ManagedRuntime, Option, Redacted, String as Str } from "effect";
@@ -150,7 +150,7 @@ const recorded = Layer.mergeAll(
   Layer.mock(OrganizationSettingsRepo, {
     get: () => Effect.succeed(newOrganizationSettings(defaultWorkspaceImage)),
   }),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.succeed(TenancyConfig, {
     get mode() {
       return tenancy;

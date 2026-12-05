@@ -3,17 +3,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect } from "effect";
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { type DiffFileFact, Store, StoreConfig } from "../src/store.ts";
+import { type DiffFileFact, StoreConfig } from "../src/store.ts";
 
 const withRepository = async (
   work: (
     root: string,
     git: (...args: string[]) => string,
-    run: <A, E>(effect: Effect.Effect<A, E, Store>) => Promise<A>,
+    run: <A, E>(effect: Effect.Effect<A, E, StoreServices>) => Promise<A>,
   ) => Promise<void>,
 ) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mend-bounded-diff-"));
@@ -31,9 +33,9 @@ const withRepository = async (
         GIT_COMMITTER_EMAIL: "fixture@example.test",
       },
     });
-  const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, StoreServices>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(Store.layer), Effect.provide(StoreConfig.layerFor(root))),
+      effect.pipe(Effect.provide(StoreServicesLayer), Effect.provide(StoreConfig.layerFor(root))),
     );
   try {
     git("init", "-qb", "main");
@@ -99,7 +101,7 @@ describe("bounded review over real Git", () => {
             );
             const actual = await run(
               Effect.gen(function* () {
-                const store = yield* Store;
+                const store = yield* testStore;
                 return {
                   incomplete: yield* store.diffFileFactsBounded(root, "HEAD~1", "HEAD", {
                     paths: [name],
@@ -205,7 +207,7 @@ describe("bounded review over real Git", () => {
         // Every byte position includes cuts inside status, count, rename source/destination and UTF-8.
         for (let maxBytes = 0; maxBytes <= Math.max(namesBytes, countsBytes) + 1; maxBytes++) {
           const actual = await run(
-            Effect.flatMap(Store, (store) =>
+            Effect.flatMap(testStore, (store) =>
               store.diffFileFactsBounded(root, "HEAD~1", "HEAD", { maxBytes }),
             ),
           );
@@ -218,7 +220,7 @@ describe("bounded review over real Git", () => {
         }
         expect(
           await run(
-            Effect.flatMap(Store, (store) =>
+            Effect.flatMap(testStore, (store) =>
               store.diffFileFactsBounded(root, "HEAD", "HEAD", { maxBytes: 0 }),
             ),
           ),
@@ -248,7 +250,7 @@ describe("bounded review over real Git", () => {
           throw new Error("Missing fixture path");
         const actual = await run(
           Effect.gen(function* () {
-            const store = yield* Store;
+            const store = yield* testStore;
             return {
               patch: yield* store.diffRange(root, "HEAD~1", "HEAD", {
                 paths: [selected],
@@ -278,7 +280,7 @@ describe("bounded review over real Git", () => {
       for (const ignoreWhitespace of [false, true]) {
         const actual = await run(
           Effect.gen(function* () {
-            const store = yield* Store;
+            const store = yield* testStore;
             const options = { paths: ["whitespace.txt"], maxBytes: 4096, ignoreWhitespace };
             return {
               patch: yield* store.diffRange(root, "HEAD~1", "HEAD", options),
@@ -311,7 +313,7 @@ describe("bounded review over real Git", () => {
         Buffer.byteLength(first) + Buffer.byteLength(second.slice(0, second.indexOf("@@") + 20));
       const actual = await run(
         Effect.gen(function* () {
-          const store = yield* Store;
+          const store = yield* testStore;
           return {
             partialFirst: yield* store.diffRange(root, "HEAD~1", "HEAD", { maxBytes: 10 }),
             bounded: yield* store.diffRange(root, "HEAD~1", "HEAD", { maxBytes }),

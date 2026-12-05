@@ -3,17 +3,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect } from "effect";
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 
 const withStore = async (
   work: (
     root: string,
     git: (...args: string[]) => string,
-    run: <A, E>(effect: Effect.Effect<A, E, Store>) => Promise<A>,
+    run: <A, E>(effect: Effect.Effect<A, E, StoreServices>) => Promise<A>,
   ) => Promise<void>,
 ) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mend-changed-paths-"));
@@ -23,9 +25,9 @@ const withStore = async (
       encoding: "utf8",
       env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     });
-  const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, StoreServices>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(Store.layer), Effect.provide(StoreConfig.layerFor(root))),
+      effect.pipe(Effect.provide(StoreServicesLayer), Effect.provide(StoreConfig.layerFor(root))),
     );
   try {
     git("init", "-q");
@@ -80,7 +82,9 @@ describe("changedFiles path identity through real Git", () => {
             commit(git);
             write(root, name, "after\n");
             expect(
-              await run(Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD", null))),
+              await run(
+                Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null)),
+              ),
             ).toEqual([{ path: name, additions: 1, deletions: 1 }]);
           }),
         ),
@@ -97,7 +101,7 @@ describe("changedFiles path identity through real Git", () => {
         commit(git);
         for (const name of filenames) write(root, name, "after\n");
         const actual = await run(
-          Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD", null)),
+          Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null)),
         );
         expect(sorted(actual)).toEqual(
           sorted(filenames.map((name) => ({ path: name, additions: 1, deletions: 1 }))),
@@ -116,7 +120,7 @@ describe("changedFiles path identity through real Git", () => {
         if (edited) write(root, newName, content + "added\n");
         commit(git);
         const actual = await run(
-          Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD~1", "HEAD")),
+          Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD~1", "HEAD")),
         );
         expect(actual).toEqual([{ path: newName, additions: edited ? 1 : 0, deletions: 0 }]);
         expect(git("diff", "--numstat", "-z", "HEAD~1", "HEAD")).toContain(
@@ -139,7 +143,9 @@ describe("changedFiles path identity through real Git", () => {
       );
       expect(
         sorted(
-          await run(Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD~1", "HEAD"))),
+          await run(
+            Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD~1", "HEAD")),
+          ),
         ),
       ).toEqual(
         sorted([
@@ -155,13 +161,15 @@ describe("changedFiles path identity through real Git", () => {
       write(root, "mode b/file.sh", "before\n");
       commit(git);
       expect(
-        await run(Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD", "HEAD"))),
+        await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", "HEAD"))),
       ).toEqual([]);
       fs.rmSync(path.join(root, "naïve.txt"));
       write(root, "binary-界.dat", new Uint8Array([0, 3, 4]));
       fs.chmodSync(path.join(root, "mode b/file.sh"), 0o755);
       expect(
-        sorted(await run(Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD", null)))),
+        sorted(
+          await run(Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null))),
+        ),
       ).toEqual(
         sorted([
           { path: "naïve.txt", additions: 0, deletions: 1 },
@@ -179,7 +187,7 @@ describe("changedFiles path identity through real Git", () => {
       write(root, "plain-new.txt", "plain-positive\n");
       const observed = await run(
         Effect.gen(function* () {
-          const store = yield* Store;
+          const store = yield* testStore;
           return {
             files: yield* store.changedFiles(root, "HEAD", null),
             patch: yield* store.diffWorktree(root, "HEAD"),
@@ -210,7 +218,7 @@ describe("changedFiles path identity through real Git", () => {
         );
         for (const name of names) write(root, name, "one\ntwo\n");
         const rows = await run(
-          Effect.flatMap(Store, (store) => store.changedFiles(root, "HEAD", null)),
+          Effect.flatMap(testStore, (store) => store.changedFiles(root, "HEAD", null)),
         );
         expect(rows.slice(0, 200)).toEqual(
           names.slice(0, 200).map((name) => ({ path: name, additions: 2, deletions: 0 })),

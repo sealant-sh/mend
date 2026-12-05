@@ -23,7 +23,7 @@ import {
   CheckpointSource,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { asSealantUser, SealantClient } from "@mend/sealant";
+import { asSealantUser, type SealantPlatformServices, SealantWorkspaces } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Option, Duration, Clock, Context, Layer } from "effect";
 
@@ -69,7 +69,7 @@ export class LeaseHolderFlushes extends Context.Service<
     LeaseHolderFlushesShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
@@ -79,7 +79,7 @@ export class LeaseHolderFlushes extends Context.Service<
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const { capture } = yield* SessionPrincipals;
     const { judgeLapsedLease } = yield* WorktreeLeases;
@@ -183,7 +183,7 @@ export class LeaseHolderFlushes extends Context.Service<
       }
       // Read first, as the holder: a workspace sealant does not answer for within the flush's
       // bound is not flushed.
-      const known = yield* sealant
+      const known = yield* sealantWorkspaces
         .workspaceStatus(workspaceId)
         .pipe(
           Effect.timeoutOption(CHECKPOINT_FLUSH_TIMEOUT),
@@ -268,7 +268,7 @@ export class LeaseHolderFlushes extends Context.Service<
     LeaseHolderFlushes,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
@@ -283,7 +283,7 @@ export class LeaseHolderFlushes extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy

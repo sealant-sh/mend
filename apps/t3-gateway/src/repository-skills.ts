@@ -2,7 +2,9 @@ import type { ServerProviderSkill } from "@mend/t3-contracts";
 import { Effect } from "effect";
 import { parse } from "yaml";
 
-import type { MendClient, MendDeviceRefused, MendUnavailable } from "./mend-client.ts";
+import type { MendDeviceRefused, MendUnavailable } from "./mend-client.ts";
+import type { MendProjectsShape } from "./mend-projects.ts";
+import type { MendWorktreesShape } from "./mend-worktrees.ts";
 
 /** Native repository skill catalogs, keyed by the harness that discovers each directory. */
 export interface RepositorySkills {
@@ -44,7 +46,7 @@ const parseSkillCandidate = (path: string) => {
 
 /** Discover skill entry files through Mend's visibility-checked API, never arbitrary host files. */
 export const readRepositorySkills = Effect.fnUntraced(function* (
-  mend: Pick<MendClient["Service"], "projectFiles" | "worktreeContents">,
+  mend: Pick<MendProjectsShape, "projectFiles"> & Pick<MendWorktreesShape, "worktreeContents">,
   deviceToken: string,
   location: {
     readonly projectId: string;

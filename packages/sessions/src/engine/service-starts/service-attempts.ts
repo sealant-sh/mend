@@ -91,8 +91,9 @@ import {
   type SealantPlatformError,
   type OpenedSession,
   forkSealantBackground,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -269,7 +270,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     ServiceAttemptsShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | ServicesRepo
     | ServiceForwardsRepo
@@ -295,7 +296,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const resourceRuntime = yield* ResourceRuntime;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -328,11 +329,11 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
      */
     /** The session's status now; null when it could not be read. */
     const ptyStatusOf = (workspaceId: SealantWorkspaceId, ptyId: string) =>
-      sealant.sessionStatus(workspaceId, ptyId).pipe(Effect.orElseSucceed(() => null));
+      sealantProcesses.sessionStatus(workspaceId, ptyId).pipe(Effect.orElseSucceed(() => null));
 
     /** What the session last printed (`ptyOutputTail`), read from its journal. */
     const ptyTailOf = (workspaceId: SealantWorkspaceId, ptyId: string) =>
-      ptyOutputTail(sealant.sessionOutputStream(workspaceId, ptyId));
+      ptyOutputTail(sealantProcesses.sessionOutputStream(workspaceId, ptyId));
 
     const awaitServicePort = (
       ptyId: string,
@@ -452,7 +453,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
         Effect.flatMap((startAs) => Effect.succeed({ startAs, resources: preparedResources.env })),
         Effect.flatMap(({ startAs, resources }) => {
           const cwd = serviceCwdOf(launch.cwd);
-          return sealant.openSession(workspace.id, argv, {
+          return sealantProcesses.openSession(workspace.id, argv, {
             ...(cwd === undefined ? {} : { cwd }),
             env: serviceProcessEnv({
               resources,
@@ -707,7 +708,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
   static readonly layerNoDeps: Layer.Layer<
     ServiceAttempts,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | ServicesRepo
     | ServiceForwardsRepo
@@ -732,7 +733,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
   static readonly layer: Layer.Layer<
     ServiceAttempts,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | ServicesRepo
     | ServiceForwardsRepo

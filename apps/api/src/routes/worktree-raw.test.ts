@@ -12,9 +12,11 @@ import {
   RawBlobCacheLive,
   type RawBlobTarget,
   RawReadError,
-  Store,
   StoreConfig,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
+import { type StoreShape, testStore } from "@mend/store/test-store";
 import { Duration, Effect, Layer, ManagedRuntime, type Tracer } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -24,9 +26,9 @@ import { ids } from "../../test/support/tenancy-harness.ts";
 const worktree = ids("private-alice").worktree;
 let api: TenancyApi;
 let root: string;
-let store: Store["Service"];
+let store: StoreShape;
 let raw: RawBlobCache["Service"];
-let storeRuntime: ManagedRuntime.ManagedRuntime<Store | RawBlobCache, never>;
+let storeRuntime: ManagedRuntime.ManagedRuntime<StoreServices | RawBlobCache, never>;
 const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
 const checkpointFile = (
   commit: string,
@@ -49,9 +51,11 @@ beforeAll(async () => {
   fs.writeFileSync(join(root, "empty.bin"), "");
   fs.symlinkSync("/etc/passwd", join(root, "escape.bin"));
   storeRuntime = ManagedRuntime.make(
-    Layer.merge(Store.layer, RawBlobCacheLive).pipe(Layer.provide(StoreConfig.layerFor(root))),
+    Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(
+      Layer.provide(StoreConfig.layerFor(root)),
+    ),
   );
-  store = await storeRuntime.runPromise(Store);
+  store = await storeRuntime.runPromise(testStore);
   raw = await storeRuntime.runPromise(RawBlobCache);
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@localhost", ...args], {

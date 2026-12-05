@@ -74,13 +74,9 @@ import {
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ServiceForwardId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import {
-  asSealantUser,
-  forkSealantBackground,
-  withSealantRequestPriority,
-  SealantClient,
-} from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, forkSealantBackground, withSealantRequestPriority } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -137,7 +133,7 @@ const boot: Effect.Effect<
   never,
   | SessionPrincipals
   | Scope.Scope
-  | SealantClient
+  | SealantPlatformServices
   | CaptureDrainPolicy
   | ServiceForwardsRepo
   | ExecutorEndWrites
@@ -167,7 +163,7 @@ const boot: Effect.Effect<
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
   const clock = yield* Clock.Clock;
   const scope = yield* Effect.scope;
-  const sealant = yield* SealantClient;
+  const sealantWorkspaces = yield* SealantWorkspaces;
   const drainPolicy = yield* CaptureDrainPolicy;
   const sessionLists = yield* SessionListsRepo;
   const sessions = yield* SessionsRepo;
@@ -247,7 +243,7 @@ const boot: Effect.Effect<
       if (bootSwept.has(session.id) || recovering.has(session.id)) continue;
       const workspaceId = session.sealantWorkspaceId;
       const sweepIfAlive = Effect.gen(function* () {
-        const status = yield* sealant.workspaceStatus(workspaceId);
+        const status = yield* sealantWorkspaces.workspaceStatus(workspaceId);
         // Read again once the platform answered: a session a recovery reopened meanwhile, or
         // whose row moved to another executor, is live work, not a leftover.
         const current = yield* sessions.byId(session.id);
@@ -465,7 +461,7 @@ export const RecoveryBootLayer: Layer.Layer<
   | OrganizationSettingsRepo
   | CaptureRuntime
   | NetworkConfig
-  | SealantClient
+  | SealantPlatformServices
   | CaptureDrainPolicy
   | ServiceForwardsRepo
   | SessionChannelTokensRepo

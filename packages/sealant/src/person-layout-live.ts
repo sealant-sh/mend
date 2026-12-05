@@ -20,7 +20,7 @@ import type {
 } from "@sealant/sdk";
 import { Clock, Duration, Effect, Layer, Option } from "effect";
 
-import { SealantClient, SealantClients } from "./client.ts";
+import { SealantClients, type SealantPlatformServices } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
 import {
   type HeldHome,
@@ -33,6 +33,9 @@ import {
   type PlacedLogins,
   UNKNOWN_IMAGE_REPORT,
 } from "./person-layout.ts";
+import { SealantRuns } from "./platform-runs.ts";
+import { SealantWorkspaceAccess } from "./platform-workspace-access.ts";
+import { SealantWorkspaces } from "./platform-workspaces.ts";
 
 /**
  * How long a write or release of a home's logins may take: Mend holds that person's lock across
@@ -229,14 +232,16 @@ export const CONTROL_PLANE_UNREADABLE =
 export const PersonLayoutPlatformLive: Layer.Layer<
   PersonLayoutPlatform,
   never,
-  SealantClients | SealantClient
+  SealantClients | SealantPlatformServices
 > = Layer.effect(
   PersonLayoutPlatform,
   Effect.gen(function* () {
     const clients = yield* SealantClients;
     // Every verb about a workspace goes through the client the server reaches the platform
     // through, by the workspace's id: as its principal, under the server's caller rule.
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
+    const sealantRuns = yield* SealantRuns;
     /**
      * sealant's answer per image key, kept (sealant: "call `inspectImage` only for a key you have not
      * seen"): at most one call per image while the answer lasts, and Mend's own record of what
@@ -384,7 +389,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
           if ((yield* controlPlaneAnswer).sshUser === false) return true;
           // sealant takes one, or could not be asked: tried, and only sealant's yes is done. An
           // unreadable answer never clears the obligation.
-          return yield* sealant.sshAsRoot(workspace.id).pipe(
+          return yield* sealantWorkspaces.sshAsRoot(workspace.id).pipe(
             Effect.timeoutOrElse({
               duration: SSH_USER_CALL_TIMEOUT,
               orElse: () =>
@@ -410,7 +415,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
         }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsRoot")),
       // Asked of sealant by the workspace's id. Unreadable is unknown, which is not a yes.
       workspaceProcessUser: (workspace) =>
-        sealant
+        sealantWorkspaces
           .workspaceProcessUser(workspace.id)
           .pipe(Effect.orElseSucceed((): WorkspaceProcessUserCapability => "unknown")),
       // sealant 0.39.0-next.703 (sealant#334, sealantd 0.20.0-next.152): `workspace.dotfiles.apply`.
@@ -428,7 +433,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
           const written = yield* boundedCall(
             "write",
             input.home,
-            sealant.putCredentials(workspace.id, {
+            sealantWorkspaceAccess.putCredentials(workspace.id, {
               home: input.home,
               onBehalfOf,
               ...(input.owner === undefined ? {} : { uid: input.owner.uid, gid: input.owner.gid }),
@@ -460,7 +465,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
         yield* boundedCall(
           "release",
           input.home,
-          sealant.releaseCredentials(workspace.id, input.home),
+          sealantWorkspaceAccess.releaseCredentials(workspace.id, input.home),
         );
       }),
       loginOf: (accountId, provider) =>
@@ -494,7 +499,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
           ),
       sealantUserOf: (accountId) => clients.sealantUserId(accountId),
       listCredentials: Effect.fnUntraced(function* (workspace) {
-        const homes = yield* sealant.listCredentials(workspace.id);
+        const homes = yield* sealantWorkspaceAccess.listCredentials(workspace.id);
         const receipts =
           homes.some((home) => (home.placements ?? []).length > 0) &&
           (yield* controlPlaneAnswer).placements;
@@ -504,7 +509,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
       // the person's own git access, then their synced snapshot), applied as their user.
       applyDotfiles: Effect.fnUntraced(function* (workspace, input) {
         const onBehalfOf = yield* clients.sealantUserId(input.onBehalfOf);
-        const applied = yield* sealant.applyDotfiles(workspace.id, {
+        const applied = yield* sealantWorkspaceAccess.applyDotfiles(workspace.id, {
           onBehalfOf,
           user: input.user.name,
           home: input.home,
@@ -519,7 +524,7 @@ export const PersonLayoutPlatformLive: Layer.Layer<
         // ended (the start, then the session line). A run that did not complete is the
         // bootstrap's end unobserved, as the SDK's `bootstrap.wait()` reads it.
         const ended = yield* Effect.cached(
-          sealant.waitRun(applied.runId).pipe(
+          sealantRuns.waitRun(applied.runId).pipe(
             Effect.flatMap((run) =>
               run.status === "completed"
                 ? Effect.succeed({ exitCode: run.exitCode ?? -1 })

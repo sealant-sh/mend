@@ -7,7 +7,8 @@ import {
 } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 
-import type { MendClient, MendConnectedAccount } from "./mend-client.ts";
+import type { MendAccountsShape } from "./mend-accounts.ts";
+import type { MendConnectedAccount } from "./mend-client.ts";
 
 const HARNESSES = ["codex", "claude", "antigravity"] as const;
 
@@ -53,7 +54,7 @@ export const accountAuthState = (instanceId: ProviderInstanceId): ProviderAuthSt
 
 /** A connection binds sign-out to its displayed chosen account, never a newly selected default. */
 export const makeProviderAccountControls = (
-  mend: Pick<MendClient["Service"], "connectedAccounts" | "disconnectAccount">,
+  mend: Pick<MendAccountsShape, "connectedAccounts" | "disconnectAccount">,
   deviceToken: string,
 ): {
   readonly observe: (accounts: ReadonlyArray<MendConnectedAccount>) => void;

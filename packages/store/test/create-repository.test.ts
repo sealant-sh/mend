@@ -4,10 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore, type StoreShape } from "@mend/store/test-store";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 
 const firstCommit = {
   readme: "# notes-2\n",
@@ -15,15 +17,17 @@ const firstCommit = {
   at: new Date("2026-10-25T12:00:00Z"),
 };
 const withStore = async (
-  run: (store: Store["Service"], root: string) => Effect.Effect<void, unknown>,
+  run: (store: StoreShape, root: string) => Effect.Effect<void, unknown>,
 ) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mend-new-repository-"));
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* run(yield* Store, root);
+        yield* run(yield* testStore, root);
       }).pipe(
-        Effect.provide(Store.layer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root })))),
+        Effect.provide(
+          StoreServicesLayer.pipe(Layer.provide(Layer.succeed(StoreConfig, { root }))),
+        ),
       ),
     );
   } finally {

@@ -1,6 +1,11 @@
 import { SessionExecutorsRepo, SharedConversationsRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
-import { forkSealantBackground, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  forkSealantBackground,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { Effect, Option, Cause, Context, Layer, type Scope } from "effect";
 
 import { ResourceRuntime } from "../../resources/runtime.ts";
@@ -66,7 +71,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
     never,
     | ExecutorCreates
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceCaller
     | SessionExecutorsRepo
@@ -84,7 +89,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
   > = Effect.gen(function* () {
     const { resolveExecutorCreate } = yield* ExecutorCreates;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const resourceRuntime = yield* ResourceRuntime;
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
@@ -131,7 +136,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
         });
       const abandonExecutor = (workspace: WorkspaceRef, message: string) =>
         capture === null
-          ? sealant.stopWorkspace(workspace.id).pipe(
+          ? sealantWorkspaces.stopWorkspace(workspace.id).pipe(
               Effect.ignore({
                 log: "Warn",
                 message: "session engine: stop workspace failed; skipped",
@@ -356,7 +361,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
     ColdExecutors,
     never,
     | ExecutorCreates
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceCaller
     | SessionExecutorsRepo

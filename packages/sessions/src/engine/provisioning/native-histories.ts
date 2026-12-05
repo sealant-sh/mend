@@ -44,9 +44,10 @@ import type {
 import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
-  SealantClient,
   PersonLayoutPlatform,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { Effect, Schema, Layer } from "effect";
@@ -216,7 +217,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     NativeHistoriesShape,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
@@ -227,7 +228,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationTurnsRepo;
     const history = yield* SessionHistoryRepo;
     const sessionRollbacks = yield* SessionRollbacksRepo;
@@ -270,7 +271,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
             Effect.gen(function* () {
               const argv = nativeSeedProbeArgv(target, refs);
               const result = yield* as === undefined
-                ? sealant.exec(workspace.id, argv)
+                ? sealantProcesses.exec(workspace.id, argv)
                 : execAsPerson(workspace, as, argv);
               if (result.exitCode !== 0)
                 return yield* nativeBootstrapRefused(
@@ -337,7 +338,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     ) =>
       Effect.gen(function* () {
         const execute = (relative?: string) =>
-          sealant.exec(workspace.id, nativeHistoryReadArgv(root, relative)).pipe(
+          sealantProcesses.exec(workspace.id, nativeHistoryReadArgv(root, relative)).pipe(
             Effect.mapError((error) => nativeBootstrapRefused(error.message)),
             Effect.flatMap((result) =>
               result.exitCode === 0
@@ -565,7 +566,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     NativeHistories,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
@@ -578,7 +579,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
   static readonly layer: Layer.Layer<
     NativeHistories,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | (
         | SessionsRepo
         | SessionScopeRegistry

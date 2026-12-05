@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { InferenceCallsRepo } from "@mend/db";
-import { SealantClient, SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, type SealantControlPlaneShape } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { InferenceResponse } from "@sealant/sdk";
 import { Cause, ConfigProvider, Effect, Exit, Layer } from "effect";
 import * as FastCheck from "fast-check";
@@ -8,7 +9,7 @@ import * as FastCheck from "fast-check";
 import { InferenceProvider, InferenceToolError, type InferenceTool } from "./provider.ts";
 import { sealantProviderLayer } from "./sealant-provider.ts";
 
-type Exchange = Parameters<SealantClient["Service"]["inferenceRespond"]>[0];
+type Exchange = Parameters<SealantControlPlaneShape["inferenceRespond"]>[0];
 type Audit = Parameters<InferenceCallsRepo["Service"]["record"]>[0];
 
 const text = (value: string, sessionId = "subscription-session"): InferenceResponse => ({
@@ -33,7 +34,7 @@ const harness = (
   const layer = sealantProviderLayer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(SealantClient, {
+        sealantPlatformMock({
           inferenceRespond: (options) =>
             Effect.suspend(() => {
               exchanges.push(options);
@@ -588,7 +589,7 @@ describe("the shipped Sealant inference provider", () => {
       Layer.provide(
         Layer.mergeAll(
           failingAudit,
-          Layer.mock(SealantClient, {
+          sealantPlatformMock({
             inferenceRespond: (options) =>
               Effect.sync(() => {
                 exchanges.push(options);

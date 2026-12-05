@@ -19,13 +19,13 @@ import {
 } from "@mend/domain";
 import { ProofArtifact, SessionProcess, describePullRequest } from "@mend/domain/workbench";
 import {
-  SealantClient,
   SealantClients,
   type CreatedWorkspace,
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceExecReading,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformMock } from "@mend/sealant/test-client";
 import { BlobStore, StoreConfig } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Exit, Fiber, Layer, Result } from "effect";
@@ -98,10 +98,10 @@ const fakePlatform = (options: {
   const known = new Set(options.workspaces ?? []);
   const client = Effect.runSync(
     Effect.gen(function* () {
-      return yield* SealantClient;
+      return yield* sealantPlatform;
     }).pipe(
       Effect.provide(
-        Layer.mock(SealantClient, {
+        sealantPlatformMock({
           workspaceStatus: (id) =>
             Effect.suspend(() => {
               lookups.push(id);

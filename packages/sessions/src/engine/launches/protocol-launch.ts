@@ -88,7 +88,11 @@ import {
   type Session,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantPlatformError, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type {
+  SealantPlatformError,
+  PersonLayoutPlatform,
+  SealantPlatformServices,
+} from "@mend/sealant";
 import type {
   DotfilesStore,
   SourcePolicy,
@@ -634,7 +638,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
   static readonly layer: Layer.Layer<
     ProtocolLaunches,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo

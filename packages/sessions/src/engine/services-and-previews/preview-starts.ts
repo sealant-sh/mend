@@ -79,7 +79,11 @@ import {
   type SessionProcess,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { asSealantUser, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  asSealantUser,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   type DotfilesStore,
   type SourcePolicy,
@@ -600,7 +604,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
-    | SealantClient
+    | SealantPlatformServices
     | ResourceStatusReads
     | CaptureDrainPolicy
     | BoatKeysRepo

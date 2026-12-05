@@ -11,7 +11,8 @@ import * as Layer from "effect/Layer";
 
 import { GatewayConfig } from "./config.ts";
 import type { GatewayPaths } from "./server-config.ts";
-import { GatewayState } from "./state.ts";
+import { GatewayAuthState } from "./state-auth.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 /**
@@ -124,14 +125,14 @@ export const gatewayPaths = (statePath: string): GatewayPaths => {
 export const GatewayEnvironmentLive: Layer.Layer<
   GatewayEnvironment,
   never,
-  GatewayConfig | GatewayState
+  GatewayConfig | GatewayStateServices
 > = Layer.effect(
   GatewayEnvironment,
   Effect.gen(function* () {
     const config = yield* GatewayConfig;
-    const state = yield* GatewayState;
+    const stateAuth = yield* GatewayAuthState;
     return makeGatewayEnvironment({
-      environmentId: state.environmentId,
+      environmentId: stateAuth.environmentId,
       label: config.label,
       host: config.host,
       statePath: config.statePath,

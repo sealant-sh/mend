@@ -69,8 +69,8 @@ import type { SessionNotFoundError } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { type Session, type CaptureDiscardFacts } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { forkSealantBackground, SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { forkSealantBackground } from "@mend/sealant";
 import type { SealantPlatformError } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -412,7 +412,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | ResourceRuntime
     | HotWorkspacesRepo

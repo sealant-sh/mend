@@ -5,7 +5,12 @@ import * as os from "node:os";
 import { ServiceForwardsRepo, ServiceObservationsRepo } from "@mend/db";
 import type { SealantWorkspaceId, ServiceForwardId, ServiceId } from "@mend/domain";
 import type { ServiceObservationSource } from "@mend/domain/workbench";
-import { asSealantUser, SealantClient, forkSealantBackground } from "@mend/sealant";
+import {
+  asSealantUser,
+  forkSealantBackground,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import type { WorkspaceForward } from "@sealant/sdk";
 import { Cause, Clock, Duration, Effect, type Fiber, Layer, Schedule, Schema, Scope } from "effect";
 import * as Context from "effect/Context";
@@ -279,11 +284,11 @@ const UDP_FLOW_IDLE_MS = 120_000;
 export const ServiceHostLive: Layer.Layer<
   ServiceHost,
   never,
-  ForwardAdapter | SealantClient | ServiceForwardsRepo | ServiceObservationsRepo
+  ForwardAdapter | SealantPlatformServices | ServiceForwardsRepo | ServiceObservationsRepo
 > = Layer.effect(
   ServiceHost,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const adapter = yield* ForwardAdapter;
     const forwards = yield* ServiceForwardsRepo;
     const observations = yield* ServiceObservationsRepo;
@@ -559,7 +564,7 @@ export const ServiceHostLive: Layer.Layer<
       ownerUserId: string | null,
     ): Promise<WorkspaceForward | null> =>
       runPromise(
-        sealant.forwardUdp(workspaceId, workspacePort, host).pipe(
+        sealantProcesses.forwardUdp(workspaceId, workspacePort, host).pipe(
           asSealantUser(ownerUserId),
           Effect.map((forward): WorkspaceForward | null => forward),
           Effect.catch(() => Effect.succeed(null)),

@@ -83,8 +83,8 @@ import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   withSealantRequestPriority,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -597,7 +597,7 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | ServicesRepo
     | ServiceHost
     | ServiceObservationsRepo
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

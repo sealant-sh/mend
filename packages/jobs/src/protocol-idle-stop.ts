@@ -22,7 +22,7 @@ import {
   type Session,
   type SessionProcess,
 } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer, Schedule } from "effect";
@@ -83,7 +83,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
   Config.ConfigError,
   | ScreensRepo
   | ServicesRepo
-  | SealantClient
+  | SealantPlatformServices
   | SessionControlEventsRepo
   | ChangeActions
   | LaunchActions
@@ -108,7 +108,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
     const changeActions = yield* ChangeActions;
     const launchActions = yield* LaunchActions;
     const worktrees = yield* WorktreesRepo;
-    const shellOutput = makeTerminalOutput(yield* SealantClient, "protocol idle stop");
+    const shellOutput = makeTerminalOutput(yield* SealantProcesses, "protocol idle stop");
     const summary = idleStopSummary(minutes);
 
     /**

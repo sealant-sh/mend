@@ -4,7 +4,12 @@ import {
   type HarnessLayout,
   type SessionRepository as SessionRepositoryRow,
 } from "@mend/domain/workbench";
-import { forkSealantBackground, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  forkSealantBackground,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { Effect, Context, Layer, type Scope } from "effect";
 
 import { processUserOf } from "../../harness-layout.ts";
@@ -92,7 +97,7 @@ export class FreshWorkspaceSetups extends Context.Service<
     FreshWorkspaceSetupsShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | SessionLaunchRecordsRepo
     | SessionPrincipals
     | SessionWords
@@ -114,7 +119,7 @@ export class FreshWorkspaceSetups extends Context.Service<
     | HarnessStateRestores
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const { capture } = yield* SessionPrincipals;
     const { noteLaunchWords, resourceEnvOf, remoteSshResetLine } = yield* SessionWords;
@@ -159,7 +164,7 @@ export class FreshWorkspaceSetups extends Context.Service<
       // mode binds nothing: sealantd materialised the head capture, claimed the lease, and
       // the harness starts on the executor's own disk.
       if (capture === null) {
-        yield* sealant.bindWorkspace(workspace.id, { subpath: session.worktree }).pipe(
+        yield* sealantWorkspaces.bindWorkspace(workspace.id, { subpath: session.worktree }).pipe(
           onFailureOrDefect((cause) =>
             settleSession(
               sessionId,
@@ -446,7 +451,7 @@ export class FreshWorkspaceSetups extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     FreshWorkspaceSetups,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionLaunchRecordsRepo
     | SessionPrincipals
     | SessionWords

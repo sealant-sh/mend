@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { RepositoryCloneUrl } from "@mend/domain/workbench";
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer, Scope, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -14,7 +16,7 @@ import { MendKeys, noSignerGitEnv } from "../src/git-auth.ts";
 import { resolveRemoteEnvForUrls } from "../src/remote-env.ts";
 import { preparedRemoteEnvironment, gitRemoteEnvironment } from "../src/remote-operation-env.ts";
 import { makeSourcePolicy } from "../src/source-policy.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 
 const source = "http://140.82.112.3/source.git";
 const target = "http://140.82.114.3/target.git";
@@ -176,7 +178,7 @@ describe("Git clone source preparation", () => {
               userId: "owner",
               env: { ...f.env, ...(configured ? { GIT_TEMPLATE_DIR: template } : {}) },
             });
-            return yield* (yield* Store).adopt("success", cloneSource, (operation) =>
+            return yield* (yield* testStore).adopt("success", cloneSource, (operation) =>
               gitRemoteEnvironment(provider, operation).pipe(
                 Effect.tap((env) =>
                   Effect.sync(() => {
@@ -189,7 +191,7 @@ describe("Git clone source preparation", () => {
               ),
             );
           }).pipe(
-            Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
+            Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
             Effect.provide(
               Layer.mergeAll(
                 Layer.mock(MendKeys, {}),

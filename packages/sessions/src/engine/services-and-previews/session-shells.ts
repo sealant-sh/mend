@@ -84,8 +84,9 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
   forkSealantBackground,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -197,7 +198,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     SessionShellsShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -218,7 +219,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
@@ -273,7 +274,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
       );
       const resourceEnv = yield* resourceEnvOf(session, workspace, openedBy ?? null, false);
       const shellEnv = { ...resourceEnv, ...startAs?.env };
-      const pty = yield* sealant.openSession(workspace.id, shellArgv, {
+      const pty = yield* sealantProcesses.openSession(workspace.id, shellArgv, {
         ...(startAs === null ? {} : { user: startAs.user }),
         ...(Object.keys(shellEnv).length === 0 ? {} : { env: shellEnv }),
       });
@@ -407,7 +408,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
   static readonly layerNoDeps: Layer.Layer<
     SessionShells,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -427,7 +428,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
   static readonly layer: Layer.Layer<
     SessionShells,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | ProtocolHost
     | ProtocolTurns

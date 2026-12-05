@@ -76,8 +76,8 @@ import {
   type CaptureDrainStep,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantPlatformError, SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { SealantPlatformError } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -645,7 +645,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionChannelTokensRepo

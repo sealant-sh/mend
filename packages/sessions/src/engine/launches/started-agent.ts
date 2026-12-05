@@ -1,6 +1,6 @@
 import type { SealantRunId } from "@mend/domain";
 import type { SessionProcess } from "@mend/domain/workbench";
-import type { SealantClient } from "@mend/sealant";
+import type { SealantProcessesShape } from "@mend/sealant";
 import type { Effect } from "effect";
 
 import type { ConversationStartsShape } from "../provisioning/conversation-start.ts";
@@ -26,7 +26,7 @@ export interface StartedAgent {
   >;
   readonly records: LaunchRecords;
   readonly onScreen: Effect.Success<ReturnType<LaunchStepsShape["displayOfLaunch"]>>;
-  readonly pty: Effect.Success<ReturnType<SealantClient["Service"]["openSession"]>>;
+  readonly pty: Effect.Success<ReturnType<SealantProcessesShape["openSession"]>>;
   readonly sealantRunId: SealantRunId;
   readonly agentProcess: SessionProcess;
 }

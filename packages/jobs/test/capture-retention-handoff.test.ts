@@ -12,7 +12,8 @@ import {
   WorktreeReadsCapturedLive,
 } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId } from "@mend/sessions/testing";
-import { BlobStore, decodeManifest, skippedFreshen, Store } from "@mend/store";
+import { BlobStore, decodeManifest, skippedFreshen, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { buildHandoffBundle, sh } from "@mend/store/testing";
 import { Effect, Exit, Layer, Scope } from "effect";
 import type * as Context from "effect/Context";
@@ -49,7 +50,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
     | CaptureChainsRepo
     | WorktreesRepo
     | BlobStore
-    | Store;
+    | StoreServices;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -79,7 +80,7 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
       const seen = await run(
         Effect.gen(function* () {
           const repo = yield* SessionRepository;
-          const admitted = yield* (yield* Store).admitHandoff(
+          const admitted = yield* (yield* testStore).admitHandoff(
             world.storePath,
             "main",
             bundle.bytes,

@@ -74,8 +74,9 @@ import {
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, planExecutorCap, executorCapDue } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, forkSealantBackground, SealantClient } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -144,7 +145,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | CaptureObservations
     | DrainRegistry
@@ -173,7 +174,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     const scope = yield* Effect.scope;
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
@@ -230,7 +231,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
      */
     const readRuntimeDeadline = (session: Session, workspaceId: SealantWorkspaceId) =>
       Effect.gen(function* () {
-        const at = yield* sealant.runtimeDeadline(workspaceId);
+        const at = yield* sealantWorkspaces.runtimeDeadline(workspaceId);
         const previous = runtimeDeadlines.get(workspaceId);
         runtimeDeadlines.set(workspaceId, { at, readAtMs: clock.currentTimeMillisUnsafe() });
         if (at !== null && previous?.at?.getTime() !== at.getTime()) {
@@ -489,7 +490,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     never,
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | CaptureObservations
     | DrainRegistry
@@ -520,7 +521,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository

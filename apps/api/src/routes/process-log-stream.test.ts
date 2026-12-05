@@ -2,12 +2,8 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { SessionProcessId } from "@mend/domain";
-import {
-  type PlatformSession,
-  SealantClient,
-  SealantPlatformError,
-  SealantPrincipal,
-} from "@mend/sealant";
+import { type PlatformSession, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WorkspaceCaller } from "@mend/sessions";
 import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { HttpRouter } from "effect/http";
@@ -94,7 +90,7 @@ const startServer = async (
     principal: unknown;
   }> = [];
   const refuse = options.refuse;
-  const platform = Layer.mock(SealantClient, {
+  const platform = sealantPlatformMock({
     sessionOutputStream: (workspace, session, read) =>
       Stream.unwrap(
         Effect.map(SealantPrincipal, (principal) => {

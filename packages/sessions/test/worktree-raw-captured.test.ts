@@ -17,11 +17,11 @@ import {
   RawBlobCacheLive,
   RawCacheLimits,
   RawPreparationWait,
-  Store,
   StoreConfig,
   sha256Hex,
   WORKTREE_TREE_REF,
   worktreePathOf,
+  StoreServicesLayer,
 } from "@mend/store";
 import { buildManifest, recordGit, uploadObjects } from "@mend/store/testing";
 import { Duration, Effect, Exit, Layer, Logger, Scope, Stream, Tracer } from "effect";
@@ -700,7 +700,7 @@ describe("raw reads of co-located checkpoints", () => {
       }
       const layer = WorktreeReadsColocatedLive.pipe(
         Layer.provide(
-          Layer.merge(Store.layer, RawBlobCacheLive).pipe(
+          Layer.merge(StoreServicesLayer, RawBlobCacheLive).pipe(
             Layer.provide(StoreConfig.layerFor(root)),
           ),
         ),

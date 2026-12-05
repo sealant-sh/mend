@@ -78,8 +78,9 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
   type SealantPlatformError,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -155,7 +156,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
   static readonly make: Effect.Effect<
     ServiceStopsShape,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -170,7 +171,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | SessionsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -207,7 +208,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
       }
       // Resolve the retained workspace before committing a new live-attempt row. A failed
       // lookup therefore leaves nothing for boot recovery or the one-live-attempt index.
-      const workspace = yield* sealant
+      const workspace = yield* sealantWorkspaces
         .workspaceStatus(previous.sealantWorkspaceId)
         .pipe(Effect.as<WorkspaceRef>({ id: previous.sealantWorkspaceId }));
       const session = yield* sessions
@@ -362,7 +363,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
   static readonly layerNoDeps: Layer.Layer<
     ServiceStops,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -386,7 +387,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | WorkspaceGitHooks
     | SessionSocketHost
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionsRepo
         | SessionProcessesRepo
         | ServicesRepo

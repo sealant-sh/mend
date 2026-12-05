@@ -75,7 +75,7 @@ import {
   ServiceStartProgress,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -277,7 +277,7 @@ export class ServicePlanRegistry extends Context.Service<
   static readonly layer: Layer.Layer<
     ServicePlanRegistry,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

@@ -71,8 +71,7 @@ import {
 import { SessionId, SealantWorkspaceId, type WorktreeId } from "@mend/domain";
 import { type Session, isLiveAgentProcess, type SessionProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -561,7 +560,7 @@ export class ExternalAgentObserver extends Context.Service<
     | NetworkConfig
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

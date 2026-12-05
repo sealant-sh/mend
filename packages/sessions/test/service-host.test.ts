@@ -10,13 +10,12 @@ import {
   ServiceObservationId,
 } from "@mend/domain";
 import { ServiceForward, ServiceObservation } from "@mend/domain/workbench";
+import { openBoundedForward, toPlatformError, type WorkspaceForwardTarget } from "@mend/sealant";
 import {
-  openBoundedForward,
-  SealantClient,
-  toPlatformError,
-  type WorkspaceForwardTarget,
-} from "@mend/sealant";
-import { deadSealantClient } from "@mend/sealant/test-client";
+  deadSealantClient,
+  sealantPlatformLayer,
+  sealantPlatformMock,
+} from "@mend/sealant/test-client";
 import {
   ForwardAdapterLive,
   ServiceHost,
@@ -83,7 +82,7 @@ const targetOf = (
   open: WorkspaceForwardTarget["open"],
 ): WorkspaceForwardTarget => ({ workspaceId, open });
 
-const sealantFakeLayer = Layer.succeed(SealantClient, {
+const sealantFakeLayer = sealantPlatformLayer({
   ...deadSealantClient,
   forwardTarget: (workspaceId) =>
     Effect.succeed(
@@ -232,7 +231,7 @@ describe("ServiceHost", () => {
     const answers: Array<"refuse" | "hang" | "open"> = ["refuse", "hang", "open"];
     const hanging: { signal: AbortSignal | null } = { signal: null };
     const opened: Array<ReturnType<typeof fakeForward>> = [];
-    const sealant = Layer.mock(SealantClient, {
+    const sealant = sealantPlatformMock({
       forwardTarget: (workspaceId) =>
         Effect.succeed(
           targetOf(workspaceId, (_port, _destination, options) =>
@@ -457,7 +456,7 @@ const udpTestLayer = (
 ) =>
   ServiceHostOverAdapter.pipe(
     Layer.provide(
-      Layer.mock(SealantClient, {
+      sealantPlatformMock({
         forwardUdp: (_workspaceId, _port, target) =>
           Effect.promise(() => (target === firstHost ? first : second).connect()),
       }),

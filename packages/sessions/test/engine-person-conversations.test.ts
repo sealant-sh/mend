@@ -28,10 +28,10 @@ import {
   PersonLayoutPlatform,
   type PersonLogin,
   type PersonSessionOptions,
-  SealantClient,
   SealantPlatformError,
   type WorkspaceRef,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   NoLiveAgent,
   ProtocolHost,
@@ -956,9 +956,8 @@ describe("a terminal takeover of a once-shared conversation (review of mend#572,
       undefined,
       { exec },
     );
-    const refusingClose = Layer.effect(
-      SealantClient,
-      Effect.map(SealantClient, (client) => ({
+    const refusingClose = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (client) => ({
         ...client,
         closeSession: () =>
           Effect.fail(

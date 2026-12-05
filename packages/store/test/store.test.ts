@@ -9,6 +9,8 @@ import {
   RepositoryCloneUrl,
   type RepositoryCloneUrl as RepositoryCloneUrlValue,
 } from "@mend/domain/workbench";
+import { StoreServicesLayer, type StoreServices } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Result } from "effect";
 
@@ -16,7 +18,6 @@ import { remoteCredentialFindings } from "../src/remote-credentials.ts";
 import {
   GRAFTED_REPOSITORY_REASON,
   SHALLOW_REPOSITORY_REASON,
-  Store,
   StoreConfig,
   unsupportedRepositoryReason,
 } from "../src/store.ts";
@@ -102,7 +103,7 @@ const withStore = async <A, E>(
     tmp: string,
     origin: string,
     source: RepositoryCloneUrlValue,
-  ) => Effect.Effect<A, E, Store>,
+  ) => Effect.Effect<A, E, StoreServices>,
 ): Promise<A> => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-store-test-"));
   const origin = path.join(tmp, "origin");
@@ -110,7 +111,7 @@ const withStore = async <A, E>(
   const daemon = await serveGit(tmp);
   try {
     const source = RepositoryCloneUrl.make(`git://127.0.0.1:${daemon.port}/origin`);
-    const storeLayer = Store.layer.pipe(
+    const storeLayer = StoreServicesLayer.pipe(
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
     return await Effect.runPromise(
@@ -126,7 +127,7 @@ describe("Store", () => {
   it("starts Local on an adopted store's actual default branch and preserves edits on retry", async () => {
     await withStore((_tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("local", source, { GIT_TERMINAL_PROMPT: "0" });
         const bare = execFileSync("git", ["rev-parse", "--is-bare-repository"], {
           cwd: adopted.storePath,
@@ -155,7 +156,7 @@ describe("Store", () => {
   it("refuses Local when another checkout holds the default branch, leaving that checkout intact", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("occupied", source, { GIT_TERMINAL_PROMPT: "0" });
         const held = path.join(tmp, "held");
         execFileSync("git", ["worktree", "add", held, "main"], { cwd: adopted.storePath });
@@ -179,7 +180,7 @@ describe("Store", () => {
   it("lists a tree's root entries, a directory with a trailing slash, under a cap", async () => {
     await withStore((tmp) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const repo = path.join(tmp, "nested");
         makeOrigin(repo);
         fs.mkdirSync(path.join(repo, "src", "lib"), { recursive: true });
@@ -206,7 +207,7 @@ describe("Store", () => {
   it("terminates clone options for actual network adoption and reference clones", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const trace = path.join(tmp, "clone.trace");
         const env = { GIT_TERMINAL_PROMPT: "0", GIT_TRACE: trace };
         const heard: Array<string> = [];
@@ -230,7 +231,7 @@ describe("Store", () => {
   it("refuses to adopt a SHA-256 repository, and leaves nothing behind", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         // A SHA-256 origin, served beside the fixture's.
         const sha256 = path.join(tmp, "sha256");
         fs.mkdirSync(sha256);
@@ -269,7 +270,7 @@ describe("Store", () => {
   it("refuses to adopt a shallow repository, and leaves nothing behind", async () => {
     await withStore((tmp, origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const commit = (message: string) => {
           fs.appendFileSync(path.join(origin, "app.ts"), `// ${message}\n`);
           execFileSync("git", ["add", "-A"], { cwd: origin });
@@ -340,7 +341,7 @@ describe("Store", () => {
   it("refuses a repository whose grafts cut its history, and not one with only replace refs", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("grafted", source, { GIT_TERMINAL_PROMPT: "0" });
         const repo = adopted.storePath;
         const head = adopted.headSha;
@@ -385,7 +386,7 @@ describe("Store", () => {
   it("reports actual Git clone transport failures with positional sources", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const missing = RepositoryCloneUrl.make(`${source}-missing`);
         const adopted = yield* store
           .adopt("missing", missing, { GIT_TERMINAL_PROMPT: "0" })
@@ -434,7 +435,7 @@ describe("Store", () => {
   it("keeps a credential out of a failed git run's error: args, stderr and the source", async () => {
     await withStore(() =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         // Port 1 refuses: the clone fails before any credential could be offered.
         const reference = yield* store
           .cloneReference(
@@ -535,7 +536,7 @@ describe("Store", () => {
     async ({ what, key, value, unset }) => {
       await withStore((tmp, _origin, source) =>
         Effect.gen(function* () {
-          const store = yield* Store;
+          const store = yield* testStore;
           const adopted = yield* store.adopt("refused", source, {});
           const configFile = path.join(adopted.storePath, "config");
           const config = (...args: ReadonlyArray<string>) =>
@@ -582,7 +583,7 @@ describe("Store", () => {
   it("runs gated operations with a clean SSH remote URL", async () => {
     await withStore((_tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("clean-ssh", source, {});
         execFileSync("git", ["config", "remote.ssh.url", "ssh://git@example.invalid/o/r.git"], {
           cwd: adopted.storePath,
@@ -597,7 +598,7 @@ describe("Store", () => {
   it("names the command an operator can run, and the gate opens once it ran", async () => {
     await withStore((_tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("fixable", source, {});
         const config = (...args: ReadonlyArray<string>) =>
           execFileSync("git", ["config", ...args], { cwd: adopted.storePath, encoding: "utf8" });
@@ -619,7 +620,7 @@ describe("Store", () => {
   it("never consumes a reference source as a clone option", async () => {
     await withStore((tmp) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         // Reference sources also allow local paths. This option-shaped value must
         // be a positional source; disabling transports keeps the test offline.
         const source = "--upload-pack=foo@host:repo";
@@ -651,7 +652,7 @@ describe("Store", () => {
   it("adopts, worktrees, checkpoints, and slices", async () => {
     await withStore((tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
 
         // Adopt: bare clone in the store, default branch discovered.
         const adopted = yield* store.adopt("fixture", source, { GIT_TERMINAL_PROMPT: "0" });
@@ -755,7 +756,7 @@ describe("Store", () => {
   it("keeps the store group-writable so a root-side git cannot lock uid 1000 out", async () => {
     await withStore((_tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("fixture", source, { GIT_TERMINAL_PROMPT: "0" });
 
         const shared = () =>
@@ -795,7 +796,7 @@ describe("Store", () => {
     try {
       await withStore((tmp, _origin, source) =>
         Effect.gen(function* () {
-          const store = yield* Store;
+          const store = yield* testStore;
           const adopted = yield* store.adopt("fixture", source, { GIT_TERMINAL_PROMPT: "0" });
           // The origin is ssh now, and this process has an agent: the operator's, not the person's.
           execFileSync("git", ["remote", "set-url", "origin", "git@github.com:acme/api.git"], {
@@ -834,7 +835,7 @@ describe("Store", () => {
   it("freshens bases from origin, lists branches, and refreshes", async () => {
     await withStore((_tmp, origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const runOrigin = (...args: ReadonlyArray<string>) =>
           execFileSync("git", [...args], {
             cwd: origin,
@@ -912,7 +913,7 @@ describe("fork worktree materialization", () => {
   it("restores a historical checkpoint unstaged on recorded HEAD and leaves later source state alone", async () => {
     await withStore((_tmp, _origin, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         const adopted = yield* store.adopt("fork-files", source, { GIT_TERMINAL_PROMPT: "0" });
         const parent = yield* store.createWorktree(
           adopted.storePath,
@@ -979,7 +980,7 @@ describe("a read the host stopped answering part-way", () => {
       server: Awaited<ReturnType<typeof serveGitOverHttp>>,
       source: RepositoryCloneUrlValue,
       tmp: string,
-    ) => Effect.Effect<A, E, Store>,
+    ) => Effect.Effect<A, E, StoreServices>,
   ): Promise<A> => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-store-http-test-"));
     const origin = path.join(tmp, "origin");
@@ -993,7 +994,7 @@ describe("a read the host stopped answering part-way", () => {
     ]);
     const server = await serveGitOverHttp(path.join(tmp, "root"));
     try {
-      const storeLayer = Store.layer.pipe(
+      const storeLayer = StoreServicesLayer.pipe(
         Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
       );
       return await Effect.runPromise(
@@ -1011,7 +1012,7 @@ describe("a read the host stopped answering part-way", () => {
   it("adopts and clones a reference on the second try", async () => {
     await withHttpOrigin((server, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         server.refuse.posts = 1;
         const adopted = yield* store.adopt("public", source, NO_CREDENTIAL_GIT_ENV);
         expect(adopted.defaultBranch).toBe("main");
@@ -1044,7 +1045,7 @@ describe("a read the host stopped answering part-way", () => {
   it("tries once more only, and fails with the first try's words", async () => {
     await withHttpOrigin((server, source, tmp) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         server.refuse.posts = 3;
         const adopted = yield* store
           .adopt("refused", source, NO_CREDENTIAL_GIT_ENV)
@@ -1064,7 +1065,7 @@ describe("a read the host stopped answering part-way", () => {
   it("never reads a repository refused at its first request again", async () => {
     await withHttpOrigin((server, source) =>
       Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* testStore;
         server.refuse.gets = 3;
         const adopted = yield* store
           .adopt("private", source, NO_CREDENTIAL_GIT_ENV)

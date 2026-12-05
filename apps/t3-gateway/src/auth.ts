@@ -34,8 +34,11 @@ import * as Schema from "effect/Schema";
 
 import { GatewayEnvironment } from "./environment.ts";
 import { Projections } from "./hub.ts";
-import { MendClient, type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
-import { GatewayState, type BearerSession, type GatewayStateError } from "./state.ts";
+import { MendAccounts } from "./mend-accounts.ts";
+import { type MendDevicePlatform, type MendUnavailable } from "./mend-client.ts";
+import { GatewayAuthState } from "./state-auth.ts";
+import { type GatewayStateServices } from "./state-layer.ts";
+import { type BearerSession, type GatewayStateError } from "./state.ts";
 
 /**
  * Pairing and bearer sessions (ADR 0012, "Access"). A t3code client pairs with a Mend pairing
@@ -308,12 +311,12 @@ export const mendDeviceNameFor = (client: TokenExchangeInput["client"]): string 
 export const GatewayAuthLive: Layer.Layer<
   GatewayAuth,
   never,
-  GatewayState | MendClient | GatewayEnvironment | Projections
+  GatewayStateServices | MendAccounts | GatewayEnvironment | Projections
 > = Layer.effect(
   GatewayAuth,
   Effect.gen(function* () {
-    const state = yield* GatewayState;
-    const mend = yield* MendClient;
+    const stateAuth = yield* GatewayAuthState;
+    const mend = yield* MendAccounts;
     const environment = yield* GatewayEnvironment;
     const projections = yield* Projections;
 
@@ -366,7 +369,7 @@ export const GatewayAuthLive: Layer.Layer<
         expiresAt: now + BEARER_TTL_MS,
         revokedAt: null,
       };
-      yield* state.insertSession(session);
+      yield* stateAuth.insertSession(session);
       return {
         access_token: token,
         issued_token_type: AuthAccessTokenType,
@@ -390,7 +393,7 @@ export const GatewayAuthLive: Layer.Layer<
           return yield* new GatewayCredentialInvalid({});
         }
         if (projections.isDeviceRefused(session.deviceToken)) {
-          yield* state.revokeSessionsForDevice(session.deviceToken, now).pipe(
+          yield* stateAuth.revokeSessionsForDevice(session.deviceToken, now).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not revoke a refused device's bearers", {
                 cause: error.message,
@@ -418,11 +421,11 @@ export const GatewayAuthLive: Layer.Layer<
       const token = authorization.slice(BEARER_PREFIX.length).trim();
       if (token.length === 0) return yield* new GatewayCredentialMissing({});
 
-      return yield* live(yield* state.findSession(hashBearer(token)));
+      return yield* live(yield* stateAuth.findSession(hashBearer(token)));
     });
 
     const authenticateSession = Effect.fnUntraced(function* (sessionId: AuthSessionId) {
-      return yield* live(yield* state.findSessionById(sessionId));
+      return yield* live(yield* stateAuth.findSessionById(sessionId));
     });
 
     /** Device token → when Mend last said it is paired. */

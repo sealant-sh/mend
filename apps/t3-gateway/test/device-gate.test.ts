@@ -9,6 +9,8 @@ import { gateDeviceCalls, type DeviceCalls } from "../src/device-gate.ts";
 import { makePersonHub } from "../src/hub.ts";
 import { MendDeviceRefused } from "../src/mend-client.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
+import { type GatewayStateShape, hubStateOf } from "./support/gateway-state.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { unreachableMend } from "./support/stubs.ts";
 
 /**
@@ -108,8 +110,10 @@ const revokedMend: DeviceCalls = {
 };
 
 // Compile-time: handing a hub Mend's raw client does not typecheck.
+declare const keptState: GatewayStateShape;
 const buildWithRawClient = () =>
   makePersonHub({
+    ...hubStateOf(keptState),
     // @ts-expect-error the hub takes only a gated client
     mend: unreachableMend,
     tokens: {
@@ -126,7 +130,7 @@ describe("the device gate", () => {
   it.effect("refuses the token on a 401 from every call it carries", () =>
     Effect.gen(function* () {
       const seen: Array<string> = [];
-      const gated = gateDeviceCalls({ ...unreachableMend, ...revokedMend }, (token) =>
+      const gated = gateDeviceCalls(mendPiecesOf({ ...unreachableMend, ...revokedMend }), (token) =>
         Effect.sync(() => {
           seen.push(token);
         }),

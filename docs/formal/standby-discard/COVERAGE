@@ -421,7 +421,14 @@
 # value the same earlier step wrote. The retained launch split the same way. No hot-pool, claim,
 # retire, drain, discard, stop or session-process statement changed, so no action changes. Full
 # tlx run at 130360c288: every row as expected, counts as check.sh pins.
-sync 130360c288880ce42744bf6024b3939228a090a3
+# 9dae209e23 is the SLNT-1550 branch after its service split. SLNT-1550 split the Sealant client
+# into six services (SealantWorkspaces, SealantCaptures, SealantProcesses, SealantRuns, …) and the
+# store into four (StoreRepositories, StoreWorktrees, StoreReads, StoreRemotes). In the covered
+# files every hunk renames a client to the piece it calls (`sealant.stopWorkspace` becomes
+# `sealantWorkspaces.stopWorkspace`) or names the platform services in a requirement type; every
+# call reaches the same platform verb in the same order. No action changes. Full tlx run at
+# 9dae209e23: every row as expected, counts as check.sh pins.
+sync 9dae209e231117d47eab349798609c2ad6ddb2c8
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

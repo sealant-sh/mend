@@ -15,9 +15,9 @@ import {
 import { Effect, Exit } from "effect";
 
 import { GatewayEnvironment } from "../src/environment.ts";
-import { GatewayState } from "../src/state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
+import { gatewayState } from "./support/gateway-state.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import {
   commandId,
@@ -188,7 +188,7 @@ describe("inline message context over WebSocket", () => {
             Effect.gen(function* () {
               const { rpc } = yield* pairAndConnect(mend, "CONTEXT");
               const environment = yield* GatewayEnvironment;
-              const state = yield* GatewayState;
+              const state = yield* gatewayState;
               const context = contextOf(state.environmentId);
               const command = {
                 ...message(
@@ -256,7 +256,7 @@ describe("inline message context over WebSocket", () => {
         path,
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "QUEUE-CONTEXT");
-          const state = yield* GatewayState;
+          const state = yield* gatewayState;
           const command = {
             ...message("queued-context", { type: "queue_after_active" }),
             text,
@@ -322,7 +322,7 @@ describe("inline message context over WebSocket", () => {
         path,
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "SENT-CONTEXT");
-          context = contextOf((yield* GatewayState).environmentId);
+          context = contextOf((yield* gatewayState).environmentId);
           yield* rpc[methods.dispatchCommand]({
             ...message("sent-context", { type: "start_immediately" }),
             text,
@@ -360,7 +360,7 @@ describe("inline message context over WebSocket", () => {
         ":memory:",
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "PROMOTE-CONTEXT");
-          const context = contextOf((yield* GatewayState).environmentId);
+          const context = contextOf((yield* gatewayState).environmentId);
           yield* rpc[methods.dispatchCommand](
             message("promoted-context", { type: "queue_after_active" }),
           );
@@ -406,7 +406,7 @@ describe("inline message context over WebSocket", () => {
         ":memory:",
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "LAUNCH-CONTEXT");
-          const context = contextOf((yield* GatewayState).environmentId);
+          const context = contextOf((yield* gatewayState).environmentId);
           const launched = yield* rpc[methods.launchThread]({
             commandId: commandId(),
             threadId: ThreadId.make("context-draft"),
@@ -465,7 +465,7 @@ describe("inline message context over WebSocket", () => {
                 name: "Bea",
                 email: "bea@example.com",
               });
-              const context = contextOf((yield* GatewayState).environmentId);
+              const context = contextOf((yield* gatewayState).environmentId);
               const result = yield* rpc[methods.dispatchCommand]({
                 ...message("private-context", { type: "queue_after_active" }),
                 text,
@@ -503,7 +503,7 @@ describe("inline message context over WebSocket", () => {
         path,
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "LOST-CONTEXT");
-          const context = contextOf((yield* GatewayState).environmentId);
+          const context = contextOf((yield* gatewayState).environmentId);
           yield* rpc[methods.dispatchCommand]({
             ...message("lost-context", { type: "start_immediately" }),
             text,
@@ -549,7 +549,7 @@ describe("inline message context over WebSocket", () => {
           ":memory:",
           Effect.gen(function* () {
             const { rpc } = yield* pairAndConnect(mend, "REFUSE-CONTEXT");
-            const state = yield* GatewayState;
+            const state = yield* gatewayState;
             const context = contextOf(
               invalid === "other-environment" ? EnvironmentId.make("other") : state.environmentId,
             );

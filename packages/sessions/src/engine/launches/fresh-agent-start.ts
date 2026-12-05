@@ -8,7 +8,7 @@ import {
 } from "@mend/db";
 import { SessionProcessId, SealantWorkspaceId, SealantRunId, imageHasScreen } from "@mend/domain";
 import { withPermissionDefaults } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { Effect, Option, Cause, Exit, Context, Layer } from "effect";
 
 import { withClaudeSessionId } from "../../claude-settings.ts";
@@ -69,7 +69,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
     FreshAgentStartsShape,
     never,
     | LaunchSupervision
-    | SealantClient
+    | SealantPlatformServices
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | HotWorkspacesRepo
@@ -90,7 +90,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
     | ProcessWatch
   > = Effect.gen(function* () {
     const { launchRecords } = yield* LaunchSupervision;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
@@ -295,7 +295,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
       );
       const pty = yield* refuseIfStoppedDuringLaunch(sessionId).pipe(
         Effect.andThen(
-          sealant.openSession(
+          sealantProcesses.openSession(
             workspace.id,
             onScreen === null ? startedArgv : onScreenPath(startedArgv),
             launchOpenOptions({
@@ -494,7 +494,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
     FreshAgentStarts,
     never,
     | LaunchSupervision
-    | SealantClient
+    | SealantPlatformServices
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | HotWorkspacesRepo

@@ -48,8 +48,10 @@ import {
   type SessionExtraMount,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform, WorkspaceRef } from "@mend/sealant";
-import { type CaptureOwnerMap, asSealantUser, SealantClient } from "@mend/sealant";
+import { SealantCaptures } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, WorkspaceRef, SealantPlatformServices } from "@mend/sealant";
+import { type CaptureOwnerMap, asSealantUser } from "@mend/sealant";
 import type { DeploymentConfig, SourcePolicy, MendKeys, AgentBridge } from "@mend/store";
 import { type WorkspaceCaptureReplanned, type WorkspaceCaptureOwnerMap } from "@sealant/sdk";
 import { Effect, Duration, Result, Option, Clock, Context, Layer } from "effect";
@@ -91,7 +93,7 @@ const STANDBY_ENDING = "draining · a standby Mend is ending · nothing of a ses
 
 /** What the service yields itself, its sibling services included. */
 type StandbysRequirementsNoDeps =
-  | SealantClient
+  | SealantPlatformServices
   | SessionChannelTokensRepo
   | SessionsRepo
   | HotWorkspacesRepo
@@ -108,7 +110,7 @@ type StandbysRequirementsNoDeps =
   | ExecutorWiring;
 /** The infrastructure the composition root provides. */
 type StandbysRequirements =
-  | SealantClient
+  | SealantPlatformServices
   | SessionChannelTokensRepo
   | SessionsRepo
   | HotWorkspacesRepo
@@ -163,7 +165,8 @@ const build = Effect.gen(function* () {
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
   const clock = yield* Clock.Clock;
 
-  const sealant = yield* SealantClient;
+  const sealantWorkspaces = yield* SealantWorkspaces;
+  const sealantCaptures = yield* SealantCaptures;
 
   const channelTokens = yield* SessionChannelTokensRepo;
 
@@ -205,7 +208,7 @@ const build = Effect.gen(function* () {
     }
     const workspaceId = entry.sealantWorkspaceId;
     const live = yield* Effect.gen(function* () {
-      const status = yield* sealant.workspaceStatus(workspaceId);
+      const status = yield* sealantWorkspaces.workspaceStatus(workspaceId);
       const workspace: WorkspaceRef = { id: workspaceId };
       return status === "queued" || status === "running" || status === "ready" ? workspace : null;
     }).pipe(Effect.catch(() => Effect.succeed(null)));
@@ -276,7 +279,7 @@ const build = Effect.gen(function* () {
       // that map (`materialize_delta`), so the claim names the map it expects: none for a
       // shared standby, its owner's for a person one. sealant refuses any other
       // (`owner-map-mismatch`) before its daemon is reached, and the launch goes cold.
-      const outcome = yield* sealant
+      const outcome = yield* sealantCaptures
         .captureReplan(workspace.id, { expectedOwnerMap })
         .pipe(Effect.timeoutOption(Duration.millis(left)), Effect.result);
       if (Result.isFailure(outcome)) {
@@ -435,11 +438,14 @@ const build = Effect.gen(function* () {
     if (entry.sealantWorkspaceId !== null) {
       const workspaceId = SealantWorkspaceId.make(entry.sealantWorkspaceId);
       // Read first, as before: a stop is asked only of a workspace sealant answers for.
-      const answer = yield* sealant
+      const answer = yield* sealantWorkspaces
         .workspaceStatus(workspaceId)
         .pipe(
           Effect.andThen(
-            sealant.stopWorkspace(workspaceId, discard ? { discardUnsaved: true } : undefined),
+            sealantWorkspaces.stopWorkspace(
+              workspaceId,
+              discard ? { discardUnsaved: true } : undefined,
+            ),
           ),
           Effect.result,
           asSealantUser(entry.ownerUserId),

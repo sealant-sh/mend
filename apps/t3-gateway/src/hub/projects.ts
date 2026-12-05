@@ -55,8 +55,8 @@ export const makeProjectCommands = (
     removed,
     removing,
     requestRefresh,
-    state,
     tokens,
+    choiceState,
   } = h;
   const createProject = Effect.fn("PersonHub.createProject")(function* (
     session: BearerSession,
@@ -114,7 +114,7 @@ export const makeProjectCommands = (
       if (!(yield* locked(Effect.sync(() => projects.has(projectId))))) {
         return yield* refused(`No project ${projectId} in this environment.`);
       }
-      yield* state.setProjectScripts(keeper.id, projectId, scripts).pipe(
+      yield* choiceState.setProjectScripts(keeper.id, projectId, scripts).pipe(
         Effect.tapError((error) =>
           Effect.logError("t3 gateway could not keep project actions", {
             cause: error.message,

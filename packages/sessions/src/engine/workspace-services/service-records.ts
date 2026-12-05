@@ -76,7 +76,11 @@ import {
   type ServiceView,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { SealantPlatformError, type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  type PersonLayoutPlatform,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   type DeploymentConfig,
   type DotfilesStore,
@@ -585,7 +589,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
   static readonly layer: Layer.Layer<
     ServiceRecords,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

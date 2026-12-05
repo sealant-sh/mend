@@ -22,7 +22,8 @@ import {
   LAUNCH_BOOTING,
   LAUNCH_PREPARING,
 } from "@mend/domain/workbench";
-import { SealantClient, SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type PrepareInput,
   ProtocolHost,
@@ -838,17 +839,16 @@ describe("SessionEngine", () => {
         // (`testDrainPolicy`), driven here one look at a time.
         const createPhaseInterval = Duration.millis(10);
         const imageBuildAfter = Duration.millis(40);
-        const watchedCreates = Layer.effect(
-          SealantClient,
+        const watchedCreates = sealantPlatformFrom(
           Effect.gen(function* () {
-            const client = yield* SealantClient;
+            const client = yield* sealantPlatform;
             return {
               ...client,
               // sealant reports no phase here; a runtime once the executor is up.
               launchProgress: () =>
                 Effect.sync(() => ({ phase: null, runtimeReported: executorUp })),
               // The create is accepted, then gets ready only once the test says: the watch runs
-              // beside it with the workspace's id, as `SealantClient.createWorkspace` runs it.
+              // beside it with the workspace's id, as `SealantWorkspaces.createWorkspace` runs it.
               createWorkspace: (options, launch, watch) =>
                 client.createWorkspace(options, launch).pipe(
                   Effect.tap((workspace) =>
@@ -925,10 +925,9 @@ describe("SessionEngine", () => {
         const { world, tmp, untilChanged } = yield* signalledFixture("mend-launch-test-");
         /** The watch's pace (`testDrainPolicy`): each look is one adjust. */
         const createPhaseInterval = Duration.millis(10);
-        const watchedCreates = Layer.effect(
-          SealantClient,
+        const watchedCreates = sealantPlatformFrom(
           Effect.gen(function* () {
-            const client = yield* SealantClient;
+            const client = yield* sealantPlatform;
             return {
               ...client,
               // Each look reads sealant's phase; one with no phase would fall back to the runtime.
@@ -1085,9 +1084,8 @@ describe("SessionEngine", () => {
       }),
     );
     // The daemon cannot be reached: the close is refused, and the agent may still run.
-    const refusingCloses = Layer.effect(
-      SealantClient,
-      Effect.map(SealantClient, (client) => ({
+    const refusingCloses = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (client) => ({
         ...client,
         closeSession: () =>
           Effect.fail(

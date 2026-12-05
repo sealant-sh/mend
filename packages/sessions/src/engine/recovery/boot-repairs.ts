@@ -73,8 +73,8 @@ import {
 import type { SessionNotFoundError } from "@mend/db";
 import { type SessionProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { SealantClient } from "@mend/sealant";
+import { SealantProcesses } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type { SealantPlatformError } from "@mend/sealant";
 import type {
   DeploymentConfig,
@@ -150,7 +150,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     BootRepairsShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ProcessExits
     | ExecutorWiring
     | ProtocolHost
@@ -168,7 +168,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversationSteers = yield* ConversationSteersRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
@@ -211,14 +211,18 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
       // answer (an outage, a daemon restarting, a timeout) says nothing of the agent, which may still
       // run: asked again on the watcher's schedule until it answers either way, so a blip at boot
       // never leaves a live agent with nothing hosting it.
-      const probed = yield* sealant
+      const probed = yield* sealantProcesses
         .sessionStatus(protocolProcess.sealantWorkspaceId, sealantSessionId)
         .pipe(
           // Only whether it answers: its `outputHighWater` is the run's telemetry sequence, not a
           // position in the output the attachment replays (SLNT-1469).
           Effect.as(
             Option.some(
-              protocolPipeOf(sealant, protocolProcess.sealantWorkspaceId, sealantSessionId),
+              protocolPipeOf(
+                sealantProcesses,
+                protocolProcess.sealantWorkspaceId,
+                sealantSessionId,
+              ),
             ),
           ),
           Effect.tapError((error) =>
@@ -461,7 +465,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     BootRepairs,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ProcessExits
     | ExecutorWiring
     | ProtocolHost
@@ -487,7 +491,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls

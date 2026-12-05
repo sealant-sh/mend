@@ -49,9 +49,9 @@ export const makeThreadMarks = (
     queueOf,
     sessionIdOf,
     sourceOf,
-    state,
     stopPreparing,
     visited,
+    threadState,
   } = h;
   const setArchived: ThreadCommands["setArchived"] = (command) =>
     Effect.gen(function* () {
@@ -82,7 +82,7 @@ export const makeThreadMarks = (
               return true;
             });
           }
-          yield* state.setArchived(keeper.id, sessionId, at).pipe(
+          yield* threadState.setArchived(keeper.id, sessionId, at).pipe(
             // However the write ended without keeping the archive, the queue holds as it did.
             Effect.onError(() =>
               at === null
@@ -119,7 +119,7 @@ export const makeThreadMarks = (
       const sessionId = sessionIdOf(command.threadId);
       return yield* locked(
         Effect.gen(function* () {
-          const kept = yield* state
+          const kept = yield* threadState
             .lifecycleReceipt(keeper.id, command.commandId)
             .pipe(lifecycleKept);
           if (Option.isSome(kept)) {
@@ -141,7 +141,7 @@ export const makeThreadMarks = (
             command,
             DateTime.formatIso(yield* DateTime.now),
           );
-          yield* state
+          yield* threadState
             .savePullRequestLinks(keeper.id, sessionId, next, {
               commandId: command.commandId,
               sessionId,
@@ -167,7 +167,7 @@ export const makeThreadMarks = (
         Effect.gen(function* () {
           // Applied again, a snooze would be stamped past a failure that arrived since and hide
           // it: a command already answered is answered the same way.
-          const kept = yield* state
+          const kept = yield* threadState
             .lifecycleReceipt(keeper.id, command.commandId)
             .pipe(lifecycleKept);
           if (Option.isSome(kept)) {
@@ -185,14 +185,16 @@ export const makeThreadMarks = (
             answer,
           });
           const refuse = (reason: string) =>
-            state.keepLifecycleReceipt(keeper.id, receiptOf({ _tag: "Refused", reason })).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("t3 gateway could not keep a refused settle or snooze", {
-                  cause: error.message,
-                }),
-              ),
-              Effect.andThen(refused(reason)),
-            );
+            threadState
+              .keepLifecycleReceipt(keeper.id, receiptOf({ _tag: "Refused", reason }))
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("t3 gateway could not keep a refused settle or snooze", {
+                    cause: error.message,
+                  }),
+                ),
+                Effect.andThen(refused(reason)),
+              );
           const source = sourceOf(sessionId);
           if (source === null) {
             return yield* refuse(`Thread ${command.threadId} is not in this environment.`);
@@ -206,10 +208,10 @@ export const makeThreadMarks = (
           const before = cells.sequence;
           const applied = receiptOf({ _tag: "Applied", sequence: before });
           if (sameLifecycle(next, source.lifecycle)) {
-            yield* state.keepLifecycleReceipt(keeper.id, applied).pipe(lifecycleKept);
+            yield* threadState.keepLifecycleReceipt(keeper.id, applied).pipe(lifecycleKept);
             return cells.sequence;
           }
-          yield* state
+          yield* threadState
             .setLifecycle(keeper.id, sessionId, isLifecycleEmpty(next) ? null : next, applied)
             .pipe(lifecycleKept);
           if (isLifecycleEmpty(next)) lifecycles.delete(sessionId);
@@ -219,7 +221,7 @@ export const makeThreadMarks = (
           // known. Should this second write fail, a replay is answered with the earlier one, and
           // the client's shell has carried the change since.
           if (cells.sequence !== before) {
-            yield* state
+            yield* threadState
               .keepLifecycleReceipt(
                 keeper.id,
                 receiptOf({ _tag: "Applied", sequence: cells.sequence }),
@@ -256,7 +258,7 @@ export const makeThreadMarks = (
               : markedUnread(completedAt === null ? null : DateTime.formatIso(completedAt));
           if (result._tag === "Refused") return yield* refused(result.reason);
           if (result.lastVisitedAt !== source.lastVisitedAt) {
-            yield* state.setVisited(keeper.id, sessionId, result.lastVisitedAt).pipe(
+            yield* threadState.setVisited(keeper.id, sessionId, result.lastVisitedAt).pipe(
               Effect.tapError((error) =>
                 Effect.logError("t3 gateway could not keep when a thread was seen", {
                   cause: error.message,

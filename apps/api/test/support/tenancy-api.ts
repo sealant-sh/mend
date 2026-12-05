@@ -149,7 +149,16 @@ import {
 } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
-import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
+import {
+  SealantClients,
+  workspaceRuntimesReportOf,
+  SealantWorkspaces,
+  SealantWorkspaceAccess,
+  SealantCaptures,
+  SealantRuns,
+  SealantProcesses,
+  SealantControlPlane,
+} from "@mend/sealant";
 import {
   AccessPolicyEnforcement,
   type ConversationFeed,
@@ -203,11 +212,15 @@ import {
   FolderStore,
   MendKeys,
   SecretCipher,
-  Store,
   StoreConfig,
   makeSourcePolicy,
   SourcePolicy,
+  StoreRepositories,
+  StoreWorktrees,
+  StoreReads,
+  StoreRemotes,
 } from "@mend/store";
+import { type StoreShape } from "@mend/store/test-store";
 import {
   Clock,
   Context,
@@ -255,7 +268,7 @@ import { ProjectCreationLive } from "../../src/project-creation.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { ProjectPullRequests } from "../../src/project-pull-requests.ts";
 import { QueuedSessions } from "../../src/queued-sessions.ts";
-import { RemovalLive } from "../../src/removal.ts";
+import { RemovalLive, RemovedProjectsLive } from "../../src/removal.ts";
 import { apiResponseHeaders } from "../../src/response-headers.ts";
 import { MendApiLive } from "../../src/routes/api-live.ts";
 import { BoatKeyRemovalWait, type RemovalWait } from "../../src/routes/boat-key.ts";
@@ -557,7 +570,7 @@ export const createTenancyApi = async (
       readonly agentMemoryHomes?: Layer.PartialEffectful<AgentMemoryHomesRepo["Service"]>;
       readonly sessionRepositories?: Layer.PartialEffectful<SessionRepositoriesRepo["Service"]>;
       readonly forwards?: Layer.PartialEffectful<ServiceForwardsRepo["Service"]>;
-      readonly store?: Layer.PartialEffectful<Store["Service"]>;
+      readonly store?: Layer.PartialEffectful<StoreShape>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
       readonly executorServices?: Layer.PartialEffectful<OrganizationExecutorServices["Service"]>;
@@ -1179,7 +1192,12 @@ export const createTenancyApi = async (
         calls,
       ),
       recording(JobRunner, "jobs", options.implement?.jobs ?? {}, calls),
-      recording(SealantClient, "sealant", {}, calls),
+      recording(SealantWorkspaces, "sealant", {}, calls),
+      recording(SealantWorkspaceAccess, "sealant", {}, calls),
+      recording(SealantCaptures, "sealant", {}, calls),
+      recording(SealantRuns, "sealant", {}, calls),
+      recording(SealantProcesses, "sealant", {}, calls),
+      recording(SealantControlPlane, "sealant", {}, calls),
       recording(ForwardAdapter, "forwards", {}, calls),
       recording(ServiceHost, "serviceHost", { hold: () => Effect.void }, calls),
       recording(
@@ -1302,12 +1320,15 @@ export const createTenancyApi = async (
       recording(SecretCipher, "cipher", options.implement?.cipher ?? {}, calls),
     ),
     Layer.mergeAll(
+      recording(StoreRepositories, "store", options.implement?.store ?? {}, calls),
+      recording(StoreWorktrees, "store", options.implement?.store ?? {}, calls),
       recording(
-        Store,
+        StoreReads,
         "store",
         { listSubtreeBlobs: () => Effect.succeed([]), ...options.implement?.store },
         calls,
       ),
+      recording(StoreRemotes, "store", options.implement?.store ?? {}, calls),
       recording(Screens, "screens", {}, calls),
       recording(ScreenRtc, "screenRtc", {}, calls),
       recording(ScreensRepo, "screensRepo", options.implement?.screensRepo ?? {}, calls),
@@ -1552,6 +1573,7 @@ export const createTenancyApi = async (
     Layer.mock(QueuedSessions, {}),
     Layer.mock(SessionStarts, {}),
     RemovalLive,
+    RemovedProjectsLive,
     options.terminalProjects === undefined
       ? TerminalProjectsLive
       : Layer.succeed(TerminalProjects, options.terminalProjects),

@@ -7,9 +7,10 @@ import {
   type ForwardIssue,
   type ForwardIssueReason,
   forwardIssueOf,
-  SealantClient,
   type SealantPlatformError,
   type WorkspaceForwardTarget,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import { Cause, Clock, Data, Duration, Effect, Exit, Layer, Option, type Scope } from "effect";
 import * as Context from "effect/Context";
@@ -197,9 +198,9 @@ type Phase<A> =
   | { readonly ok: true; readonly value: A }
   | { readonly ok: false; readonly issue: ForwardIssue };
 
-const makeForwardAdapter: Effect.Effect<ForwardAdapter["Service"], never, SealantClient> =
+const makeForwardAdapter: Effect.Effect<ForwardAdapter["Service"], never, SealantPlatformServices> =
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
 
     const open = (
       target: ForwardTarget,
@@ -317,7 +318,7 @@ const makeForwardAdapter: Effect.Effect<ForwardAdapter["Service"], never, Sealan
             return yield* new ForwardDialFailure({ record: refused(cancelled()) });
 
           const lookupStarted = now();
-          const workspace = yield* settled(sealant.forwardTarget(target.workspaceId));
+          const workspace = yield* settled(sealantProcesses.forwardTarget(target.workspaceId));
           const lookupAnswered =
             workspace.ok ||
             (workspace.issue.reason !== "cancelled" &&
@@ -425,7 +426,5 @@ const logDial = (record: ForwardDialRecord) =>
     : Effect.logInfo("forward.dial")
   ).pipe(Effect.annotateLogs({ dial: JSON.stringify(record) }));
 
-export const ForwardAdapterLive: Layer.Layer<ForwardAdapter, never, SealantClient> = Layer.effect(
-  ForwardAdapter,
-  makeForwardAdapter,
-);
+export const ForwardAdapterLive: Layer.Layer<ForwardAdapter, never, SealantPlatformServices> =
+  Layer.effect(ForwardAdapter, makeForwardAdapter);

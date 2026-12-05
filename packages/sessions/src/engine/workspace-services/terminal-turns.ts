@@ -23,7 +23,11 @@ import {
   type SessionControlEvent,
 } from "@mend/domain/workbench";
 import { type WindowLimiter, makeWindowLimiter } from "@mend/network";
-import { SealantPlatformError, SealantClient } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import { Effect, Option, Cause, Exit, Clock, Context, Layer } from "effect";
 
 import { backfillFromNative } from "../../native-backfill.ts";
@@ -88,7 +92,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     TerminalTurnsShape,
     never,
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
@@ -104,7 +108,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
 
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const conversationTurns = yield* ConversationTurnsRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
@@ -208,13 +212,13 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
       const restores = yield* restoreNotesOf(turn);
       const typed = yield* Effect.gen(function* () {
         const workspaceId = agent.sealantWorkspaceId;
-        yield* sealant.writeSession(
+        yield* sealantProcesses.writeSession(
           workspaceId,
           ptyId,
           terminalPaste(messageWithRestoreNotes(turn.input, restores)),
         );
         yield* Effect.sleep(TERMINAL_ENTER_AFTER);
-        yield* sealant.writeSession(workspaceId, ptyId, "\r");
+        yield* sealantProcesses.writeSession(workspaceId, ptyId, "\r");
       }).pipe(Effect.exit);
       if (Exit.isFailure(typed)) {
         yield* conversationTerminalTurns.requeueTerminalTurn(turn.id);
@@ -257,7 +261,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     TerminalTurns,
     never,
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
@@ -270,7 +274,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
   static readonly layer: Layer.Layer<
     TerminalTurns,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | SessionPagesRepo
     | CheckpointsRepo

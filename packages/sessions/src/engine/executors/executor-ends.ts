@@ -34,7 +34,13 @@ import {
   type MemoryLimitHit,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, asSealantUser, type WorkspaceRef } from "@mend/sealant";
+import {
+  asSealantUser,
+  type WorkspaceRef,
+  SealantCaptures,
+  type SealantPlatformServices,
+  SealantProcesses,
+} from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { Effect, Duration, Option, Context, Layer } from "effect";
 
@@ -139,7 +145,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     ExecutorEndsShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | EvidenceFences
     | ExecutorIdentity
@@ -152,7 +158,8 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | SessionsRepo
     | ConversationTurnsRepo
   > = Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantCaptures = yield* SealantCaptures;
+    const sealantProcesses = yield* SealantProcesses;
     const conversations = yield* ConversationTurnsRepo;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
@@ -409,7 +416,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
           };
         }
         if (lookup.kind === "found") {
-          const answers = yield* sealant.exec(lookup.workspace.id, ["true"]).pipe(
+          const answers = yield* sealantProcesses.exec(lookup.workspace.id, ["true"]).pipe(
             Effect.map((result) => result.exitCode === 0),
             Effect.timeoutOption(Duration.seconds(10)),
             Effect.map(Option.getOrElse(() => false)),
@@ -477,7 +484,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       session: Session,
       workspace: WorkspaceRef,
     ) {
-      const drain = yield* sealant.captureDrain(workspace.id).pipe(
+      const drain = yield* sealantCaptures.captureDrain(workspace.id).pipe(
         Effect.timeoutOption(Duration.seconds(5)),
         Effect.map(Option.getOrNull),
         Effect.orElseSucceed(() => null),
@@ -501,7 +508,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
         if (workspaceId === null) return null;
         const lookup = yield* lookupWorkspace(workspaceId);
         if (lookup.kind !== "found") return null;
-        const result = yield* sealant.exec(lookup.workspace.id, [
+        const result = yield* sealantProcesses.exec(lookup.workspace.id, [
           "sh",
           "-c",
           WORKSPACE_MEMORY_SCRIPT,
@@ -565,7 +572,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     ExecutorEnds,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | EvidenceFences
     | ExecutorIdentity
@@ -586,7 +593,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository

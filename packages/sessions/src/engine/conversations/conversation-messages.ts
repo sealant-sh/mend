@@ -88,8 +88,8 @@ import {
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import {
   type SecretCipher,
@@ -520,7 +520,7 @@ export class ConversationMessages extends Context.Service<
     | ProtocolHost
     | ProtocolTurns
     | EventPublisher
-    | SealantClient
+    | SealantPlatformServices
     | ResourceRuntime
     | WorkspaceCaller
     | CaptureDrainPolicy

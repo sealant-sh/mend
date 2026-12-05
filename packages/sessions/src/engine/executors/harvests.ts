@@ -41,10 +41,12 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
-  SealantClient,
   asSealantUser,
   PersonLayoutPlatform,
   type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { processStatePathOf, harnessHomePathOf } from "@mend/store";
@@ -110,7 +112,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     HarvestsShape,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | CaptureObservations
     | CapturedHomes
@@ -125,7 +127,8 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
@@ -211,7 +214,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
           message: `The ${harness} home holds no conversation ${conversation} for session ${sessionId}.`,
         });
       }
-      const workspace = yield* sealant
+      const workspace = yield* sealantWorkspaces
         .workspaceStatus(agentProcess.sealantWorkspaceId)
         .pipe(Effect.as<WorkspaceRef>({ id: agentProcess.sealantWorkspaceId }));
 
@@ -246,7 +249,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
       // another (`harvestHarnessStateScript`): a link an agent left under the harness home at
       // `~/.aws/credentials` is archived as a link, not as the secret file it points at
       // (docs/adr/0010; Astra review 2026-10-03).
-      const pack = yield* sealant.exec(workspace.id, [
+      const pack = yield* sealantProcesses.exec(workspace.id, [
         "sh",
         "-c",
         harvestHarnessStateScript(shape.paths),
@@ -299,7 +302,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         own !== null
           ? { providerSessionId: own.providerSessionId, native: own.text }
           : yield* Effect.gen(function* () {
-              const located = yield* sealant.exec(workspace.id, [
+              const located = yield* sealantProcesses.exec(workspace.id, [
                 "sh",
                 "-c",
                 shape.latestTranscript,
@@ -333,7 +336,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
               // Never through a symlink, the file or a directory on the way: a link named like a
               // transcript, or a linked directory holding one, could lead to anything in the home,
               // a secret file included (docs/adr/0010).
-              const read = yield* sealant.exec(workspace.id, [
+              const read = yield* sealantProcesses.exec(workspace.id, [
                 "sh",
                 "-c",
                 readHarnessFileScript(),
@@ -432,7 +435,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         );
         return false;
       }
-      const workspace = yield* sealant
+      const workspace = yield* sealantWorkspaces
         .workspaceStatus(workspaceId)
         .pipe(Effect.as<WorkspaceRef>({ id: workspaceId }))
         .pipe(Effect.option, asSealantUser(session.ownerUserId));
@@ -568,7 +571,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     Harvests,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ExecutorIdentity
     | CaptureObservations
     | CapturedHomes
@@ -588,7 +591,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy

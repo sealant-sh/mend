@@ -13,7 +13,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { PageRef, Project, Session } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { sessionStatePathOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -213,10 +213,9 @@ describe("pages in a live and a settled transcript", () => {
           expect(liveReads).toBe(source === "live" ? 2 : 0);
         }),
       {
-        sealantLayer: Layer.effect(
-          SealantClient,
+        sealantLayer: sealantPlatformFrom(
           Effect.gen(function* () {
-            const base = yield* SealantClient;
+            const base = yield* sealantPlatform;
             return {
               ...base,
               workspaceStatus: () => Effect.succeed("ready" as const),

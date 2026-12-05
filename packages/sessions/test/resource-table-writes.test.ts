@@ -6,7 +6,8 @@ import path from "node:path";
 import { SessionListsRepo, SessionCaptureDrainsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, SealantWorkspaceId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { Session, Worktree } from "@mend/domain/workbench";
-import { SealantClient, SealantPrincipal } from "@mend/sealant";
+import { SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect } from "vitest";
@@ -129,7 +130,7 @@ const withWrites = <A, E>(
   } = { mode: "local" },
 ) => {
   let executions = 0;
-  const platform = Layer.mock(SealantClient, {
+  const platform = sealantPlatformMock({
     workspaceStatus: () =>
       Effect.gen(function* () {
         expect(yield* SealantPrincipal).toEqual({ kind: "user", userId: "workspace-owner" });

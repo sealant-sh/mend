@@ -17,7 +17,7 @@ import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
 import { ConnectedAccount } from "./accounts.ts";
-import { type PlatformRun, SealantClient, SealantClients, toPlatformError } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
 import {
   CONTROL_PLANE_UNREADABLE,
@@ -34,7 +34,9 @@ import {
   UNKNOWN_IMAGE_REPORT,
   withProcessUser,
 } from "./person-layout.ts";
-import { deadSealantClient } from "./test-client.ts";
+import { toPlatformError } from "./platform-call.ts";
+import { type PlatformRun } from "./platform-readings.ts";
+import { deadSealantClient, sealantPlatformLayer } from "./test-client.ts";
 
 const user = {
   name: "m3kq7xj2a",
@@ -53,7 +55,7 @@ const never = async (): Promise<never> => {
 
 /**
  * What sealant answers for each workspace, by id: the fake handle a test last gave the platform
- * (`held`). The platform reaches a workspace by its id alone, through `SealantClient`.
+ * (`held`). The platform reaches a workspace by its id alone, through `SealantPlatformServices`.
  */
 const handles = new Map<string, Workspace>();
 /** The bootstraps a dotfiles apply started, by the run that records them. */
@@ -77,8 +79,8 @@ const answeredBy = <A>(workspaceId: string, run: (workspace: Workspace) => Promi
     Effect.tryPromise({ try: () => run(workspace), catch: toPlatformError }),
   );
 
-/** `SealantClient` answering each workspace verb from its held handle. */
-const handleClient = Layer.succeed(SealantClient, {
+/** `SealantPlatformServices` answering each workspace verb from its held handle. */
+const handleClient = sealantPlatformLayer({
   ...deadSealantClient,
   sshAsRoot: (id) => answeredBy(id, (workspace) => workspace.sshAsRoot()),
   workspaceProcessUser: (id) => answeredBy(id, (workspace) => workspace.processUser()),

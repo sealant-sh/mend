@@ -33,7 +33,7 @@ import {
 import type { ProjectNotFoundError } from "@mend/db";
 import { type Session, type SessionProcess, agentProcessesOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import { PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import {
   processStatePathOf,
@@ -542,7 +542,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | NetworkConfig
     | HotWorkspacesRepo
     | SessionRepository
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

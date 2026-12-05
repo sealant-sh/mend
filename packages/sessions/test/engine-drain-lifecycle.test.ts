@@ -12,10 +12,11 @@ import {
 } from "@mend/domain/workbench";
 import {
   type CaptureFlushKind,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
+  type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   NoLiveAgent,
   ProtocolHostNotLiveError,
@@ -151,11 +152,12 @@ const signalledWorld = () =>
           yield* driveRegistration(next.wait);
         }
       });
-    const signalling = (layer: Layer.Layer<SealantClient>): Layer.Layer<SealantClient> =>
-      Layer.effect(
-        SealantClient,
+    const signalling = (
+      layer: Layer.Layer<SealantPlatformServices>,
+    ): Layer.Layer<SealantPlatformServices> =>
+      sealantPlatformFrom(
         Effect.map(
-          SealantClient,
+          sealantPlatform,
           (client): SealantClientShape => ({
             ...client,
             stopWorkspace: (workspace, options) =>
@@ -1179,15 +1181,14 @@ describe("SessionEngine capture drain (no loss of work product)", () => {
 /** A launch layer for the lifecycle tests: the positional knobs they use, by name. */
 /** `inner`, whose PTY closes wait on `held` before the platform closes them. */
 const slowCloses = (
-  inner: Layer.Layer<SealantClient>,
+  inner: Layer.Layer<SealantPlatformServices>,
   held: () => Promise<void>,
   /** Once released, the close is refused the way a platform that does not answer refuses it. */
   refused: () => boolean = () => false,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(
     Effect.map(
-      SealantClient,
+      sealantPlatform,
       (client): SealantClientShape => ({
         ...client,
         closeSession: (workspaceId, sessionId) =>
@@ -1211,13 +1212,12 @@ const slowCloses = (
 
 /** `inner`, whose PTY closes pass `step` first: a close asked of the platform starts there. */
 const heldPtyLookups = (
-  inner: Layer.Layer<SealantClient>,
+  inner: Layer.Layer<SealantPlatformServices>,
   step: Effect.Effect<void>,
-): Layer.Layer<SealantClient> =>
-  Layer.effect(
-    SealantClient,
+): Layer.Layer<SealantPlatformServices> =>
+  sealantPlatformFrom(
     Effect.map(
-      SealantClient,
+      sealantPlatform,
       (client): SealantClientShape => ({
         ...client,
         closeSession: (workspaceId, sessionId) =>

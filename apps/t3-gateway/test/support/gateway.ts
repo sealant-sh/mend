@@ -14,7 +14,8 @@ import * as Tracer from "effect/Tracer";
 import { GatewayConfig } from "../../src/config.ts";
 import { GatewayEnvironmentLive } from "../../src/environment.ts";
 import { FindParser, FindParserLive } from "../../src/find-parser.ts";
-import { MendClient, type MendCommand } from "../../src/mend-client.ts";
+import { type MendCommand } from "../../src/mend-client.ts";
+import { type MendClients } from "../../src/mend-clients.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
 import type { QueueTimings } from "../../src/queue.ts";
 import {
@@ -23,8 +24,9 @@ import {
   MendClientFetchLive,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
-import { GatewayStateLive } from "../../src/state.ts";
+import { GatewayStateLive } from "../../src/state-layer.ts";
 import { WebSocketTicketsLive } from "../../src/tickets.ts";
+import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
 export interface LaunchObserver {
@@ -51,9 +53,8 @@ type ClientObservers = {
 // These observers wrap the live client without replacing its requests or decoded responses.
 const gatewayWithClientObservers = (observers: ClientObservers) => {
   const { launchObserver, eventConsumed, deviceCheckObserver } = observers;
-  const client = Layer.effect(
-    MendClient,
-    Effect.map(MendClient, (live) => ({
+  const client = mendClientFrom(
+    Effect.map(mendClient, (live) => ({
       ...live,
       launchProtocol: (...args: Parameters<typeof live.launchProtocol>) =>
         launchObserver === undefined
@@ -97,7 +98,7 @@ const gatewayWithClientObservers = (observers: ClientObservers) => {
  * The gateway's routes over its shared services, as `GatewayAppLive` builds them, with those
  * services merged in: tests yield the tickets, the environment, the Mend client and the state.
  */
-const gatewayAssembly = (client: Layer.Layer<MendClient, never, GatewayConfig>) =>
+const gatewayAssembly = (client: Layer.Layer<MendClients, never, GatewayConfig>) =>
   GatewayRoutesNoDeps.pipe(
     Layer.provideMerge(Layer.mergeAll(WebSocketTicketsLive, GatewayEnvironmentLive)),
     Layer.provideMerge(client),

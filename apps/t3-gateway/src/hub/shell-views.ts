@@ -54,7 +54,7 @@ export const makeShellViews = (
       shellChanges,
       shellLog,
       sourceOf,
-      state,
+      imageState,
     } = h;
     const refreshPullRequests = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
@@ -142,7 +142,7 @@ export const makeShellViews = (
     // hub looks once it starts and then every hour, and forgets what went.
     if (keeper !== null) {
       const pruneDrafts = Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        state.pruneImages(now - UNSENT_IMAGE_TTL_MS, keeper.id),
+        imageState.pruneImages(now - UNSENT_IMAGE_TTL_MS, keeper.id),
       ).pipe(
         Effect.flatMap((gone) =>
           locked(

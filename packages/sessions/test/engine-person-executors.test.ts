@@ -28,7 +28,7 @@ import {
   WorkspaceReplaceRefusedError,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { Store } from "@mend/store";
+import { type StoreServices } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Deferred, Effect, Fiber, Layer, Queue, type Scope } from "effect";
@@ -154,7 +154,11 @@ describe("pre-release executors and the migration of their shared home (docs/adr
     engine: EngineServices,
     world: World,
     ids: { readonly session: Session; readonly order: ReadonlyArray<string> },
-  ) => Effect.Effect<void, unknown, Store | WorktreesRepo | Scope.Scope | SessionEngineServices>;
+  ) => Effect.Effect<
+    void,
+    unknown,
+    StoreServices | WorktreesRepo | Scope.Scope | SessionEngineServices
+  >;
   interface RetiringOptions {
     readonly busy?: () => boolean;
     readonly saved?: () => boolean;

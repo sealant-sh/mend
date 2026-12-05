@@ -7,7 +7,11 @@ import type { GatedMend } from "../device-gate.ts";
 import type { FindParser } from "../find-parser.ts";
 import type { MendActiveSession } from "../mend-workbench.ts";
 import * as Queueing from "../queue.ts";
-import type { GatewayState } from "../state.ts";
+import type { GatewayAuthStateShape } from "../state-auth.ts";
+import type { GatewayChoiceStateShape } from "../state-choices.ts";
+import type { GatewayImageStateShape } from "../state-images.ts";
+import type { GatewayQueueStateShape } from "../state-queues.ts";
+import type { GatewayThreadStateShape } from "../state-threads.ts";
 import type { PersonTokens } from "./api.ts";
 import { noSteersRead, type Printed } from "./model.ts";
 
@@ -20,7 +24,11 @@ export interface PersonHubInput {
    * executor (docs/adr/0016, decision 13). Null reads as someone who runs nothing there.
    */
   readonly viewer: { readonly id: string; readonly name: string } | null;
-  readonly state: GatewayState["Service"];
+  readonly authState: GatewayAuthStateShape;
+  readonly threadState: GatewayThreadStateShape;
+  readonly queueState: GatewayQueueStateShape;
+  readonly imageState: GatewayImageStateShape;
+  readonly choiceState: GatewayChoiceStateShape;
   readonly tokens: PersonTokens;
   readonly parser: FindParser["Service"];
   /** Lets go of the hub in the registry, once it has torn itself down. */
@@ -93,7 +101,11 @@ export interface HubHooks {
 export interface HubBase {
   readonly input: PersonHubInput;
   readonly mend: GatedMend;
-  readonly state: GatewayState["Service"];
+  readonly authState: GatewayAuthStateShape;
+  readonly threadState: GatewayThreadStateShape;
+  readonly queueState: GatewayQueueStateShape;
+  readonly imageState: GatewayImageStateShape;
+  readonly choiceState: GatewayChoiceStateShape;
   readonly tokens: PersonTokens;
   readonly retain: (busy: boolean) => Effect.Effect<void>;
   readonly timings: Queueing.QueueTimings;
@@ -112,11 +124,15 @@ export interface HubBase {
 
 export const makeHubBase = (input: PersonHubInput): Effect.Effect<HubBase, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { mend, state, tokens } = input;
+    const { mend, tokens } = input;
     return {
       input,
       mend,
-      state,
+      authState: input.authState,
+      threadState: input.threadState,
+      queueState: input.queueState,
+      imageState: input.imageState,
+      choiceState: input.choiceState,
       tokens,
       retain: input.retain ?? (() => Effect.void),
       timings: input.queueTimings ?? Queueing.DEFAULT_QUEUE_TIMINGS,

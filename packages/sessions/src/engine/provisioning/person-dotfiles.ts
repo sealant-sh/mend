@@ -25,7 +25,7 @@ import {
   type DotfilesBootstrap,
   PersonLayoutPlatform,
   type WorkspaceRef,
-  type SealantClient,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import { SourcePolicy, DotfilesStore, type DeploymentConfig } from "@mend/store";
 import { Effect, Option, Duration, Fiber, Context, Layer, type Scope } from "effect";
@@ -506,7 +506,7 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     | PersonLayoutPlatform
     | (
         | SessionLaunchRecordsRepo
-        | SealantClient
+        | SealantPlatformServices
         | ResourceRuntime
         | CaptureDrainPolicy
         | SessionScopeRegistry

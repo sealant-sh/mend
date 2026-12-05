@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { ChangeToursRepo, ProjectsRepo, WorktreeChangesRepo, SessionsRepo } from "@mend/db";
 import { ChangeId } from "@mend/domain";
 import { RecordLink, TourStop } from "@mend/domain/workbench";
-import type { SealantClient } from "@mend/sealant";
+import type { SealantPlatformServices } from "@mend/sealant";
 import { WorktreeReads } from "@mend/sessions";
 import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -94,7 +94,7 @@ export class TourComposer extends Context.Service<
       const projects = yield* ProjectsRepo;
       const tours = yield* ChangeToursRepo;
       const reads = yield* WorktreeReads;
-      const toolContext = yield* Effect.context<WorktreeReads | SealantClient>();
+      const toolContext = yield* Effect.context<WorktreeReads | SealantPlatformServices>();
 
       const outputDocument = Schema.toJsonSchemaDocument(TourAnswer);
       const outputSchema: Record<string, unknown> = {

@@ -2,10 +2,28 @@ import { type ExecutorAccess, SessionRunsRepo, SessionExecutorsRepo } from "@men
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
-  PrincipalSealantClient,
-  SealantClient,
+  PrincipalSealantWorkspaces,
+  SealantWorkspaces,
+  type SealantWorkspacesShape,
+  PrincipalSealantWorkspaceAccess,
+  SealantWorkspaceAccess,
+  type SealantWorkspaceAccessShape,
+  PrincipalSealantCaptures,
+  SealantCaptures,
+  type SealantCapturesShape,
+  PrincipalSealantRuns,
+  SealantRuns,
+  type SealantRunsShape,
+  PrincipalSealantProcesses,
+  SealantProcesses,
+  type SealantProcessesShape,
+  PrincipalSealantControlPlane,
+  SealantControlPlane,
+  type SealantControlPlaneShape,
+  type PrincipalSealantPlatformServices,
   type SealantClientShape,
   SealantPlatformError,
+  type SealantPlatformServices,
   SealantPrincipal,
 } from "@mend/sealant";
 import { Clock, Effect, Layer, Stream } from "effect";
@@ -299,21 +317,19 @@ export const WorkspaceCallerLive: Layer.Layer<
   }),
 );
 
-/**
- * `SealantClient` under the rule (`WorkspaceCaller`). Every method is listed, none spread, so a
- * method added to the client fails to compile here until someone decides which side of the rule
- * it is on.
+/*
+ * The platform services under the rule (`WorkspaceCaller`), one function per service. Every
+ * method is listed, none spread, so a method added to a service fails to compile here until
+ * someone decides which side of the rule it is on.
  */
-export const byWorkspaceCreator = (
-  client: SealantClientShape,
+
+/** `SealantWorkspaces` under the rule (`WorkspaceCaller`). */
+export const workspacesByWorkspaceCreator = (
+  client: SealantWorkspacesShape,
   caller: WorkspaceCaller["Service"],
-): SealantClientShape => {
+): SealantWorkspacesShape => {
   const look = caller.observe;
   const act = caller.act;
-  const run = caller.observeRun;
-  const runStream = caller.observeRunStream;
-  const harness = <A>(workspaceId: string, self: Effect.Effect<A, SealantPlatformError>) =>
-    caller.refuseHarnessForOthers(workspaceId).pipe(Effect.andThen(self));
   return {
     // A person's own: the creator is whoever creates, and the launcher's logins go in.
     createWorkspace: (options, launch, watch) => client.createWorkspace(options, launch, watch),
@@ -322,19 +338,80 @@ export const byWorkspaceCreator = (
     fenceWorkspaceCreate: (key) => client.fenceWorkspaceCreate(key),
     // Observing and ending: as the creator, whatever the asker's standing.
     workspaceStatus: (workspaceId) => look(workspaceId)(client.workspaceStatus(workspaceId)),
+    restartWorkspace: (workspaceId) => act(workspaceId)(client.restartWorkspace(workspaceId)),
+    // A person's homes, logins and dotfiles in the executor, and how its SSH sessions run: as the
+    // creator, as the workspace handle the creator held did before Mend read workspaces by id.
+    workspaceProcessUser: (workspaceId) =>
+      look(workspaceId)(client.workspaceProcessUser(workspaceId)),
+    sshAsRoot: (workspaceId) => look(workspaceId)(client.sshAsRoot(workspaceId)),
     launchProgress: (workspaceId) => look(workspaceId)(client.launchProgress(workspaceId)),
     stopWorkspace: (workspaceId, options) =>
       look(workspaceId)(client.stopWorkspace(workspaceId, options)),
-    captureFlush: (workspaceId, kind) => look(workspaceId)(client.captureFlush(workspaceId, kind)),
-    captureStatus: (workspaceId) => look(workspaceId)(client.captureStatus(workspaceId)),
-    captureDrain: (workspaceId) => look(workspaceId)(client.captureDrain(workspaceId)),
-    runtimeDeadline: (workspaceId) => look(workspaceId)(client.runtimeDeadline(workspaceId)),
-    bootedImage: (workspaceId) => look(workspaceId)(client.bootedImage(workspaceId)),
     runtimeResourceId: (workspaceId, launchId) =>
       look(workspaceId)(client.runtimeResourceId(workspaceId, launchId)),
     launchedRuntime: (workspaceId) => look(workspaceId)(client.launchedRuntime(workspaceId)),
     executorScope: (workspaceId) => look(workspaceId)(client.executorScope(workspaceId)),
+    runtimeDeadline: (workspaceId) => look(workspaceId)(client.runtimeDeadline(workspaceId)),
+    bootedImage: (workspaceId) => look(workspaceId)(client.bootedImage(workspaceId)),
+    expireWorkspace: (workspaceId, ttlSeconds) =>
+      act(workspaceId)(client.expireWorkspace(workspaceId, ttlSeconds)),
+    bindWorkspace: (workspaceId, options) =>
+      act(workspaceId)(client.bindWorkspace(workspaceId, options)),
+  };
+};
+
+/** `SealantWorkspaceAccess` under the rule (`WorkspaceCaller`). */
+export const workspaceAccessByWorkspaceCreator = (
+  client: SealantWorkspaceAccessShape,
+  caller: WorkspaceCaller["Service"],
+): SealantWorkspaceAccessShape => {
+  const look = caller.observe;
+  return {
+    putCredentials: (workspaceId, options) =>
+      look(workspaceId)(client.putCredentials(workspaceId, options)),
+    releaseCredentials: (workspaceId, home) =>
+      look(workspaceId)(client.releaseCredentials(workspaceId, home)),
+    listCredentials: (workspaceId) => look(workspaceId)(client.listCredentials(workspaceId)),
+    applyDotfiles: (workspaceId, options) =>
+      look(workspaceId)(client.applyDotfiles(workspaceId, options)),
+    // A workspace's network policy is its worktree's: Mend's own server applies it, for anyone.
+    applyNetworkPolicy: (workspaceId, options) => client.applyNetworkPolicy(workspaceId, options),
+    revokeAccess: (workspaceId, options) => client.revokeAccess(workspaceId, options),
+  };
+};
+
+/** `SealantCaptures` under the rule (`WorkspaceCaller`). */
+export const capturesByWorkspaceCreator = (
+  client: SealantCapturesShape,
+  caller: WorkspaceCaller["Service"],
+): SealantCapturesShape => {
+  const look = caller.observe;
+  const act = caller.act;
+  return {
+    captureDrain: (workspaceId) => look(workspaceId)(client.captureDrain(workspaceId)),
+    captureFlush: (workspaceId, kind) => look(workspaceId)(client.captureFlush(workspaceId, kind)),
+    captureStatus: (workspaceId) => look(workspaceId)(client.captureStatus(workspaceId)),
+    captureReplan: (workspaceId, options) =>
+      act(workspaceId)(client.captureReplan(workspaceId, options)),
+  };
+};
+
+/** `SealantRuns` under the rule (`WorkspaceCaller`). */
+export const runsByWorkspaceCreator = (
+  client: SealantRunsShape,
+  caller: WorkspaceCaller["Service"],
+): SealantRunsShape => {
+  const run = caller.observeRun;
+  const runStream = caller.observeRunStream;
+  const harness = <A>(workspaceId: string, self: Effect.Effect<A, SealantPlatformError>) =>
+    caller.refuseHarnessForOthers(workspaceId).pipe(Effect.andThen(self));
+  return {
     readRun: (runId) => run(runId)(client.readRun(runId)),
+    // A harness run spends the workspace's logins: its creator's alone.
+    runHarness: (workspaceId, harnessValue, prompt, options) =>
+      harness(workspaceId, client.runHarness(workspaceId, harnessValue, prompt, options)),
+    startHarness: (workspaceId, harnessValue, prompt, options) =>
+      harness(workspaceId, client.startHarness(workspaceId, harnessValue, prompt, options)),
     waitRun: (runId, options) => run(runId)(client.waitRun(runId, options)),
     recordStream: (runId, options) => runStream(runId)(client.recordStream(runId, options)),
     recordTimeline: (runId, options) => runStream(runId)(client.recordTimeline(runId, options)),
@@ -343,6 +420,24 @@ export const byWorkspaceCreator = (
     recordScrollback: (runId, processId, stream) =>
       run(runId)(client.recordScrollback(runId, processId, stream)),
     runChanges: (runId) => run(runId)(client.runChanges(runId)),
+  };
+};
+
+/** `SealantProcesses` under the rule (`WorkspaceCaller`). */
+export const processesByWorkspaceCreator = (
+  client: SealantProcessesShape,
+  caller: WorkspaceCaller["Service"],
+): SealantProcessesShape => {
+  const look = caller.observe;
+  const act = caller.act;
+  return {
+    // Acting: lent only while both people may work there, refused otherwise.
+    openSession: (workspaceId, argv, options) =>
+      act(workspaceId)(client.openSession(workspaceId, argv, options)),
+    forwardUdp: (workspaceId, port, host) =>
+      act(workspaceId)(client.forwardUdp(workspaceId, port, host)),
+    // A dial's target is read under the act rule; every forward opened on it is that dial's.
+    forwardTarget: (workspaceId) => act(workspaceId)(client.forwardTarget(workspaceId)),
     // Addressed by a PTY id alone, which this cannot place: callers name the workspace
     // (`WorkspaceCaller.observe`), as the process logs route does.
     sessionOutput: (sessionId, options) => client.sessionOutput(sessionId, options),
@@ -355,50 +450,25 @@ export const byWorkspaceCreator = (
       caller.observeStream(workspaceId)(
         client.sessionOutputStream(workspaceId, sessionId, options),
       ),
-    closeSession: (workspaceId, sessionId) =>
-      look(workspaceId)(client.closeSession(workspaceId, sessionId)),
     // Input reaches a process that already exists: an act, lent only while both may work there.
     writeSession: (workspaceId, sessionId, data) =>
       act(workspaceId)(client.writeSession(workspaceId, sessionId, data)),
-    // A person's homes, logins and dotfiles in the executor, and how its SSH sessions run: as the
-    // creator, as the workspace handle the creator held did before Mend read workspaces by id.
-    workspaceProcessUser: (workspaceId) =>
-      look(workspaceId)(client.workspaceProcessUser(workspaceId)),
-    sshAsRoot: (workspaceId) => look(workspaceId)(client.sshAsRoot(workspaceId)),
-    putCredentials: (workspaceId, options) =>
-      look(workspaceId)(client.putCredentials(workspaceId, options)),
-    releaseCredentials: (workspaceId, home) =>
-      look(workspaceId)(client.releaseCredentials(workspaceId, home)),
-    listCredentials: (workspaceId) => look(workspaceId)(client.listCredentials(workspaceId)),
-    applyDotfiles: (workspaceId, options) =>
-      look(workspaceId)(client.applyDotfiles(workspaceId, options)),
-    // Acting: lent only while both people may work there, refused otherwise.
-    openSession: (workspaceId, argv, options) =>
-      act(workspaceId)(client.openSession(workspaceId, argv, options)),
-    exec: (workspaceId, argv, options) => act(workspaceId)(client.exec(workspaceId, argv, options)),
+    closeSession: (workspaceId, sessionId) =>
+      look(workspaceId)(client.closeSession(workspaceId, sessionId)),
     execSync: (workspaceId, argv, options) =>
       act(workspaceId)(client.execSync(workspaceId, argv, options)),
-    forwardUdp: (workspaceId, port, host) =>
-      act(workspaceId)(client.forwardUdp(workspaceId, port, host)),
-    // A dial's target is read under the act rule; every forward opened on it is that dial's.
-    forwardTarget: (workspaceId) => act(workspaceId)(client.forwardTarget(workspaceId)),
-    restartWorkspace: (workspaceId) => act(workspaceId)(client.restartWorkspace(workspaceId)),
-    bindWorkspace: (workspaceId, options) =>
-      act(workspaceId)(client.bindWorkspace(workspaceId, options)),
-    captureReplan: (workspaceId, options) =>
-      act(workspaceId)(client.captureReplan(workspaceId, options)),
-    expireWorkspace: (workspaceId, ttlSeconds) =>
-      act(workspaceId)(client.expireWorkspace(workspaceId, ttlSeconds)),
-    // A workspace's network policy is its worktree's: Mend's own server applies it, for anyone.
-    applyNetworkPolicy: (workspaceId, options) => client.applyNetworkPolicy(workspaceId, options),
-    revokeAccess: (workspaceId, options) => client.revokeAccess(workspaceId, options),
+    exec: (workspaceId, argv, options) => act(workspaceId)(client.exec(workspaceId, argv, options)),
     diffCommits: (workspaceId, base, head) =>
       act(workspaceId)(client.diffCommits(workspaceId, base, head)),
-    // A harness run spends the workspace's logins: its creator's alone.
-    runHarness: (workspaceId, harnessValue, prompt, options) =>
-      harness(workspaceId, client.runHarness(workspaceId, harnessValue, prompt, options)),
-    startHarness: (workspaceId, harnessValue, prompt, options) =>
-      harness(workspaceId, client.startHarness(workspaceId, harnessValue, prompt, options)),
+  };
+};
+
+/** `SealantControlPlane` under the rule (`WorkspaceCaller`). */
+export const controlPlaneByWorkspaceCreator = (
+  client: SealantControlPlaneShape,
+  _caller: WorkspaceCaller["Service"],
+): SealantControlPlaneShape => {
+  return {
     // The asker's own login (ADR 0008): never borrowed.
     inferenceRespond: (options) => client.inferenceRespond(options),
     connectionCheck: () => client.connectionCheck(),
@@ -406,20 +476,106 @@ export const byWorkspaceCreator = (
   };
 };
 
-/**
- * The client every part of the server reaches the platform through, under the rule: the
- * principal's own client (`PrincipalSealantClient`), with every call about a workspace made as
- * its creator for whoever may work there. The only reader of `PrincipalSealantClient`.
+/** The whole platform under the rule, for a caller that holds one person's client whole. */
+export const byWorkspaceCreator = (
+  client: SealantClientShape,
+  caller: WorkspaceCaller["Service"],
+): SealantClientShape => ({
+  ...workspacesByWorkspaceCreator(client, caller),
+  ...workspaceAccessByWorkspaceCreator(client, caller),
+  ...capturesByWorkspaceCreator(client, caller),
+  ...runsByWorkspaceCreator(client, caller),
+  ...processesByWorkspaceCreator(client, caller),
+  ...controlPlaneByWorkspaceCreator(client, caller),
+});
+
+/*
+ * The platform services every part of the server reaches the platform through, under the rule: the
+ * principal's own services (`PrincipalSealant*`), with every call about a workspace made as its
+ * creator for whoever may work there. The only readers of `PrincipalSealant*`.
  */
-export const SealantClientByWorkspaceCreator: Layer.Layer<
-  SealantClient,
+export const SealantWorkspacesByWorkspaceCreator: Layer.Layer<
+  SealantWorkspaces,
   never,
-  PrincipalSealantClient | WorkspaceCaller
+  PrincipalSealantWorkspaces | WorkspaceCaller
 > = Layer.effect(
-  SealantClient,
+  SealantWorkspaces,
   Effect.gen(function* () {
-    const client = yield* PrincipalSealantClient;
-    const caller = yield* WorkspaceCaller;
-    return byWorkspaceCreator(client, caller);
+    return workspacesByWorkspaceCreator(yield* PrincipalSealantWorkspaces, yield* WorkspaceCaller);
   }),
+);
+
+export const SealantWorkspaceAccessByWorkspaceCreator: Layer.Layer<
+  SealantWorkspaceAccess,
+  never,
+  PrincipalSealantWorkspaceAccess | WorkspaceCaller
+> = Layer.effect(
+  SealantWorkspaceAccess,
+  Effect.gen(function* () {
+    return workspaceAccessByWorkspaceCreator(
+      yield* PrincipalSealantWorkspaceAccess,
+      yield* WorkspaceCaller,
+    );
+  }),
+);
+
+export const SealantCapturesByWorkspaceCreator: Layer.Layer<
+  SealantCaptures,
+  never,
+  PrincipalSealantCaptures | WorkspaceCaller
+> = Layer.effect(
+  SealantCaptures,
+  Effect.gen(function* () {
+    return capturesByWorkspaceCreator(yield* PrincipalSealantCaptures, yield* WorkspaceCaller);
+  }),
+);
+
+export const SealantRunsByWorkspaceCreator: Layer.Layer<
+  SealantRuns,
+  never,
+  PrincipalSealantRuns | WorkspaceCaller
+> = Layer.effect(
+  SealantRuns,
+  Effect.gen(function* () {
+    return runsByWorkspaceCreator(yield* PrincipalSealantRuns, yield* WorkspaceCaller);
+  }),
+);
+
+export const SealantProcessesByWorkspaceCreator: Layer.Layer<
+  SealantProcesses,
+  never,
+  PrincipalSealantProcesses | WorkspaceCaller
+> = Layer.effect(
+  SealantProcesses,
+  Effect.gen(function* () {
+    return processesByWorkspaceCreator(yield* PrincipalSealantProcesses, yield* WorkspaceCaller);
+  }),
+);
+
+export const SealantControlPlaneByWorkspaceCreator: Layer.Layer<
+  SealantControlPlane,
+  never,
+  PrincipalSealantControlPlane | WorkspaceCaller
+> = Layer.effect(
+  SealantControlPlane,
+  Effect.gen(function* () {
+    return controlPlaneByWorkspaceCreator(
+      yield* PrincipalSealantControlPlane,
+      yield* WorkspaceCaller,
+    );
+  }),
+);
+
+/** Every platform service under the rule (`Sealant*ByWorkspaceCreator`). */
+export const SealantPlatformByWorkspaceCreator: Layer.Layer<
+  SealantPlatformServices,
+  never,
+  PrincipalSealantPlatformServices | WorkspaceCaller
+> = Layer.mergeAll(
+  SealantWorkspacesByWorkspaceCreator,
+  SealantWorkspaceAccessByWorkspaceCreator,
+  SealantCapturesByWorkspaceCreator,
+  SealantRunsByWorkspaceCreator,
+  SealantProcessesByWorkspaceCreator,
+  SealantControlPlaneByWorkspaceCreator,
 );

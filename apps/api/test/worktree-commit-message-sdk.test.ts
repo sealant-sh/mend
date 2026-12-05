@@ -4,14 +4,13 @@ import { InferenceCallsRepo } from "@mend/db";
 import { InferenceProvider, sealantProviderLayer } from "@mend/inference";
 import {
   asSealantUser,
-  PrincipalSealantClient,
-  SealantClient,
-  SealantClientLive,
+  PrincipalSealantPlatformLive,
   SealantClientsLive,
   SealantSdkLayer,
   SealantEnv,
   SealantIdentityStore,
 } from "@mend/sealant";
+import { principalSealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import { type Config, ConfigProvider, Effect, Layer, Option } from "effect";
 import { expect, it } from "vitest";
 
@@ -62,8 +61,8 @@ const withCore = async (
       Layer.provide(
         Layer.mergeAll(
           // The principal's own client, as the rule's layer would wrap it on the server.
-          Layer.effect(SealantClient, PrincipalSealantClient).pipe(
-            Layer.provide(SealantClientLive),
+          sealantPlatformFrom(principalSealantPlatform).pipe(
+            Layer.provide(PrincipalSealantPlatformLive),
             Layer.provide(SealantClientsLive.pipe(Layer.provide(SealantSdkLayer))),
             Layer.provide(
               Layer.mergeAll(

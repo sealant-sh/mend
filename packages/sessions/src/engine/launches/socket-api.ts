@@ -71,7 +71,7 @@ import {
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
 import type {
   SecretCipher,
   MendKeys,
@@ -281,7 +281,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly layer: Layer.Layer<
     SocketApis,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo

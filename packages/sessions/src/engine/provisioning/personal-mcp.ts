@@ -27,7 +27,7 @@ import {
   McpServerUrl,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
-import { type ProcessUser, type WorkspaceRef, type SealantClient } from "@mend/sealant";
+import { type ProcessUser, type WorkspaceRef, type SealantPlatformServices } from "@mend/sealant";
 import { type SecretCipherError, SecretCipher, type DeploymentConfig } from "@mend/store";
 import { Effect, Cause, Clock, Schema, Context, Layer } from "effect";
 
@@ -398,7 +398,7 @@ export class PersonalMcpDelivery extends Context.Service<
   static readonly layer: Layer.Layer<
     PersonalMcpDelivery,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | PiProfilesRepo
     | SessionScopeRegistry
     | DeploymentConfig

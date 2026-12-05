@@ -3,10 +3,11 @@ import { OrganizationId, SessionId } from "@mend/domain";
 import { Project, Session, SessionProcess } from "@mend/domain/workbench";
 import {
   asSealantUser,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
+  type SealantPlatformServices,
 } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   type CaptureHold,
   STOPPED_LOST_SIGHT,
@@ -16,7 +17,7 @@ import {
   WorkspaceGitHooksLive,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { Store } from "@mend/store";
+import { type StoreServices } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, InteractiveSessionStatus } from "@sealant/sdk";
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Queue, type Scope } from "effect";
@@ -95,7 +96,11 @@ const joinByAnotherPersonEffect = (
     engine: EngineServices,
     world: World,
     join: JoinByAnother,
-  ) => Effect.Effect<void, unknown, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<
+    void,
+    unknown,
+    SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope
+  >,
   options: {
     readonly closeFails?: () => boolean;
     readonly getSessionDefect?: (ptyId: string) => boolean;
@@ -104,7 +109,7 @@ const joinByAnotherPersonEffect = (
       world: World,
       tmp: string,
       project: Project,
-    ) => Effect.Effect<unknown, unknown, Store | WorktreesRepo | Scope.Scope>;
+    ) => Effect.Effect<unknown, unknown, StoreServices | WorktreesRepo | Scope.Scope>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -173,9 +178,8 @@ const joinByAnotherPersonEffect = (
           ),
       })),
     ).pipe(Layer.provide(WorkspaceGitHooksLive));
-    const workspaceLayer: Layer.Layer<SealantClient> = Layer.effect(
-      SealantClient,
-      Effect.map(SealantClient, (inner) => ({
+    const workspaceLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (inner) => ({
         ...inner,
         stopWorkspace: (workspace, stopOptions) =>
           inner.stopWorkspace(workspace, stopOptions).pipe(

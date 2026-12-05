@@ -24,12 +24,12 @@ import {
   BlobStoreFsLive,
   GitOpsRunner,
   GitOpsRunnerLive,
-  Store,
   StoreConfig,
   captureKeys,
   landedRefOf,
   packIdxKeyOf,
   runnerCachePathOf,
+  StoreServicesLayer,
 } from "@mend/store";
 import { buildManifest } from "@mend/store/testing";
 import { Deferred, Effect, Layer } from "effect";
@@ -401,7 +401,7 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       | StoreConfig
       | BlobStore;
     const runnerLayer: Layer.Layer<GitOpsRunner | StoreConfig | BlobStore> = GitOpsRunnerLive.pipe(
-      Layer.provide(Store.layer),
+      Layer.provide(StoreServicesLayer),
       Layer.provideMerge(StoreConfig.layerFor(path.join(root, "store"))),
       Layer.provideMerge(blobsLayer),
     );

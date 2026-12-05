@@ -62,8 +62,10 @@ import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
   forkSealantBackground,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import {
   type DeploymentConfig,
@@ -164,7 +166,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     ProcessExitsShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | SessionPrincipals
     | ExecutorIdentity
@@ -181,7 +183,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
@@ -236,7 +239,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
       ptyId: string,
       goneMeansClosed: boolean,
     ): Effect.Effect<boolean> =>
-      sealant.closeSession(workspaceId, ptyId).pipe(
+      sealantProcesses.closeSession(workspaceId, ptyId).pipe(
         Effect.as(true),
         Effect.catchIf(
           (error) => goneMeansClosed && workspaceMissing(error),
@@ -306,7 +309,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
             yield* layoutSteps.releaseIdle({
               workspaceId: process.sealantWorkspaceId,
               workspace: owned(process.sessionId)(
-                sealant
+                sealantWorkspaces
                   .workspaceStatus(process.sealantWorkspaceId)
                   .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
               ),
@@ -343,7 +346,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
             const [identity] = yield* linuxIdentities.identitiesOf([session.ownerUserId]);
             if (identity === undefined) return;
             const workspace = yield* owned(process.sessionId)(
-              sealant
+              sealantWorkspaces
                 .workspaceStatus(process.sealantWorkspaceId)
                 .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
             );
@@ -388,7 +391,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
         yield* conversationSteps
           .release({
             workspace: owned(process.sessionId)(
-              sealant
+              sealantWorkspaces
                 .workspaceStatus(process.sealantWorkspaceId)
                 .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
             ),
@@ -447,7 +450,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
   static readonly layerNoDeps: Layer.Layer<
     ProcessExits,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | SessionPrincipals
     | ExecutorIdentity
@@ -466,7 +469,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
   static readonly layer: Layer.Layer<
     ProcessExits,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | WorkspaceCaller
     | SessionScopeRegistry
     | DeploymentConfig

@@ -34,8 +34,9 @@ import {
   RawBlobCacheLive,
   packIdxKeyOf,
   sha256Hex,
-  Store,
   StoreConfig,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 
@@ -317,7 +318,7 @@ export interface CaptureWorld {
   /** Store, StoreConfig, BlobStore, the capture store repos, StoreRefsRepo, GitOpsRunner, CaptureChannel, ProjectsRepo, WorktreesRepo, RawBlobCache. */
   readonly layer: Layer.Layer<
     | SessionHistoryRepo
-    | Store
+    | StoreServices
     | StoreConfig
     | BlobStore
     | ProjectsRepo
@@ -352,7 +353,7 @@ export const makeCaptureWorld = (
   const memory = makeMemoryCaptureStore((worktreeId) => worktrees.get(worktreeId)?.baseSha ?? null);
   const blobRoot = path.join(scratch, "blobs");
   const storeConfig = StoreConfig.layerFor(path.join(scratch, "store"));
-  const store = Store.layer.pipe(Layer.provide(storeConfig));
+  const store = StoreServicesLayer.pipe(Layer.provide(storeConfig));
   const blobs = options.blobs?.(blobRoot) ?? BlobStoreFsLive(blobRoot);
   const refs = memoryStoreRefs();
   const runner = GitOpsRunnerLive.pipe(

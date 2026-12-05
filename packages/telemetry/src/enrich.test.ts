@@ -443,7 +443,7 @@ describe("the spans that reach Sentry", () => {
             "code.function.name": "sealant.sdk.workspaces.get_workspace",
           },
         }),
-        Effect.withSpan("SealantClient.workspaceStatus"),
+        Effect.withSpan("SealantWorkspaces.workspaceStatus"),
       ),
     );
     expect(spans.map((span) => span.name)).not.toContain("sealant.sdk.workspaces.get_workspace");
@@ -458,7 +458,9 @@ describe("the spans that reach Sentry", () => {
       call?.attributes.find((attribute) => attribute.key === key)?.value;
     expect(value("sentry.op")).toEqual({ stringValue: "mend.sealant" });
     expect(value("sentry.description")).toEqual({ stringValue: "read sealant workspace" });
-    expect(value("code.function.name")).toEqual({ stringValue: "SealantClient.workspaceStatus" });
+    expect(value("code.function.name")).toEqual({
+      stringValue: "SealantWorkspaces.workspaceStatus",
+    });
   });
 
   it("start a sealant call made outside every Mend span at its request, and say who made it", async () => {

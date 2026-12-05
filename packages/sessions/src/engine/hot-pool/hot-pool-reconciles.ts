@@ -76,8 +76,9 @@ import {
   withSealantRequestPriority,
   asSealantUser,
   forkSealantBackground,
-  SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import {
   DeploymentConfig,
@@ -143,7 +144,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     HotPoolReconcilesShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo
     | BoatKeysRepo
@@ -163,7 +164,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const deployment = yield* DeploymentConfig;
     const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
@@ -332,10 +333,10 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
           const alive =
             workspaceId === null
               ? false
-              : yield* sealant.workspaceStatus(workspaceId).pipe(
+              : yield* sealantWorkspaces.workspaceStatus(workspaceId).pipe(
                   Effect.tap((status) =>
                     workspaceIsLive(status)
-                      ? sealant.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
+                      ? sealantWorkspaces.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
                           Effect.ignore({
                             log: "Warn",
                             message: "session engine: expire workspace failed; skipped",
@@ -533,7 +534,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
   static readonly layerNoDeps: Layer.Layer<
     HotPoolReconciles,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo
     | BoatKeysRepo
@@ -552,7 +553,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
   static readonly layer: Layer.Layer<
     HotPoolReconciles,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo
     | BoatKeysRepo

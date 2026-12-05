@@ -25,21 +25,21 @@ import type { HubState } from "./hub-state.ts";
  * The person's settings: model and person preferences, keybindings, and their changes.
  */
 export const makeSettingsApi = (h: HubBase & HubState) => {
-  const { settingsChanges, state } = h;
+  const { settingsChanges, choiceState } = h;
   const settingsLock = Semaphore.makeUnsafe(1);
   const settings = (session: BearerSession) =>
     Effect.all([
-      state.modelPreferences(session.mendUser.id),
-      state.personConfiguration(session.mendUser.id),
+      choiceState.modelPreferences(session.mendUser.id),
+      choiceState.personConfiguration(session.mendUser.id),
     ]).pipe(Effect.map(([models, person]) => keptSettingsOf(models, person)));
   const updateModelPreferences = (session: BearerSession, patch: ModelPreferencesPatch) =>
-    state
+    choiceState
       .updateModelPreferences(session.mendUser.id, (current) =>
         boundedModelPreferences(applyModelPreferencesPatch(current, patch)),
       )
       .pipe(
         Effect.flatMap((models) =>
-          state
+          choiceState
             .personConfiguration(session.mendUser.id)
             .pipe(Effect.map((person) => keptSettingsOf(models, person))),
         ),
@@ -51,9 +51,9 @@ export const makeSettingsApi = (h: HubBase & HubState) => {
     session: BearerSession,
     change: (current: PersonConfiguration) => Result.Result<PersonConfiguration, E>,
   ) =>
-    state.updatePersonConfiguration(session.mendUser.id, change).pipe(
+    choiceState.updatePersonConfiguration(session.mendUser.id, change).pipe(
       Effect.flatMap((person) =>
-        state
+        choiceState
           .modelPreferences(session.mendUser.id)
           .pipe(Effect.map((models) => keptSettingsOf(models, person))),
       ),

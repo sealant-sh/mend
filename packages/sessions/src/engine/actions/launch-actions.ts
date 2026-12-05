@@ -84,8 +84,8 @@ import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
   type SealantPlatformError,
-  type SealantClient,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
 } from "@mend/sealant";
 import type {
   SourcePolicy,
@@ -590,7 +590,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly layer: Layer.Layer<
     LaunchActions,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost

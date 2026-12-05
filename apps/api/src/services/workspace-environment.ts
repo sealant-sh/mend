@@ -6,7 +6,7 @@ import {
 import { SettingsRepo } from "@mend/db";
 import { MendSettings, screenRefusal, workspaceImagePackages } from "@mend/domain";
 import type { ImageArchitecture, WorkspaceImage, WorkspaceImageOs } from "@mend/domain";
-import { SealantClient } from "@mend/sealant";
+import { SealantControlPlane } from "@mend/sealant";
 import type { WorkspacePackageResolution } from "@mend/sealant";
 import { Effect } from "effect";
 
@@ -94,11 +94,11 @@ export const resolveWorkspaceEnvironment = <E>(
  */
 export const resolveWorkspaceEnvironmentWithSealant = (workspaceImage: WorkspaceImage) =>
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantControlPlane = yield* SealantControlPlane;
     return yield* resolveWorkspaceEnvironment(
       workspaceImage,
       serverImageArchitecture,
-      sealant.resolveWorkspacePackage,
+      sealantControlPlane.resolveWorkspacePackage,
     );
   }).pipe(
     Effect.catchTag("SealantPlatformError", (error) =>
@@ -162,12 +162,12 @@ export const saveResolvedWorkspaceEnvironment = (
 ) =>
   Effect.gen(function* () {
     const settings = yield* SettingsRepo;
-    const sealant = yield* SealantClient;
+    const sealantControlPlane = yield* SealantControlPlane;
     return yield* saveResolvedWorkspaceEnvironmentWith(workspaceImage, merge, {
       architecture: serverImageArchitecture,
       getSettings: settings.get,
       modifySettings: settings.modify,
-      resolvePackage: sealant.resolveWorkspacePackage,
+      resolvePackage: sealantControlPlane.resolveWorkspacePackage,
     });
   }).pipe(
     Effect.catchTag("SealantPlatformError", (error) =>

@@ -75,9 +75,10 @@ import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   forkSealantBackground,
-  SealantClient,
   type WorkspaceRef,
   PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import type {
   DotfilesStore,
@@ -186,7 +187,7 @@ export class ConversationHandOvers extends Context.Service<
     | LaunchGating
     | RetainedLaunches
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionWords
     | ExecutorEnds
@@ -203,7 +204,7 @@ export class ConversationHandOvers extends Context.Service<
     const { gatedLaunch } = yield* LaunchGating;
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
@@ -309,7 +310,7 @@ export class ConversationHandOvers extends Context.Service<
           const session = yield* sessions.byId(agentProcess.sessionId);
           // Read first: a workspace sealant no longer knows refuses the hand-over before anything
           // stops.
-          yield* sealant.workspaceStatus(agentProcess.sealantWorkspaceId);
+          yield* sealantWorkspaces.workspaceStatus(agentProcess.sealantWorkspaceId);
           const workspace: WorkspaceRef = { id: agentProcess.sealantWorkspaceId };
           const next = yield* conversationStartOf(
             session,
@@ -512,7 +513,7 @@ export class ConversationHandOvers extends Context.Service<
     never,
     | LaunchGating
     | RetainedLaunches
-    | SealantClient
+    | SealantPlatformServices
     | ProtocolHost
     | SessionWords
     | ExecutorEnds
@@ -584,7 +585,7 @@ export class ConversationHandOvers extends Context.Service<
     | ForwardAdapter
     | SessionSocketHost
     | (
-        | SealantClient
+        | SealantPlatformServices
         | SessionsRepo
         | SessionScopeRegistry
         | DeploymentConfig

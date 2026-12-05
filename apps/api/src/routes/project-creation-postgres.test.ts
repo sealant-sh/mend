@@ -38,7 +38,8 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
-import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
+import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReadsNone,
   ResourceStatusReads,
@@ -52,9 +53,9 @@ import {
   MendKeys,
   makeSourcePolicy,
   SourcePolicy,
-  Store,
   StoreConfig,
   UNSETTLED_REPOSITORY_MARKER,
+  StoreServicesLayer,
 } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -69,7 +70,7 @@ import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { ProjectCreationLive } from "../project-creation.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { Gh } from "./github.ts";
@@ -166,13 +167,14 @@ const unused = Layer.mergeAll(
     }),
   ),
   Layer.mock(HotWorkspacesRepo, {}),
-  Layer.mock(SealantClient, {}),
+  sealantPlatformMock({}),
   Layer.mock(JobRunner, {}),
   Layer.mock(WorktreeReads, {}),
   Layer.mock(Gh, {}),
   Layer.mock(GithubIdentity, {}),
   Layer.mock(SessionRepositoriesRepo, { listForProject: () => Effect.succeed([]) }),
   Layer.mock(Removal, {}),
+  Layer.mock(RemovedProjects, {}),
   Layer.succeed(DeploymentConfig, {
     mode: "local",
     sessionEndpoint: undefined,
@@ -195,7 +197,7 @@ const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
       Layer.mergeAll(
         repos,
         unused,
-        Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot))),
       ),
     ),
     Layer.provideMerge(databaseLayer(startupParameters)),

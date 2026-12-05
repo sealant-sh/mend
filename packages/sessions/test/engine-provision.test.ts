@@ -48,12 +48,13 @@ import {
   ChangeActions,
 } from "@mend/sessions";
 import {
-  Store,
   StoreConfig,
   DeploymentConfigColocated,
   harnessHomePathOf,
   processStatePathOf,
+  StoreServicesLayer,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Layer } from "effect";
@@ -713,7 +714,7 @@ describe("SessionEngine", () => {
         expect(world.fileCounts.get(changeId)).toBe(1);
 
         // The slice cp0..cp2 carries exactly the edit.
-        const store = yield* Store;
+        const store = yield* testStore;
         const cp0 = world.checkpoints.find(
           (c) => c.worktreeId === session.worktreeId && c.ordinal === 0,
         );
@@ -1093,7 +1094,7 @@ describe("SessionEngine", () => {
     });
     world.sessions.set(orphan.id, orphan);
 
-    const storeLayer = Store.layer.pipe(
+    const storeLayer = StoreServicesLayer.pipe(
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
     // One engine over the fake database, alone by construction.

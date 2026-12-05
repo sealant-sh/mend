@@ -197,8 +197,6 @@ import {
   PersonLayoutPlatformNone,
   type PersonExecOptions,
   type PersonSessionOptions,
-  PrincipalSealantClient,
-  SealantClient,
   type SealantClientShape,
   SealantPlatformError,
   type WorkspaceByKey,
@@ -210,8 +208,15 @@ import {
   type PlatformRun,
   type WorkspaceCaptureDrainReading,
   type WorkspaceRef,
+  type SealantPlatformServices,
 } from "@mend/sealant";
-import { deadSealantClient } from "@mend/sealant/test-client";
+import {
+  deadSealantClient,
+  principalSealantPlatformFrom,
+  sealantPlatform,
+  sealantPlatformFrom,
+  sealantPlatformLayer,
+} from "@mend/sealant/test-client";
 import {
   CaptureChannel,
   CaptureChannelLive,
@@ -239,7 +244,7 @@ import {
   SessionEngineLayer,
   ResourceRuntimeNone,
   type ResourceRuntime,
-  SealantClientByWorkspaceCreator,
+  SealantPlatformByWorkspaceCreator,
   SessionRepositoryCapturedLive,
   SessionRepositoryLocalLive,
   type LaunchSlot,
@@ -264,12 +269,14 @@ import {
   GitOpsRunnerLive,
   MendKeys,
   SecretCipher,
-  Store,
   StoreConfig,
   harnessHomePathOf,
   makeSourcePolicy,
   SourcePolicy,
+  StoreServicesLayer,
+  type StoreServices,
 } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import type {
   CreateOptions,
   InteractiveSession,
@@ -350,7 +357,7 @@ export const networkConfigLayer = Layer.succeed(
   makePublicNetwork(FIXTURE_ORIGIN, []),
 );
 
-export const sealantDeadLayer = Layer.succeed(SealantClient, {
+export const sealantDeadLayer = sealantPlatformLayer({
   ...deadSealantClient,
   // Some lifecycle tests only need supervision to remain attached while they inspect the index.
   readRun: () => Effect.never,
@@ -728,7 +735,7 @@ export const sealantLaunchLayer = (
       ? { kind: "none" }
       : { kind: "drain", state: drain.state, retained: drain.retained !== undefined };
   };
-  return Layer.succeed(SealantClient, {
+  return sealantPlatformLayer({
     ...deadSealantClient,
     createWorkspace: (options, launch) =>
       Effect.suspend(() => {
@@ -4045,7 +4052,7 @@ export const setup = (tmp: string, world: World) => {
 
   return Effect.gen(function* () {
     const source = yield* serveGitOrigin(tmp);
-    const store = yield* Store;
+    const store = yield* testStore;
     const adopted = yield* store.adopt("fixture", source, { GIT_TERMINAL_PROMPT: "0" });
     const project = new Project({
       id: ProjectId.make("proj-1"),
@@ -4103,7 +4110,7 @@ export const setupSibling = (tmp: string, world: World, name: string, fixtureOri
   run("commit", "-m", "core base");
   return Effect.gen(function* () {
     const source = RepositoryCloneUrl.make(fixtureOrigin.replace(/\/origin$/, `/${name}-origin`));
-    const store = yield* Store;
+    const store = yield* testStore;
     const adopted = yield* store.adopt(name, source, { GIT_TERMINAL_PROMPT: "0" });
     const project = new Project({
       id: ProjectId.make(`proj-${name}`),
@@ -4267,31 +4274,30 @@ const executorSessionIn = (world: World, workspaceId: string): Session | null =>
 };
 
 /**
- * `SealantClientByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
- * test writes its platform as a `SealantClient`; here it becomes the principal's own client the
+ * `SealantPlatformByWorkspaceCreator` over `inner`, reading the world's sessions and projects. A
+ * test writes its platform as a `SealantPlatformServices`; here it becomes the principal's own client the
  * rule wraps.
  */
 export const byWorkspaceCreatorIn = (
   world: World,
-  inner: Layer.Layer<SealantClient>,
-): Layer.Layer<SealantClient | WorkspaceCaller> =>
-  SealantClientByWorkspaceCreator.pipe(
+  inner: Layer.Layer<SealantPlatformServices>,
+): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
+  SealantPlatformByWorkspaceCreator.pipe(
     // One caller for the client and the engine, as on the server: its caches are shared.
     Layer.provideMerge(WorkspaceCallerLive),
-    Layer.provide(Layer.effect(PrincipalSealantClient, SealantClient).pipe(Layer.provide(inner))),
+    Layer.provide(principalSealantPlatformFrom(sealantPlatform).pipe(Layer.provide(inner))),
     Layer.provide(Layer.mergeAll(sessionsLayer(world), sessionRunsLayer(world))),
   );
 
 /** `layer`, handing the client it builds to `expose` as well. */
 const exposing = (
-  layer: Layer.Layer<SealantClient | WorkspaceCaller>,
+  layer: Layer.Layer<SealantPlatformServices | WorkspaceCaller>,
   expose: ((client: SealantClientShape) => void) | undefined,
-): Layer.Layer<SealantClient | WorkspaceCaller> =>
+): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
   expose === undefined
     ? layer
-    : Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (client) => {
+    : sealantPlatformFrom(
+        Effect.map(sealantPlatform, (client) => {
           expose(client);
           return client;
         }),
@@ -4378,7 +4384,7 @@ interface EngineOptions {
   readonly resourceStatus?: Layer.Layer<ResourceStatusReads>;
   /** Observe real channel waits without replacing registration or timeout behavior. */
   readonly wrapCaptureChannel?: (inner: CaptureChannel["Service"]) => CaptureChannel["Service"];
-  readonly sealantLayer?: Layer.Layer<SealantClient>;
+  readonly sealantLayer?: Layer.Layer<SealantPlatformServices>;
   /** Hands a test the platform client exactly as the engine reaches it (`WorkspaceCaller` on). */
   readonly exposeSealant?: (client: SealantClientShape) => void;
   readonly history?: {
@@ -4525,7 +4531,7 @@ export const withEngine = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions & { readonly signal?: AbortSignal } = {},
 ): Promise<A> =>
   Effect.runPromise(
@@ -4538,7 +4544,7 @@ export const withEngineEffect = <A, E>(
   work: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   withPreparedEngineEffect(
@@ -4558,12 +4564,12 @@ export const withPreparedEngineEffect = <B, A, E>(
   before: (
     world: World,
     tmp: string,
-  ) => Effect.Effect<B, unknown, Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<B, unknown, StoreServices | WorktreesRepo | Scope.Scope>,
   work: (
     world: World,
     tmp: string,
     prepared: B,
-  ) => Effect.Effect<A, E, SessionEngineServices | Store | WorktreesRepo | Scope.Scope>,
+  ) => Effect.Effect<A, E, SessionEngineServices | StoreServices | WorktreesRepo | Scope.Scope>,
   options: EngineOptions = {},
 ): Effect.Effect<A> =>
   Effect.gen(function* () {
@@ -4585,8 +4591,8 @@ export const withPreparedEngineEffect = <B, A, E>(
     options.prepareWorld?.(world, tmp);
     const storeConfigLayer = StoreConfig.layerFor(path.join(tmp, "store"));
     // Built here, once: `before` and the engine share this store instance.
-    const storeLayer: Layer.Layer<Store> = Layer.succeedContext(
-      yield* Layer.build(Store.layer.pipe(Layer.provide(storeConfigLayer))),
+    const storeLayer: Layer.Layer<StoreServices> = Layer.succeedContext(
+      yield* Layer.build(StoreServicesLayer.pipe(Layer.provide(storeConfigLayer))),
     );
     const prepared = yield* before(world, tmp).pipe(
       Effect.provide(Layer.mergeAll(storeLayer, worktreesLayer(world))),
@@ -4972,14 +4978,13 @@ const settledTestClock = (clock: DrivenClock, caller: number) =>
  * never stands over one.
  */
 const stampedAnswers = (
-  layer: Layer.Layer<SealantClient>,
+  layer: Layer.Layer<SealantPlatformServices>,
   memory: MemoryCaptureStore,
   world: World,
-): Layer.Layer<SealantClient> => {
+): Layer.Layer<SealantPlatformServices> => {
   let observation = 0;
-  return Layer.effect(
-    SealantClient,
-    Effect.map(SealantClient, (client) => ({
+  return sealantPlatformFrom(
+    Effect.map(sealantPlatform, (client) => ({
       ...client,
       captureFlush: (target, kind) =>
         client.captureFlush(target, kind).pipe(

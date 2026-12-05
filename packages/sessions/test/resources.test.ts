@@ -49,11 +49,11 @@ import {
 import {
   type ResourceScope,
   ResourceScopes,
-  SealantClient,
   SealantPlatformError,
   type ScopeInstance,
   type ScopeInstanceSpec,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
@@ -261,7 +261,7 @@ const tableReads = ResourceTableReadsLive.pipe(
       repos,
       reads,
       Layer.mock(SessionRepository, { worktreeMount: () => Effect.succeed(undefined) }),
-      Layer.mock(SealantClient, {
+      sealantPlatformMock({
         workspaceStatus: () => Effect.succeed("ready" as const),
         exec: () =>
           Effect.sync(() =>

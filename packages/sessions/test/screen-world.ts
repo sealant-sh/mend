@@ -8,13 +8,13 @@ import {
   currentSealantRequestPriority,
   type ForwardDestination,
   openBoundedForward,
-  SealantClient,
   SealantPrincipal,
   type SealantPrincipalValue,
   type SealantRequestPriority,
   type WorkspaceForwardTarget,
   toPlatformError,
 } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { BoundedWorkspaceForward } from "@sealant/sdk";
 import { Effect, Layer, Redacted } from "effect";
 
@@ -147,7 +147,7 @@ const tcpForward = (world: ScreenWorld, destination: ForwardDestination) =>
 
 /** The fake SDK: every forward is a TCP connection to the test's Xvnc. */
 export const screenSealantLayer = (world: ScreenWorld) =>
-  Layer.mock(SealantClient)({
+  sealantPlatformMock({
     forwardTarget: (workspaceId) =>
       Effect.gen(function* () {
         const as = yield* SealantPrincipal;

@@ -31,10 +31,12 @@ import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   type LoginProvider,
-  SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
+  SealantWorkspaces,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
 import { inOwnTrace } from "@mend/telemetry";
@@ -150,7 +152,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     ExecutorPrepShape,
     never,
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionPrincipals
     | SessionWords
@@ -163,7 +165,8 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
+    const sealantProcesses = yield* SealantProcesses;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const { helperStagedIn } = yield* SessionPrincipals;
@@ -193,7 +196,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
       if (argv === null) return Effect.void;
       return Effect.gen(function* () {
         const started = clock.currentTimeMillisUnsafe();
-        const result = yield* sealant
+        const result = yield* sealantProcesses
           .exec(workspace.id, argv)
           .pipe(Effect.timeout(drainPolicy.harnessWarmupTimeout));
         yield* Effect.logInfo("session engine: harness warm-up · read · observed").pipe(
@@ -311,7 +314,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
           }),
           Effect.andThen(
             input.abandon === undefined
-              ? sealant.stopWorkspace(workspace.id).pipe(
+              ? sealantWorkspaces.stopWorkspace(workspace.id).pipe(
                   Effect.ignore({
                     log: "Warn",
                     message: "session engine: stop workspace failed; skipped",
@@ -350,7 +353,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
         `git config --system ssh.variant ssh`;
       // The session still launches: an agent can work without a remote. It must not be
       // silent, though: that is how a workspace with no git transport went unnoticed.
-      const installHelper = sealant
+      const installHelper = sealantProcesses
         .exec(workspace.id, [
           "sh",
           "-c",
@@ -429,7 +432,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
                 Effect.orElseSucceed(() => ({})),
               );
         for (const command of workspaceImage.setupCommands) {
-          const result = yield* sealant
+          const result = yield* sealantProcesses
             .exec(
               workspace.id,
               withEnvArgv(setupEnv, ["sh", "-lc", command]),
@@ -479,7 +482,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
   static readonly layerNoDeps: Layer.Layer<
     ExecutorPrep,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | SessionPrincipals
     | SessionWords
@@ -491,7 +494,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
   static readonly layer: Layer.Layer<
     ExecutorPrep,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | UserGitAuthorRepo
     | SessionScopeRegistry
     | DeploymentConfig

@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { afterEach, beforeEach, describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { Duration, Effect, Layer, Result } from "effect";
 
@@ -16,7 +18,7 @@ import {
   skippedFreshen,
   sweepHandoffQuarantines,
 } from "../src/handoff.ts";
-import { Store, StoreConfig } from "../src/store.ts";
+import { StoreConfig } from "../src/store.ts";
 import {
   buildHandoffBundle,
   damage,
@@ -52,7 +54,7 @@ describe("Store.admitHandoff", () => {
     fileBytes = 0,
   ) =>
     Effect.gen(function* () {
-      const store = yield* Store;
+      const store = yield* testStore;
       return yield* store
         .admitHandoff(world.storePath, "main", bytes, {
           freshen:
@@ -63,7 +65,7 @@ describe("Store.admitHandoff", () => {
         })
         .pipe(Effect.result);
     }).pipe(
-      Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
+      Effect.provide(StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
       Effect.runPromise,
     );
 
@@ -184,17 +186,18 @@ describe("Store.admitHandoff", () => {
       import * as fs from "node:fs";
       import { Effect, Layer, Result } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("effect")).href)};
       import { skippedFreshen } from ${JSON.stringify(new URL("../src/handoff.ts", import.meta.url).href)};
-      import { Store, StoreConfig } from ${JSON.stringify(new URL("../src/store.ts", import.meta.url).href)};
+      import { StoreConfig } from ${JSON.stringify(new URL("../src/store.ts", import.meta.url).href)};
+      import { StoreRemotes } from ${JSON.stringify(new URL("../src/store-remotes.ts", import.meta.url).href)};
       const [storeRoot, storePath, upload] = process.argv.slice(1);
       const outcome = await Effect.gen(function* () {
-        const store = yield* Store;
+        const store = yield* StoreRemotes;
         return yield* store.admitHandoff(storePath, "main", new Uint8Array(fs.readFileSync(upload)), {
           freshen: Effect.succeed(skippedFreshen("no credential in this test")),
           fileBytes: 0,
         });
       }).pipe(
         Effect.result,
-        Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
+        Effect.provide(StoreRemotes.layer.pipe(Layer.provide(StoreConfig.layerFor(storeRoot)))),
         Effect.runPromise,
       );
       process.stdout.write(JSON.stringify(Result.isFailure(outcome) ? outcome.failure : "admitted"));

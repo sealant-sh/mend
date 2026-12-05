@@ -61,7 +61,6 @@ export const makeQueueSettle = (
     sourceOf,
     startPreparation,
     startSteerWorker,
-    state,
     steerReadBarriers,
     steerWorkers,
     stepSteer,
@@ -69,6 +68,7 @@ export const makeQueueSettle = (
     tokenOfSender,
     tokens,
     viewOf,
+    authState,
   } = h;
   /** Session id → when its queue is next looked at without a read (a retry, a deadline). */
   const wakes = new Map<string, number>();
@@ -145,7 +145,7 @@ export const makeQueueSettle = (
                     return;
                   }
                   if (step.kind === "prepare") {
-                    const found = yield* state
+                    const found = yield* authState
                       .findSessionById(AuthSessionId.make(step.entry.sender))
                       .pipe(Effect.orElseSucceed(() => Option.none()));
                     const source = sourceOf(sessionId);

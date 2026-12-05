@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { CheckpointId, SequenceNumber, Sha, WorktreeId } from "@mend/domain";
 import { Checkpoint } from "@mend/domain/workbench";
 import { WORKTREE_STAMP } from "@mend/sessions";
-import { Store, StoreConfig } from "@mend/store";
+import { StoreConfig, StoreServicesLayer } from "@mend/store";
+import { testStore } from "@mend/store/test-store";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -54,9 +55,11 @@ beforeAll(async () => {
 
   const store = await Effect.runPromise(
     Effect.gen(function* () {
-      return yield* Store;
+      return yield* testStore;
     }).pipe(
-      Effect.provide(Store.layer.pipe(Layer.provide(StoreConfig.layerFor(join(tmp, "store"))))),
+      Effect.provide(
+        StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(join(tmp, "store")))),
+      ),
     ),
   );
   const checkpoint = new Checkpoint({

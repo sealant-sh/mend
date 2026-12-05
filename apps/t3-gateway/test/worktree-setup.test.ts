@@ -41,6 +41,7 @@ import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { keyedMessageFields } from "./support/keyed-message.ts";
+import { mendPiecesOf } from "./support/mend-clients.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import { unreachableMend } from "./support/stubs.ts";
 
@@ -947,7 +948,7 @@ describe("the hand-off", () => {
       Effect.gen(function* () {
         const scope = yield* Scope.Scope;
         const mend = gateDeviceCalls(
-          {
+          mendPiecesOf({
             ...unreachableMend,
             launchProtocol: () =>
               Effect.fail(
@@ -958,7 +959,7 @@ describe("the hand-off", () => {
                   detail: null,
                 }),
               ),
-          },
+          }),
           () => Effect.void,
         );
         const real = makeTerminals({

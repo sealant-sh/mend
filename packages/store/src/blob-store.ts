@@ -16,13 +16,13 @@ import {
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
-  S3ServiceException,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Cause, Clock, Effect, Exit, Layer, Predicate, Schema, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
+import { makeWriteOnceProbes, s3Name, s3Status } from "./blob-store-probes.ts";
 import { mendHome } from "./paths.ts";
 
 /**
@@ -794,10 +794,6 @@ export interface S3BlobStoreOptions {
     | undefined;
 }
 
-const s3Status = (error: unknown): number | undefined =>
-  error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
-const s3Name = (error: unknown): string | undefined =>
-  error instanceof S3ServiceException ? error.name : undefined;
 const isS3NotFound = (error: unknown) =>
   s3Status(error) === 404 || s3Name(error) === "NoSuchKey" || s3Name(error) === "NotFound";
 
@@ -820,15 +816,221 @@ const signedPutHeaders = (bound: boolean, checksum: boolean): Set<string> =>
     ...(checksum ? ["x-amz-checksum-sha256"] : []),
   ]);
 
-/** The `x-amz-checksum-sha256` of some text. */
-const sumOf = (text: string) => crypto.createHash("sha256").update(text).digest("base64");
-
 /** A hex SHA-256 as the base64 `x-amz-checksum-sha256` carries; null when it is not one. */
 const checksumOfHex = (hex: string): string | null =>
   /^[0-9a-f]{64}$/.test(hex) ? Buffer.from(hex, "hex").toString("base64") : null;
 
 /** PUT URLs minted within this long are remembered by key (`replaceableUntil`). */
 const MINTED_KEYS_REMEMBERED = 200_000;
+
+/** The S3 client and bucket the multipart verbs run on, with the store's own reads they need. */
+interface S3MultipartContext {
+  readonly client: S3Client;
+  readonly publicClient: S3Client;
+  readonly bucket: string;
+  readonly call: <A>(
+    operation: string,
+    key: string,
+    thunk: () => Promise<A>,
+  ) => Effect.Effect<A, BlobStoreError>;
+  readonly head: (key: string) => Effect.Effect<BlobHead | null, BlobStoreError>;
+  readonly probeRefusesOverwrite: Effect.Effect<boolean>;
+}
+
+/** The multipart verbs of the S3 store: create, presign a part, complete once, abort and list. */
+const makeS3Multipart = ({
+  client,
+  publicClient,
+  bucket,
+  call,
+  head,
+  probeRefusesOverwrite,
+}: S3MultipartContext) => {
+  // Key → the lock its multipart completes take, and how many wait on it (`completeOnce`).
+  const completing = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
+
+  const createMultipart = Effect.fn("BlobStore.createMultipart")(function* (key: string) {
+    yield* checkKey("createMultipart", key);
+    // No conditional create exists in the S3 API; the HEAD keeps a second executor from filling
+    // parts for bytes that are already there, and the complete stays the write-once gate.
+    const existing = yield* head(key);
+    if (existing !== null) return { kind: "exists" } satisfies MultipartCreated;
+    const response = yield* call("createMultipart", key, () =>
+      client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key })),
+    );
+    const uploadId = response.UploadId;
+    if (uploadId === undefined || uploadId === "") {
+      return yield* new BlobStoreError({
+        operation: "createMultipart",
+        key,
+        cause: new Error("CreateMultipartUpload answered without an upload id"),
+      });
+    }
+    return { kind: "created", uploadId } satisfies MultipartCreated;
+  });
+
+  const presignPart = Effect.fnUntraced(function* (
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    ttlSeconds: number,
+    contentLength?: number,
+  ) {
+    yield* checkKey("presignPart", key);
+    yield* checkUploadId("presignPart", key, uploadId);
+    yield* checkPartNumber("presignPart", key, partNumber);
+    const signer = (yield* BlobStorePresignEndpoint) === "internal" ? client : publicClient;
+    return yield* call("presignPart", key, () =>
+      getSignedUrl(
+        signer,
+        new UploadPartCommand({
+          Bucket: bucket,
+          Key: key,
+          UploadId: uploadId,
+          PartNumber: partNumber,
+          ...(contentLength === undefined ? {} : { ContentLength: contentLength }),
+        }),
+        {
+          expiresIn: ttlSeconds,
+          ...(contentLength === undefined ? {} : { signableHeaders: signedLength() }),
+        },
+      ),
+    );
+  });
+
+  const abortMultipart = Effect.fnUntraced(function* (key: string, uploadId: string) {
+    yield* checkKey("abortMultipart", key);
+    yield* checkUploadId("abortMultipart", key, uploadId);
+    yield* Effect.tryPromise({
+      try: () =>
+        client.send(
+          new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }),
+        ),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch((cause) =>
+        isS3NotFound(cause) || s3Name(cause) === "NoSuchUpload"
+          ? Effect.void
+          : Effect.fail(new BlobStoreError({ operation: "abortMultipart", key, cause })),
+      ),
+    );
+  });
+
+  const completeMultipart = Effect.fnUntraced(function* (
+    key: string,
+    uploadId: string,
+    parts: ReadonlyArray<MultipartPart>,
+  ) {
+    yield* checkKey("completeMultipart", key);
+    yield* checkUploadId("completeMultipart", key, uploadId);
+    const ordered = yield* orderedParts("completeMultipart", key, parts);
+    // A bucket that ignores `If-None-Match: *` (Garage) would assemble over existing bytes: there
+    // the HEAD is the write-once check, and an existing key discards the upload. Completes of one
+    // key run one at a time in this process, so two uploads of a key cannot both pass the HEAD
+    // and the later replace the earlier: part URLs then give no authority to replace a stored
+    // object (a completed upload's parts are refused, `NoSuchUpload`, measured on Garage v2.4.1).
+    if (!(yield* probeRefusesOverwrite)) {
+      return yield* completeOnce(key, uploadId, ordered);
+    }
+    return yield* completeConditional(key, uploadId, ordered);
+  });
+
+  const completeOnce = (
+    key: string,
+    uploadId: string,
+    ordered: ReadonlyArray<MultipartPart>,
+  ): Effect.Effect<{ readonly written: boolean }, BlobStoreError> => {
+    const entry = completing.get(key) ?? { lock: Semaphore.makeUnsafe(1), users: 0 };
+    entry.users += 1;
+    completing.set(key, entry);
+    return Effect.gen(function* () {
+      if ((yield* head(key)) !== null) {
+        yield* abortMultipart(key, uploadId).pipe(
+          Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }),
+        );
+        return { written: false };
+      }
+      return yield* completeConditional(key, uploadId, ordered);
+    }).pipe(
+      Semaphore.withPermit(entry.lock),
+      Effect.ensuring(
+        Effect.sync(() => {
+          entry.users -= 1;
+          if (entry.users === 0 && completing.get(key) === entry) completing.delete(key);
+        }),
+      ),
+    );
+  };
+
+  const completeConditional = Effect.fnUntraced(function* (
+    key: string,
+    uploadId: string,
+    ordered: ReadonlyArray<MultipartPart>,
+  ) {
+    const outcome = yield* Effect.tryPromise({
+      try: () =>
+        client.send(
+          new CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: uploadId,
+            IfNoneMatch: "*",
+            MultipartUpload: {
+              Parts: ordered.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
+            },
+          }),
+        ),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.map(() => ({ written: true })),
+      Effect.catch((cause) =>
+        s3Status(cause) === 412
+          ? Effect.succeed({ written: false })
+          : Effect.fail(new BlobStoreError({ operation: "completeMultipart", key, cause })),
+      ),
+    );
+    // A refused complete leaves the upload open on S3; its parts are billed until aborted.
+    if (!outcome.written)
+      yield* abortMultipart(key, uploadId).pipe(
+        Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }),
+      );
+    return outcome;
+  });
+
+  const listMultipart = Effect.fnUntraced(function* (prefix: string) {
+    const out: Array<MultipartUploadEntry> = [];
+    let keyMarker: string | undefined;
+    let uploadIdMarker: string | undefined;
+    do {
+      const page = yield* call("listMultipart", prefix, () =>
+        client.send(
+          new ListMultipartUploadsCommand({
+            Bucket: bucket,
+            Prefix: prefix,
+            KeyMarker: keyMarker,
+            UploadIdMarker: uploadIdMarker,
+          }),
+        ),
+      );
+      for (const upload of page.Uploads ?? []) {
+        if (upload.Key === undefined || upload.UploadId === undefined) continue;
+        out.push({
+          key: upload.Key,
+          uploadId: upload.UploadId,
+          initiatedAt: upload.Initiated ?? null,
+        });
+      }
+      keyMarker = page.IsTruncated === true ? page.NextKeyMarker : undefined;
+      uploadIdMarker = page.IsTruncated === true ? page.NextUploadIdMarker : undefined;
+    } while (keyMarker !== undefined || uploadIdMarker !== undefined);
+    return out.toSorted(
+      (a, b) => a.key.localeCompare(b.key) || a.uploadId.localeCompare(b.uploadId),
+    );
+  });
+
+  return { createMultipart, presignPart, abortMultipart, completeMultipart, listMultipart };
+};
 
 /** Build the S3-backed service value over any S3-compatible endpoint. */
 
@@ -862,104 +1064,10 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
   // (v2.4.1, measured 2026-09-28) accepts the header and replaces the bytes. Asked once, on a
   // probe key of its own, and remembered once answered; a probe that fails is asked again.
   const startedAtMs = yield* Clock.currentTimeMillis;
-  let refuses: boolean | null = null;
-  const probeRefusesOverwrite = Effect.gen(function* () {
-    if (refuses !== null) return refuses;
-    const probe = `mend-probes/write-once/${crypto.randomUUID()}`;
-    const conditional = (body: string) =>
-      Effect.tryPromise({
-        try: () =>
-          client.send(
-            new PutObjectCommand({
-              Bucket: bucket,
-              Key: probe,
-              Body: body,
-              ContentLength: body.length,
-              IfNoneMatch: "*",
-            }),
-          ),
-        catch: (cause) => cause,
-      }).pipe(
-        Effect.as(true),
-        Effect.catch((cause) =>
-          s3Status(cause) === 412 ? Effect.succeed(false) : Effect.fail(cause),
-        ),
-      );
-    const answered = yield* Effect.gen(function* () {
-      yield* conditional("a");
-      return !(yield* conditional("b"));
-    }).pipe(
-      Effect.ensuring(
-        Effect.tryPromise(() =>
-          client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
-      ),
-      Effect.option,
-    );
-    if (answered._tag === "None") return false;
-    refuses = answered.value;
-    return refuses;
-  });
-  // ── Bytes-bound URLs (`bindsBytes`) ──
-  // On a bucket that replaces objects, whether it refuses a body that does not match a signed
-  // `x-amz-checksum-sha256`: Garage does (`InvalidDigest`), as S3 does (`BadDigest`). Asked once,
-  // on a probe key of its own, with a checksum of other bytes; remembered once answered.
-  let binds: boolean | null = null;
-  const probeBindsBytes = Effect.gen(function* () {
-    if (binds !== null) return binds;
-    if (yield* probeRefusesOverwrite) {
-      binds = false;
-      return false;
-    }
-    const probe = `mend-probes/bound/${crypto.randomUUID()}`;
-    const body = "these bytes";
-    const putWith = (checksum: string) =>
-      Effect.tryPromise({
-        try: () =>
-          client.send(
-            new PutObjectCommand({
-              Bucket: bucket,
-              Key: probe,
-              Body: body,
-              ContentLength: body.length,
-              ChecksumSHA256: checksum,
-            }),
-          ),
-        catch: (cause) => cause,
-      });
-    const answered = yield* Effect.gen(function* () {
-      // Other bytes' checksum: refused as a mismatch (`InvalidDigest` on Garage, `BadDigest` on
-      // S3), and nothing else counts; then the right one is taken.
-      const mismatch = yield* putWith(sumOf("not these bytes")).pipe(
-        Effect.as("taken" as const),
-        Effect.catch((cause) =>
-          Effect.succeed(
-            s3Name(cause) === "InvalidDigest" || s3Name(cause) === "BadDigest"
-              ? ("mismatch" as const)
-              : ("other" as const),
-          ),
-        ),
-      );
-      if (mismatch !== "mismatch") return false;
-      yield* putWith(sumOf(body));
-      return true;
-    }).pipe(
-      Effect.ensuring(
-        Effect.tryPromise(() =>
-          client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
-      ),
-      Effect.option,
-    );
-    if (answered._tag === "None") return false;
-    binds = answered.value;
-    return binds;
-  });
+  const { probeRefusesOverwrite, probeBindsBytes } = makeWriteOnceProbes(client, bucket);
 
   // Key → until when a PUT URL minted for it lives.
   const minted = new Map<string, number>();
-  // Key → the lock its multipart completes take, and how many wait on it (`completeOnce`).
-  const completing = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
   const noteMinted = (key: string, untilMs: number, now: number) => {
     if (minted.size >= MINTED_KEYS_REMEMBERED) {
       for (const [known, until] of minted) if (until <= now) minted.delete(known);
@@ -1200,185 +1308,8 @@ export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStore
     );
   });
 
-  const createMultipart = Effect.fn("BlobStore.createMultipart")(function* (key: string) {
-    yield* checkKey("createMultipart", key);
-    // No conditional create exists in the S3 API; the HEAD keeps a second executor from filling
-    // parts for bytes that are already there, and the complete stays the write-once gate.
-    const existing = yield* head(key);
-    if (existing !== null) return { kind: "exists" } satisfies MultipartCreated;
-    const response = yield* call("createMultipart", key, () =>
-      client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key })),
-    );
-    const uploadId = response.UploadId;
-    if (uploadId === undefined || uploadId === "") {
-      return yield* new BlobStoreError({
-        operation: "createMultipart",
-        key,
-        cause: new Error("CreateMultipartUpload answered without an upload id"),
-      });
-    }
-    return { kind: "created", uploadId } satisfies MultipartCreated;
-  });
-
-  const presignPart = Effect.fnUntraced(function* (
-    key: string,
-    uploadId: string,
-    partNumber: number,
-    ttlSeconds: number,
-    contentLength?: number,
-  ) {
-    yield* checkKey("presignPart", key);
-    yield* checkUploadId("presignPart", key, uploadId);
-    yield* checkPartNumber("presignPart", key, partNumber);
-    const signer = (yield* BlobStorePresignEndpoint) === "internal" ? client : publicClient;
-    return yield* call("presignPart", key, () =>
-      getSignedUrl(
-        signer,
-        new UploadPartCommand({
-          Bucket: bucket,
-          Key: key,
-          UploadId: uploadId,
-          PartNumber: partNumber,
-          ...(contentLength === undefined ? {} : { ContentLength: contentLength }),
-        }),
-        {
-          expiresIn: ttlSeconds,
-          ...(contentLength === undefined ? {} : { signableHeaders: signedLength() }),
-        },
-      ),
-    );
-  });
-
-  const abortMultipart = Effect.fnUntraced(function* (key: string, uploadId: string) {
-    yield* checkKey("abortMultipart", key);
-    yield* checkUploadId("abortMultipart", key, uploadId);
-    yield* Effect.tryPromise({
-      try: () =>
-        client.send(
-          new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }),
-        ),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.asVoid,
-      Effect.catch((cause) =>
-        isS3NotFound(cause) || s3Name(cause) === "NoSuchUpload"
-          ? Effect.void
-          : Effect.fail(new BlobStoreError({ operation: "abortMultipart", key, cause })),
-      ),
-    );
-  });
-
-  const completeMultipart = Effect.fnUntraced(function* (
-    key: string,
-    uploadId: string,
-    parts: ReadonlyArray<MultipartPart>,
-  ) {
-    yield* checkKey("completeMultipart", key);
-    yield* checkUploadId("completeMultipart", key, uploadId);
-    const ordered = yield* orderedParts("completeMultipart", key, parts);
-    // A bucket that ignores `If-None-Match: *` (Garage) would assemble over existing bytes: there
-    // the HEAD is the write-once check, and an existing key discards the upload. Completes of one
-    // key run one at a time in this process, so two uploads of a key cannot both pass the HEAD
-    // and the later replace the earlier: part URLs then give no authority to replace a stored
-    // object (a completed upload's parts are refused, `NoSuchUpload`, measured on Garage v2.4.1).
-    if (!(yield* probeRefusesOverwrite)) {
-      return yield* completeOnce(key, uploadId, ordered);
-    }
-    return yield* completeConditional(key, uploadId, ordered);
-  });
-
-  const completeOnce = (
-    key: string,
-    uploadId: string,
-    ordered: ReadonlyArray<MultipartPart>,
-  ): Effect.Effect<{ readonly written: boolean }, BlobStoreError> => {
-    const entry = completing.get(key) ?? { lock: Semaphore.makeUnsafe(1), users: 0 };
-    entry.users += 1;
-    completing.set(key, entry);
-    return Effect.gen(function* () {
-      if ((yield* head(key)) !== null) {
-        yield* abortMultipart(key, uploadId).pipe(
-          Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }),
-        );
-        return { written: false };
-      }
-      return yield* completeConditional(key, uploadId, ordered);
-    }).pipe(
-      Semaphore.withPermit(entry.lock),
-      Effect.ensuring(
-        Effect.sync(() => {
-          entry.users -= 1;
-          if (entry.users === 0 && completing.get(key) === entry) completing.delete(key);
-        }),
-      ),
-    );
-  };
-
-  const completeConditional = Effect.fnUntraced(function* (
-    key: string,
-    uploadId: string,
-    ordered: ReadonlyArray<MultipartPart>,
-  ) {
-    const outcome = yield* Effect.tryPromise({
-      try: () =>
-        client.send(
-          new CompleteMultipartUploadCommand({
-            Bucket: bucket,
-            Key: key,
-            UploadId: uploadId,
-            IfNoneMatch: "*",
-            MultipartUpload: {
-              Parts: ordered.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
-            },
-          }),
-        ),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.map(() => ({ written: true })),
-      Effect.catch((cause) =>
-        s3Status(cause) === 412
-          ? Effect.succeed({ written: false })
-          : Effect.fail(new BlobStoreError({ operation: "completeMultipart", key, cause })),
-      ),
-    );
-    // A refused complete leaves the upload open on S3; its parts are billed until aborted.
-    if (!outcome.written)
-      yield* abortMultipart(key, uploadId).pipe(
-        Effect.ignore({ log: "Debug", message: "blob store: abort multipart failed; skipped" }),
-      );
-    return outcome;
-  });
-
-  const listMultipart = Effect.fnUntraced(function* (prefix: string) {
-    const out: Array<MultipartUploadEntry> = [];
-    let keyMarker: string | undefined;
-    let uploadIdMarker: string | undefined;
-    do {
-      const page = yield* call("listMultipart", prefix, () =>
-        client.send(
-          new ListMultipartUploadsCommand({
-            Bucket: bucket,
-            Prefix: prefix,
-            KeyMarker: keyMarker,
-            UploadIdMarker: uploadIdMarker,
-          }),
-        ),
-      );
-      for (const upload of page.Uploads ?? []) {
-        if (upload.Key === undefined || upload.UploadId === undefined) continue;
-        out.push({
-          key: upload.Key,
-          uploadId: upload.UploadId,
-          initiatedAt: upload.Initiated ?? null,
-        });
-      }
-      keyMarker = page.IsTruncated === true ? page.NextKeyMarker : undefined;
-      uploadIdMarker = page.IsTruncated === true ? page.NextUploadIdMarker : undefined;
-    } while (keyMarker !== undefined || uploadIdMarker !== undefined);
-    return out.toSorted(
-      (a, b) => a.key.localeCompare(b.key) || a.uploadId.localeCompare(b.uploadId),
-    );
-  });
+  const { createMultipart, presignPart, abortMultipart, completeMultipart, listMultipart } =
+    makeS3Multipart({ client, publicClient, bucket, call, head, probeRefusesOverwrite });
 
   return {
     identity: `s3:${options.endpoint ?? "aws"}/${bucket}`,

@@ -1,6 +1,7 @@
 import { InferenceCallsRepo } from "@mend/db";
 import { InferenceError, InferenceProvider, sealantProviderLayer } from "@mend/inference";
-import { SealantClient, SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import type { InferenceResponse } from "@sealant/sdk";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -58,7 +59,7 @@ for (const [provider, selectedModel] of [
     const layer = sealantProviderLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.mock(SealantClient, {
+          sealantPlatformMock({
             inferenceRespond: (options) =>
               Effect.gen(function* () {
                 exchanges.push({ principal: yield* SealantPrincipal, options });

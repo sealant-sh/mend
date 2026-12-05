@@ -2,7 +2,7 @@ import { ProcessLogEvent } from "@mend/api-contracts/process-log-events";
 import { Auth } from "@mend/auth";
 import { SessionProcessesRepo } from "@mend/db";
 import { SessionProcessId } from "@mend/domain";
-import { SealantClient, SealantPrincipal, type SealantPlatformError } from "@mend/sealant";
+import { SealantPrincipal, type SealantPlatformError, SealantProcesses } from "@mend/sealant";
 import { currentOrigin, inOwnTrace, untraced } from "@mend/telemetry";
 import { Deferred, Effect, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
@@ -68,7 +68,7 @@ export const ProcessLogStreamRoutes = HttpRouter.use((router) =>
     const auth = yield* Auth;
     const access = yield* ProjectAccess;
     const processes = yield* SessionProcessesRepo;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const connections = yield* ConnectionRegistry;
     const budgets = yield* Budgets;
 
@@ -120,7 +120,7 @@ export const ProcessLogStreamRoutes = HttpRouter.use((router) =>
         const workspaceId = row.sealantWorkspaceId;
 
         // How the process ended, once its output has: the platform's session says, in one read.
-        const ended = sealant.sessionStatus(workspaceId, sealantSessionId).pipe(
+        const ended = sealantProcesses.sessionStatus(workspaceId, sealantSessionId).pipe(
           Effect.map(
             (platform): ProcessLogEvent => ({
               t: "end",
@@ -143,7 +143,7 @@ export const ProcessLogStreamRoutes = HttpRouter.use((router) =>
               session.id,
               "log-stream",
             );
-            return sealant.sessionOutputStream(workspaceId, sealantSessionId, {
+            return sealantProcesses.sessionOutputStream(workspaceId, sealantSessionId, {
               fromSequence: from,
             });
           }).pipe(inOwnTrace("mend.process.open_log_stream", { origin })),

@@ -57,8 +57,10 @@ export const makeNextChoices = (
     requirePlanning,
     sessionIdOf,
     sourceOf,
-    state,
     steerableBy,
+    threadState,
+    queueState,
+    choiceState,
   } = h;
   const selectionRefusal = (
     imageIds: ReadonlyArray<string>,
@@ -128,7 +130,7 @@ export const makeNextChoices = (
       }
       const nextModel = keptValueOf(change.model);
       const nextEffort = keptValueOf(change.effort);
-      yield* state
+      yield* choiceState
         .setNextChoices(keeper.id, sessionId, {
           ...(nextModel === undefined ? {} : { model: nextModel }),
           ...(nextEffort === undefined ? {} : { effort: nextEffort }),
@@ -162,7 +164,7 @@ export const makeNextChoices = (
       if (keeper === null) return yield* refused("An interaction choice needs a paired person.");
       return yield* locked(
         Effect.gen(function* () {
-          const receipt = yield* state
+          const receipt = yield* threadState
             .lifecycleReceipt(keeper.id, command.commandId)
             .pipe(
               Effect.mapError(
@@ -177,7 +179,7 @@ export const makeNextChoices = (
               ? receipt.value.answer.sequence
               : yield* refused(receipt.value.answer.reason);
           }
-          const next = yield* state
+          const next = yield* queueState
             .setThreadInteractionMode(keeper.id, sessionId, command.interactionMode, {
               commandId: command.commandId,
               sessionId,
@@ -212,7 +214,7 @@ export const makeNextChoices = (
           const next = command.mode === modeOf(source.agent) ? null : command.mode;
           // Kept first: a choice the state file did not take is refused, never acknowledged and
           // then lost to a restart (an `ask` that came back as full access).
-          yield* state.setNextMode(keeper.id, sessionId, next).pipe(
+          yield* choiceState.setNextMode(keeper.id, sessionId, next).pipe(
             Effect.tapError((error) =>
               Effect.logError("t3 gateway could not keep a next-turn mode", {
                 cause: error.message,

@@ -100,8 +100,8 @@ import {
   SourcePolicy,
   harnessHomePathOf,
   SecretCipher,
-  Store,
 } from "@mend/store";
+import { storeMock } from "@mend/store/test-store";
 import { Effect, Layer, Logger } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -119,15 +119,14 @@ import {
   chooseProject,
   followUpWhenNotLive,
   intentOfRequest,
-  makeSlackRunner,
   mentionOf,
   ownerOnly,
   parsePickerRequestKey,
   pickerRequestKey,
   refusalDetail,
   refusalWords,
-  type SlackRunner,
-} from "./slack-runner.ts";
+} from "./slack-runner-words.ts";
+import { makeSlackRunner, type SlackRunner } from "./slack-runner.ts";
 
 const ACME = OrganizationId.make("org-acme");
 const NOW = new Date("2026-09-23T10:00:00.000Z");
@@ -852,7 +851,7 @@ const world = (options: WorldOptions = {}) => {
           }),
       }),
     ),
-    Layer.mock(Store, {
+    storeMock({
       listTopLevel: (dir) =>
         dir.endsWith(billing.id)
           ? Effect.succeed({ files: ["README.md", "ledger/", "invoices/"], truncated: false })

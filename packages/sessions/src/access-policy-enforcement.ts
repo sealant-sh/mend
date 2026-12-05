@@ -16,7 +16,7 @@ import type {
   BrokeredSecretLaunch,
   WorktreeAccessPolicyPin,
 } from "@mend/domain/workbench";
-import { SealantClient } from "@mend/sealant";
+import { type SealantPlatformServices, SealantWorkspaceAccess } from "@mend/sealant";
 import { SecretCipher } from "@mend/store";
 import type { NetworkPolicyEnforcement } from "@sealant/sdk";
 import { Config, DateTime, Effect, Layer, Schema } from "effect";
@@ -147,7 +147,7 @@ const failed = (workspaceId: string, error: unknown): WorkspaceEnforcement => ({
 export const AccessPolicyEnforcementLive: Layer.Layer<
   AccessPolicyEnforcement,
   never,
-  | SealantClient
+  | SealantPlatformServices
   | WorktreesRepo
   | AccessPoliciesRepo
   | ProjectSecretsRepo
@@ -160,7 +160,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
 > = Layer.effect(
   AccessPolicyEnforcement,
   Effect.gen(function* () {
-    const sealant = yield* SealantClient;
+    const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
     const sessions = yield* SessionListsRepo;
     const worktrees = yield* WorktreesRepo;
     const repo = yield* AccessPoliciesRepo;
@@ -223,7 +223,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
     ) =>
       Effect.gen(function* () {
         const autoHosts = yield* autoHostsFor(projectId, who.harnesses, who.people);
-        const answer = yield* sealant.applyNetworkPolicy(workspaceId, {
+        const answer = yield* sealantWorkspaceAccess.applyNetworkPolicy(workspaceId, {
           networkPolicy: networkPolicyFor({
             policy,
             autoHosts,
@@ -345,7 +345,7 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
         }
         const running = yield* runningWorkspaces(worktree.worktreeId);
         for (const workspaceId of running.keys()) {
-          const result = yield* sealant.revokeAccess(workspaceId, options).pipe(
+          const result = yield* sealantWorkspaceAccess.revokeAccess(workspaceId, options).pipe(
             Effect.map(
               (answer): WorkspaceEnforcement => ({
                 workspaceId,

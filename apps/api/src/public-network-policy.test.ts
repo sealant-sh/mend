@@ -32,7 +32,7 @@ import {
   ConversationProtocolStateRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
-import { SealantClient } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ForwardAdapter,
   Screens,
@@ -140,7 +140,7 @@ const startServer = async () => {
     Layer.mock(ConversationRequestsRepo, {}),
     Layer.mock(ConversationTerminalTurnsRepo, {}),
     Layer.mock(ConversationProtocolStateRepo, {}),
-    Layer.mock(SealantClient, {}),
+    sealantPlatformMock({}),
     Layer.mock(ForwardAdapter, {}),
     Layer.mock(ServiceHost, {}),
     Layer.mock(Screens, {}),

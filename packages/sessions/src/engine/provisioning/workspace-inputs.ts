@@ -249,7 +249,7 @@ export interface ProvisionWorkspaceInput {
    */
   readonly launchId: string;
   /**
-   * Watches the create while it gets ready (`SealantClient.createWorkspace`): a launch says
+   * Watches the create while it gets ready (`SealantWorkspaces.createWorkspace`): a launch says
    * on the session line whether the platform builds the image or boots the executor.
    */
   readonly watchCreate?: (workspaceId: string) => Effect.Effect<void>;

@@ -1,3 +1,9 @@
+import { appendFileSync } from "node:fs";
+import * as http from "node:http";
+import { parseArgs } from "node:util";
+
+import { SealantWorkspaceId } from "@mend/domain";
+import { ForwardSessionOwner, openWorkspaceForward, toPlatformError } from "@mend/sealant";
 /**
  * Cold-dial measurement for the forward adapter (ADR 0017, delivery 5). Runs the adapter itself
  * against a sealant and one workspace, and writes one JSON line per dial or request.
@@ -16,17 +22,7 @@
  * `attempts[].openMs`, `totalMs`). A request line is `{ kind: "request", ttfbMs, totalMs, dialled }`.
  * `forward-dial-summary.ts` reads the files back.
  */
-import { appendFileSync } from "node:fs";
-import * as http from "node:http";
-import { parseArgs } from "node:util";
-
-import { SealantWorkspaceId } from "@mend/domain";
-import {
-  ForwardSessionOwner,
-  openWorkspaceForward,
-  SealantClient,
-  toPlatformError,
-} from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { Sealant } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 
@@ -82,7 +78,7 @@ const sdk = new Sealant({
 
 // The bench dials as one owner, on its own facade: one read of the workspace per dial, as the
 // server's client reads it.
-const platform = Layer.mock(SealantClient, {
+const platform = sealantPlatformMock({
   forwardTarget: (workspaceId) =>
     Effect.tryPromise({ try: () => sdk.workspaces.get(workspaceId), catch: toPlatformError }).pipe(
       Effect.map((workspace) => ({

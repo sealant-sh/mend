@@ -15,7 +15,12 @@ import {
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, leaseWaitWords } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import { asSealantUser, SealantClient, type WorkspaceRef } from "@mend/sealant";
+import {
+  asSealantUser,
+  type WorkspaceRef,
+  type SealantPlatformServices,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
 import { Effect, Duration, Clock, Context, Layer } from "effect";
 
@@ -189,7 +194,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | AgentMemoryMarks
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | ExecutorIdentity
     | DrainRegistry
@@ -206,7 +211,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     const clock = yield* Clock.Clock;
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
@@ -298,7 +303,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       ) {
         return unknown;
       }
-      const found = yield* sealant
+      const found = yield* sealantWorkspaces
         .findWorkspaceByKey(launch)
         .pipe(asSealantUser(holder.ownerUserId), Effect.catch(noAnswer));
       if (found === null) return unknown;
@@ -310,7 +315,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       }
       if (found.kind === "cancelled") return { kind: "none" as const };
       if (found.kind !== "none") return unknown;
-      const fence = yield* sealant
+      const fence = yield* sealantWorkspaces
         .fenceWorkspaceCreate(launch)
         .pipe(asSealantUser(holder.ownerUserId), Effect.catch(noAnswer));
       if (fence?.kind === "found") {
@@ -461,7 +466,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       const lookup: HolderLookup =
         workspaceId === null || holder === null
           ? { kind: "none" }
-          : yield* sealant.workspaceStatus(workspaceId).pipe(
+          : yield* sealantWorkspaces.workspaceStatus(workspaceId).pipe(
               Effect.map(
                 (status): HolderLookup =>
                   workspaceIsLive(status)
@@ -646,7 +651,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | AgentMemoryMarks
     | SessionPrincipals
     | SessionScopeRegistry
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | ExecutorIdentity
     | DrainRegistry
@@ -666,7 +671,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo

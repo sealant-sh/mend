@@ -31,10 +31,11 @@ import {
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
-  SealantClient,
   type WorkspaceRef,
   type SealantPlatformError,
   type PersonLayoutPlatform,
+  type SealantPlatformServices,
+  SealantProcesses,
 } from "@mend/sealant";
 import {
   harnessHomePathOf,
@@ -152,7 +153,7 @@ export class ConversationCarries extends Context.Service<
     ConversationCarriesShape,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
@@ -166,7 +167,7 @@ export class ConversationCarries extends Context.Service<
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sealant = yield* SealantClient;
+    const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
@@ -209,7 +210,7 @@ export class ConversationCarries extends Context.Service<
           ...carried,
         ]),
       ];
-      const result = yield* sealant
+      const result = yield* sealantProcesses
         .exec(workspace.id, withholdCodexThreadsExec(HARNESS_HOME_MOUNT_PATH, own))
         .pipe(
           Effect.catch((error) =>
@@ -317,7 +318,7 @@ export class ConversationCarries extends Context.Service<
       } else {
         const carry = carryConversationsExec(HARNESS_HOME_MOUNT_PATH, files);
         yield* writeWorkspaceFiles(session, workspace, carry.staged);
-        const result = yield* sealant.exec(workspace.id, carry.argv);
+        const result = yield* sealantProcesses.exec(workspace.id, carry.argv);
         outcomes = parseCarryOutcomes(result.stdout);
       }
       const count = (outcome: string) =>
@@ -547,7 +548,7 @@ export class ConversationCarries extends Context.Service<
     ConversationCarries,
     never,
     | WorkspaceFiles
-    | SealantClient
+    | SealantPlatformServices
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
@@ -559,7 +560,7 @@ export class ConversationCarries extends Context.Service<
   static readonly layer: Layer.Layer<
     ConversationCarries,
     never,
-    | SealantClient
+    | SealantPlatformServices
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

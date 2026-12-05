@@ -20,7 +20,8 @@ import {
   SessionRun,
   serviceStartCorrelation,
 } from "@mend/domain/workbench";
-import { SealantClient, SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, type SealantPlatformServices } from "@mend/sealant";
+import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
 import {
   HarnessStateNotFoundError,
   LegacyBenchReadOnlyError,
@@ -1494,9 +1495,8 @@ describe("SessionEngine", () => {
   it("resets a Service's open connections before it closes the process, on restart and on stop", async () => {
     const created: CreateOptions[] = [];
     const log: string[] = [];
-    const closingLogged = Layer.effect(
-      SealantClient,
-      Effect.map(SealantClient, (client) => ({
+    const closingLogged = sealantPlatformFrom(
+      Effect.map(sealantPlatform, (client) => ({
         ...client,
         closeSession: (workspaceId, ptyId) =>
           Effect.sync(() => log.push(`close ${ptyId}`)).pipe(
@@ -1681,9 +1681,8 @@ describe("SessionEngine", () => {
     async ({ who, organization }) => {
       const created: CreateOptions[] = [];
       let nextWorkspace = 0;
-      const separateWorkspaces = Layer.effect(
-        SealantClient,
-        Effect.map(SealantClient, (platform) => ({
+      const separateWorkspaces = sealantPlatformFrom(
+        Effect.map(sealantPlatform, (platform) => ({
           ...platform,
           createWorkspace: (options, launch) =>
             platform
@@ -1856,10 +1855,11 @@ describe("SessionEngine", () => {
           (process) => process.kind === "service" && process.sealantSessionId === ptyId,
         );
       const serviceLookups = clock.watched<"refused" | "answered">();
-      const wrapSealant = (layer: Layer.Layer<SealantClient>): Layer.Layer<SealantClient> =>
-        Layer.effect(
-          SealantClient,
-          Effect.map(SealantClient, (inner) => ({
+      const wrapSealant = (
+        layer: Layer.Layer<SealantPlatformServices>,
+      ): Layer.Layer<SealantPlatformServices> =>
+        sealantPlatformFrom(
+          Effect.map(sealantPlatform, (inner) => ({
             ...inner,
             sessionStatus: (workspaceId, ptyId) =>
               Effect.suspend(() => {

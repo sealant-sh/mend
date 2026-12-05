@@ -73,8 +73,9 @@ import {
 import { SessionId } from "@mend/domain";
 import { isAgentProcessKind } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
-import type { PersonLayoutPlatform } from "@mend/sealant";
-import { asSealantUser, forkSealantBackground, SealantClient } from "@mend/sealant";
+import { SealantWorkspaces } from "@mend/sealant";
+import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
+import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import type {
   DeploymentConfig,
   SourcePolicy,
@@ -140,7 +141,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     never,
     | SessionPrincipals
     | Scope.Scope
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -166,7 +167,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
+    const sealantWorkspaces = yield* SealantWorkspaces;
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -429,21 +430,23 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
             });
             yield* serviceForwards.markClosed(previous.id);
 
-            const status = yield* sealant.workspaceStatus(previous.sealantWorkspaceId).pipe(
-              Effect.retry({
-                times: 4,
-                schedule: Schedule.exponential("500 millis"),
-              }),
-              onFailureOrDefect((cause) =>
-                serviceForwards
-                  .markFailed(forward.id, failureWords(cause))
-                  .pipe(
-                    Effect.andThen(
-                      services.compareAndSetCurrentForward(service.id, forward.id, null),
+            const status = yield* sealantWorkspaces
+              .workspaceStatus(previous.sealantWorkspaceId)
+              .pipe(
+                Effect.retry({
+                  times: 4,
+                  schedule: Schedule.exponential("500 millis"),
+                }),
+                onFailureOrDefect((cause) =>
+                  serviceForwards
+                    .markFailed(forward.id, failureWords(cause))
+                    .pipe(
+                      Effect.andThen(
+                        services.compareAndSetCurrentForward(service.id, forward.id, null),
+                      ),
                     ),
-                  ),
-              ),
-            );
+                ),
+              );
             if (!workspaceIsLive(status)) {
               yield* serviceForwards.markFailed(forward.id, `workspace observed ${status}`);
               yield* services.compareAndSetCurrentForward(service.id, forward.id, null);
@@ -610,7 +613,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     BootResume,
     never,
     | SessionPrincipals
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -643,7 +646,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SealantClient
+    | SealantPlatformServices
     | ServiceForwardsRepo
     | SessionRunsRepo
     | EventPublisher

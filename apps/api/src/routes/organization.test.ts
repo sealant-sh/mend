@@ -36,7 +36,8 @@ import {
 } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
 import { Invitation, Organization, OrganizationMember, Project } from "@mend/domain/workbench";
-import { SealantClient, workspaceRuntimesReportOf } from "@mend/sealant";
+import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
@@ -374,7 +375,7 @@ const dependencies = Layer.mergeAll(
       }),
   }),
   // Every package resolves to a canonical id except `nope`, which no catalog has.
-  Layer.mock(SealantClient, {
+  sealantPlatformMock({
     resolveWorkspacePackage: (packageName) =>
       Effect.succeed({
         requested: packageName,
