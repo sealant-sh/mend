@@ -46,12 +46,12 @@ export const ProjectCreationLive: Layer.Layer<
   | OrganizationSettingsRepo
   | SettingsRepo
   | WorkspaceRuntimesReport
-  | ProjectsRepo
   | UserGitAccessRepo
   | UserGitAuthorRepo
   | Store
   | DeploymentConfig
   | OrganizationMembersRepo
+  | ProjectsRepo
 > = Layer.effect(
   ProjectCreation,
   Effect.gen(function* () {

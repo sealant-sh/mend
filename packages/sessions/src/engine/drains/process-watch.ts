@@ -158,7 +158,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
-    | SessionProcessesRepo
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
@@ -171,13 +170,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
-    | SessionProcessObservationsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
@@ -542,7 +542,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | LaunchRegistry
     | ProcessExits
     | ExecutorEnds
@@ -555,13 +554,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServiceLifecycles
     | AgentEnds
     | SessionRunWrites
-    | SessionProcessObservationsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
@@ -572,7 +572,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls
@@ -582,7 +581,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -628,7 +626,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | WorkspaceGitHooks
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -652,6 +649,9 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ConversationTerminalTurnsRepo
     | ConversationAdmissionsRepo
     | ConversationTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

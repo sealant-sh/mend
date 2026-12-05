@@ -490,7 +490,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     ServiceActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -512,7 +511,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -559,7 +557,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -588,6 +585,9 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

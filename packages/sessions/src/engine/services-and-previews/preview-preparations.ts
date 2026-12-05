@@ -229,7 +229,6 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
@@ -247,6 +246,7 @@ export class PreviewPreparations extends Context.Service<
     | PreviewsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
 
@@ -643,7 +643,6 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionPrincipals
@@ -661,13 +660,13 @@ export class PreviewPreparations extends Context.Service<
     | PreviewsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewPreparations,
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionScopeRegistry
@@ -692,7 +691,6 @@ export class PreviewPreparations extends Context.Service<
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -732,7 +730,6 @@ export class PreviewPreparations extends Context.Service<
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -762,6 +759,9 @@ export class PreviewPreparations extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

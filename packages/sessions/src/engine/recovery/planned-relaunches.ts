@@ -152,7 +152,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     PlannedRelaunchesShape,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
@@ -173,6 +172,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -539,7 +539,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     PlannedRelaunches,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
     | ExecutorEndWrites
     | LaunchRegistry
     | SessionGates
@@ -560,6 +559,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
@@ -569,7 +569,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
     | SealantClient
     | SessionChannelTokensRepo
     | EventPublisher
@@ -577,7 +576,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionRunsRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepository
     | PersonLayoutPlatform
@@ -631,7 +629,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -661,6 +658,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

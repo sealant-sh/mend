@@ -646,7 +646,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionChannelTokensRepo
@@ -661,7 +660,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -700,7 +698,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -724,6 +721,9 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ConversationTurnsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

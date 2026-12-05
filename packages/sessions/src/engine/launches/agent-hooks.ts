@@ -130,12 +130,12 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly make: Effect.Effect<
     AgentHooksShape,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SessionPrincipals
     | TerminalTurns
     | SessionReconciles
     | ModeSwitches
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -241,20 +241,17 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentHooks,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SessionPrincipals
     | TerminalTurns
     | SessionReconciles
     | ModeSwitches
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentHooks,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SealantClient
-    | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
     | CaptureDrainPolicy
@@ -347,6 +344,9 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -72,7 +72,7 @@ export const INSTALL_SESSION_DEADLINE = Duration.minutes(30);
 export const DependencyInstallerLive: Layer.Layer<
   DependencyInstaller,
   never,
-  CaptureRuntime | InstallRunner | ProjectsRepo | OrganizationMembersRepo
+  CaptureRuntime | InstallRunner | OrganizationMembersRepo | ProjectsRepo
 > = Layer.effect(
   DependencyInstaller,
   Effect.gen(function* () {

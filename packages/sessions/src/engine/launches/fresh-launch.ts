@@ -433,9 +433,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -483,6 +481,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
@@ -2537,9 +2537,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -2587,6 +2585,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     FreshLaunches,
@@ -2598,9 +2598,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -2655,7 +2653,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -2685,6 +2682,9 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

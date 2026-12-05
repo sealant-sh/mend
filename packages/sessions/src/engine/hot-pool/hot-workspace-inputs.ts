@@ -603,7 +603,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
-    | ProjectsRepo
     | ProjectClusterBindingsRepo
     | SessionChannelTokensRepo
     | WorktreesRepo
@@ -614,7 +613,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | NetworkConfig
     | CaptureDrainPolicy
     | UserAgentLoginsRepo
-    | SessionProcessesRepo
     | SetupRunsRepo
     | ServiceForwardsRepo
     | ResourceRuntime
@@ -664,7 +662,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -694,6 +691,9 @@ export class HotWorkspaceInputs extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

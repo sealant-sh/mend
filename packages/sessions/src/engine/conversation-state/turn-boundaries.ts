@@ -145,8 +145,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     TurnBoundariesShape,
     never,
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepository
     | SessionPrincipals
@@ -158,6 +156,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -482,8 +482,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     TurnBoundaries,
     never,
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepository
     | SessionPrincipals
@@ -495,15 +493,15 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TurnBoundaries,
     never,
-    | ProjectsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
-    | SessionProcessesRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | HarnessLayoutConfig
@@ -528,7 +526,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -545,6 +542,9 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionCaptureDrainsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

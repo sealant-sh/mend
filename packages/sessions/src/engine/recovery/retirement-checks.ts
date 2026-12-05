@@ -136,7 +136,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
-    | SessionProcessesRepo
     | LaunchRegistry
     | WorktreesRepo
     | SessionGates
@@ -150,6 +149,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -396,7 +396,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
-    | SessionProcessesRepo
     | LaunchRegistry
     | WorktreesRepo
     | SessionGates
@@ -410,6 +409,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetirementChecks,
@@ -420,7 +420,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | WorktreesRepo
     | ServicesRepo
     | ProtocolHost
@@ -484,6 +483,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

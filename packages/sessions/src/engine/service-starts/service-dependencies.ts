@@ -159,13 +159,13 @@ export class ServiceDependencies extends Context.Service<
     ServiceDependenciesShape,
     never,
     | SealantClient
-    | SessionProcessObservationsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceLifecycles
     | ServiceRecords
     | ServiceAttempts
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -303,19 +303,17 @@ export class ServiceDependencies extends Context.Service<
     ServiceDependencies,
     never,
     | SealantClient
-    | SessionProcessObservationsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceLifecycles
     | ServiceRecords
     | ServiceAttempts
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceDependencies,
     never,
-    | SessionProcessObservationsRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | ServicesRepo
     | ServiceHost
@@ -343,7 +341,6 @@ export class ServiceDependencies extends Context.Service<
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -406,6 +403,9 @@ export class ServiceDependencies extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

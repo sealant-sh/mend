@@ -219,15 +219,15 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     never,
     | AgentMemoryMarks
     | SessionPrincipals
-    | SessionProcessesRepo
     | SessionWords
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessionLists = yield* SessionListsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
@@ -579,15 +579,15 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     never,
     | AgentMemoryMarks
     | SessionPrincipals
-    | SessionProcessesRepo
     | SessionWords
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryReads,
@@ -597,11 +597,9 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
     | SealantClient
     | ResourceRuntime
     | CaptureDrainPolicy
-    | ProjectsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionChannelTokensRepo
@@ -609,7 +607,6 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -626,6 +623,9 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | SessionLaunchRecordsRepo
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

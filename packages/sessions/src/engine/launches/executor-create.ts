@@ -178,7 +178,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | Scope.Scope
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | SessionPrincipals
     | WorktreeLeases
     | WorkspaceLookups
@@ -190,6 +189,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -404,7 +404,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | SessionPrincipals
     | WorktreeLeases
     | WorkspaceLookups
@@ -416,13 +415,13 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorCreates,
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | (
         | SessionsRepo
         | SessionExecutorsRepo
@@ -444,7 +443,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -488,7 +486,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -510,6 +507,9 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | ConversationTerminalTurnsRepo
     | ConversationAdmissionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

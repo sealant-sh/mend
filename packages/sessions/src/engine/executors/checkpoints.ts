@@ -458,7 +458,6 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | SealantClient
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -474,6 +473,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),

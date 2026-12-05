@@ -236,46 +236,30 @@ export const SessionEngineLayer: Layer.Layer<
   never,
   | SessionEngineRequirements
   | EngineLease
-  | SessionProcessObservationsRepo
-  | SessionProcessesRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | OrganizationMembersRepo
   | OrganizationsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | OrganizationsRepo
   | PreviewControlsRepo
   | PreviewsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | HarnessLayoutsRepo
   | LinuxIdentitiesRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | SharedConversationsRepo
   | ExecutorRetirementsRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | AgentMemoryHomesRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionHistoryRepo
-  | SessionProcessesRepo
   | SessionRollbackWorkersRepo
   | SessionRollbacksRepo
   | AgentMemoryRepo
@@ -283,46 +267,53 @@ export const SessionEngineLayer: Layer.Layer<
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionHistoryRepo
-  | SessionProcessesRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionHistoryRepo
   | SessionLaunchRecordsRepo
   | SessionLifecycleRepo
   | SessionListsRepo
-  | SessionProcessesRepo
   | SessionsRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionExecutorsRepo
   | SessionHistoryRepo
-  | SessionProcessesRepo
   | SessionsRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionCaptureDrainsRepo
   | SessionHistoryRepo
-  | SessionProcessesRepo
   | SessionsRepo
   | AgentMemoryRepo
   | HarnessLayoutsRepo
   | OrganizationsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionCaptureObservationsRepo
   | SessionExecutorEvidenceRepo
   | SessionHistoryRepo
+  | SessionsRepo
+  | AgentMemoryRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationItemsRepo
+  | ConversationProtocolStateRepo
+  | ConversationRequestsRepo
+  | ConversationSteersRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationTurnsRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionHistoryRepo
+  | SessionProcessObservationsRepo
   | SessionProcessesRepo
   | SessionsRepo
 > = Layer.unwrap(

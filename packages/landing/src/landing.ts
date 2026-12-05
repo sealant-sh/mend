@@ -442,19 +442,19 @@ export const LandingLive: Layer.Layer<
   Landing,
   never,
   | RemovalFencesRepo
-  | ProjectsRepo
   | WorktreesRepo
   | WorktreeChangesRepo
   | ChangeLandingsRepo
   | ChangeToursRepo
   | UsersRepo
   | SessionGitOpsRepo
-  | SessionProcessesRepo
   | LandingGit
   | PullRequests
   | TourRequests
   | SessionListsRepo
   | SessionsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   Landing,
   Effect.gen(function* () {

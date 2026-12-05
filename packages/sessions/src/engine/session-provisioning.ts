@@ -229,8 +229,6 @@ export class SessionProvisioning extends Context.Service<
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
     | SessionRunWrites
@@ -247,6 +245,8 @@ export class SessionProvisioning extends Context.Service<
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -575,8 +575,6 @@ export class SessionProvisioning extends Context.Service<
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
     | SessionRunWrites
@@ -593,14 +591,14 @@ export class SessionProvisioning extends Context.Service<
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
@@ -663,7 +661,6 @@ export class SessionProvisioning extends Context.Service<
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -693,6 +690,9 @@ export class SessionProvisioning extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -125,7 +125,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly make: Effect.Effect<
     SocketApisShape,
     never,
-    | ProjectsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
@@ -133,6 +132,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SocketClosures
     | OrganizationMembersRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
@@ -268,7 +268,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly layerNoDeps: Layer.Layer<
     SocketApis,
     never,
-    | ProjectsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
@@ -276,11 +275,11 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SocketClosures
     | OrganizationMembersRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketApis,
     never,
-    | ProjectsRepo
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -288,7 +287,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
     | RemovalFencesRepo
     | AccessPolicies
@@ -349,7 +347,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -378,6 +375,9 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

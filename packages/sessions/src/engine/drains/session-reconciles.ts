@@ -171,7 +171,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | DrainRegistry
     | DeferredWork
@@ -194,6 +193,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationRequestsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* ConversationRequestsRepo;
@@ -631,7 +631,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | DrainRegistry
     | DeferredWork
@@ -654,6 +653,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationRequestsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionReconciles,
@@ -664,7 +664,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | CaptureDrainPolicy
     | SetupRunsRepo
@@ -679,7 +678,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -721,7 +719,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -746,6 +743,9 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ConversationAdmissionsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

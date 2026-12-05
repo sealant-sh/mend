@@ -251,7 +251,6 @@ const make: Effect.Effect<
   | SessionStartRequirements
   | PreviewTailnetPortsRepo
   | PreviewsRepo
-  | ProjectsRepo
   | SessionExecutorsRepo
   | SessionLaunchRecordsRepo
   | SessionLifecycleRepo

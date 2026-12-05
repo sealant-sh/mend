@@ -87,12 +87,12 @@ export const ProtocolIdleStopLive: Layer.Layer<
   | SessionControlEventsRepo
   | ChangeActions
   | LaunchActions
-  | SessionProcessesRepo
   | WorktreesRepo
   | SessionLifecycleRepo
   | SessionListsRepo
   | ConversationRequestsRepo
   | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   ProtocolIdleStop,
   Effect.gen(function* () {

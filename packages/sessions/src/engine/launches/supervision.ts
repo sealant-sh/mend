@@ -494,7 +494,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SealantClient
     | ProtocolHost
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
     | ServiceForwardsRepo
@@ -508,7 +507,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -558,7 +556,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -581,6 +578,9 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ConversationRequestsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

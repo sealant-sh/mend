@@ -114,11 +114,11 @@ export const ChangeSuggesterLive: Layer.Layer<
   never,
   | InferenceProvider
   | WorktreeChangesRepo
-  | ProjectsRepo
   | ReviewCommentsRepo
   | WorktreeReads
   | SealantClient
   | SessionsRepo
+  | ProjectsRepo
 > = Layer.effect(
   ChangeSuggester,
   Effect.gen(function* () {

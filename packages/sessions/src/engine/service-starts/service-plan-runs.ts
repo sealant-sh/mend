@@ -593,7 +593,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
   static readonly layer: Layer.Layer<
     ServicePlanRuns,
     never,
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | ServicesRepo
     | ServiceHost
@@ -621,7 +620,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -656,7 +654,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | WorkspaceCaller
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -685,6 +682,9 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -166,12 +166,12 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     never,
     | SessionPrincipals
     | CaptureObservations
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | ExecutorLayouts
     | SessionLaunchRecordsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -474,12 +474,12 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     never,
     | SessionPrincipals
     | CaptureObservations
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | ExecutorLayouts
     | SessionLaunchRecordsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CapturedHomes,
@@ -493,9 +493,6 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionRepository
     | SealantClient
     | CaptureDrainPolicy
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo
@@ -516,6 +513,9 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

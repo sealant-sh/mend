@@ -250,7 +250,6 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | SealantClient
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -270,6 +269,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),

@@ -167,13 +167,13 @@ export class PersonHomeDeliveries extends Context.Service<
     | AgentMemoryDelivery
     | SkillsDelivery
     | SecretFilesDelivery
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionWords
     | ExecutorPickups
     | PreReleaseMigration
     | SessionExecutorsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { applyDefaultShellProfile } = yield* WorkspaceFiles;
     const { applyPersonDotfiles } = yield* PersonDotfiles;
@@ -529,18 +529,17 @@ export class PersonHomeDeliveries extends Context.Service<
     | AgentMemoryDelivery
     | SkillsDelivery
     | SecretFilesDelivery
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionWords
     | ExecutorPickups
     | PreReleaseMigration
     | SessionExecutorsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PersonHomeDeliveries,
     never,
-    | SessionProcessesRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | UserGitAuthorRepo
@@ -558,7 +557,6 @@ export class PersonHomeDeliveries extends Context.Service<
         | ResourceRuntime
         | CaptureDrainPolicy
       )
-    | ProjectsRepo
     | WorktreesRepo
     | HotWorkspacesRepo
     | SessionRepository
@@ -576,7 +574,6 @@ export class PersonHomeDeliveries extends Context.Service<
     | McpServersRepo
     | SecretFilesRepo
     | DopplerRepo
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
     | LinuxIdentitiesRepo
@@ -591,6 +588,9 @@ export class PersonHomeDeliveries extends Context.Service<
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionLifecycleRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

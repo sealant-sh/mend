@@ -287,7 +287,6 @@ export class LeaseHolderFlushes extends Context.Service<
     | HotWorkspacesRepo
     | SessionRepository
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -299,6 +298,7 @@ export class LeaseHolderFlushes extends Context.Service<
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

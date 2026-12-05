@@ -149,13 +149,13 @@ export class SessionRepositoryLinks extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
     | WorktreeCreation
     | OrganizationMembersRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
@@ -550,13 +550,13 @@ export class SessionRepositoryLinks extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
     | WorktreeCreation
     | OrganizationMembersRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
@@ -575,13 +575,11 @@ export class SessionRepositoryLinks extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -600,6 +598,8 @@ export class SessionRepositoryLinks extends Context.Service<
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

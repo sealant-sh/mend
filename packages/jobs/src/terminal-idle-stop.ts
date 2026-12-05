@@ -75,10 +75,10 @@ export const TerminalIdleStopLive: Layer.Layer<
   | SessionControlEventsRepo
   | ChangeActions
   | LaunchActions
-  | SessionProcessesRepo
   | WorktreesRepo
   | SessionLifecycleRepo
   | SessionListsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   TerminalIdleStop,
   Effect.gen(function* () {

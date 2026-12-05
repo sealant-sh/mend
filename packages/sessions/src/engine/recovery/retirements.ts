@@ -172,7 +172,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | WorktreesRepo
     | SessionWords
     | ServicesRepo
-    | ProjectsRepo
     | PersonDotfiles
     | HarnessLayoutConfig
     | PreReleaseMigration
@@ -185,6 +184,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | HarnessLayoutsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -610,7 +610,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | WorktreesRepo
     | SessionWords
     | ServicesRepo
-    | ProjectsRepo
     | PersonDotfiles
     | HarnessLayoutConfig
     | PreReleaseMigration
@@ -623,6 +622,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | HarnessLayoutsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Retirements,
@@ -633,14 +633,12 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | CaptureRuntime
     | NetworkConfig
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | WorktreesRepo
     | SealantClient
     | ResourceRuntime
     | ServicesRepo
-    | ProjectsRepo
     | ResourceStatusReads
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -694,7 +692,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -724,6 +721,9 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

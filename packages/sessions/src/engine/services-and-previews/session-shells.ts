@@ -197,8 +197,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     never,
     | Scope.Scope
     | SealantClient
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -212,6 +210,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ModeSwitches
     | WorkspaceWakes
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -407,8 +407,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     SessionShells,
     never,
     | SealantClient
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | RemovalFencesRepo
     | SessionWords
     | ExecutorLayouts
@@ -422,6 +420,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ModeSwitches
     | WorkspaceWakes
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionShells,
@@ -429,8 +429,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SealantClient
     | WorkspaceCaller
     | ProtocolHost
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionScopeRegistry
@@ -455,7 +453,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -523,6 +520,9 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

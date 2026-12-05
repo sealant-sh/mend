@@ -668,7 +668,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | SecretCipher
-    | ProjectsRepo
     | WorktreesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
@@ -694,8 +693,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -712,6 +709,9 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | SessionExecutorsRepo
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -140,7 +140,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -163,6 +162,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
@@ -610,7 +610,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
@@ -633,6 +632,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootResume,
@@ -643,7 +643,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionRunsRepo
     | EventPublisher
@@ -654,7 +653,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -703,7 +701,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewControlsRepo
@@ -733,6 +730,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

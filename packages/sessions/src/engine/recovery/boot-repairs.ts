@@ -149,10 +149,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ProcessExits
     | ExecutorWiring
-    | ProjectsRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
@@ -165,6 +163,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversationSteers = yield* ConversationSteersRepo;
@@ -460,10 +460,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     never,
     | SessionPrincipals
     | SealantClient
-    | SessionProcessesRepo
     | ProcessExits
     | ExecutorWiring
-    | ProjectsRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
@@ -476,6 +474,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootRepairs,
@@ -486,7 +486,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | CaptureRuntime
     | NetworkConfig
     | SealantClient
-    | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
     | PreviewUrls
@@ -496,7 +495,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -546,7 +544,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionSocketHost
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -576,6 +573,9 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

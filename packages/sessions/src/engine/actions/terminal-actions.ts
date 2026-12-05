@@ -223,13 +223,13 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     TerminalActionsShape,
     never,
     | SessionShells
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | LaunchRegistry
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { terminalClient } = yield* SessionShells;
     const processes = yield* SessionProcessesRepo;
@@ -279,19 +279,18 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     TerminalActions,
     never,
     | SessionShells
-    | SessionProcessesRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | LaunchRegistry
     | ProcessWatch
     | LaunchGating
     | ProcessOwnership
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -313,7 +312,6 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -360,7 +358,6 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -389,6 +386,9 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

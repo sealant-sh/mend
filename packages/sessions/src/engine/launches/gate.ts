@@ -170,11 +170,11 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     never,
     | SessionStops
     | Scope.Scope
-    | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { stopAfterStoppedLaunch } = yield* SessionStops;
     const scope = yield* Effect.scope;
@@ -287,16 +287,15 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     LaunchGating,
     never,
     | SessionStops
-    | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchGating,
     never,
-    | SessionProcessesRepo
     | SessionScopeRegistry
     | ProtocolHost
     | SessionRunsRepo
@@ -316,7 +315,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -359,7 +357,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -388,6 +385,9 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -210,8 +210,6 @@ export class WorktreeGitActions extends Context.Service<
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | CheckpointsRepo
@@ -230,6 +228,8 @@ export class WorktreeGitActions extends Context.Service<
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* ConversationTurnsRepo;
@@ -624,8 +624,6 @@ export class WorktreeGitActions extends Context.Service<
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | CheckpointsRepo
@@ -643,12 +641,13 @@ export class WorktreeGitActions extends Context.Service<
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -675,7 +674,6 @@ export class WorktreeGitActions extends Context.Service<
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -714,7 +712,6 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -744,6 +741,9 @@ export class WorktreeGitActions extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

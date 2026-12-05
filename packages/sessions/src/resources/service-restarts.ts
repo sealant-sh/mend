@@ -44,7 +44,7 @@ export const WorktreeServiceRestartsNone: Layer.Layer<WorktreeServiceRestarts> =
 export const WorktreeServiceRestartsLive: Layer.Layer<
   WorktreeServiceRestarts,
   never,
-  ServiceActions | ConversationActions | ServicesRepo | SessionProcessesRepo | SessionListsRepo
+  ServiceActions | ConversationActions | ServicesRepo | SessionListsRepo | SessionProcessesRepo
 > = Layer.effect(
   WorktreeServiceRestarts,
   Effect.gen(function* () {

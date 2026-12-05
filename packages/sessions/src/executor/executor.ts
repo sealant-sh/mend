@@ -222,17 +222,17 @@ export class OrganizationExecutor extends Context.Service<
 export const OrganizationExecutorLive: Layer.Layer<
   OrganizationExecutor,
   never,
-  | ExecutorConfigurationsRepo
-  | ExecutorLinksRepo
-  | ExecutorCallsRepo
   | MendRunExecutor
   | ExecutorTransport
   | SecretCipher
   | NetworkConfig
-  | ProjectsRepo
   | OrganizationMembersRepo
   | SessionsRepo
   | ConversationTurnsRepo
+  | ExecutorCallsRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo
+  | ProjectsRepo
 > = Layer.effect(
   OrganizationExecutor,
   Effect.gen(function* () {

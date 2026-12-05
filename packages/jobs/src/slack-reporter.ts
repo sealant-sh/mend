@@ -1220,14 +1220,11 @@ export class SlackReports extends Context.Service<
 export const SlackReportsLive: Layer.Layer<
   SlackReports,
   never,
-  | ExecutorCallsRepo
   | ChangeLandingsRepo
   | ChangePassesRepo
   | ChangeToursRepo
-  | ProjectsRepo
   | ReviewCommentsRepo
   | SecretCipher
-  | SessionProcessesRepo
   | SlackApi
   | SlackInstallsRepo
   | SlackPreviewReads
@@ -1241,6 +1238,9 @@ export const SlackReportsLive: Layer.Layer<
   | ConversationItemsRepo
   | ConversationRequestsRepo
   | ConversationTurnsRepo
+  | ExecutorCallsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   SlackReports,
   Effect.gen(function* () {

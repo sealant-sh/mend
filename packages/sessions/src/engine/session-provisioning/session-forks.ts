@@ -175,7 +175,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly make: Effect.Effect<
     SessionForksShape,
     never,
-    | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
     | SessionRepository
@@ -191,6 +190,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionsRepo
     | ConversationItemsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -549,7 +549,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly layerNoDeps: Layer.Layer<
     SessionForks,
     never,
-    | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
     | SessionRepository
@@ -565,14 +564,13 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionsRepo
     | ConversationItemsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
     never,
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
@@ -635,7 +633,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -664,6 +661,9 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

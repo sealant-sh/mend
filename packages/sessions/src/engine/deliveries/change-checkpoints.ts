@@ -321,11 +321,9 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | UserDotfilesRepo
     | WorkspaceGitHooks
     | SecretFilesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
@@ -369,7 +367,6 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -398,6 +395,9 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

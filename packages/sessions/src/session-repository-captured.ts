@@ -174,8 +174,8 @@ export const SessionRepositoryCapturedLive: Layer.Layer<
   | CaptureChannel
   | CaptureChainsRepo
   | CaptureRetentionRepo
-  | ProjectsRepo
   | SessionHistoryRepo
+  | ProjectsRepo
 > = Layer.effect(
   SessionRepository,
   Effect.gen(function* () {

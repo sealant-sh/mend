@@ -150,8 +150,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     never,
     | Scope.Scope
     | WorkspaceCaller
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -171,6 +169,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | PreviewControlsRepo
     | PreviewsRepo
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -570,8 +570,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     PreviewStarts,
     never,
     | WorkspaceCaller
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -591,13 +589,13 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | PreviewControlsRepo
     | PreviewsRepo
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewStarts,
     never,
     | WorkspaceCaller
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -615,7 +613,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -692,6 +689,9 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

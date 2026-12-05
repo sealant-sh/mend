@@ -149,7 +149,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     never,
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -159,6 +158,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | PersonalMcpDelivery
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -449,7 +449,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     never,
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
     | WorkspaceFiles
@@ -459,6 +458,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | PersonalMcpDelivery
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackNatives,
@@ -536,7 +536,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         | ProjectClusterBindingsRepo
         | ProjectServiceRecipesRepo
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -550,6 +549,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | SessionListsRepo
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

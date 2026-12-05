@@ -524,16 +524,13 @@ export class AgentMemoryDelivery extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
-    | ProjectsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -549,6 +546,9 @@ export class AgentMemoryDelivery extends Context.Service<
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

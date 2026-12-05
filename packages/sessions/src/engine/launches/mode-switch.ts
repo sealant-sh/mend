@@ -259,9 +259,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitchesShape,
     never,
     | ProtocolLaunches
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -276,6 +273,9 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SwitchEndings
     | SharedConversationsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
 
@@ -682,9 +682,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitches,
     never,
     | ProtocolLaunches
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | SessionPrincipals
     | SessionGates
     | ExecutorEnds
@@ -699,13 +696,13 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SwitchEndings
     | SharedConversationsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ModeSwitches,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | SealantClient
     | CaptureDrainPolicy
     | HotWorkspacesRepo
@@ -799,6 +796,9 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

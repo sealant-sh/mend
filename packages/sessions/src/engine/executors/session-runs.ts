@@ -74,14 +74,14 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     SessionRunWritesShape,
     never,
     | Scope.Scope
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -320,20 +320,18 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
   static readonly layerNoDeps: Layer.Layer<
     SessionRunWrites,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SessionWords
     | SessionGates
     | SessionRunsRepo
     | SessionLifecycleRepo
     | SessionsRepo
     | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRunWrites,
     never,
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SealantClient
     | ResourceRuntime
     | CaptureDrainPolicy
@@ -346,6 +344,8 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | SessionsRepo
     | SessionLifecycleRepo
     | ConversationAdmissionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
   );

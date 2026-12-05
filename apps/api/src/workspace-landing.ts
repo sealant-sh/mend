@@ -104,12 +104,12 @@ export const WorkspaceLandingLive: Layer.Layer<
   | WorkspaceGitHooks
   | NetworkConfig
   | OwnerLanding
-  | ProjectsRepo
   | SlackInstallsRepo
   | SlackThreadsRepo
   | WorktreesRepo
   | SessionsRepo
   | ConversationTurnsRepo
+  | ProjectsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const hooks = yield* WorkspaceGitHooks;

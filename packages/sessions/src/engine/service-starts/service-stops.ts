@@ -156,7 +156,6 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     ServiceStopsShape,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -169,6 +168,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServiceAttempts
     | ServiceDependencies
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -363,7 +363,6 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     ServiceStops,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -376,6 +375,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServiceAttempts
     | ServiceDependencies
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceStops,
@@ -459,7 +459,6 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
         | EventPublisher
         | ProtocolHost
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | LinuxIdentitiesRepo
@@ -474,6 +473,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

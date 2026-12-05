@@ -654,7 +654,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | SecretCipher
     | PersonLayoutPlatform
     | SealantClient
-    | ProjectsRepo
     | WorktreesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
@@ -691,6 +690,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

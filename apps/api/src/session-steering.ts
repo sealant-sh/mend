@@ -210,13 +210,13 @@ export class SessionSteering extends Context.Service<
 export const SessionSteeringLive: Layer.Layer<
   SessionSteering,
   never,
-  | ProjectsRepo
   | ProjectAccess
   | ServicesRepo
-  | SessionProcessesRepo
   | SessionsRepo
   | ConversationRequestsRepo
   | ConversationTurnsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   SessionSteering,
   Effect.gen(function* () {

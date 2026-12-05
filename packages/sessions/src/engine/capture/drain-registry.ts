@@ -63,10 +63,10 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
     never,
     | SessionPrincipals
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -264,10 +264,10 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
     never,
     | SessionPrincipals
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     DrainRegistry,
@@ -278,9 +278,9 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
     | CaptureRuntime
     | NetworkConfig
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

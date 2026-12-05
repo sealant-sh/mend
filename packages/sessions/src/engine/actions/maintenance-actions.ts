@@ -115,7 +115,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").HotWorkspacesRepo
     | import("@mend/db").BoatKeysRepo
     | import("../../session-socket.ts").SessionSocketHost
-    | import("@mend/db").ProjectsRepo
     | import("@mend/db").ProjectClusterBindingsRepo
     | import("@mend/db").SessionChannelTokensRepo
     | import("@mend/db").WorktreesRepo
@@ -126,7 +125,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/network").NetworkConfig
     | import("../../capture-runtime.ts").CaptureDrainPolicy
     | import("@mend/db").UserAgentLoginsRepo
-    | import("@mend/db").SessionProcessesRepo
     | import("@mend/db").SetupRunsRepo
     | import("@mend/db").ServiceForwardsRepo
     | import("../../resources/runtime.ts").ResourceRuntime
@@ -178,7 +176,6 @@ export class MaintenanceActions extends Context.Service<
     | import("../../forward.ts").ForwardAdapter
     | import("@mend/db").MessageSettingsRepo
     | import("@mend/db").AuditEventsRepo
-    | import("@mend/db").SessionProcessObservationsRepo
     | import("@mend/db").OrganizationsRepo
     | import("@mend/db").OrganizationMembersRepo
     | import("@mend/db").PreviewsRepo
@@ -208,6 +205,9 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").ConversationSteersRepo
     | import("@mend/db").ConversationTerminalTurnsRepo
     | import("@mend/db").ConversationTurnsRepo
+    | import("@mend/db").ProjectsRepo
+    | import("@mend/db").SessionProcessesRepo
+    | import("@mend/db").SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

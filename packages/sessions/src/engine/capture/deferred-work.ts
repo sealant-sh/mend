@@ -59,9 +59,9 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
     | SessionPrincipals
     | Scope.Scope
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | DrainRegistry
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const drainPolicy = yield* CaptureDrainPolicy;
@@ -370,9 +370,9 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
     never,
     | SessionPrincipals
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | DrainRegistry
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     DeferredWork,
@@ -383,10 +383,10 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
     | CaptureRuntime
     | NetworkConfig
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, DrainRegistry.layer)),

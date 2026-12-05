@@ -148,7 +148,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly make: Effect.Effect<
     AgentEndsShape,
     never,
-    | SessionProcessesRepo
     | DeferredWork
     | SessionWords
     | WorkspaceGitHooks
@@ -160,6 +159,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | Harvests
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -466,7 +466,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentEnds,
     never,
-    | SessionProcessesRepo
     | DeferredWork
     | SessionWords
     | WorkspaceGitHooks
@@ -478,11 +477,11 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | Harvests
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentEnds,
     never,
-    | SessionProcessesRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -503,7 +502,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -544,7 +542,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | ProtocolHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
@@ -565,6 +562,9 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ConversationTurnsRepo
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

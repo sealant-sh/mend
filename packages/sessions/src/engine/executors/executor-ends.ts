@@ -590,7 +590,6 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
@@ -604,6 +603,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

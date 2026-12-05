@@ -126,7 +126,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     IdlePreviewStopsShape,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
     | SessionGates
     | LaunchRegistry
@@ -141,6 +140,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -249,7 +249,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     IdlePreviewStops,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
     | SessionGates
     | LaunchRegistry
@@ -264,13 +263,13 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionListsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
     | SessionScopeRegistry
@@ -295,7 +294,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -334,7 +332,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -363,6 +360,9 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

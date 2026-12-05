@@ -328,7 +328,7 @@ export class WorktreeReads extends Context.Service<
 export const WorktreeReadsColocatedLive: Layer.Layer<
   WorktreeReads,
   never,
-  Store | ProjectsRepo | WorktreesRepo | RawBlobCache
+  Store | WorktreesRepo | RawBlobCache | ProjectsRepo
 > = Layer.effect(
   WorktreeReads,
   Effect.gen(function* () {

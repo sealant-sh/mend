@@ -140,7 +140,7 @@ export class TerminalProjects extends Context.Service<
 export const TerminalProjectsLive: Layer.Layer<
   TerminalProjects,
   never,
-  ProjectsRepo | SessionProcessesRepo | SessionsRepo
+  SessionsRepo | ProjectsRepo | SessionProcessesRepo
 > = Layer.effect(
   TerminalProjects,
   Effect.gen(function* () {

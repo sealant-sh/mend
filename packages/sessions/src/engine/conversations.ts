@@ -248,8 +248,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     ConversationsShape,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
-    | ProjectsRepo
     | HarnessLayoutConfig
     | SessionPrincipals
     | ExecutorIdentity
@@ -263,6 +261,8 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationDispatchRepo
     | ConversationRequestsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const conversationTurns = yield* ConversationTurnsRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
@@ -568,8 +568,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     Conversations,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
-    | ProjectsRepo
     | HarnessLayoutConfig
     | SessionPrincipals
     | ExecutorIdentity
@@ -582,13 +580,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationDispatchRepo
     | ConversationRequestsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Conversations,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
-    | ProjectsRepo
     | HarnessLayoutConfig
     | SessionScopeRegistry
     | DeploymentConfig
@@ -644,7 +642,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | MendKeys
     | AgentBridge
     | EventPublisher
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
     | HarnessLayoutsRepo
@@ -667,6 +664,9 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationRequestsRepo
     | ConversationTurnsRepo
     | ConversationTerminalTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

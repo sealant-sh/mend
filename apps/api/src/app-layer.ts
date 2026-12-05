@@ -711,11 +711,11 @@ const PullRequestsLayer: Layer.Layer<
   PullRequests | PullRequestWorkspaces,
   never,
   | SealantClients
-  | SessionProcessesRepo
   | StoreConfig
   | ProofArtifactsRepo
   | PullRequestProofUploadsRepo
   | BlobStore
+  | SessionProcessesRepo
 > = Layer.mergeAll(
   PullRequestWorkspacesLive,
   PullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLive)),

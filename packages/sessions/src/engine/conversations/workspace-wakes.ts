@@ -178,12 +178,12 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly make: Effect.Effect<
     WorkspaceWakesShape,
     never,
-    | SessionProcessesRepo
     | WorkspaceFiles
     | ProcessWatch
     | FreshLaunches
     | SessionExecutorsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
@@ -271,19 +271,17 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceWakes,
     never,
-    | SessionProcessesRepo
     | WorkspaceFiles
     | ProcessWatch
     | FreshLaunches
     | SessionExecutorsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceWakes,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
-    | ProjectsRepo
     | HarnessLayoutConfig
     | SessionScopeRegistry
     | DeploymentConfig
@@ -347,7 +345,6 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -377,6 +374,9 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

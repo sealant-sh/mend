@@ -171,7 +171,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     HotSessionClaimsShape,
     never,
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | SessionPrincipals
@@ -187,6 +186,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | OrganizationMembersRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -404,7 +404,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     HotSessionClaims,
     never,
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | SessionPrincipals
@@ -420,12 +419,12 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | OrganizationMembersRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotSessionClaims,
     never,
     | HotWorkspacesRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | SessionScopeRegistry
@@ -454,7 +453,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
@@ -490,7 +488,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionGitOpsRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -520,6 +517,9 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

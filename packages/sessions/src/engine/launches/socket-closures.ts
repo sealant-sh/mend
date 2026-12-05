@@ -155,9 +155,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | AgentHooks
     | SessionStops
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
@@ -180,6 +178,8 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServiceAttempts
     | ServiceStops
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { agentHook } = yield* AgentHooks;
     const { stopSession } = yield* SessionStops;
@@ -541,9 +541,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | AgentHooks
     | SessionStops
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
@@ -566,14 +564,14 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServiceAttempts
     | ServiceStops
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketClosures,
     never,
     | WorkspaceGitHooks
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | AccessPolicies
     | SecretCipher
@@ -636,7 +634,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | WorkspaceCaller
     | SessionSocketHost
     | WorkspaceHostUserNamespaces
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -666,6 +663,9 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

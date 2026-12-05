@@ -165,7 +165,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     never,
     | Scope.Scope
     | SessionRunsRepo
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -186,6 +185,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionHistoryRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const conversations = yield* ConversationTurnsRepo;
@@ -467,7 +467,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     HandOvers,
     never,
     | SessionRunsRepo
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -488,12 +487,12 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionHistoryRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HandOvers,
     never,
     | SessionRunsRepo
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SealantClient
     | SessionChannelTokensRepo
@@ -519,7 +518,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
-    | SessionProcessesRepo
     | ScreensRepo
     | ServicesRepo
     | WorktreesRepo
@@ -558,7 +556,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | PreviewUrls
     | ForwardAdapter
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -587,6 +584,9 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | ConversationRequestsRepo
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

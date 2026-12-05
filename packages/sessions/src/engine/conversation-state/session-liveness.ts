@@ -135,10 +135,8 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionScopeRegistry
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -149,6 +147,8 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SharedConversationsRepo
     | SessionListsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
@@ -482,10 +482,8 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionScopeRegistry
     | SealantClient
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | ProjectsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | SessionGates
@@ -496,15 +494,15 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SharedConversationsRepo
     | SessionListsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionLiveness,
     never,
-    | ProjectsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
-    | SessionProcessesRepo
     | ServicesRepo
     | HarnessLayoutConfig
     | PersonLayoutPlatform
@@ -523,7 +521,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
@@ -540,6 +537,9 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

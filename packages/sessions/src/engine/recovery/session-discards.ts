@@ -144,7 +144,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | Scope.Scope
     | SessionScopeRegistry
     | ExecutorIdentity
-    | SessionProcessesRepo
     | DrainRegistry
     | DeferredWork
     | ExecutorEndWrites
@@ -156,6 +155,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | StopRuns
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -388,7 +388,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | SessionPrincipals
     | SessionScopeRegistry
     | ExecutorIdentity
-    | SessionProcessesRepo
     | DrainRegistry
     | DeferredWork
     | ExecutorEndWrites
@@ -400,6 +399,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | StopRuns
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionDiscards,
@@ -409,7 +409,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo
@@ -427,7 +426,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -470,7 +468,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -495,6 +492,9 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | ConversationRequestsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

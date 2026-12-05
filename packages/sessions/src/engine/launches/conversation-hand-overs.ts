@@ -186,7 +186,6 @@ export class ConversationHandOvers extends Context.Service<
     | Scope.Scope
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
     | SteeringRefusals
@@ -197,6 +196,7 @@ export class ConversationHandOvers extends Context.Service<
     | AgentEnds
     | SessionsRepo
     | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { gatedLaunch } = yield* LaunchGating;
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
@@ -512,7 +512,6 @@ export class ConversationHandOvers extends Context.Service<
     | RetainedLaunches
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
     | SteeringRefusals
@@ -523,12 +522,12 @@ export class ConversationHandOvers extends Context.Service<
     | AgentEnds
     | SessionsRepo
     | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationHandOvers,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
     | WorkspaceCaller
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -547,7 +546,6 @@ export class ConversationHandOvers extends Context.Service<
     | DopplerRepo
     | ScreensRepo
     | ServicesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -593,7 +591,6 @@ export class ConversationHandOvers extends Context.Service<
         | CaptureDrainPolicy
         | ResourceRuntime
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -622,6 +619,9 @@ export class ConversationHandOvers extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

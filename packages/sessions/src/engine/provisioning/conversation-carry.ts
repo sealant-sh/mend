@@ -153,13 +153,13 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
     | AgentMemoryRepo
     | SessionListsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -548,13 +548,13 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
     | AgentMemoryRepo
     | SessionListsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationCarries,
@@ -570,16 +570,13 @@ export class ConversationCarries extends Context.Service<
     | ResourceStatusReads
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
-    | ProjectsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -596,6 +593,9 @@ export class ConversationCarries extends Context.Service<
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

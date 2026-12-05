@@ -226,9 +226,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
@@ -262,6 +260,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
@@ -1126,9 +1126,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
@@ -1162,6 +1160,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionLaunchRecordsRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
@@ -1171,9 +1171,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
-    | SessionProcessesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
     | SessionRepositoriesRepo
@@ -1229,7 +1227,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProjectSecretsRepo
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -1255,6 +1252,9 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ConversationRequestsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

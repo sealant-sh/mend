@@ -133,13 +133,13 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     ConversationWaitsShape,
     never,
     | ProtocolHost
-    | ProjectsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
     | OrganizationMembersRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -294,13 +294,13 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     ConversationWaits,
     never,
     | ProtocolHost
-    | ProjectsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
     | OrganizationMembersRepo
     | SessionsRepo
     | ConversationDispatchRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationWaits,

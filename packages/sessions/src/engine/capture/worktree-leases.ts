@@ -668,7 +668,6 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | NetworkConfig
     | SealantClient
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -678,6 +677,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
     | SessionExecutorsRepo
     | SessionExecutorEvidenceRepo
     | SessionListsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

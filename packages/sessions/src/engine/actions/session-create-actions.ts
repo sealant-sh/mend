@@ -278,13 +278,13 @@ export class SessionCreateActions extends Context.Service<
     never,
     | PreReleaseMigration
     | RetirementChecks
-    | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
     | WorktreeCreation
     | SessionRepositoryLinks
     | SessionForks
     | SessionProvisioning
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const { migratePreReleaseMemory } = yield* PreReleaseMigration;
     const { preReleaseMemory, steersPerPerson, workspaceRetirement } = yield* RetirementChecks;
@@ -333,19 +333,18 @@ export class SessionCreateActions extends Context.Service<
     never,
     | PreReleaseMigration
     | RetirementChecks
-    | ProjectsRepo
     | WorktreesRepo
     | SessionPrincipals
     | WorktreeCreation
     | SessionRepositoryLinks
     | SessionForks
     | SessionProvisioning
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionCreateActions,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -367,7 +366,6 @@ export class SessionCreateActions extends Context.Service<
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -413,7 +411,6 @@ export class SessionCreateActions extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -442,6 +439,9 @@ export class SessionCreateActions extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

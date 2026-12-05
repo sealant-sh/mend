@@ -145,7 +145,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusalsShape,
     never,
     | SealantClient
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -155,6 +154,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversationTurns = yield* ConversationTurnsRepo;
@@ -334,7 +334,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusals,
     never,
     | SealantClient
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
@@ -344,11 +343,11 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
     never,
-    | ProjectsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -367,7 +366,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SecretFilesRepo
     | McpServersRepo
     | DopplerRepo
-    | SessionProcessesRepo
     | ScreensRepo
     | ServicesRepo
     | WorktreesRepo
@@ -404,7 +402,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -423,6 +420,9 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionsRepo
     | ConversationDispatchRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

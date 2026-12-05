@@ -67,7 +67,7 @@ const removeBestEffort = (directory: string) =>
 export const PullRequestWorkspacesLive: Layer.Layer<
   PullRequestWorkspaces,
   never,
-  SealantClients | SessionProcessesRepo | StoreConfig
+  SealantClients | StoreConfig | SessionProcessesRepo
 > = Layer.effect(
   PullRequestWorkspaces,
   Effect.gen(function* () {

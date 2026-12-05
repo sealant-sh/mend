@@ -2308,7 +2308,6 @@ export const SlackRunnerLive: Layer.Layer<
   | ConversationActions
   | LaunchActions
   | ResourceStatusReads
-  | SessionProcessesRepo
   | SessionStart
   | SessionSteering
   | SlackApi
@@ -2324,6 +2323,7 @@ export const SlackRunnerLive: Layer.Layer<
   | SessionsRepo
   | ConversationRequestsRepo
   | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   SlackRunner,
   Effect.gen(function* () {

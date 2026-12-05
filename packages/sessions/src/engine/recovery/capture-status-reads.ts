@@ -371,7 +371,6 @@ export class CaptureStatusReads extends Context.Service<
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -385,7 +384,6 @@ export class CaptureStatusReads extends Context.Service<
     | SessionRunsRepo
     | ServicesRepo
     | SessionSocketHost
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -428,7 +426,6 @@ export class CaptureStatusReads extends Context.Service<
     | ProjectServiceRecipesRepo
     | PreviewUrls
     | ForwardAdapter
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -453,6 +450,9 @@ export class CaptureStatusReads extends Context.Service<
     | ConversationRequestsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

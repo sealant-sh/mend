@@ -138,7 +138,6 @@ const boot: Effect.Effect<
   | Scope.Scope
   | SealantClient
   | CaptureDrainPolicy
-  | SessionProcessesRepo
   | ServiceForwardsRepo
   | ExecutorEndWrites
   | ServicesRepo
@@ -161,6 +160,7 @@ const boot: Effect.Effect<
   | HarnessLayoutsRepo
   | SessionListsRepo
   | SessionsRepo
+  | SessionProcessesRepo
 > = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -466,7 +466,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | NetworkConfig
   | SealantClient
   | CaptureDrainPolicy
-  | SessionProcessesRepo
   | ServiceForwardsRepo
   | SessionChannelTokensRepo
   | ServicesRepo
@@ -476,7 +475,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | UserGitAuthorRepo
   | HarnessLayoutConfig
   | WorktreesRepo
-  | ProjectsRepo
   | HotWorkspacesRepo
   | SessionRepository
   | UserAgentLoginsRepo
@@ -527,7 +525,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionGitOpsRepo
   | AuditEventsRepo
   | MessageSettingsRepo
-  | SessionProcessObservationsRepo
   | OrganizationMembersRepo
   | OrganizationsRepo
   | PreviewsRepo
@@ -557,6 +554,9 @@ export const RecoveryBootLayer: Layer.Layer<
   | ConversationSteersRepo
   | ConversationTerminalTurnsRepo
   | ConversationTurnsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
+  | SessionProcessObservationsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

@@ -65,7 +65,6 @@ const SESSION_LABEL = "Project preview";
 const make: Effect.Effect<
   ProjectPreviews["Service"],
   never,
-  | ProjectsRepo
   | ProjectServiceRecipesRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
@@ -79,6 +78,7 @@ const make: Effect.Effect<
   | Scope.Scope
   | PreviewTailnetPortsRepo
   | SessionListsRepo
+  | ProjectsRepo
 > = Effect.gen(function* () {
   const previews = yield* PreviewsRepo;
   const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
@@ -354,7 +354,6 @@ const make: Effect.Effect<
 export const ProjectPreviewsLive: Layer.Layer<
   ProjectPreviews,
   never,
-  | ProjectsRepo
   | ProjectServiceRecipesRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
@@ -367,4 +366,5 @@ export const ProjectPreviewsLive: Layer.Layer<
   | Budgets
   | PreviewTailnetPortsRepo
   | SessionListsRepo
+  | ProjectsRepo
 > = Layer.effect(ProjectPreviews, make);

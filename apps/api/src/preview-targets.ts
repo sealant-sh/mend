@@ -74,11 +74,11 @@ export const PreviewTargetsLive: Layer.Layer<
   PreviewTargets,
   never,
   | ServiceActions
-  | SessionProcessesRepo
   | ResourceRuntime
   | PreviewControlsRepo
   | PreviewsRepo
   | SessionsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   PreviewTargets,
   Effect.gen(function* () {

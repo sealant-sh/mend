@@ -142,8 +142,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     AccessWindDownShape,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
@@ -152,6 +150,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Mend's own stops for lost access are on the organization's record (`reconcileAccess`).
     const audit = yield* AuditEventsRepo;
@@ -426,8 +426,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     AccessWindDown,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
-    | ProjectsRepo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
@@ -436,6 +434,8 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AccessWindDown,
@@ -445,8 +445,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SealantClient
     | EventPublisher
     | WorkspaceCaller
@@ -507,7 +505,6 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -536,6 +533,9 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -34,7 +34,7 @@ export class ScreenHost extends Context.Service<
 export const ScreenHostLive: Layer.Layer<
   ScreenHost,
   never,
-  TerminalActions | SessionProcessesRepo | SessionsRepo | ConversationTurnsRepo
+  TerminalActions | SessionsRepo | ConversationTurnsRepo | SessionProcessesRepo
 > = Layer.effect(
   ScreenHost,
   Effect.gen(function* () {

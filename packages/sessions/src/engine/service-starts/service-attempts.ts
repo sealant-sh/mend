@@ -271,8 +271,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | Scope.Scope
     | SealantClient
     | ResourceRuntime
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -290,6 +288,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | SessionReconciles
     | ProcessWatch
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -709,8 +709,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -728,14 +726,14 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | SessionReconciles
     | ProcessWatch
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceAttempts,
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ForwardAdapter
@@ -763,7 +761,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | ImportedConversationsRepo
     | ReferencesRepo
@@ -824,6 +821,9 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

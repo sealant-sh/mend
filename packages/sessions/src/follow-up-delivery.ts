@@ -133,10 +133,10 @@ export const FollowUpDeliveryLive: Layer.Layer<
   | ReviewCommentsRepo
   | ReviewSlicesRepo
   | WorktreeChangesRepo
-  | SessionProcessesRepo
   | FollowUpLauncher
   | SessionsRepo
   | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   FollowUpDelivery,
   Effect.gen(function* () {

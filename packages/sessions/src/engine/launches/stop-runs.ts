@@ -158,7 +158,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | ProtocolHost
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionPrincipals
     | SessionWords
@@ -178,6 +177,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -590,7 +590,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | ProtocolHost
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SessionPrincipals
     | SessionWords
@@ -610,6 +609,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     StopRuns,
@@ -617,7 +617,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | ProtocolHost
     | SessionRunsRepo
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -634,7 +633,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -677,7 +675,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionSocketHost
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | PreviewControlsRepo
     | PreviewsRepo
@@ -702,6 +699,9 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | ConversationRequestsRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

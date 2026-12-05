@@ -542,10 +542,8 @@ export const ReviewPrepLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | SessionProcessesRepo
   | ChangePassesRepo
   | WorktreeChangesRepo
-  | ProjectsRepo
   | SettingsRepo
   | WorktreeReads
   | CaptureRuntime
@@ -553,6 +551,8 @@ export const ReviewPrepLive: Layer.Layer<
   | CaptureSummariesRepo
   | SessionListsRepo
   | SessionsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

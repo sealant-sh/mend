@@ -154,9 +154,9 @@ export const AccessPolicyEnforcementLive: Layer.Layer<
   | SecretCipher
   | McpServersRepo
   | DopplerRepo
-  | ProjectsRepo
   | AccessPolicyStore
   | SessionListsRepo
+  | ProjectsRepo
 > = Layer.effect(
   AccessPolicyEnforcement,
   Effect.gen(function* () {

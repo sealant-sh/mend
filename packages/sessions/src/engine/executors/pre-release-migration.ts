@@ -84,9 +84,7 @@ export class PreReleaseMigration extends Context.Service<
     never,
     | SessionPrincipals
     | Scope.Scope
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
     | CapturedHomes
     | AgentMemoryReads
     | OrganizationMembersRepo
@@ -94,6 +92,8 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessionLists = yield* SessionListsRepo;
@@ -396,9 +396,7 @@ export class PreReleaseMigration extends Context.Service<
     PreReleaseMigration,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
     | CapturedHomes
     | AgentMemoryReads
     | OrganizationMembersRepo
@@ -406,6 +404,8 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryRepo
     | SessionExecutorsRepo
     | SessionListsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
@@ -415,9 +415,7 @@ export class PreReleaseMigration extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
     | WorktreesRepo
-    | ProjectsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
@@ -428,7 +426,6 @@ export class PreReleaseMigration extends Context.Service<
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceRuntime
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
     | ExecutorRetirementsRepo
@@ -445,6 +442,9 @@ export class PreReleaseMigration extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionCaptureDrainsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

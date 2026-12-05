@@ -499,17 +499,14 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | CaptureRuntime
     | NetworkConfig
     | SessionChannelTokensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
-    | SessionProcessesRepo
     | ResourceRuntime
     | UserAgentLoginsRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
@@ -526,6 +523,9 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionLaunchRecordsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

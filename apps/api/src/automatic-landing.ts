@@ -548,7 +548,6 @@ export const AutomaticLandingLive: Layer.Layer<
   | ChangeLandingsRepo
   | NetworkConfig
   | OwnerLanding
-  | ProjectsRepo
   | RequestIntentReader
   | ChangeActions
   | SettingsRepo
@@ -563,6 +562,7 @@ export const AutomaticLandingLive: Layer.Layer<
   | ConversationItemsRepo
   | ConversationRequestsRepo
   | ConversationTurnsRepo
+  | ProjectsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

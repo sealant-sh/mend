@@ -54,11 +54,11 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     TranscriptsShape,
     never,
     | SealantClient
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -176,10 +176,10 @@ export class Transcripts extends Context.Service<Transcripts, TranscriptsShape>(
     Transcripts,
     never,
     | SealantClient
-    | SessionProcessesRepo
-    | ProjectsRepo
     | SessionPagesRepo
     | LinuxIdentitiesRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
 }

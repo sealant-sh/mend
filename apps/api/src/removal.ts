@@ -207,14 +207,12 @@ export const RemovalLive: Layer.Layer<
   | StandingServices
   | AuditEventsRepo
   | CaptureRuntime
-  | ProjectsRepo
   | RemovalFencesRepo
   | ResourceRemoval
   | ServiceForwardsRepo
   | ServicesRepo
   | ChangeActions
   | MaintenanceActions
-  | SessionProcessesRepo
   | SessionRepositoriesRepo
   | SetupRunsRepo
   | Store
@@ -225,6 +223,8 @@ export const RemovalLive: Layer.Layer<
   | CaptureRetentionRepo
   | CaptureUploadAuthorityRepo
   | SessionsRepo
+  | ProjectsRepo
+  | SessionProcessesRepo
 > = Layer.effect(
   Removal,
   Effect.gen(function* () {

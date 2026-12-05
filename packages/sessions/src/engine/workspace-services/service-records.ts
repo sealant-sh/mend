@@ -221,8 +221,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     ServiceRecordsShape,
     never,
     | PreviewUrls
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -233,6 +231,8 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | WorkspaceFiles
     | SessionLiveness
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -569,8 +569,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     ServiceRecords,
     never,
     | PreviewUrls
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceObservationsRepo
@@ -581,13 +579,13 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | WorkspaceFiles
     | SessionLiveness
     | SessionsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecords,
     never,
     | SealantClient
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -611,7 +609,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | DopplerRepo
     | ScreensRepo
     | ServicesRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -665,6 +662,9 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | ConversationTurnsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
+    | ProjectsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

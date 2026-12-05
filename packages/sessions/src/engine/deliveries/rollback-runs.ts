@@ -377,9 +377,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     never,
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | CheckpointsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -402,6 +400,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -876,9 +876,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     never,
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | CheckpointsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -901,15 +899,15 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackRuns,
     never,
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | ServicesRepo
-    | ProjectsRepo
     | CheckpointsRepo
     | PersonLayoutPlatform
     | SessionScopeRegistry
@@ -972,7 +970,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | WorkspaceHostUserNamespaces
     | AccessPolicies
     | SessionGitOpsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -1003,6 +1000,9 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

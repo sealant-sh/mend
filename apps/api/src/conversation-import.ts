@@ -520,10 +520,10 @@ export const ConversationImportLive: Layer.Layer<
   | ProjectAccess
   | SessionCreateActions
   | LaunchActions
-  | SessionProcessesRepo
   | WorktreesRepo
   | SessionLaunchRecordsRepo
   | SessionsRepo
   | SessionListsRepo
   | ConversationTurnsRepo
+  | SessionProcessesRepo
 > = Layer.effect(ConversationImport, makeConversationImport);

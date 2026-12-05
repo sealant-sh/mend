@@ -89,7 +89,6 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     never,
     | SessionScopeRegistry
     | SealantClient
-    | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
@@ -97,6 +96,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -258,7 +258,6 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     never,
     | SessionScopeRegistry
     | SealantClient
-    | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
@@ -266,14 +265,13 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalTurns,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | SessionScopeRegistry
-    | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
     | LinuxIdentitiesRepo
@@ -282,5 +280,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | ConversationDispatchRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(Transcripts.layer))));
 }

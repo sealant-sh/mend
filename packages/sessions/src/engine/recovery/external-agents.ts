@@ -146,15 +146,15 @@ export class ExternalAgentObserver extends Context.Service<
     ExternalAgentObserverShape,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -541,15 +541,15 @@ export class ExternalAgentObserver extends Context.Service<
     ExternalAgentObserver,
     never,
     | SessionPrincipals
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | CapturedHomes
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
     | SessionListsRepo
     | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExternalAgentObserver,
@@ -559,9 +559,6 @@ export class ExternalAgentObserver extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | SessionProcessesRepo
-    | SessionProcessObservationsRepo
-    | ProjectsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
@@ -642,6 +639,9 @@ export class ExternalAgentObserver extends Context.Service<
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
     | ConversationAdmissionsRepo
+    | ProjectsRepo
+    | SessionProcessObservationsRepo
+    | SessionProcessesRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

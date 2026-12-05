@@ -278,7 +278,6 @@ export class ServicePlanRegistry extends Context.Service<
     ServicePlanRegistry,
     never,
     | SealantClient
-    | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
     | ServiceHost
@@ -304,7 +303,6 @@ export class ServicePlanRegistry extends Context.Service<
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | WorktreesRepo
     | RemovalFencesRepo
     | ImportedConversationsRepo
@@ -334,7 +332,6 @@ export class ServicePlanRegistry extends Context.Service<
     | MendKeys
     | AgentBridge
     | PreviewUrls
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -362,6 +359,9 @@ export class ServicePlanRegistry extends Context.Service<
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

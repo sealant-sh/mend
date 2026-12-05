@@ -523,7 +523,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | CaptureDrainPolicy
     | HotWorkspacesRepo
     | SessionRepository
-    | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | ResourceRuntime
@@ -538,7 +537,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | ServiceObservationsRepo
     | ServiceHost
     | ForwardAdapter
-    | ProjectsRepo
     | CheckpointsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
@@ -581,7 +579,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
-    | SessionProcessObservationsRepo
     | OrganizationsRepo
     | OrganizationMembersRepo
     | PreviewsRepo
@@ -611,6 +608,9 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

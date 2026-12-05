@@ -159,7 +159,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | HandOvers
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | SessionWords
     | SessionGates
     | ExecutorEnds
@@ -169,6 +168,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SessionReconciles
     | AgentEnds
     | SharedConversationsRepo
+    | SessionProcessesRepo
   > = Effect.gen(function* () {
     const { launchConversation } = yield* ConversationHandOvers;
     const { rehydrateInputOf } = yield* HandOvers;
@@ -333,7 +333,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | HandOvers
     | SealantClient
     | ProtocolHost
-    | SessionProcessesRepo
     | SessionWords
     | SessionGates
     | ExecutorEnds
@@ -343,14 +342,13 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SessionReconciles
     | AgentEnds
     | SharedConversationsRepo
+    | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SwitchEndings,
     never,
     | ProtocolHost
-    | SessionProcessesRepo
     | SessionRunsRepo
-    | ProjectsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -413,7 +411,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
         | CaptureDrainPolicy
         | ResourceRuntime
       )
-    | SessionProcessObservationsRepo
     | OrganizationMembersRepo
     | OrganizationsRepo
     | PreviewsRepo
@@ -442,6 +439,9 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | ConversationSteersRepo
     | ConversationTerminalTurnsRepo
     | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+    | SessionProcessObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
