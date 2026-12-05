@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { GatewayConfigFromEnv } from "../apps/t3-gateway/src/config.ts";
-import { FindParser, findParserLayer } from "../apps/t3-gateway/src/find-parser.ts";
+import { FindParser, FindParserLive } from "../apps/t3-gateway/src/find-parser.ts";
 import { highlightLines } from "../apps/t3-gateway/src/highlight.ts";
 import { GatewayServerLive } from "../apps/t3-gateway/src/server.ts";
 
@@ -50,10 +50,7 @@ const result = await Effect.runPromise(
     return results;
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        findParserLayer(),
-        GatewayServerLive.pipe(Layer.provide(GatewayConfigFromEnv)),
-      ),
+      Layer.mergeAll(FindParserLive, GatewayServerLive.pipe(Layer.provide(GatewayConfigFromEnv))),
     ),
   ),
 );
