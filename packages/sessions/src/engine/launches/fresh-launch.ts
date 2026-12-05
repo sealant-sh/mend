@@ -122,6 +122,7 @@ import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { NativeHistories } from "../provisioning/native-histories.ts";
 import { type PersonDelivered, PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { PersonHomeDeliveries } from "../provisioning/person-home-deliveries.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
@@ -357,8 +358,8 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
     const { opencodeLaunchSnapshot } = yield* CapturedHomes;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
 
-    const { headHoldsPeople, deliverToPerson, scrubOpencodeAs, peopleLiveIn } =
-      yield* PersonDeliveries;
+    const { headHoldsPeople, peopleLiveIn } = yield* PersonDeliveries;
+    const { deliverToPerson, scrubOpencodeAs } = yield* PersonHomeDeliveries;
     const {
       dotfilesNotPerPerson,
       resolveDotfiles,

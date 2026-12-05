@@ -103,9 +103,7 @@ export interface NativeHistoriesShape {
     LaunchRefusedError | SealantPlatformError | LaunchStepFailedError
   >;
   /** Claude initialize can acknowledge a prefix before writing the replacement transcript. */
-  readonly unusedHistoryReplacement: (
-    session: Session,
-  ) => Effect.Effect<
+  readonly unusedHistoryReplacement: (session: Session) => Effect.Effect<
     {
       binding: {
         readonly provider: "claude" | "codex";

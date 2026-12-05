@@ -162,6 +162,7 @@ import { LinkedProjects } from "./provisioning/linked-projects.ts";
 import { NativeHistories } from "./provisioning/native-histories.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { PersonDotfiles } from "./provisioning/person-dotfiles.ts";
+import { PersonHomeDeliveries } from "./provisioning/person-home-deliveries.ts";
 import { PersonalMcpDelivery } from "./provisioning/personal-mcp.ts";
 import { SecretFilesDelivery } from "./provisioning/secret-files-delivery.ts";
 import { SessionRepositoryLinks } from "./provisioning/session-repositories.ts";
@@ -246,6 +247,7 @@ type SessionLaunchesRequirementsNoDeps =
   | CaptureHarvests
   | Harvests
   | PersonDeliveries
+  | PersonHomeDeliveries
   | ConversationStarts
   | NativeHistories
   | WorkspaceFiles
@@ -747,7 +749,8 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           AgentMemoryReads.layer,
           CaptureHarvests.layer,
           Harvests.layer,
-          PersonDeliveries.layer,
+          Layer.mergeAll(PersonDeliveries.layer, PersonHomeDeliveries.layer),
+          PersonHomeDeliveries.layer,
           Layer.mergeAll(ConversationStarts.layer, NativeHistories.layer),
           NativeHistories.layer,
           WorkspaceFiles.layer,
