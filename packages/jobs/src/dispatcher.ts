@@ -1,6 +1,6 @@
 import { IssuesRepo, SettingsRepo } from "@mend/db";
 import type { ChangeId, Issue, RunId } from "@mend/domain";
-import { detachTrace, quietWhenIdle } from "@mend/telemetry";
+import { detachTrace, quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Config, Duration, Effect, Layer, Option, Schedule, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -79,9 +79,7 @@ export class Dispatcher extends Context.Service<
           Effect.annotateLogs({ interval: Duration.format(interval) }),
         );
         yield* tick().pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logError("dispatcher: tick died").pipe(Effect.annotateLogs({ defect })),
-          ),
+          survivePass("dispatcher: tick failed"),
           Effect.repeat(Schedule.spaced(interval)),
           quietWhenIdle,
           detachTrace,

@@ -120,11 +120,13 @@ export class PreviewsRepo extends Context.Service<
      */
     readonly previewOfService: (serviceId: ServiceId) => Effect.Effect<PreviewId | null>;
     /** What the gateway does with a request to the preview, read in one snapshot. */
-    readonly gatewaySnapshot: (id: PreviewId) => Effect.Effect<PreviewGatewaySnapshot | null>;
+    readonly gatewaySnapshot: (
+      id: PreviewId,
+    ) => Effect.Effect<PreviewGatewaySnapshot | null, PreviewReadError>;
     /** The same for many previews, all read in one snapshot; unknown ids are absent. */
     readonly gatewaySnapshots: (
       ids: ReadonlyArray<PreviewId>,
-    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewaySnapshot>>;
+    ) => Effect.Effect<ReadonlyMap<PreviewId, PreviewGatewaySnapshot>, PreviewReadError>;
     /**
      * The kept preview's port on the tailnet default: the one it holds if `ports` has it, else the
      * first never used, else the least recently used port whose preview, removed or not, has had
@@ -422,6 +424,16 @@ const takeSeq = (tx: Reader) =>
         row === undefined ? Effect.die("nextval answered no row") : Effect.succeed(row.seq),
       ),
     );
+
+/** The gateway's read of a preview did not answer (a query failed); its caller decides. */
+export class PreviewReadError extends Schema.TaggedError<PreviewReadError>()("PreviewReadError", {
+  cause: Schema.Defect(),
+}) {}
+
+const queryErrorsFail = {
+  EffectDrizzleQueryError: (cause: unknown) => Effect.fail(new PreviewReadError({ cause })),
+  SqlError: (cause: unknown) => Effect.fail(new PreviewReadError({ cause })),
+};
 
 const queryErrorsDie = {
   EffectDrizzleQueryError: (error: unknown) => Effect.die(error),
@@ -747,7 +759,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
 
       const gatewaySnapshots = Effect.fnUntraced(function* (ids: ReadonlyArray<PreviewId>) {
         return yield* snapshot((tx) => readGatewaySnapshots(tx, ids));
-      }, Effect.catchTags(queryErrorsDie));
+      }, Effect.catchTags(queryErrorsFail));
 
       const gatewaySnapshot = Effect.fnUntraced(function* (id: PreviewId) {
         return (yield* gatewaySnapshots([id])).get(id) ?? null;

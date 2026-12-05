@@ -178,7 +178,8 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
     // pg-boss v10+ requires queues to exist before send/work.
     const knownQueues = new Map<string, Promise<void>>();
     const ensureQueue = (name: string) =>
-      Effect.promise(() => {
+      Effect.tryPromise({
+        try: () => {
         const known = knownQueues.get(name);
         if (known !== undefined) return known;
         const ready = (async () => {
@@ -192,6 +193,8 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
         });
         knownQueues.set(name, ready);
         return ready;
+        },
+        catch: (cause) => new JobEnqueueError({ job: name, cause }),
       });
 
     const send = (job: JobSpec, db?: Db) =>
@@ -260,9 +263,7 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
         "messaging.system": "pg-boss",
         "messaging.destination.name": job.name,
       });
-      yield* ensureQueue(job.name).pipe(
-        Effect.catchDefect((cause) => new JobEnqueueError({ job: job.name, cause })),
-      );
+      yield* ensureQueue(job.name);
       const key = job.idempotencyKey;
       const request = Effect.tryPromise({
         try: () => (key === undefined ? send(job).then(queuedOrDropped) : enqueueKeyed(job, key)),

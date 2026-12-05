@@ -42,6 +42,8 @@ export const ProjectLocalWorktreesGroupLive = HttpApiBuilder.group(
                   Effect.fail(new StoreFailure({ message: error.message })),
                 WorktreeStartUnsupportedError: (error) =>
                   Effect.fail(new StoreFailure({ message: error.message })),
+                // Local starts make no handoff.
+                HandoffReplayedError: Effect.die,
                 WorktreeBaseConflictError: (error) =>
                   Effect.fail(
                     new StoreFailure({

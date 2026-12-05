@@ -241,8 +241,8 @@ export const makePreviewGatewayLayer = (
       const readResolution = (id: PreviewId) =>
         targets.snapshot(id).pipe(
           Effect.map(Option.some),
-          Effect.catchDefect((defect) =>
-            logged("preview gateway: a binding could not be read", Cause.die(defect)).pipe(
+          Effect.catchTag("PreviewReadError", (error) =>
+            logged("preview gateway: a binding could not be read", Cause.fail(error)).pipe(
               Effect.as(Option.none()),
             ),
           ),

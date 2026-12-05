@@ -21,7 +21,6 @@ import {
   SealantPlatformError,
 } from "@mend/sealant";
 import { SessionEngine, WorkspaceCaller } from "@mend/sessions";
-import { logFailureByName } from "@mend/telemetry";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -437,9 +436,13 @@ export const TtyRoutes = HttpRouter.use((router) =>
             if (agentProcessId !== null && typing) yield* engine.terminalClient(agentProcessId);
             // The terminal idle stop's clock on Boat (`terminalIdleReading`): stamped on attach,
             // every minute while the client stays, on typing at most every few seconds, and when
-            // it leaves. A stamp that fails is skipped; the next one lands.
+            // it leaves. A stamp that fails is said and skipped; the next one lands.
             const touch = Effect.suspend(() => sessions.touchTerminal(sessionId)).pipe(
-              Effect.catchCause(() => Effect.void),
+              Effect.catchTag("TerminalTouchError", (error) =>
+                Effect.logWarning("terminal: a terminal-activity stamp did not land").pipe(
+                  Effect.annotateLogs({ sessionId, cause: String(error.cause) }),
+                ),
+              ),
             );
             yield* touch;
             yield* Effect.addFinalizer(() => touch);
@@ -455,10 +458,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
               const now = yield* Clock.currentTimeMillis;
               if (now - touchedForTypingAt < TERMINAL_TYPING_TOUCH_EVERY_MS) return;
               touchedForTypingAt = now;
-              yield* Effect.forkIn(
-                touch.pipe(logFailureByName("terminal: the session was not touched for typing")),
-                scope,
-              );
+              yield* Effect.forkIn(touch, scope);
             });
             const keystrokeClear =
               agentProcessId === null

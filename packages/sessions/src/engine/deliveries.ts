@@ -38,7 +38,7 @@ import type {
   MessageSettingsRepo,
 } from "@mend/db";
 import {
-  whileAdmitted,
+  whileAdmittedOrRefused,
   SessionsRepo,
   ProjectsRepo,
   WorktreesRepo,
@@ -66,7 +66,6 @@ import {
   type Worktree,
   type Session,
   WorktreeGitRefused,
-  HistoryAdmissionRefusedError,
   type RollbackOperation,
   type SessionProcess,
   type HistoryNativeBinding,
@@ -548,7 +547,7 @@ const build = Effect.gen(function* () {
       const session = yield* sessions.byId(sessionId);
       return yield* withWorktreeGit(
         session.worktreeId,
-        whileAdmitted(
+        whileAdmittedOrRefused(
           removalFences,
           sessionId,
           Effect.gen(function* () {
@@ -622,6 +621,13 @@ const build = Effect.gen(function* () {
     }).pipe(
       owned(sessionId),
       withInteractiveSealant,
+      // A rollback holding the worktree is a busy worktree; a removal's mark stays the refusal
+      // every start answers alike.
+      Effect.catchTags({
+        HistoryAdmissionRefusedError: (refusal) =>
+          Effect.fail(new WorktreeGitRefused({ code: "busy", message: refusal.message })),
+        RemovalFencedError: (refusal) => Effect.die(refusal.cause),
+      }),
       Effect.mapError((error) =>
         error._tag === "WorktreeGitRefused"
           ? error
@@ -632,11 +638,6 @@ const build = Effect.gen(function* () {
                   ? error.message
                   : "The workspace is unavailable. Nothing more was started.",
             }),
-      ),
-      Effect.catchDefect((defect) =>
-        Schema.is(HistoryAdmissionRefusedError)(defect)
-          ? Effect.fail(new WorktreeGitRefused({ code: "busy", message: defect.message }))
-          : Effect.die(defect),
       ),
     );
 

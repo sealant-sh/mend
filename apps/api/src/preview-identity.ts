@@ -192,15 +192,6 @@ export const makePreviewIdentityLayer = (
 
       const unavailable = () => new PreviewUnavailable({ operation: "admit" });
 
-      const undecidedOnDefect = <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("preview: admission could not be decided").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(Cause.die(defect)) }),
-              Effect.andThen(Effect.fail(unavailable())),
-            ),
-          ),
-        );
 
       const routing = Effect.suspend(() =>
         config.routing === null
@@ -268,7 +259,7 @@ export const makePreviewIdentityLayer = (
               projectId: preview.projectId,
               organizationId: verdict.viewer.organizationId,
             };
-          }).pipe(undecidedOnDefect),
+          }),
         ).pipe(
           Effect.flatMap(
             Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
@@ -316,7 +307,7 @@ export const makePreviewIdentityLayer = (
           scope: previewTicketScope({ previewId: preview.id, origin }),
         });
         return { origin, ticket: Redacted.make(minted.ticket) };
-      }, undecidedOnDefect);
+      });
 
       /**
        * A browser's first open of a preview on a port that held another one: the earlier preview's
@@ -369,7 +360,7 @@ export const makePreviewIdentityLayer = (
           })
           .pipe(Effect.mapError(unavailable));
         return { origin: request.origin, grant, clearSiteData };
-      }, undecidedOnDefect);
+      });
 
       /** A switched target or moved address ends the old stream before any grant is read. */
       const moved = (batch: ReadonlyArray<Admitted>) =>

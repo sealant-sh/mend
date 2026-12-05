@@ -296,8 +296,8 @@ export const makePreviewPools = (forwardCeiling: number) =>
         if (selected.length === 0) return;
         const read = yield* targets.snapshots(selected.map((entry) => entry.previewId)).pipe(
           Effect.map(Option.some),
-          Effect.catchDefect((defect) =>
-            logged("preview gateway: bindings could not be read", Cause.die(defect)).pipe(
+          Effect.catchTag("PreviewReadError", (error) =>
+            logged("preview gateway: bindings could not be read", Cause.fail(error)).pipe(
               Effect.as(Option.none()),
             ),
           ),

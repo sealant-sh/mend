@@ -12,7 +12,7 @@ import {
 import { asSealantUser, type PlatformRun, SealantClient } from "@mend/sealant";
 import { logFailureByName, untraced } from "@mend/telemetry";
 import { opencode } from "@sealant/sdk";
-import { Effect, Layer, Option, Stream } from "effect";
+import { Cause, Effect, Layer, Option, Stream } from "effect";
 
 import { RunStarter, RunStartError } from "./dispatcher.ts";
 import { JobRunner } from "./job-runner.ts";
@@ -246,6 +246,20 @@ export const runStarterLayer = Layer.effect(
       },
     );
 
+    // A supervision fiber that fails any other way (a bug, or an orDie'd query) still settles its
+    // run as failed, so the row never stays "running". The cause keeps propagating to the fork's
+    // logger, and an interrupt (shutdown) leaves the run for `resume` to re-attach.
+    const settleWhenSupervisionDies =
+      (run: Run, issueId: IssueId) =>
+      <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+        self.pipe(
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : failRun(run, issueId, `run supervision died: ${String(Cause.squash(cause))}`),
+          ),
+        );
+
     const failRun = Effect.fnUntraced(function* (run: Run, issueId: IssueId, summary: string) {
       yield* runs.settle(run.id, "failed", summary);
 
@@ -351,9 +365,7 @@ export const runStarterLayer = Layer.effect(
         yield* supervise(run, issue, sdkRun, 0n);
       }).pipe(
         Effect.catchTag("SealantPlatformError", (error) => failRun(run, issue.id, error.message)),
-        Effect.catchDefect((defect) =>
-          failRun(run, issue.id, `run supervision died: ${String(defect)}`),
-        ),
+        settleWhenSupervisionDies(run, issue.id),
       );
       yield* Effect.forkIn(
         work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
@@ -381,9 +393,7 @@ export const runStarterLayer = Layer.effect(
         yield* supervise(run, issue, sdkRun, 0n);
       }).pipe(
         Effect.catchTag("SealantPlatformError", (error) => failRun(run, issue.id, error.message)),
-        Effect.catchDefect((defect) =>
-          failRun(run, issue.id, `run supervision died: ${String(defect)}`),
-        ),
+        settleWhenSupervisionDies(run, issue.id),
       );
       yield* Effect.forkIn(
         work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
@@ -410,9 +420,7 @@ export const runStarterLayer = Layer.effect(
           Effect.catchTag("SealantPlatformError", (error) =>
             failRun(run, run.issueId, error.message),
           ),
-          Effect.catchDefect((defect) =>
-            failRun(run, run.issueId, `run supervision died: ${String(defect)}`),
-          ),
+          settleWhenSupervisionDies(run, run.issueId),
         );
         yield* Effect.forkIn(
           work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),
@@ -475,9 +483,7 @@ export const runStarterLayer = Layer.effect(
         yield* supervise(run, issue, sdkRun, 0n);
       }).pipe(
         Effect.catchTag("SealantPlatformError", (error) => failRun(run, issue.id, error.message)),
-        Effect.catchDefect((defect) =>
-          failRun(run, issue.id, `run supervision died: ${String(defect)}`),
-        ),
+        settleWhenSupervisionDies(run, issue.id),
       );
       yield* Effect.forkIn(
         work.pipe(logFailureByName("run supervisor: supervision failed", { runId: run.id })),

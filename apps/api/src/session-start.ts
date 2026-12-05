@@ -323,6 +323,8 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
           Effect.catchTags({
             WorktreeNameTakenError: (error) =>
               Effect.fail(new StoreFailure({ message: error.message })),
+            // A base start makes no handoff.
+            HandoffReplayedError: Effect.die,
             WorktreeStartUnsupportedError: (error) =>
               Effect.fail(new StoreFailure({ message: error.message })),
           }),

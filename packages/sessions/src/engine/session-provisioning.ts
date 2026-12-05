@@ -703,17 +703,20 @@ const build = Effect.gen(function* () {
               { kind: "fork", boundary },
               null,
             );
-            worktree = yield* worktreesRepo.create({
-              id: identity.id,
-              projectId: project.id,
-              name: identity.directory,
-              directory: identity.directory,
-              branch: created.branch,
-              baseSha: created.baseSha,
-              baseRef: created.baseRef,
-              handoff: null,
-              sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
-            });
+            // The child's id is the fork's own: no other row holds its directory as a name.
+            worktree = yield* worktreesRepo
+              .create({
+                id: identity.id,
+                projectId: project.id,
+                name: identity.directory,
+                directory: identity.directory,
+                branch: created.branch,
+                baseSha: created.baseSha,
+                baseRef: created.baseRef,
+                handoff: null,
+                sessionRuntime: yield* newWorktreeRuntime(project.organizationId),
+              })
+              .pipe(Effect.catchTag("WorktreeKeyTakenError", (error) => Effect.die(error)));
           }
           if (capture !== null) {
             layoutSteps.noteRecorded();

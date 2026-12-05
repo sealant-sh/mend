@@ -1712,9 +1712,6 @@ const build = Effect.gen(function* () {
             : ({ kind: "unknown", error: String(error) } as const),
         ),
       ),
-      Effect.catchDefect((defect) =>
-        Effect.succeed({ kind: "unknown", error: String(defect) } as const),
-      ),
     );
 
   /**
@@ -1738,12 +1735,6 @@ const build = Effect.gen(function* () {
           Effect.timeoutOption(Duration.seconds(30)),
           Effect.map(Option.getOrElse(() => "unknown" as const)),
           Effect.catch(() => Effect.succeed("unknown" as const)),
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("session engine: executor answer probe died").pipe(
-              Effect.annotateLogs({ workspaceId, defect: String(defect) }),
-              Effect.as("unknown" as const),
-            ),
-          ),
         );
       }),
     );
@@ -2281,14 +2272,6 @@ const build = Effect.gen(function* () {
                 status: error.status,
                 code: error.code,
                 message: error.message,
-              }),
-            ),
-            Effect.catchDefect((defect) =>
-              Effect.succeed<HolderLookup>({
-                kind: "failed",
-                status: null,
-                code: "defect",
-                message: String(defect),
               }),
             ),
           );

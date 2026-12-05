@@ -54,7 +54,10 @@ export const describeWorktreePreviews = (
     const observations = yield* ServiceObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
-    const snapshots = yield* previews.gatewaySnapshots(views.map(({ preview }) => preview.id));
+    // A list read: a query that failed fails the request.
+    const snapshots = yield* previews
+      .gatewaySnapshots(views.map(({ preview }) => preview.id))
+      .pipe(Effect.orDie);
     const preparation = yield* (yield* PreviewPreparationsRepo).latestForWorktree(worktreeId);
     const described = yield* Effect.forEach(views, (view) =>
       Effect.gen(function* () {

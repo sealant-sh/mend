@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { type ProjectId, SessionId, type WorktreeId } from "@mend/domain";
-import type { StoppedRemoval } from "@mend/domain/workbench";
+import { HistoryAdmissionRefusedError, type StoppedRemoval } from "@mend/domain/workbench";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -69,6 +69,22 @@ export const isRemovalFenced = (error: unknown): boolean =>
   isDriverError(error, REMOVAL_FENCED_SQLSTATE) ||
   isDriverError(error, REMOVAL_STOPPED_SQLSTATE) ||
   isRemovedProject(error);
+
+/**
+ * An admission a removal's mark refused, typed for the caller that goes on without the work
+ * (`whileAdmittedOrRefused`). `cause` is the refusal itself, the defect `isRemovalFenced`
+ * recognizes, which `whileAdmitted` raises unchanged.
+ */
+export class RemovalFencedError extends Schema.TaggedError<RemovalFencedError>()(
+  "RemovalFencedError",
+  { sessionId: SessionId, cause: Schema.Defect() },
+) {}
+
+/** Why an admission was refused: a removal's mark, or a rollback's fence. */
+export type AdmissionRefusal = RemovalFencedError | HistoryAdmissionRefusedError;
+
+const isAdmissionRefusal = (error: unknown): error is AdmissionRefusal =>
+  error instanceof RemovalFencedError || error instanceof HistoryAdmissionRefusedError;
 
 export const isRemovedProject = (error: unknown): boolean =>
   isDriverError(error, REMOVED_PROJECT_SQLSTATE);
@@ -153,10 +169,11 @@ export class RemovalFencesRepo extends Context.Service<
       readonly worktreeId: WorktreeId | null;
     }) => Effect.Effect<boolean>;
     /**
-     * Admits a start of the session before it runs anything: refused (a defect `isRemovalFenced`
-     * recognizes) while a removal marks a place it works in, unless the session is live already.
+     * Admits a start of the session before it runs anything: refused while a removal marks a
+     * place it works in, unless the session is live already, or while a rollback fences its
+     * worktree.
      */
-    readonly admit: (sessionId: SessionId) => Effect.Effect<SessionAdmissionId>;
+    readonly admit: (sessionId: SessionId) => Effect.Effect<SessionAdmissionId, AdmissionRefusal>;
     readonly renewAdmission: (id: SessionAdmissionId) => Effect.Effect<void>;
     readonly endAdmission: (id: SessionAdmissionId) => Effect.Effect<void>;
     /**
@@ -170,14 +187,30 @@ export class RemovalFencesRepo extends Context.Service<
 >()("@mend/db/RemovalFencesRepo") {}
 
 /**
- * Runs `start` admitted (`RemovalFencesRepo.admit`), renewing the admission while it runs and
- * ending it however `start` ends: by then what the start made is on its rows.
+ * A refused admission raised as the defect it has always been, which every caller and the API's
+ * error boundary answer alike (409): a rollback's `HistoryAdmissionRefusedError`, or the driver
+ * error `isRemovalFenced` recognizes.
  */
-export const whileAdmitted = <A, E, R>(
+export const dieOnAdmissionRefusal = <A, E, R>(
+  self: Effect.Effect<A, E | AdmissionRefusal, R>,
+): Effect.Effect<A, Exclude<E, AdmissionRefusal>, R> =>
+  Effect.catchIf(
+    self,
+    isAdmissionRefusal,
+    (refusal) => Effect.die(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
+    (error) => Effect.fail(error),
+  );
+
+/**
+ * Runs `start` admitted (`RemovalFencesRepo.admit`), renewing the admission while it runs and
+ * ending it however `start` ends: by then what the start made is on its rows. A refused
+ * admission stays typed, for a caller that goes on without the work.
+ */
+export const whileAdmittedOrRefused = <A, E, R>(
   fences: RemovalFencesRepo["Service"],
   sessionId: SessionId,
   start: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
+): Effect.Effect<A, E | AdmissionRefusal, R> =>
   Effect.acquireUseRelease(
     fences.admit(sessionId),
     (id) =>
@@ -195,6 +228,14 @@ export const whileAdmitted = <A, E, R>(
       }),
     (id) => fences.endAdmission(id),
   );
+
+/** `whileAdmittedOrRefused`, with a refused admission raised as `dieOnAdmissionRefusal` does. */
+export const whileAdmitted = <A, E, R>(
+  fences: RemovalFencesRepo["Service"],
+  sessionId: SessionId,
+  start: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  dieOnAdmissionRefusal(whileAdmittedOrRefused(fences, sessionId, start));
 
 const FenceRow = Schema.Struct({
   marked: Schema.Boolean,
@@ -529,7 +570,13 @@ export const RemovalFencesRepoLive: Layer.Layer<RemovalFencesRepo, never, PgClie
               yield* sql`INSERT INTO session_admissions (id, session_id) VALUES (${id}, ${sessionId})`;
             }),
           )
-          .pipe(Effect.orDie);
+          .pipe(
+            Effect.catchIf(
+              (error) => error._tag !== "HistoryAdmissionRefusedError" && isRemovalFenced(error),
+              (error) => Effect.fail(new RemovalFencedError({ sessionId, cause: error })),
+            ),
+            Effect.catchTag("SqlError", Effect.die),
+          );
         return id;
       });
 

@@ -105,6 +105,7 @@ import { type ServiceBindError } from "../service-host.ts";
 import { WORKSPACE_REPO } from "../service-launch.ts";
 import { type AddableProject } from "../session-repositories.ts";
 import {
+  type HandoffReplayedError,
   type WorktreeStart,
   type WorktreeNameTakenError,
   type WorktreeStartUnsupportedError,
@@ -338,6 +339,7 @@ export class SessionEngine extends Context.Service<
       | GitError
       | WorktreeBaseConflictError
       | WorktreeNameTakenError
+      | HandoffReplayedError
       | WorktreeStartUnsupportedError
       | HarnessLayoutNotAppliedError
     >;
@@ -357,6 +359,7 @@ export class SessionEngine extends Context.Service<
       | GitError
       | WorktreeBaseConflictError
       | WorktreeNameTakenError
+      | HandoffReplayedError
       | WorktreeStartUnsupportedError
     >;
     /** A new conversation inside an existing worktree. */

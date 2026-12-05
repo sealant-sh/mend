@@ -68,6 +68,7 @@ import {
 } from "@mend/sealant";
 import type { SourcePolicy, MendKeys, AgentBridge, SecretCipher } from "@mend/store";
 import { worktreesRootOf, DotfilesStore, DeploymentConfig } from "@mend/store";
+import { survivePass } from "@mend/telemetry";
 import { type Harness } from "@sealant/sdk";
 import { Effect, Duration, Deferred, Result, Clock, Context, Layer, Scope } from "effect";
 
@@ -749,12 +750,6 @@ const build = Effect.gen(function* () {
                 ),
                 Effect.map(workspaceIsLive),
                 Effect.catch(() => Effect.succeed(false)),
-                Effect.catchDefect((defect) =>
-                  Effect.logWarning("session engine: hot workspace probe died").pipe(
-                    Effect.annotateLogs({ workspaceId, defect: String(defect) }),
-                    Effect.as(false),
-                  ),
-                ),
                 asSealantUser(owner),
               );
         if (alive || !(yield* drainHotWorkspace(entry))) count += 1;
@@ -794,11 +789,7 @@ const build = Effect.gen(function* () {
       for (;;) {
         const served = state.waiting.splice(0);
         yield* reconcileHotPoolOnce(projectId).pipe(
-          Effect.catchDefect((defect) =>
-            Effect.logWarning("session engine: hot pool reconcile died").pipe(
-              Effect.annotateLogs({ projectId, defect: String(defect) }),
-            ),
-          ),
+          survivePass("session engine: hot pool reconcile failed", { projectId }),
         );
         yield* settleWaiters(served);
         // Read and let go in one step, so a trigger landing now starts a loop of its own.

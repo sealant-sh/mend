@@ -1679,12 +1679,12 @@ export class Store extends Context.Service<
         const unsettled: Array<UnsettledRepository> = [];
         for (const entry of entries) {
           const marker = path.join(config.root, entry, UNSETTLED_REPOSITORY_MARKER);
-          const stat = yield* Effect.sync(() =>
+          const stat = yield* Effect.try(() =>
             fs.statSync(marker, { throwIfNoEntry: false }),
           ).pipe(
-            Effect.catchDefect((defect) =>
+            Effect.catch((error) =>
               Effect.logWarning("store: an unsettled marker could not be read").pipe(
-                Effect.annotateLogs({ marker, defect: String(defect) }),
+                Effect.annotateLogs({ marker, error: String(error) }),
                 Effect.as(undefined),
               ),
             ),

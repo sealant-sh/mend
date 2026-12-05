@@ -3464,12 +3464,10 @@ const build = Effect.gen(function* () {
         yield* sweepWorkspace(session.id);
       }).pipe(
         asSealantUser(session.ownerUserId),
-        Effect.catch(() => Effect.void),
-        Effect.catchDefect((defect) =>
-          Effect.logWarning("session engine: leftover workspace check died").pipe(
-            Effect.annotateLogs({ sessionId: session.id, workspaceId, defect: String(defect) }),
-          ),
-        ),
+        survivePass("session engine: leftover workspace check failed", {
+          sessionId: session.id,
+          workspaceId,
+        }),
         // One trace per leftover, linked to the boot pass that found it.
         inOwnTrace("mend.workspace.check_leftover", {
           attributes: { "mend.session_id": session.id, "sealant.workspace_id": workspaceId },
@@ -3513,11 +3511,7 @@ const build = Effect.gen(function* () {
   // immediately, then every ten minutes, independently of hot-pool reconciliation.
   yield* forkSealantBackground(
     retainedWorkspaceSweep().pipe(
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: retained workspace sweep died").pipe(
-          Effect.annotateLogs({ defect: String(defect) }),
-        ),
-      ),
+      survivePass("session engine: retained workspace sweep failed"),
       Effect.repeat(Schedule.spaced(Duration.minutes(10))),
       quietWhenIdle,
     ),
@@ -3528,11 +3522,7 @@ const build = Effect.gen(function* () {
   // claims read as settled), then repeats as the TTL-refresh heartbeat.
   yield* forkSealantBackground(
     hotPoolSweep().pipe(
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: hot pool sweep died").pipe(
-          Effect.annotateLogs({ defect: String(defect) }),
-        ),
-      ),
+      survivePass("session engine: hot pool sweep failed"),
       Effect.repeat(Schedule.spaced(Duration.minutes(10))),
       quietWhenIdle,
     ),
@@ -3612,11 +3602,7 @@ const build = Effect.gen(function* () {
             ),
           ),
         ),
-        Effect.catchDefect((defect) =>
-          Effect.logWarning("session engine: capture reaper died").pipe(
-            Effect.annotateLogs({ defect: String(defect) }),
-          ),
-        ),
+        survivePass("session engine: capture reaper failed"),
         Effect.repeat(Schedule.spaced(drainPolicy.reaperInterval)),
         // A pass that reaped nothing leaves no trace (SLNT-1404).
         quietWhenIdle,
@@ -3630,11 +3616,7 @@ const build = Effect.gen(function* () {
   // appear well before its first turn completes.
   yield* forkSealantBackground(
     observeExternalAgents().pipe(
-      Effect.catchDefect((defect) =>
-        Effect.logWarning("session engine: external-agent observation died").pipe(
-          Effect.annotateLogs({ defect: String(defect) }),
-        ),
-      ),
+      survivePass("session engine: external-agent observation failed"),
       Effect.repeat(Schedule.spaced(Duration.seconds(20))),
       // A look that saw no new agent leaves no trace (SLNT-1404).
       quietWhenIdle,
