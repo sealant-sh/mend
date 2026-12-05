@@ -1616,7 +1616,7 @@ const ADMITTED: Readonly<
       conversationBytes: 64 * 1024 * 1024,
     },
   },
-  "landings.checkGitHub": { status: 500, calls: ["landing.adoptPullRequest"] },
+  "landings.checkGitHub": { status: 500, calls: ["landingPullRequests.adoptPullRequest"] },
   "landings.gitOps": { status: 500, calls: ["gitOps.listForSession"] },
 };
 

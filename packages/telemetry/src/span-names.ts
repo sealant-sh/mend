@@ -438,7 +438,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "ChangeSuggester.suggest": ["mend.review.suggest_changes", "draft suggested changes"],
   "FailureSummarizer.summarize": ["mend.review.summarize_failure", "summarize failed run"],
   // landing
-  "Landing.adoptPullRequest": ["mend.landing.adopt_pull_request", "adopt existing pull request"],
+  "LandingPullRequests.adoptPullRequest": [
+    "mend.landing.adopt_pull_request",
+    "adopt existing pull request",
+  ],
   "RequestIntentReader.read": ["mend.landing.classify_request", "classify request intent"],
   "GitOpsRunner.probeRemote": [
     "mend.landing.compare_remote_branch",
@@ -452,7 +455,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   observeLandings: ["mend.landing.observe_state", "observe change landing state"],
   "GitOpsRunner.push": ["mend.landing.push_branch", "push landing branch"],
   "Store.push": ["mend.landing.push_branch", "push landing branch"],
-  "Landing.refreshPullRequest": [
+  "LandingPullRequests.refreshPullRequest": [
     "mend.landing.refresh_pull_request",
     "refresh landed pull request",
   ],

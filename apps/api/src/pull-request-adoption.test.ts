@@ -11,7 +11,7 @@ import {
 } from "@mend/domain";
 import { Change, ChangeLanding, Project } from "@mend/domain/workbench";
 import { type JobSpec, JobRunner } from "@mend/jobs";
-import { type AdoptInput, type Adoption, Landing } from "@mend/landing";
+import { type AdoptInput, type Adoption, LandingPullRequests } from "@mend/landing";
 import { WorkspaceGitHooks, WorkspaceGitHooksLive } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -61,7 +61,7 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
       enqueue: (job) => Effect.sync(() => (enqueued.push(job), { _tag: "Queued", id: "job-1" })),
       work: (name, handler) => Effect.sync(() => void workers.set(name, handler)),
     }),
-    Layer.mock(Landing, {
+    Layer.mock(LandingPullRequests, {
       adoptPullRequest: (input) => Effect.sync(() => (adopts.push(input), adoption)),
     }),
     Layer.mock(WorktreeChangesRepo, {

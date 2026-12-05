@@ -1,7 +1,7 @@
 import { AuditEventsRepo, ProjectsRepo, WorktreeChangesRepo } from "@mend/db";
 import { ChangeId, type WorktreeId } from "@mend/domain";
 import { JobRunner } from "@mend/jobs";
-import { type AdoptInput, Landing } from "@mend/landing";
+import { type AdoptInput, LandingPullRequests } from "@mend/landing";
 import { WorkspaceGitHooks } from "@mend/sessions";
 import { Cause, Effect, Layer, Schema } from "effect";
 
@@ -37,12 +37,17 @@ const decodeJob = Schema.decodeUnknownEffect(AdoptPullRequestJob);
 export const PullRequestAdoptionLive: Layer.Layer<
   never,
   never,
-  WorkspaceGitHooks | JobRunner | Landing | WorktreeChangesRepo | AuditEventsRepo | ProjectsRepo
+  | WorkspaceGitHooks
+  | JobRunner
+  | LandingPullRequests
+  | WorktreeChangesRepo
+  | AuditEventsRepo
+  | ProjectsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const hooks = yield* WorkspaceGitHooks;
     const jobs = yield* JobRunner;
-    const landing = yield* Landing;
+    const landing = yield* LandingPullRequests;
     const changes = yield* WorktreeChangesRepo;
     const projects = yield* ProjectsRepo;
     // The handlers run outside any request: they carry the audit log with them.

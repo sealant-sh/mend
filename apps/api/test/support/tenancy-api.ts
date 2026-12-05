@@ -140,7 +140,13 @@ import {
 } from "@mend/domain/workbench";
 import { InferenceProvider, InferenceError } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
-import { Landing, LandingGit, PullRequests, PullRequestWorkspaces } from "@mend/landing";
+import {
+  Landing,
+  LandingGit,
+  LandingPullRequests,
+  PullRequests,
+  PullRequestWorkspaces,
+} from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { observedWebHandler, serveObserved } from "@mend/network/http-observation";
 import { SealantClient, SealantClients, workspaceRuntimesReportOf } from "@mend/sealant";
@@ -530,6 +536,7 @@ export const createTenancyApi = async (
       readonly landings?: Layer.PartialEffectful<ChangeLandingsRepo["Service"]>;
       readonly githubWorkspaces?: PullRequestWorkspaces["Service"];
       readonly landing?: Layer.PartialEffectful<Landing["Service"]>;
+      readonly landingPullRequests?: Layer.PartialEffectful<LandingPullRequests["Service"]>;
       readonly landingGit?: Layer.PartialEffectful<LandingGit["Service"]>;
       readonly gitOps?: Layer.PartialEffectful<SessionGitOpsRepo["Service"]>;
       readonly reads?: Layer.PartialEffectful<WorktreeReads["Service"]>;
@@ -929,6 +936,12 @@ export const createTenancyApi = async (
       recording(ChangeLandingsRepo, "landings", options.implement?.landings ?? {}, calls),
       Layer.mock(PullRequests, { proofItems: () => Effect.succeed([]) }),
       recording(Landing, "landing", options.implement?.landing ?? {}, calls),
+      recording(
+        LandingPullRequests,
+        "landingPullRequests",
+        options.implement?.landingPullRequests ?? {},
+        calls,
+      ),
       recording(LandingGit, "landingGit", options.implement?.landingGit ?? {}, calls),
       recording(SessionGitOpsRepo, "gitOps", options.implement?.gitOps ?? {}, calls),
       recording(ChangeToursRepo, "changeTours", {}, calls),

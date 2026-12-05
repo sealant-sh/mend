@@ -18,6 +18,8 @@ import {
   LandingGit,
   LandingLive,
   LandingNotStartedError,
+  LandingPullRequests,
+  LandingPullRequestsLive,
   LandingStepError,
   TourRequests,
 } from "../src/landing.ts";
@@ -272,7 +274,7 @@ const harness = (script: Script = {}, options: WorldOptions = {}) => {
         tourRequests.push(request);
       }),
   });
-  const layer = LandingLive.pipe(
+  const layer = Layer.mergeAll(LandingLive, LandingPullRequestsLive).pipe(
     Layer.provide(Layer.mergeAll(world.repos, git, pullRequests, tours)),
   );
   return {
@@ -582,7 +584,7 @@ describe("Landing.land", () => {
         expect(report.landing.userId).toBe(OWNER);
         expect(h.commits[0]?.author).toEqual({ name: "Ada Owner", email: "ada@example.com" });
         expect(h.published[0]?.target).toEqual({ ownerUserId: OWNER, sessionId: null });
-        yield* landing.refreshPullRequest(report.landing.id);
+        yield* (yield* LandingPullRequests).refreshPullRequest(report.landing.id);
         expect(h.observed).toEqual([{ ownerUserId: OWNER, sessionId: null }]);
       }).pipe(Effect.provide(h.layer));
     },
@@ -798,7 +800,7 @@ describe("Landing.land", () => {
   });
 });
 
-describe("Landing.refreshPullRequest", () => {
+describe("LandingPullRequests.refreshPullRequest", () => {
   it.effect("records the state gh reports now", () => {
     const merged = {
       ...PR,
@@ -810,7 +812,7 @@ describe("Landing.refreshPullRequest", () => {
     return Effect.gen(function* () {
       const landing = yield* Landing;
       const first = yield* landing.land(input());
-      const refreshed = yield* landing.refreshPullRequest(first.landing.id);
+      const refreshed = yield* (yield* LandingPullRequests).refreshPullRequest(first.landing.id);
       expect(refreshed.pullRequest).toEqual(merged);
       expect(h.world.landings[0]?.pullRequest?.state).toBe("merged");
     }).pipe(Effect.provide(h.layer));
@@ -821,7 +823,7 @@ describe("Landing.refreshPullRequest", () => {
     return Effect.gen(function* () {
       const landing = yield* Landing;
       const first = yield* landing.land(input({ pullRequest: false }));
-      const refreshed = yield* landing.refreshPullRequest(first.landing.id);
+      const refreshed = yield* (yield* LandingPullRequests).refreshPullRequest(first.landing.id);
       expect(refreshed).toEqual(first.landing);
     }).pipe(Effect.provide(h.layer));
   });
@@ -983,7 +985,7 @@ describe("Landing.bundle", () => {
   });
 });
 
-describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside Mend)", () => {
+describe("LandingPullRequests.adoptPullRequest (docs/adr/0007, pull requests opened outside Mend)", () => {
   const AGENT_HEAD = Sha.make("9".repeat(40));
   const zero = "0".repeat(40);
   const pushedBump = [`${zero} ${AGENT_HEAD} refs/heads/chore/bump-deps-tailwind-v4`];
@@ -1004,7 +1006,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
   it.effect("asks nothing in the background when the agent neither committed nor pushed", () => {
     const h = harness({ found: found() }, { live: true });
     return Effect.gen(function* () {
-      const adoption = yield* (yield* Landing).adoptPullRequest({
+      const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
         changeId: h.world.change.id,
         background: true,
       });
@@ -1019,7 +1021,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
       const h = harness({ found: found({ title: "Fix login" }) }, { live: true });
       const since = new Date("2026-10-03T09:00:00Z");
       return Effect.gen(function* () {
-        const adoption = yield* (yield* Landing).adoptPullRequest({
+        const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
           changeId: h.world.change.id,
           background: true,
           openedInTurn: {
@@ -1042,7 +1044,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
   it.effect("never starts a workspace for a background look", () => {
     const h = harness({ found: found() }, { agentPushes: [pushedBump] });
     return Effect.gen(function* () {
-      const adoption = yield* (yield* Landing).adoptPullRequest({
+      const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
         changeId: h.world.change.id,
         background: true,
       });
@@ -1067,7 +1069,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
       );
       return Effect.gen(function* () {
         const landing = yield* Landing;
-        const adoption = yield* landing.adoptPullRequest({
+        const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
           changeId: h.world.change.id,
           background: true,
         });
@@ -1090,7 +1092,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
         });
 
         // Asked again, the same pull request is observed, not recorded twice.
-        const again = yield* landing.adoptPullRequest({
+        const again = yield* (yield* LandingPullRequests).adoptPullRequest({
           changeId: h.world.change.id,
           background: true,
         });
@@ -1125,7 +1127,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
       );
       return Effect.gen(function* () {
         const landing = yield* Landing;
-        const adoption = yield* landing.adoptPullRequest({
+        const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
           changeId: h.world.change.id,
           background: true,
         });
@@ -1152,7 +1154,7 @@ describe("Landing.adoptPullRequest (docs/adr/0007, pull requests opened outside 
   it.effect("lets the owner's own check use a short-lived workspace", () => {
     const h = harness({ found: null }, {});
     return Effect.gen(function* () {
-      const adoption = yield* (yield* Landing).adoptPullRequest({
+      const adoption = yield* (yield* LandingPullRequests).adoptPullRequest({
         changeId: h.world.change.id,
         background: false,
       });

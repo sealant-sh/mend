@@ -206,6 +206,7 @@ import {
   LandingGitCapturedLive,
   LandingGitColocatedLive,
   LandingLive,
+  LandingPullRequestsLive,
   type PullRequests,
   PullRequestsLive,
   PullRequestWorkspaces,
@@ -1253,6 +1254,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).
   const landing = Layer.mergeAll(
     LandingLive.pipe(Layer.provide(TourRequestsLive)),
+    LandingPullRequestsLive,
     LandingDescriptionsLive,
   );
   /** What landing reads, and the routes too: the pull request step and the git half. */
