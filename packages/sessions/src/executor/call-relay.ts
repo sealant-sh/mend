@@ -430,13 +430,17 @@ const makeExecutorCallRelay: Effect.Effect<ExecutorCallRelayShape, never, CallRe
 export class ExecutorCallRelay extends Context.Service<ExecutorCallRelay, ExecutorCallRelayShape>()(
   "@mend/sessions/executor/ExecutorCallRelay",
 ) {
+  static readonly layerNoDeps: Layer.Layer<
+    ExecutorCallRelay,
+    never,
+    CallRelayNeeds | MendRunExecutor | SecretCipher
+  > = Layer.effect(ExecutorCallRelay, makeExecutorCallRelay);
+
   static readonly layer: Layer.Layer<
     ExecutorCallRelay,
     never,
     Exclude<CallRelayNeeds, ExecutorLinkAccess> | MendRunExecutor | SecretCipher
-  > = Layer.effect(ExecutorCallRelay, makeExecutorCallRelay).pipe(
-    Layer.provide(ExecutorLinkAccess.layer),
-  );
+  > = ExecutorCallRelay.layerNoDeps.pipe(Layer.provide(ExecutorLinkAccess.layer));
 }
 
 type CallRelayNeeds =

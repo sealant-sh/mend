@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { Deferred, Duration, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import { Cause, Deferred, Duration, Effect, Exit, Layer, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
 import { callbackWithChildEnvironment } from "./child-environment.ts";
@@ -310,7 +310,19 @@ const makeRawBlobCache = (
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => fs.promises.rm(directory, { recursive: true, force: true })),
     );
-    yield* Effect.forkIn(sweep(parent, own, owner), lifetime);
+    // A forked fiber's failure logs nothing by itself (audit A24): say why the sweep stopped.
+    yield* Effect.forkIn(
+      sweep(parent, own, owner).pipe(
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("raw cache: the sweep of other processes' directories stopped", {
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      ),
+      lifetime,
+    );
 
     const large = yield* Semaphore.make(limits.largeUnpacks);
     const small = yield* Semaphore.make(limits.smallUnpacks);

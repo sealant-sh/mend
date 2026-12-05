@@ -505,13 +505,17 @@ export class OrganizationExecutor extends Context.Service<
   OrganizationExecutor,
   OrganizationExecutorShape
 >()("@mend/sessions/OrganizationExecutor") {
+  static readonly layerNoDeps: Layer.Layer<
+    OrganizationExecutor,
+    never,
+    OrganizationExecutorNeeds | SecretCipher
+  > = Layer.effect(OrganizationExecutor, makeOrganizationExecutor);
+
   static readonly layer: Layer.Layer<
     OrganizationExecutor,
     never,
     Exclude<OrganizationExecutorNeeds, ExecutorLinkAccess> | SecretCipher
-  > = Layer.effect(OrganizationExecutor, makeOrganizationExecutor).pipe(
-    Layer.provide(ExecutorLinkAccess.layer),
-  );
+  > = OrganizationExecutor.layerNoDeps.pipe(Layer.provide(ExecutorLinkAccess.layer));
 }
 
 type OrganizationExecutorNeeds =
@@ -571,13 +575,17 @@ export class OrganizationExecutorServices extends Context.Service<
   OrganizationExecutorServices,
   ExecutorServiceManagement
 >()("@mend/sessions/executor/OrganizationExecutorServices") {
+  static readonly layerNoDeps: Layer.Layer<
+    OrganizationExecutorServices,
+    never,
+    ServicesNeeds | MendRunExecutor | ExecutorTransport | SecretCipher
+  > = Layer.effect(OrganizationExecutorServices, makeOrganizationExecutorServices);
+
   static readonly layer: Layer.Layer<
     OrganizationExecutorServices,
     never,
     Exclude<ServicesNeeds, ExecutorLinkAccess> | MendRunExecutor | ExecutorTransport | SecretCipher
-  > = Layer.effect(OrganizationExecutorServices, makeOrganizationExecutorServices).pipe(
-    Layer.provide(ExecutorLinkAccess.layer),
-  );
+  > = OrganizationExecutorServices.layerNoDeps.pipe(Layer.provide(ExecutorLinkAccess.layer));
 }
 
 type ServicesNeeds =
