@@ -31,7 +31,7 @@ import { ProjectAccess } from "../access.ts";
 import { pageViewKeyOf, pageViewTokensOf, PageViewTokens } from "../page-view-tokens.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { apiResponseHeaders } from "../response-headers.ts";
-import { PageViewGroupLive, PagesGroupLive } from "./pages.ts";
+import { PageViewHandlers, PagesHandlers } from "./pages.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_page_http_${process.pid}_${Date.now()}`;
@@ -70,7 +70,7 @@ const auth = Layer.succeed(AuthMiddleware, (httpEffect) =>
 const api = HttpApi.make("mend").add(pagesGroup).add(pageViewGroup).prefix("/api");
 const routes = Layer.mergeAll(
   HttpApiBuilder.layer(api).pipe(
-    Layer.provide(Layer.mergeAll(PagesGroupLive, PageViewGroupLive)),
+    Layer.provide(Layer.mergeAll(PagesHandlers, PageViewHandlers)),
     Layer.provide(auth),
     Layer.provide(RemovalFenceLayer),
   ),

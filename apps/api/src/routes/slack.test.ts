@@ -34,7 +34,7 @@ import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { changedSettings, slackFailure, SlackGroupLive, tokenProblem } from "./slack.ts";
+import { changedSettings, slackFailure, SlackHandlers, tokenProblem } from "./slack.ts";
 
 const NOW = new Date("2026-09-22T10:00:00.000Z");
 const organization = (id: string, name: string) =>
@@ -359,7 +359,7 @@ const dependencies = Layer.mergeAll(
 );
 const api = HttpApi.make("mend").add(slackGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
-  Layer.provide(SlackGroupLive),
+  Layer.provide(SlackHandlers),
   Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(dependencies))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),

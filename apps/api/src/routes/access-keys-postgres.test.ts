@@ -109,13 +109,13 @@ import { Removal, RemovedProjects } from "../removal.ts";
 import { SessionSteering } from "../session-steering.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AccessKeysGroupLive } from "./access-keys.ts";
+import { AccessKeysHandlers } from "./access-keys.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { DevicePairingLayer } from "./devices.ts";
+import { DevicePairingHandlers } from "./devices.ts";
 import { Gh } from "./github.ts";
-import { AccountOrganizationsGroupLive, OrganizationGroupLive } from "./organization.ts";
+import { AccountOrganizationsHandlers, OrganizationHandlers } from "./organization.ts";
 import { isUpgradeCaller, resolveUpgradeCaller } from "./upgrade-tickets.ts";
-import { ProjectsGroupLive } from "./workbench.ts";
+import { ProjectsHandlers } from "./workbench.ts";
 
 /**
  * Access keys (docs/adr/0023-access-keys.md) as an automation uses them: minted over HTTP by a
@@ -273,7 +273,7 @@ const testApi = HttpApi.make("mend")
   .add(accountOrganizationsGroup)
   .middleware(RemovalFence)
   .prefix("/api");
-const SteeringGroupLive = HttpApiBuilder.group(testApi, "steering", (handlers) =>
+const SteeringHandlers = HttpApiBuilder.group(testApi, "steering", (handlers) =>
   handlers.handle("steer", ({ params }) =>
     Effect.gen(function* () {
       yield* (yield* SessionSteering).session(params.id);
@@ -284,12 +284,12 @@ const api = Layer.mergeAll(
   HttpApiBuilder.layer(testApi).pipe(
     Layer.provide(
       Layer.mergeAll(
-        AccessKeysGroupLive,
-        DevicePairingLayer,
-        ProjectsGroupLive,
-        SteeringGroupLive,
-        OrganizationGroupLive,
-        AccountOrganizationsGroupLive,
+        AccessKeysHandlers,
+        DevicePairingHandlers,
+        ProjectsHandlers,
+        SteeringHandlers,
+        OrganizationHandlers,
+        AccountOrganizationsHandlers,
       ),
     ),
     Layer.provide(AuthMiddlewareLayer),

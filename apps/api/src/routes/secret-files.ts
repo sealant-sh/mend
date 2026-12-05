@@ -19,7 +19,7 @@ import { HttpApiBuilder } from "effect/http-api";
  * no handler returns it. A session reads the sealed set at launch, so nothing running changes on
  * a save.
  */
-export const SecretFilesGroupLive = HttpApiBuilder.group(MendApi, "secretFiles", (handlers) =>
+export const SecretFilesHandlers = HttpApiBuilder.group(MendApi, "secretFiles", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {

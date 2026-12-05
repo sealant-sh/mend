@@ -216,7 +216,7 @@ const sessionOfChange = (change: Change) =>
     return members.find((member) => member.id === live) ?? members[0] ?? null;
   });
 
-export const LandingsGroupLive = HttpApiBuilder.group(MendApi, "landings", (handlers) =>
+export const LandingsHandlers = HttpApiBuilder.group(MendApi, "landings", (handlers) =>
   handlers
     .handle("land", ({ params, payload }) =>
       Effect.gen(function* () {

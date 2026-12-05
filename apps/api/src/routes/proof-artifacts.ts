@@ -77,7 +77,7 @@ const media = Effect.fnUntraced(function* (id: ProofArtifactId) {
   return HttpServerResponse.stream(body, { status, headers });
 });
 
-export const ProofArtifactsGroupLive = HttpApiBuilder.group(MendApi, "proofArtifacts", (handlers) =>
+export const ProofArtifactsHandlers = HttpApiBuilder.group(MendApi, "proofArtifacts", (handlers) =>
   handlers
     .handle("listForChange", ({ params }) =>
       Effect.gen(function* () {

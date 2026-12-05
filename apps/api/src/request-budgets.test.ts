@@ -31,7 +31,7 @@ import {
   presentedCredentials,
   requestBudgets,
 } from "./request-budgets.ts";
-import { DevicePairingLayer } from "./routes/devices.ts";
+import { DevicePairingHandlers } from "./routes/devices.ts";
 
 /**
  * MEND-05 (docs/adr/0004, "Budgets"): every refusal here happens before the route runs, which the
@@ -342,8 +342,8 @@ describe("bodies are bounded before they are decoded", () => {
     const opened: Array<Parameters<DevicesRepo["Service"]["createCliAuth"]>[0]> = [];
     const network = makePublicNetwork(PublicOrigin.make("http://localhost"), []);
     const routes = HttpApiBuilder.layer(HttpApi.make("mend").add(cliAuthGroup).prefix("/api")).pipe(
-      Layer.provide(DevicePairingLayer),
-      // DevicePairingLayer also assembles protected endpoints; this unauthenticated route never
+      Layer.provide(DevicePairingHandlers),
+      // DevicePairingHandlers also assembles protected endpoints; this unauthenticated route never
       // uses their middleware. Any unexpected protected request is refused.
       Layer.provide(Layer.succeed(AuthMiddleware, () => Effect.fail(new Unauthorized()))),
       Layer.provide(Layer.succeed(PersonCredentialOnly, (httpEffect) => httpEffect)),

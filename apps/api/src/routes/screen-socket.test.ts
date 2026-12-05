@@ -72,7 +72,7 @@ import { ScreenRtc } from "../screen-rtc.ts";
 import { ScreenVideoSource } from "../screen-video-source.ts";
 import { ScreenWatch } from "../screen-watch.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { makeScreenSocketRoutes, ScreensGroupLive } from "./screens.ts";
+import { makeScreenSocketRoutes, ScreensHandlers } from "./screens.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
 declare global {
@@ -243,7 +243,7 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
       ),
     );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(screensGroup).prefix("/api")).pipe(
-    Layer.provide(ScreensGroupLive),
+    Layer.provide(ScreensHandlers),
     Layer.provide(AuthMiddlewareLayer),
     Layer.provide(RemovalFenceLayer),
   );

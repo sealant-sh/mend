@@ -50,7 +50,7 @@ const organizationOr404 = (id: OrganizationId) =>
  * of reach: these acts name organizations, bring in an owner, and reset a password, and each is
  * recorded in the affected organization's audit log so its owners see what the operator did.
  */
-export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (handlers) =>
+export const OperatorHandlers = HttpApiBuilder.group(MendApi, "operator", (handlers) =>
   handlers
     .handle("exposure", () =>
       Effect.gen(function* () {

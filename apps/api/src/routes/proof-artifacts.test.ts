@@ -43,7 +43,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
-import { ProofArtifactsGroupLive } from "./proof-artifacts.ts";
+import { ProofArtifactsHandlers } from "./proof-artifacts.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_proof_http_${process.pid}_${Date.now()}`;
@@ -82,7 +82,7 @@ const auth = Layer.succeed(AuthMiddleware, (httpEffect) =>
   }),
 );
 const app = HttpApiBuilder.layer(HttpApi.make("mend").add(proofArtifactsGroup).prefix("/api")).pipe(
-  Layer.provide(ProofArtifactsGroupLive),
+  Layer.provide(ProofArtifactsHandlers),
   Layer.provide(auth),
   Layer.provide(services),
   Layer.provide(HttpServer.layerServices),

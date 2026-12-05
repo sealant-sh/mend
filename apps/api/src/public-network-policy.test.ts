@@ -60,7 +60,7 @@ import { RemovalFenceLayer } from "./removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./routes/api-live.ts";
 import { UrlBearers } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
-import { GitKeysGroupLive } from "./routes/workbench.ts";
+import { GitKeysHandlers } from "./routes/workbench.ts";
 import { ScreenWatch } from "./screen-watch.ts";
 import { SessionSteering } from "./session-steering.ts";
 
@@ -171,7 +171,7 @@ const startServer = async () => {
     Layer.mock(SessionControlEventsRepo, { record: () => Effect.void }),
   );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(gitKeysGroup).prefix("/api")).pipe(
-    Layer.provide(GitKeysGroupLive),
+    Layer.provide(GitKeysHandlers),
     Layer.provide(AuthMiddlewareLayer),
     Layer.provide(RemovalFenceLayer),
   );

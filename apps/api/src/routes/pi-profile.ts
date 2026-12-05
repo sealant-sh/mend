@@ -8,7 +8,7 @@ import { HttpApiBuilder } from "effect/http-api";
  * The signed-in account's pi setup over `PiProfilesRepo`. Only ever the caller's own: there is no
  * route to anyone else's. A session reads it at launch, so nothing running changes on a save.
  */
-export const PiProfileGroupLive = HttpApiBuilder.group(MendApi, "piProfile", (handlers) =>
+export const PiProfileHandlers = HttpApiBuilder.group(MendApi, "piProfile", (handlers) =>
   handlers
     .handle("get", () =>
       Effect.gen(function* () {

@@ -104,7 +104,7 @@ import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import { Gh } from "./github.ts";
-import { ProjectsGroupLive } from "./workbench.ts";
+import { ProjectsHandlers } from "./workbench.ts";
 
 const PROJECT_ID = ProjectId.make("project-visible");
 const OTHER_PROJECT_ID = ProjectId.make("project-other");
@@ -537,7 +537,7 @@ const requestRoute = async (
   // The production error boundary, so an error body reads as a client would read it.
   const apiLayer = Layer.mergeAll(
     HttpApiBuilder.layer(ProjectsApi).pipe(
-      Layer.provide(ProjectsGroupLive),
+      Layer.provide(ProjectsHandlers),
       Layer.provide(authMiddlewareLayer),
       Layer.provide(RemovalFenceLayer),
     ),

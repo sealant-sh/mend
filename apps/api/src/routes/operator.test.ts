@@ -30,7 +30,7 @@ import { ExposureConfig, type ExposureOutcome } from "../exposure.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { evaluateGate, TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { OperatorGroupLive } from "./operator.ts";
+import { OperatorHandlers } from "./operator.ts";
 
 const NOW = new Date("2026-09-17T10:00:00.000Z");
 const ACME = OrganizationId.make("org-acme");
@@ -205,7 +205,7 @@ const operatorOnly = Layer.mock(ProjectAccess, {
 
 const api = HttpApi.make("mend").add(operatorGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
-  Layer.provide(OperatorGroupLive),
+  Layer.provide(OperatorHandlers),
   Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),

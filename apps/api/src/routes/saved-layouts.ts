@@ -36,7 +36,7 @@ const notFound = (_: SavedLayoutNotFoundError) =>
  * layout id is simply not found. The contract has already refused a layout or name it doesn't
  * know.
  */
-export const SavedLayoutsGroupLive = HttpApiBuilder.group(MendApi, "savedLayouts", (handlers) =>
+export const SavedLayoutsHandlers = HttpApiBuilder.group(MendApi, "savedLayouts", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {

@@ -321,7 +321,7 @@ import { PreviewPreparationLayer } from "./preview-preparation.ts";
 import { SlackPreviewReadsLayer } from "./preview-reads.ts";
 import { servePreviews } from "./preview-serving.ts";
 import { PreviewUrlsLayer } from "./preview-urls.ts";
-import { ProjectCreation, UnsettledRepositorySweepLayer } from "./project-creation.ts";
+import { ProjectCreation } from "./project-creation.ts";
 import { ProjectPreviews } from "./project-previews.ts";
 import { ProjectPullRequests } from "./project-pull-requests.ts";
 import { PullRequestAdoptionLayer } from "./pull-request-adoption.ts";
@@ -355,8 +355,10 @@ import { SessionSteering } from "./session-steering.ts";
 import { SlackReportEventsLayer } from "./slack-report-events.ts";
 import { SlackRunner } from "./slack-runner.ts";
 import { SlackLinkedMentionWorkerLayer, SlackSocketsLayer } from "./slack-worker.ts";
-import { SshKeyRevocationScheduleLayer, SshKeyRevoker } from "./ssh-key-revocation.ts";
+import { SshKeyRevocationScheduleLayer } from "./ssh-key-revocation-schedule.ts";
+import { SshKeyRevoker } from "./ssh-key-revocation.ts";
 import { TenancyConfig, type TenancyRefused } from "./tenancy.ts";
+import { UnsettledRepositorySweepLayer } from "./unsettled-repository-sweep.ts";
 import { WorkspaceLandingLayer } from "./workspace-landing.ts";
 
 /**

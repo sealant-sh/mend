@@ -7,7 +7,8 @@ import type { AuthEnvironmentScope } from "@mend/t3-contracts";
 import { Clock, Context, Effect, Layer, Logger, PubSub, Tracer } from "effect";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 
-import { AssetLimits, AssetRouteLayer, DEFAULT_ASSET_LIMITS, AssetUrls } from "../../src/assets.ts";
+import { AssetRouteLayer } from "../../src/asset-route.ts";
+import { AssetLimits, DEFAULT_ASSET_LIMITS, AssetUrls } from "../../src/assets.ts";
 import { GatewayAuth } from "../../src/auth.ts";
 import { GatewayConfig } from "../../src/config.ts";
 import { gateDeviceCalls } from "../../src/device-gate.ts";

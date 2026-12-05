@@ -72,7 +72,7 @@ import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import { Gh } from "./github.ts";
-import { ProjectsGroupLive } from "./workbench.ts";
+import { ProjectsHandlers } from "./workbench.ts";
 
 /**
  * `POST /api/projects/new` and `POST /api/projects/scratch` as a client calls them: real
@@ -209,7 +209,7 @@ const notifyRefusingRuntime = ManagedRuntime.make(
 
 const api = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
-    Layer.provide(ProjectsGroupLive),
+    Layer.provide(ProjectsHandlers),
     Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
     Layer.provide(RemovalFenceLayer),
   ),

@@ -51,7 +51,7 @@ import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { DotfilesGroupLive } from "./workbench.ts";
+import { DotfilesHandlers } from "./workbench.ts";
 
 /**
  * Saving a dotfiles repository tries it first, through the launch's own clone and pack: a
@@ -255,7 +255,7 @@ const putRepository = async (
     Layer.mock(MaintenanceActions, {}),
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
-    Layer.provide(DotfilesGroupLive),
+    Layer.provide(DotfilesHandlers),
     Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
@@ -416,7 +416,7 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
       Layer.mock(MaintenanceActions, {}),
     );
     const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
-      Layer.provide(DotfilesGroupLive),
+      Layer.provide(DotfilesHandlers),
       Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),

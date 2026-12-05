@@ -850,7 +850,7 @@ const fullCheckKey = (holder: KeyHolder) =>
  * request that connects it and nowhere else: Mend's database, logs, audit log and errors never
  * hold it.
  */
-export const BoatKeyGroupLive = HttpApiBuilder.group(MendApi, "boatKey", (handlers) =>
+export const BoatKeyHandlers = HttpApiBuilder.group(MendApi, "boatKey", (handlers) =>
   Effect.gen(function* () {
     const checks = withFullChecks(yield* BoatKeyFullChecks);
     return handlers
@@ -916,7 +916,7 @@ export const BoatKeyGroupLive = HttpApiBuilder.group(MendApi, "boatKey", (handle
  * A person's own Boat key in their active organization (SLNT-797). Every request acts on the
  * caller's own row and no one else's: no route here names another person.
  */
-export const PersonBoatKeyGroupLive = HttpApiBuilder.group(MendApi, "personBoatKey", (handlers) =>
+export const PersonBoatKeyHandlers = HttpApiBuilder.group(MendApi, "personBoatKey", (handlers) =>
   Effect.gen(function* () {
     const checks = withFullChecks(yield* BoatKeyFullChecks);
     return handlers

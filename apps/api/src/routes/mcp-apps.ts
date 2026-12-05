@@ -8,7 +8,7 @@ import { ProjectAccess } from "../access.ts";
 import { SessionSteering } from "../session-steering.ts";
 
 /** Authorizes before resolving app state or reaching the provider's credentials. */
-export const McpAppsGroupLive = HttpApiBuilder.group(MendApi, "mcpApps", (handlers) =>
+export const McpAppsHandlers = HttpApiBuilder.group(MendApi, "mcpApps", (handlers) =>
   handlers
     .handle("listForSession", ({ params }) =>
       Effect.gen(function* () {

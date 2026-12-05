@@ -187,7 +187,7 @@ const meView = (organizationId: OrganizationId, userId: string) =>
  * anyone's link; everyone manages their own link and default project, and confirms a link code
  * from a mention.
  */
-export const SlackGroupLive = HttpApiBuilder.group(MendApi, "slack", (handlers) =>
+export const SlackHandlers = HttpApiBuilder.group(MendApi, "slack", (handlers) =>
   handlers
     .handle("app", () =>
       Effect.gen(function* () {

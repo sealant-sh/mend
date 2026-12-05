@@ -44,7 +44,7 @@ export const ownAutomation = (request: PersonAutomationRequest) => {
  * A person's own settings. A save says so on the person's event stream (`accounts`), so their other
  * tabs and devices read it again.
  */
-export const PersonSettingsGroupLive = HttpApiBuilder.group(MendApi, "personSettings", (handlers) =>
+export const PersonSettingsHandlers = HttpApiBuilder.group(MendApi, "personSettings", (handlers) =>
   handlers
     .handle("automation", () =>
       Effect.gen(function* () {

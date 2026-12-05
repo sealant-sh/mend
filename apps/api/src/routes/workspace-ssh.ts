@@ -60,7 +60,7 @@ const recordKeyAudit = (
  * against the workspace, so one user's key never opens another user's workspace. Every route reads
  * and changes only the caller's own keys: the platform scopes each call to their Sealant id.
  */
-export const WorkspaceSshGroupLive = HttpApiBuilder.group(MendApi, "workspaceSsh", (handlers) =>
+export const WorkspaceSshHandlers = HttpApiBuilder.group(MendApi, "workspaceSsh", (handlers) =>
   handlers
     .handle("get", () =>
       Effect.gen(function* () {

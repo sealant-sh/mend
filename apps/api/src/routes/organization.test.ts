@@ -52,8 +52,8 @@ import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import {
-  InvitationsGroupLive,
-  OrganizationGroupLive,
+  InvitationsHandlers,
+  OrganizationHandlers,
   auditPage,
   invitationDays,
   invitationEmail,
@@ -404,7 +404,7 @@ const dependencies = Layer.mergeAll(
 );
 const api = HttpApi.make("mend").add(organizationGroup).add(invitationsGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
-  Layer.provide(Layer.mergeAll(OrganizationGroupLive, InvitationsGroupLive)),
+  Layer.provide(Layer.mergeAll(OrganizationHandlers, InvitationsHandlers)),
   Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),

@@ -206,9 +206,6 @@ type ProjectCreationRequirements =
   | OrganizationMembersRepo
   | ProjectsRepo;
 
-/** Outlasts any creation still in flight: one repository and one insert take seconds. */
-const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);
-
 /**
  * Decides each repository `createRepository` left unsettled, after a crash or an unconfirmed
  * publication. One a project row names is settled and kept; one no row names is removed once it
@@ -248,21 +245,4 @@ export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettle
     }
     return { settled, removed };
   },
-);
-
-/** The API process's startup sweep of repositories no project row claimed. */
-export const UnsettledRepositorySweepLayer: Layer.Layer<
-  never,
-  never,
-  StoreServices | ProjectsRepo
-> = Layer.effectDiscard(
-  sweepUnsettledRepositories(UNSETTLED_REPOSITORY_AGE).pipe(
-    Effect.tap(({ settled, removed }) =>
-      settled.length + removed.length === 0
-        ? Effect.void
-        : Effect.logInfo("project creation: unsettled repositories swept").pipe(
-            Effect.annotateLogs({ settled: settled.length, removed: removed.length }),
-          ),
-    ),
-  ),
 );

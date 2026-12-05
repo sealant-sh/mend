@@ -71,66 +71,66 @@ import { loginOf } from "../github-identity.ts";
 import { instanceIdOf } from "../instance-id.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AccessKeysGroupLive } from "./access-keys.ts";
+import { AccessKeysHandlers } from "./access-keys.ts";
 import {
-  AccessPoliciesGroupLive,
-  ProjectAccessPolicyGroupLive,
-  WorktreeAccessPolicyGroupLive,
+  AccessPoliciesHandlers,
+  ProjectAccessPolicyHandlers,
+  WorktreeAccessPolicyHandlers,
 } from "./access-policies.ts";
-import { AgentMemoryGroupLive } from "./agent-memory.ts";
-import { BoatKeyGroupLive, PersonBoatKeyGroupLive } from "./boat-key.ts";
-import { ConversationsGroupLive } from "./conversations.ts";
-import { DevicePairingLayer } from "./devices.ts";
-import { DopplerGroupLive } from "./doppler.ts";
-import { ExecutorGroupLive } from "./executor.ts";
-import { FoldersGroupLive } from "./folders.ts";
+import { AgentMemoryHandlers } from "./agent-memory.ts";
+import { BoatKeyHandlers, PersonBoatKeyHandlers } from "./boat-key.ts";
+import { ConversationsHandlers } from "./conversations.ts";
+import { DevicePairingHandlers } from "./devices.ts";
+import { DopplerHandlers } from "./doppler.ts";
+import { ExecutorHandlers } from "./executor.ts";
+import { FoldersHandlers } from "./folders.ts";
 import { GithubHandlers } from "./github.ts";
-import { HandoffsGroupLive } from "./handoffs.ts";
-import { HarnessModelsGroupLive } from "./harness-models.ts";
-import { LandingsGroupLive } from "./landing.ts";
-import { ProjectLocalWorktreesGroupLive } from "./local-worktrees.ts";
+import { HandoffsHandlers } from "./handoffs.ts";
+import { HarnessModelsHandlers } from "./harness-models.ts";
+import { LandingsHandlers } from "./landing.ts";
+import { ProjectLocalWorktreesHandlers } from "./local-worktrees.ts";
 import { MachineHandlers, ServerBoatKeyHandlers } from "./machine.ts";
-import { McpAppsGroupLive } from "./mcp-apps.ts";
-import { McpServersGroupLive } from "./mcp-servers.ts";
-import { OperatorGroupLive } from "./operator.ts";
+import { McpAppsHandlers } from "./mcp-apps.ts";
+import { McpServersHandlers } from "./mcp-servers.ts";
+import { OperatorHandlers } from "./operator.ts";
 import {
-  AccountOrganizationsGroupLive,
-  InvitationsGroupLive,
-  OrganizationGroupLive,
+  AccountOrganizationsHandlers,
+  InvitationsHandlers,
+  OrganizationHandlers,
 } from "./organization.ts";
-import { PageViewGroupLive, PagesGroupLive } from "./pages.ts";
-import { PersonSettingsGroupLive } from "./person-settings.ts";
-import { PiProfileGroupLive } from "./pi-profile.ts";
-import { PreviewsGroupLive } from "./previews.ts";
-import { ProofArtifactsGroupLive } from "./proof-artifacts.ts";
-import { PullRequestMergeGroupLive } from "./pull-request-merge.ts";
-import { PullRequestsGroupLive } from "./pull-requests.ts";
-import { QueuedSessionsGroupLive } from "./queued-sessions.ts";
-import { ResourcesGroupLive } from "./resources.ts";
-import { SavedLayoutsGroupLive } from "./saved-layouts.ts";
-import { ScreensGroupLive } from "./screens.ts";
-import { SecretFilesGroupLive } from "./secret-files.ts";
-import { SessionStartsGroupLive } from "./session-starts.ts";
-import { SkillsGroupLive } from "./skills.ts";
-import { SlackGroupLive } from "./slack.ts";
+import { PageViewHandlers, PagesHandlers } from "./pages.ts";
+import { PersonSettingsHandlers } from "./person-settings.ts";
+import { PiProfileHandlers } from "./pi-profile.ts";
+import { PreviewsHandlers } from "./previews.ts";
+import { ProofArtifactsHandlers } from "./proof-artifacts.ts";
+import { PullRequestMergeHandlers } from "./pull-request-merge.ts";
+import { PullRequestsHandlers } from "./pull-requests.ts";
+import { QueuedSessionsHandlers } from "./queued-sessions.ts";
+import { ResourcesHandlers } from "./resources.ts";
+import { SavedLayoutsHandlers } from "./saved-layouts.ts";
+import { ScreensHandlers } from "./screens.ts";
+import { SecretFilesHandlers } from "./secret-files.ts";
+import { SessionStartsHandlers } from "./session-starts.ts";
+import { SkillsHandlers } from "./skills.ts";
+import { SlackHandlers } from "./slack.ts";
 import { UpgradeTicketExchangeHandlers, UpgradeTicketsHandlers } from "./upgrade-tickets.ts";
 import {
-  DotfilesGroupLive,
-  GitKeysGroupLive,
-  ProjectClusterBindingsGroupLive,
-  ProjectEnvironmentGroupLive,
-  ProjectMountsGroupLive,
-  ProjectLinksGroupLive,
-  ProjectSecretsGroupLive,
-  ProjectRecipesGroupLive,
-  ProjectsGroupLive,
-  ReferencesGroupLive,
-  SessionChangesGroupLive,
-  SessionsGroupLive,
-  SettingsGroupLive,
+  DotfilesHandlers,
+  GitKeysHandlers,
+  ProjectClusterBindingsHandlers,
+  ProjectEnvironmentHandlers,
+  ProjectMountsHandlers,
+  ProjectLinksHandlers,
+  ProjectSecretsHandlers,
+  ProjectRecipesHandlers,
+  ProjectsHandlers,
+  ReferencesHandlers,
+  SessionChangesHandlers,
+  SessionsHandlers,
+  SettingsHandlers,
 } from "./workbench.ts";
-import { WorkspaceSshGroupLive } from "./workspace-ssh.ts";
-import { WorktreesGroupLive } from "./worktrees.ts";
+import { WorkspaceSshHandlers } from "./workspace-ssh.ts";
+import { WorktreesHandlers } from "./worktrees.ts";
 
 /**
  * Resolves the caller (a sign-in, a paired device or an access key) and provides CurrentUser. A
@@ -805,102 +805,108 @@ export const DevicesHandlers = HttpApiBuilder.group(MendApi, "devices", (handler
     ),
 );
 
-/** Every group implementation plus the API registration, ready for the boundary. */
-export const MendApiLayer = HttpApiBuilder.layer(MendApi).pipe(
-  // `pipe` takes at most twenty steps; the identity groups ride one merged layer.
-  Layer.provide(
-    Layer.mergeAll(
-      HealthHandlers,
-      InstanceHandlers,
-      MachineHandlers,
-      ServerBoatKeyHandlers,
-      SealantHandlers,
-      AccountsHandlers,
-      PersonSettingsGroupLive,
-      WorkspaceSshGroupLive,
-      OrganizationGroupLive,
-      InvitationsGroupLive,
-      AccountOrganizationsGroupLive,
-      SlackGroupLive,
-      // One set of running full checks for the organization's keys and people's own (SLNT-784).
-      Layer.merge(BoatKeyGroupLive, PersonBoatKeyGroupLive).pipe(
-        Layer.provide(BoatKeyFullChecks.layer),
+/**
+ * Every group implementation plus the API registration, ready for the boundary. Its requirements
+ * are every handler's repositories and services, some 180 of them, which the root provides; they
+ * are left to inference, and `satisfies` pins what it serves and how it fails.
+ */
+export const MendApiLayer = HttpApiBuilder.layer(MendApi)
+  .pipe(
+    // `pipe` takes at most twenty steps; the identity groups ride one merged layer.
+    Layer.provide(
+      Layer.mergeAll(
+        HealthHandlers,
+        InstanceHandlers,
+        MachineHandlers,
+        ServerBoatKeyHandlers,
+        SealantHandlers,
+        AccountsHandlers,
+        PersonSettingsHandlers,
+        WorkspaceSshHandlers,
+        OrganizationHandlers,
+        InvitationsHandlers,
+        AccountOrganizationsHandlers,
+        SlackHandlers,
+        // One set of running full checks for the organization's keys and people's own (SLNT-784).
+        Layer.merge(BoatKeyHandlers, PersonBoatKeyHandlers).pipe(
+          Layer.provide(BoatKeyFullChecks.layer),
+        ),
+        FoldersHandlers,
+        OperatorHandlers,
       ),
-      FoldersGroupLive,
-      OperatorGroupLive,
     ),
-  ),
-  Layer.provide(SettingsGroupLive),
-  Layer.provide(
-    Layer.mergeAll(
-      DotfilesGroupLive,
-      SkillsGroupLive,
-      PiProfileGroupLive,
-      AgentMemoryGroupLive,
-      SecretFilesGroupLive,
-      SavedLayoutsGroupLive,
-      McpServersGroupLive,
-      DopplerGroupLive,
-      ExecutorGroupLive,
-      HarnessModelsGroupLive,
+    Layer.provide(SettingsHandlers),
+    Layer.provide(
+      Layer.mergeAll(
+        DotfilesHandlers,
+        SkillsHandlers,
+        PiProfileHandlers,
+        AgentMemoryHandlers,
+        SecretFilesHandlers,
+        SavedLayoutsHandlers,
+        McpServersHandlers,
+        DopplerHandlers,
+        ExecutorHandlers,
+        HarnessModelsHandlers,
+      ),
     ),
-  ),
-  Layer.provide(IssuesHandlers),
-  Layer.provide(BriefsHandlers),
-  Layer.provide(RunsHandlers),
-  Layer.provide(ProjectsGroupLive),
-  Layer.provide(GitKeysGroupLive),
-  Layer.provide(ProjectEnvironmentGroupLive),
-  Layer.provide(
-    Layer.mergeAll(
-      ProjectSecretsGroupLive,
-      ProjectClusterBindingsGroupLive,
-      // Access policies (ADR 0025's 2026-11-24 amendment): the organization's, a project's copy
-      // and a worktree's pin.
-      AccessPoliciesGroupLive,
-      ProjectAccessPolicyGroupLive,
-      WorktreeAccessPolicyGroupLive,
+    Layer.provide(IssuesHandlers),
+    Layer.provide(BriefsHandlers),
+    Layer.provide(RunsHandlers),
+    Layer.provide(ProjectsHandlers),
+    Layer.provide(GitKeysHandlers),
+    Layer.provide(ProjectEnvironmentHandlers),
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectSecretsHandlers,
+        ProjectClusterBindingsHandlers,
+        // Access policies (ADR 0025's 2026-11-24 amendment): the organization's, a project's copy
+        // and a worktree's pin.
+        AccessPoliciesHandlers,
+        ProjectAccessPolicyHandlers,
+        WorktreeAccessPolicyHandlers,
+      ),
     ),
-  ),
-  Layer.provide(Layer.mergeAll(ProjectMountsGroupLive, ProjectLinksGroupLive)),
-  Layer.provide(Layer.mergeAll(ProjectRecipesGroupLive, ResourcesGroupLive)),
-  Layer.provide(ReferencesGroupLive),
-  Layer.provide(
-    Layer.mergeAll(
-      SessionsGroupLive,
-      QueuedSessionsGroupLive,
-      SessionStartsGroupLive,
-      PagesGroupLive,
-      PageViewGroupLive,
-      ProofArtifactsGroupLive,
-      McpAppsGroupLive,
+    Layer.provide(Layer.mergeAll(ProjectMountsHandlers, ProjectLinksHandlers)),
+    Layer.provide(Layer.mergeAll(ProjectRecipesHandlers, ResourcesHandlers)),
+    Layer.provide(ReferencesHandlers),
+    Layer.provide(
+      Layer.mergeAll(
+        SessionsHandlers,
+        QueuedSessionsHandlers,
+        SessionStartsHandlers,
+        PagesHandlers,
+        PageViewHandlers,
+        ProofArtifactsHandlers,
+        McpAppsHandlers,
+      ),
     ),
-  ),
-  Layer.provide(
-    Layer.mergeAll(
-      WorktreesGroupLive,
-      ProjectLocalWorktreesGroupLive,
-      PreviewsGroupLive,
-      ScreensGroupLive,
+    Layer.provide(
+      Layer.mergeAll(
+        WorktreesHandlers,
+        ProjectLocalWorktreesHandlers,
+        PreviewsHandlers,
+        ScreensHandlers,
+      ),
     ),
-  ),
-  Layer.provide(
-    Layer.mergeAll(
-      SessionChangesGroupLive,
-      LandingsGroupLive,
-      HandoffsGroupLive,
-      ConversationsGroupLive,
+    Layer.provide(
+      Layer.mergeAll(
+        SessionChangesHandlers,
+        LandingsHandlers,
+        HandoffsHandlers,
+        ConversationsHandlers,
+      ),
     ),
-  ),
-  Layer.provide(Layer.mergeAll(GithubHandlers, PullRequestMergeGroupLive, PullRequestsGroupLive)),
-  Layer.provide(DevicesHandlers),
-  Layer.provide(
-    Layer.mergeAll(
-      DevicePairingLayer,
-      AccessKeysGroupLive,
-      UpgradeTicketsHandlers,
-      UpgradeTicketExchangeHandlers,
+    Layer.provide(Layer.mergeAll(GithubHandlers, PullRequestMergeHandlers, PullRequestsHandlers)),
+    Layer.provide(DevicesHandlers),
+    Layer.provide(
+      Layer.mergeAll(
+        DevicePairingHandlers,
+        AccessKeysHandlers,
+        UpgradeTicketsHandlers,
+        UpgradeTicketExchangeHandlers,
+      ),
     ),
-  ),
-  Layer.provide(Layer.merge(AuthMiddlewareLayer, RemovalFenceLayer)),
-);
+    Layer.provide(Layer.merge(AuthMiddlewareLayer, RemovalFenceLayer)),
+  )
+  .pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<Config.ConfigError>());

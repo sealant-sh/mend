@@ -63,7 +63,7 @@ import { publicNetworkPolicy } from "../../src/public-network-policy.ts";
 import { RemovalFenceLayer } from "../../src/removal-refusal.ts";
 import { AuthMiddlewareLayer } from "../../src/routes/api-live.ts";
 import { PreviewAuthRoutes } from "../../src/routes/preview-auth.ts";
-import { PreviewsGroupLive } from "../../src/routes/previews.ts";
+import { PreviewsHandlers } from "../../src/routes/previews.ts";
 import { PREVIEW_REQUEST_SPAN, startPreviewListener } from "./preview-listener.ts";
 
 export const postgres = postgresTestConfig();
@@ -171,7 +171,7 @@ export const previewSetup = Layer.succeed(PreviewSetupConfig, {
 export const previewsApi = HttpApiBuilder.layer(
   HttpApi.make("mend").add(previewsGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(PreviewsGroupLive),
+  Layer.provide(PreviewsHandlers),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),

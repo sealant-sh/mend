@@ -69,7 +69,7 @@ const urlToSave = (transport: McpTransport, saved: SavedMcpServer | null) =>
  * save unseals the server's saved secrets, applies the edit, and seals the result here; nothing
  * past this handler holds a value, and no answer or log carries one.
  */
-export const McpServersGroupLive = HttpApiBuilder.group(MendApi, "mcpServers", (handlers) =>
+export const McpServersHandlers = HttpApiBuilder.group(MendApi, "mcpServers", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {

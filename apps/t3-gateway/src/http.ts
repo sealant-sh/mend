@@ -10,17 +10,24 @@ import {
 } from "@mend/t3-contracts";
 import { threadTranscriptHeader } from "@mend/t3-contracts/thread-transcript";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import type * as Etag from "effect/http/Etag";
 import * as HttpEffect from "effect/http/HttpEffect";
+import type * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
+import type * as RpcSerialization from "effect/rpc/RpcSerialization";
 
-import { AssetRouteLayer } from "./assets.ts";
-import { AttachmentUploadRouteLayer } from "./attachment-uploads.ts";
+import { AssetRouteLayer } from "./asset-route.ts";
+import type { AssetUrls } from "./assets.ts";
+import { AttachmentUploadRouteLayer } from "./attachment-upload-route.ts";
+import type { AttachmentUploads } from "./attachment-uploads.ts";
 import {
   GatewayAuth,
   type GatewayCredentialInvalid,
@@ -434,7 +441,23 @@ export const GatewayCorsLayer: Layer.Layer<never, never, HttpRouter.HttpRouter> 
   maxAge: 600,
 });
 
-export const GatewayRoutesLayer = Layer.mergeAll(
+/** Every route the gateway serves, over the services they read; the root provides each. */
+export const GatewayRoutesLayer: Layer.Layer<
+  never,
+  never,
+  | HttpRouter.HttpRouter
+  | HttpPlatform.HttpPlatform
+  | Etag.Generator
+  | FileSystem.FileSystem
+  | Path.Path
+  | RpcSerialization.RpcSerialization
+  | GatewayEnvironment
+  | GatewayAuth
+  | WebSocketTickets
+  | Projections
+  | AssetUrls
+  | AttachmentUploads
+> = Layer.mergeAll(
   HttpApiBuilder.layer(GatewayHttpApi).pipe(
     Layer.provide(MetadataHandlers),
     Layer.provide(AuthHandlers),

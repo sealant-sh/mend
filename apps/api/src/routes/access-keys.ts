@@ -43,7 +43,7 @@ const audited = (key: AccessKey, action: "access_key.created" | "access_key.revo
  * organization its person was acting in when it was created, and is shown once. The contract
  * refuses an access-key caller on every endpoint here (`PersonCredentialOnly`).
  */
-export const AccessKeysGroupLive = HttpApiBuilder.group(MendApi, "accessKeys", (handlers) =>
+export const AccessKeysHandlers = HttpApiBuilder.group(MendApi, "accessKeys", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {

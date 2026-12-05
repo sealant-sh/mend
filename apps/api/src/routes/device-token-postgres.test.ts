@@ -34,7 +34,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { DevicePairingLayer } from "./devices.ts";
+import { DevicePairingHandlers } from "./devices.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_device_token_${process.pid}_${Date.now()}`;
@@ -81,7 +81,7 @@ const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(cliAuthGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingLayer),
+  Layer.provide(DevicePairingHandlers),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),

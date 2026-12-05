@@ -34,7 +34,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer, DevicesHandlers } from "./api-live.ts";
-import { DevicePairingLayer } from "./devices.ts";
+import { DevicePairingHandlers } from "./devices.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_push_revoke_${process.pid}_${Date.now()}`;
@@ -89,7 +89,7 @@ const query = <A>(statement: (sql: SqlClient.SqlClient) => Effect.Effect<A, SqlE
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(devicesGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingLayer),
+  Layer.provide(DevicePairingHandlers),
   Layer.provide(DevicesHandlers),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),

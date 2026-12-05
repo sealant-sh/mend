@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { PersonSettingsGroupLive } from "./person-settings.ts";
+import { PersonSettingsHandlers } from "./person-settings.ts";
 
 const TOKENS: Readonly<Record<string, string>> = {
   "Bearer anna": "anna",
@@ -74,7 +74,7 @@ const world = () => {
     body?: unknown,
   ): Promise<{ readonly status: number; readonly body: unknown }> => {
     const apiLayer = HttpApiBuilder.layer(PersonApi).pipe(
-      Layer.provide(PersonSettingsGroupLive),
+      Layer.provide(PersonSettingsHandlers),
       Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),

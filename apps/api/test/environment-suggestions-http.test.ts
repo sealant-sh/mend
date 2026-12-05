@@ -20,14 +20,14 @@ describe("HostEnvironmentSuggestionsView HTTP encoding", () => {
       tools: [{ executable: "docker", kind: "service", id: "docker" }],
       configs: [{ label: "GitHub CLI", path: "~/.config/gh/config.yml" }],
     };
-    const SuggestionsLive = HttpApiBuilder.group(SuggestionsApi, "suggestions", (handlers) =>
+    const SuggestionsHandlers = HttpApiBuilder.group(SuggestionsApi, "suggestions", (handlers) =>
       handlers.handle("get", () => Effect.succeed(result)),
     );
-    const ApiLive = HttpApiBuilder.layer(SuggestionsApi).pipe(
-      Layer.provide(SuggestionsLive),
+    const ApiLayer = HttpApiBuilder.layer(SuggestionsApi).pipe(
+      Layer.provide(SuggestionsHandlers),
       Layer.provide(HttpServer.layerServices),
     );
-    const { handler, dispose } = HttpRouter.toWebHandler(ApiLive, { disableLogger: true });
+    const { handler, dispose } = HttpRouter.toWebHandler(ApiLayer, { disableLogger: true });
 
     try {
       const response = await handler(new Request("http://localhost/"));

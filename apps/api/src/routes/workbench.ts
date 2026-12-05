@@ -636,7 +636,7 @@ const refuseUnrunnableForCaller = (image: WorkspaceImage) =>
     if (found !== null) yield* refuseUnrunnableEnvironment(found.organization.id, image);
   });
 
-export const SettingsGroupLive = HttpApiBuilder.group(MendApi, "settings", (handlers) =>
+export const SettingsHandlers = HttpApiBuilder.group(MendApi, "settings", (handlers) =>
   handlers
     .handle("get", () =>
       Effect.gen(function* () {
@@ -687,7 +687,7 @@ export const SettingsGroupLive = HttpApiBuilder.group(MendApi, "settings", (hand
     ),
 );
 
-export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (handlers) =>
+export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handlers) =>
   handlers
     .handle("checkGitAccess", ({ params }) =>
       Effect.gen(function* () {
@@ -1421,7 +1421,7 @@ const dotfilesView = (userId: string) =>
     });
   });
 
-export const DotfilesGroupLive = HttpApiBuilder.group(MendApi, "dotfiles", (handlers) =>
+export const DotfilesHandlers = HttpApiBuilder.group(MendApi, "dotfiles", (handlers) =>
   handlers
     .handle("get", () =>
       Effect.gen(function* () {
@@ -1507,7 +1507,7 @@ export const DotfilesGroupLive = HttpApiBuilder.group(MendApi, "dotfiles", (hand
 );
 
 /** The machine's Mend git key — public half only, ever (docs/GIT-ACCESS.md). */
-export const GitKeysGroupLive = HttpApiBuilder.group(MendApi, "gitKeys", (handlers) =>
+export const GitKeysHandlers = HttpApiBuilder.group(MendApi, "gitKeys", (handlers) =>
   handlers
     .handle("show", () =>
       Effect.gen(function* () {
@@ -1664,7 +1664,7 @@ const isNormalizedAbsolutePath = (value: string): boolean =>
   !value.includes("//") &&
   value.split("/").every((segment) => segment !== "." && segment !== "..");
 
-export const ProjectMountsGroupLive = HttpApiBuilder.group(MendApi, "projectMounts", (handlers) =>
+export const ProjectMountsHandlers = HttpApiBuilder.group(MendApi, "projectMounts", (handlers) =>
   handlers
     .handle("list", ({ params }) =>
       Effect.gen(function* () {
@@ -1746,7 +1746,7 @@ export const ProjectMountsGroupLive = HttpApiBuilder.group(MendApi, "projectMoun
  * read-write, at /workspace/repos/<name>. The engine mounts the linked project's worktrees root
  * as a bindable root and binds the named worktree at launch.
  */
-export const ProjectLinksGroupLive = HttpApiBuilder.group(MendApi, "projectLinks", (handlers) =>
+export const ProjectLinksHandlers = HttpApiBuilder.group(MendApi, "projectLinks", (handlers) =>
   handlers
     .handle("list", ({ params }) =>
       Effect.gen(function* () {
@@ -1883,7 +1883,7 @@ export const rejectEnvironment = (
   });
 };
 
-export const ProjectEnvironmentGroupLive = HttpApiBuilder.group(
+export const ProjectEnvironmentHandlers = HttpApiBuilder.group(
   MendApi,
   "projectEnvironment",
   (handlers) =>
@@ -2196,7 +2196,7 @@ const refusePlaintextOfSecret = (projectId: ProjectId, name: string) =>
     }
   });
 
-export const ProjectSecretsGroupLive = HttpApiBuilder.group(MendApi, "projectSecrets", (handlers) =>
+export const ProjectSecretsHandlers = HttpApiBuilder.group(MendApi, "projectSecrets", (handlers) =>
   handlers
     .handle("get", ({ params }) =>
       Effect.gen(function* () {
@@ -2437,7 +2437,7 @@ const sameBrokeredBinding = (a: BrokeredSecretBinding, b: BrokeredSecretBinding)
  * be able to REMOVE bindings to become launchable; only the panel's add affordance degrades,
  * guided by the read's `clusterCapable` hint (`DeploymentConfig.mode`, never enforcement).
  */
-export const ProjectClusterBindingsGroupLive = HttpApiBuilder.group(
+export const ProjectClusterBindingsHandlers = HttpApiBuilder.group(
   MendApi,
   "projectClusterBindings",
   (handlers) =>
@@ -2517,7 +2517,7 @@ export const ProjectClusterBindingsGroupLive = HttpApiBuilder.group(
       ),
 );
 
-export const ProjectRecipesGroupLive = HttpApiBuilder.group(MendApi, "projectRecipes", (handlers) =>
+export const ProjectRecipesHandlers = HttpApiBuilder.group(MendApi, "projectRecipes", (handlers) =>
   handlers
     .handle("list", ({ params }) =>
       Effect.gen(function* () {
@@ -2624,7 +2624,7 @@ const ownedReference = (id: ReferenceId) =>
  * members list them and projects select from them; owners add, refresh and remove them, fetching
  * with their own git access, never the host's.
  */
-export const ReferencesGroupLive = HttpApiBuilder.group(MendApi, "references", (handlers) =>
+export const ReferencesHandlers = HttpApiBuilder.group(MendApi, "references", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {
@@ -3158,7 +3158,7 @@ const historyWindowOf = (
     return yield* (yield* ConversationItemsRepo).historyWindow(id, before, limit);
   });
 
-export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (handlers) =>
+export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handlers) =>
   handlers
     .handle("inbox", () => sessionInbox)
     .handle("inboxRow", ({ params }) => sessionInboxRow(params.id))
@@ -4828,7 +4828,7 @@ const loadReviewContext = Effect.fnUntraced(function* (changeId: ChangeId, slice
   };
 });
 
-export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionChanges", (handlers) =>
+export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChanges", (handlers) =>
   handlers
     .handle("openReview", ({ params, payload }) =>
       Effect.gen(function* () {

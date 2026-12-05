@@ -47,11 +47,11 @@ import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
-import { OperatorGroupLive } from "./operator.ts";
+import { OperatorHandlers } from "./operator.ts";
 import {
-  AccountOrganizationsGroupLive,
-  InvitationsGroupLive,
-  OrganizationGroupLive,
+  AccountOrganizationsHandlers,
+  InvitationsHandlers,
+  OrganizationHandlers,
 } from "./organization.ts";
 
 const postgres = postgresTestConfig();
@@ -199,10 +199,10 @@ const apiLayerWith = (auth: Auth["Service"]) =>
   HttpApiBuilder.layer(api).pipe(
     Layer.provide(
       Layer.mergeAll(
-        OrganizationGroupLive,
-        AccountOrganizationsGroupLive,
-        InvitationsGroupLive,
-        OperatorGroupLive,
+        OrganizationHandlers,
+        AccountOrganizationsHandlers,
+        InvitationsHandlers,
+        OperatorHandlers,
       ),
     ),
     Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(Layer.succeed(Auth, auth)))),

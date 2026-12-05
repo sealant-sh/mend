@@ -103,12 +103,13 @@ export const gatewayHttpServerLayer = (
   });
 
 /** The gateway listening on the configured host and port. */
-export const GatewayServerLayer = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* GatewayConfig;
-    return serveObserved(GatewayAppLayer).pipe(
-      Layer.provide(FindParser.layer),
-      Layer.provide(gatewayHttpServerLayer(config.host, config.port)),
-    );
-  }),
-);
+export const GatewayServerLayer: Layer.Layer<never, GatewayStateError | ServeError, GatewayConfig> =
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const config = yield* GatewayConfig;
+      return serveObserved(GatewayAppLayer).pipe(
+        Layer.provide(FindParser.layer),
+        Layer.provide(gatewayHttpServerLayer(config.host, config.port)),
+      );
+    }),
+  );

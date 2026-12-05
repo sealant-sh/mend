@@ -462,4 +462,4 @@ const devicePairingGroups = Effect.gen(function* () {
   return Layer.mergeAll(userDevices, pair, cliAuth);
 });
 
-export const DevicePairingLayer = Layer.unwrap(devicePairingGroups);
+export const DevicePairingHandlers = Layer.unwrap(devicePairingGroups);

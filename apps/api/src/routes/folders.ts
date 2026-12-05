@@ -118,7 +118,7 @@ const projectFolderViews = (projectId: ProjectId) =>
  * their listings; owners create, fill and remove them; whoever manages a project picks the folders
  * its sessions mount. Every check runs before the disk or the database is touched.
  */
-export const FoldersGroupLive = HttpApiBuilder.group(MendApi, "folders", (handlers) =>
+export const FoldersHandlers = HttpApiBuilder.group(MendApi, "folders", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {
